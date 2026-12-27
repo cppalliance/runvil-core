@@ -2358,6 +2358,7 @@ source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=71ec7c01a1301
 name = "runvil-prompt"
 version = "0.3.0"
 dependencies = [
+ "indexmap",
  "mlua",
  "pulldown-cmark",
  "runvil-engine-types",

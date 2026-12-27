@@ -18,6 +18,15 @@ def collect [DecidableEq α] (seen : List α) : List (Option α) → Outcome α 
   | some x :: xs =>
     let result := if x ∈ seen then (Outcome.duplicate x, 0) else collect (seen ++ [x]) xs
     (result.1, 0 + result.2)
+
+def charge [DecidableEq α] (indexed : Bool) (seen : List α) : List (Option α) → Nat
+  | [] | none :: _ => 0
+  | some x :: xs =>
+    (if indexed then 1 else seen.length) +
+      if x ∈ seen then 0 else charge indexed (seen ++ [x]) xs
+
+def work [DecidableEq α] (xs : List (Option α)) : Nat × Nat :=
+  if xs.length > 16 then (0, charge true [] xs) else (charge false [] xs, 0)
 -- END generated
 
 variable {α : Type} [DecidableEq α]
@@ -57,5 +66,51 @@ theorem first_failure (xs : List α) (ok : xs.Nodup) (y : α) (dup : y ∈ xs)
 theorem acceptance (xs : List α) (ok : xs.Nodup) :
     collect [] (xs.map some) = (if xs.isEmpty then .empty else .values xs, 0) := by
   simpa [collect] using consume [] xs [] (by simpa using ok)
+
+/-- Twice the number of candidate slots in the original repeated
+    scans. This bound includes the last scan on a duplicate. -/
+private theorem linear (seen : List α) (xs : List (Option α)) :
+    2 * charge false seen xs + xs.length ≤
+      xs.length * xs.length + 2 * xs.length * seen.length := by
+  induction xs generalizing seen with
+  | nil => simp [charge]
+  | cons x xs ih =>
+    cases x with
+    | none =>
+      have h := ih seen
+      simp [charge, Nat.add_mul, Nat.mul_add] at *
+      omega
+    | some a =>
+      have h := ih (seen ++ [a])
+      simp [charge, Nat.add_mul, Nat.mul_add] at h ⊢
+      split <;> omega
+
+private theorem indexed (seen : List α) (xs : List (Option α)) :
+    charge true seen xs ≤ xs.length := by
+  induction xs generalizing seen with
+  | nil => simp [charge]
+  | cons x xs ih =>
+    cases x with
+    | none => simp [charge]
+    | some a =>
+      have h := ih (seen ++ [a])
+      simp [charge]
+      split <;> omega
+
+/-- Per declaration, at most 120 linear candidate slots are exposed.
+    Longer declarations instead make at most one indexed insertion per
+    decoded choice. This does not bound hash collisions or key bytes. -/
+theorem work_bound (xs : List (Option α)) :
+    (work xs).1 ≤ 120 ∧ (work xs).2 ≤ xs.length ∧
+    (xs.length ≤ 16 → (work xs).2 = 0) ∧ (xs.length > 16 → (work xs).1 = 0) := by
+  unfold work
+  split
+  next h => simp [indexed, Nat.not_le_of_gt h]
+  next h =>
+    have bound := linear [] xs
+    simp only [List.length_nil, Nat.mul_zero, Nat.add_zero] at bound
+    have small : xs.length ≤ 16 := by omega
+    have m := Nat.mul_le_mul_right xs.length small
+    exact ⟨by omega, Nat.zero_le _, fun _ => rfl, fun bad => False.elim (h bad)⟩
 
 end Runvil.Choices

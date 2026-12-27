@@ -162,6 +162,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Choices.work_bound,
       ``Choices.no_clones, ``Choices.consume, ``Choices.first_failure,
       ``Choices.acceptance,
       ``Equality.run_iff, ``Equality.equality_iff, ``Equality.exhausted,

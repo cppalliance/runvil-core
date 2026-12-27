@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — quadratic enum declaration scans
+
+[The declaration loop](../crates-engine/runvil-prompt/src/args.rs)
+compared 49,995,000 pairs for 10,000 distinct choices. In a local release
+membership probe with equal-length strings, five-run medians were 193 ms
+for scanning and 0.38 ms for an ordered index. For four choices scanning
+took 32 ns and the index 247 ns. [Lean](Runvil/crates-engine/runvil-prompt/src/args/Choices.lean)
+checks a maximum of 120 linear candidates for up to 16 choices. Larger
+lists use a temporary ordered index and move the values into the result.
+
 ## Fixed — cloned every decoded enum string
 
 [Argument declarations](../crates-engine/runvil-prompt/src/args.rs)

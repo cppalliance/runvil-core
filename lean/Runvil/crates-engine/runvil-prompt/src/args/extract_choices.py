@@ -49,7 +49,7 @@ def specialize(folder: Path) -> str:
     node = checked("into_node", "a70c255505976dc0b28e263a1b3777fe13d6b8bb662b1510ca0b5eed3c107d63")
     strings = checked("string_choices", "a3bf238155df1704dd0a49900179d665c22d878068e74fc346b2199cbd4b32b9")
     numbers = checked("integer_choices", "a7795efe4c0327328dbeb2aea564bfc59dc4603a6ed3a2cc1670d6f204a7861c")
-    loop = checked("collect_choices", "079cadc9c49a1d75cfefef6b57977d6ac6d2bb4852f917f2bbcc4db3b42d1c55")
+    loop = checked("collect_choices", "707a23d3fefb0c77acc4e50fe03585e47e1f6177c04142b0f8fe7fd34df6e388")
     if "clone" in node or not node.count("transpose") or strings != numbers or strings != ["collect_choices"]:
         raise ValueError("review handoff to enum validation")
     callbacks = [list(calls(f["body"]["Structured"]["body"], fs)) for f in fs
@@ -57,9 +57,39 @@ def specialize(folder: Path) -> str:
     if (["as_i64", "ok_or_else"] not in callbacks or
             ["yaml_kind", "new_display", "new", "format", "must_use"] not in callbacks):
         raise ValueError("review conversion or copy in enum validation")
-    if " ".join(loop) != ("len with_capacity into_iter next is_empty to_owned trait branch "
-                          "from_residual deref contains trait new_display new format must_use push"):
+    if " ".join(loop) != (
+        "len len with_capacity into_iter next into_iter collect trait branch insert_full index "
+        "trait new_display new format must_use from_residual len with_capacity into_iter next "
+        "is_empty to_owned trait branch deref contains trait new_display new format must_use push from_residual"
+    ):
         raise ValueError(f"review enum loop: {loop}")
+    f, = [f for f in fs if f and name(f) == "collect_choices" and isinstance(f["body"], dict)]
+    op, = [row["kind"]["Assign"][1]["BinaryOp"] for row in f["body"]["Structured"]["body"]["statements"]
+           if "Assign" in row["kind"] and "BinaryOp" in row["kind"]["Assign"][1]]
+    if op[0] != "Gt":
+        raise ValueError("review choice index guard")
+    literal = op[2]["Const"]
+    if "Deduplicated" in literal:
+        key = literal["Deduplicated"]
+
+        def definitions(x):
+            if isinstance(x, list):
+                for v in x:
+                    yield from definitions(v)
+            if isinstance(x, dict):
+                v = x.get("Value")
+                if (isinstance(v, list) and v[0] == key and isinstance(v[1], list)
+                        and "Integer" in v[1][0]):
+                    yield x
+                for v in x.values():
+                    yield from definitions(v)
+
+        literal, = definitions(data["translated"])
+    ty, threshold = literal["Value"][1][0]["Integer"]["Unsigned"]
+    if ty != "Usize":
+        raise ValueError("unexpected threshold")
+    # Both branches have the same ordered membership semantics. Count
+    # linear candidate slots and indexed insert attempts separately.
     copies = sum(f.count("clone") for f in [node, loop, *callbacks])
     return f"""def collect [DecidableEq α] (seen : List α) : List (Option α) → Outcome α × Nat
   | [] => (if seen.isEmpty then .empty else .values seen, 0)
@@ -67,4 +97,13 @@ def specialize(folder: Path) -> str:
   | some x :: xs =>
     let result := if x ∈ seen then (Outcome.duplicate x, 0) else collect (seen ++ [x]) xs
     (result.1, {copies} + result.2)
+
+def charge [DecidableEq α] (indexed : Bool) (seen : List α) : List (Option α) → Nat
+  | [] | none :: _ => 0
+  | some x :: xs =>
+    (if indexed then 1 else seen.length) +
+      if x ∈ seen then 0 else charge indexed (seen ++ [x]) xs
+
+def work [DecidableEq α] (xs : List (Option α)) : Nat × Nat :=
+  if xs.length > {threshold} then (0, charge true [] xs) else (charge false [] xs, 0)
 """

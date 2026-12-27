@@ -654,11 +654,23 @@ fn object_node(
 }
 
 /// Collects non-empty unique `enum` choices extracted by `extract`.
-fn collect_choices<T: PartialEq>(
+fn collect_choices<T: Eq + std::hash::Hash>(
     listed: Vec<Yaml>,
     extract: impl Fn(Yaml) -> Result<T, String>,
     dup: impl Fn(&T) -> String,
 ) -> Result<Vec<T>, String> {
+    // Small declarations need only the result vector. For larger ones
+    // avoid scanning all previous choices on each insertion.
+    if listed.len() > 16 {
+        let mut choices = indexmap::IndexSet::with_capacity(listed.len());
+        for value in listed {
+            let (at, fresh) = choices.insert_full(extract(value)?);
+            if !fresh {
+                return Err(format!("`enum` lists {} twice", dup(&choices[at])));
+            }
+        }
+        return Ok(choices.into_iter().collect());
+    }
     let mut choices: Vec<T> = Vec::with_capacity(listed.len());
     for value in listed {
         let item = extract(value)?;

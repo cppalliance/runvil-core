@@ -3,6 +3,23 @@
 use super::*;
 
 #[test]
+fn both_enum_sizes_keep_order_and_stop_at_the_first_error() {
+    for count in [16, 17, 1_024] {
+        let names: Vec<_> = (0..count).rev().map(|n| format!("choice{n}")).collect();
+        let mut listed: Vec<_> = names.iter().cloned().map(Yaml::String).collect();
+        assert_eq!(string_choices(listed.clone()).unwrap(), names);
+        let invalid = Yaml::Bool(false);
+        let duplicate = listed[1].clone();
+        listed[2] = duplicate;
+        listed[3] = invalid;
+        let error = string_choices(listed.clone()).unwrap_err();
+        assert_eq!(error, format!("`enum` lists {:?} twice", names[1]));
+        listed.swap(2, 3);
+        assert!(string_choices(listed).unwrap_err().contains("lists strings"));
+    }
+}
+
+#[test]
 fn enum_strings_keep_their_decoded_buffers_in_declaration_order() {
     let names = [String::from("é"), String::from("alpha")];
     let original = names.each_ref().map(|s| s.as_ptr());
