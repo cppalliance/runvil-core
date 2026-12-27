@@ -408,9 +408,7 @@ impl ToolCallCounts {
     /// # Errors
     /// Returns an `Internal` failure if the mutex is poisoned.
     pub fn ensure(&self, id: &str) -> Result<()> {
-        let mut map = self.lock()?;
-        map.entry(id.to_owned()).or_insert(0);
-        Ok(())
+        self.add(id, 0)
     }
 
     /// Increments the count for `id`, seeding it at 0 first when new.
@@ -418,8 +416,17 @@ impl ToolCallCounts {
     /// # Errors
     /// Returns an `Internal` failure if the mutex is poisoned.
     pub fn increment(&self, id: &str) -> Result<()> {
+        self.add(id, 1)
+    }
+
+    /// Borrow the lookup key. Only a new counter needs its own copy.
+    fn add(&self, id: &str, amount: u64) -> Result<()> {
         let mut map = self.lock()?;
-        *map.entry(id.to_owned()).or_insert(0) += 1;
+        if let Some(count) = map.get_mut(id) {
+            *count += amount;
+        } else {
+            map.insert(id.to_owned(), amount);
+        }
         Ok(())
     }
 
@@ -554,6 +561,33 @@ mod tests {
     use serde_json::json;
 
     use super::{DiscoveryTool, RosterEntry, ToolBinding, ToolCallCounts, ToolOutputKind, ToolSet};
+
+    #[test]
+    fn a_counter_keeps_its_key_and_value_across_reseeding() {
+        let counts = ToolCallCounts::new(["web/fetch".to_owned(), "web/get".to_owned()]);
+        let key = || {
+            counts
+                .with_lock(|map| Ok(map.get_key_value("web/fetch").map(|(k, _)| k.as_ptr())))
+                .expect("live counters")
+                .expect("seeded id")
+        };
+        let original = key();
+        for _ in 0..10 {
+            counts.increment("web/fetch").expect("existing id");
+            counts.ensure("web/fetch").expect("reseed an existing id");
+            counts.ensure("new/id").expect("seed another id");
+        }
+        assert_eq!(key(), original);
+        counts
+            .with_lock(|map| {
+                assert_eq!(map.len(), 3);
+                assert_eq!(map["web/fetch"], 10);
+                assert_eq!(map["web/get"], 0);
+                assert_eq!(map["new/id"], 0);
+                Ok(())
+            })
+            .expect("live counters");
+    }
 
     #[test]
     fn increment_seeds_a_missing_id_and_counts_it() {

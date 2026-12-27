@@ -187,6 +187,7 @@ import Runvil.«crates-engine».«runvil-lua».src.json.EncodeLines
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealRange
 import Runvil.«crates-engine».«runvil-prompt».src.error.PromptContext
 import Runvil.«crates-engine».«runvil-lua».src.json.TableShape
+import Runvil.«crates-engine».«runvil-lua».src.bindings.Counts
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -195,6 +196,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Counts.poison, ``Counts.seeded, ``Counts.first_use, ``Counts.independent,
       ``TableShape.dense, ``TableShape.first_missing, ``TableShape.counter_fits,
       ``TableShape.empty, ``TableShape.integer_keys, ``TableShape.list_iff,
       ``TableShape.named_object, ``TableShape.invalid_key, ``TableShape.mixed,

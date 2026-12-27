@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Borrows the ID on seeded counter updates. Only new counters store an owned key. Tests interleaved updates, seeding and key retention. |
 | [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
 | [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Fills unresolved span filenames, attaches names and preserves internal Rust locations. |
@@ -416,6 +417,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Counts.lean](Runvil/crates-engine/runvil-lua/src/bindings/Counts.lean) | **Compiled projection and induction.** Seeding never resets a counter. For any sequence of successful updates, one owned key suffices on first use and existing keys need no new string. Other counters keep their values. A poisoned lock prevents the update. |
+| [extract_counts.py](Runvil/crates-engine/runvil-lua/src/bindings/extract_counts.py) | **Adapter.** Checks borrowed lookup, addition, writer and owned insertion. Assumes linearized locks, ordinary maps and representable u64 sums. Does not specify overflow, tree storage or total counts. |
 | [TableShape.lean](Runvil/crates-engine/runvil-lua/src/json/TableShape.lean) | **Compiled projection.** Only dense 1-based integer keys form lists, with the explicit marker resolving empty tables. Reports the first missing index. Unsupported keys precede mixed-key refusal. |
 | [extract_table_shape.py](Runvil/crates-engine/runvil-lua/src/json/extract_table_shape.py) | **Adapter.** Checks guard and counter updates. Assumes sorted integer keys, key-type observations, iterator behavior and length below the signed counter limit. Excludes UTF-8 and byte budgets. |
 | [EncodeLines.lean](Runvil/crates-engine/runvil-lua/src/json/EncodeLines.lean) | **Compiled projection and model.** Ordered JSON lines and the first conversion failure match eager encoding, even with an earlier writer failure. The line visitor keeps at most one complete converted row. |

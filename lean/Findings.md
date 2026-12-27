@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — discarded keys on seeded counter updates
+
+[Tool call counters](../crates-engine/runvil-lua/src/bindings.rs)
+allocated an owned ID even on a hit. The
+[proof](Runvil/crates-engine/runvil-lua/src/bindings/Counts.lean)
+counts one ID copy on first use and none on reseeding or increments.
+An allocation probe of 10,000 calls on an existing `web/fetch` key
+dropped from 90,000 requested bytes to zero for each operation.
+
 ## Fixed — retaining every converted JSON line
 
 [The encoder](../crates-engine/runvil-lua/src/json.rs) kept every JSON
