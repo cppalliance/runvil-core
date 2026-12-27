@@ -170,6 +170,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.names.GlobalName
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.ToolInputs
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.CallArgs
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Backing
+import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Retention
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -178,6 +179,12 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Claims.Retention.per_scope, ``Claims.Retention.no_invented,
+      ``Claims.Retention.retained, ``Claims.Retention.local_order,
+      ``Claims.Retention.collapse_iff, ``Claims.Retention.admission_preserved,
+      ``Claims.Retention.view_iff, ``Claims.Retention.ordered_iff,
+      ``Claims.Retention.pattern_retention, ``Claims.Retention.region_bound,
+      ``Claims.Retention.ledger_bound,
       ``Registration.Backing.ended, ``Registration.Backing.Preserves.unpaid,
       ``Registration.Backing.late_reply, ``Registration.Backing.stop_rule,
       ``CallArgs.target_first, ``CallArgs.refusal, ``CallArgs.accepted,

@@ -8,6 +8,6 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 | Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, event construction, seed, decisions and names | Event serialization |
 | Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, titles, rendering and level shifts | Section resolution |
 | Lua and Plugin | VM setup, replay, coroutines, budgets, yield routing, calls, batches and registration | Store requests and remaining copy costs |
-| VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing and cleanup | Claim retention and real backend operations |
+| VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing, pruning and cleanup | Live glob retention and real backend operations |
 
 See the [file synopsis](Synopsis.md), [findings](Findings.md) and [checks and trust limits](README.md).

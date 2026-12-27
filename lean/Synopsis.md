@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Sweeps dead scopes, collapses ordered epochs, drops empty regions and updates the next pruning threshold. |
 | [names.rs](../crates-engine/runvil-engine-types/src/names.rs) | Validates every field before exposing borrowed segments or collecting an owned global name. |
 | [names-tests.rs](../crates-engine/runvil-engine-types/src/names-tests.rs) | Checks input addresses and validation of later segments. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Consumes at most three validated fields to select a bare or qualified Pack reference. |
@@ -488,6 +489,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Retention.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Retention.lean) | **Compiled projection and model.** Pruning preserves admission if dead scopes stay dead and later claimants dominate a sampled view where one exists. Each non-pattern region keeps unordered readers and at most one ordered representative per scope. Live pattern readers survive. |
+| [extract_retention.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_retention.py) | **Adapter.** Checks five methods and callbacks. Assumes finite maps, unique identities, complete iteration and representable counts. Excludes diagnostic selection, concurrent interleaving and allocated capacity. |
 | [Overlap.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Overlap.lean) | **Compiled projection.** Every real matcher success intersects its ancestor subtrees. Checks the conflicting candidates in both arrival orders, clock decisions, fallback and frontier storage. |
 | [extract_overlap.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_overlap.py) | **Adapter.** Assumes canonical segments, classifier, clock, scope and ledger snapshot. Excludes retention and end-to-end serializability. |
 | [Reachable.lean](Runvil/crates-engine/runvil-vfs/src/real/Reachable.lean) | **Compiled projection.** Exact component transitions, including repeated trailing double stars. The byte and component matchers agree for /*/** over non-root paths with a slash-free first name. |
