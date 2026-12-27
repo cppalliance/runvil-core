@@ -119,6 +119,35 @@ fn a_tiny_input_allowance_cannot_fit_the_summary_instructions() {
 }
 
 #[test]
+fn progressive_shrink_measures_only_changed_units_and_stops_at_the_first_fit() {
+    use super::super::prompt::shrink_levels;
+    use ShrinkLevel::{Full, OutputsClipped, OutputsRemoved, UserOnly};
+
+    // Costs include the final newline. Clipping the first unit initially
+    // increases its length, and omitting a batch contributes no separator.
+    let costs = [[12, 14, 5, 0], [20, 10, 8, 0], [9, 9, 9, 0]];
+    for (budget, expected, calls) in [
+        (40, [Full; 3], 3),
+        (39, [OutputsClipped, OutputsClipped, Full], 5),
+        (32, [OutputsClipped, OutputsClipped, Full], 5),
+        (31, [OutputsRemoved, OutputsClipped, OutputsClipped], 7),
+        (21, [OutputsRemoved, OutputsRemoved, OutputsClipped], 8),
+        (16, [UserOnly, OutputsRemoved, OutputsRemoved], 10),
+        (15, [UserOnly, UserOnly, OutputsRemoved], 11),
+        (0, [UserOnly, UserOnly, OutputsRemoved], 11),
+    ] {
+        let mut levels = [Full; 3];
+        let mut measured = 0;
+        shrink_levels(&mut levels, budget, |index, level| {
+            measured += 1;
+            costs[index][level as usize]
+        });
+        assert_eq!(levels, expected, "budget {budget}");
+        assert_eq!(measured, calls, "budget {budget}");
+    }
+}
+
+#[test]
 fn five_level_progressive_shrink_degrades_old_tool_outputs_before_dropping_units() {
     let mut records = vec![
         Arc::new(user("first goal")),

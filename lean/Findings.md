@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — quadratic transcript sizing during progressive compaction
+
+[Summary planning](../crates-engine/runvil-lua/src/compactors/prompt.rs) formatted every unit after changing just one. For n positive units and no fit, it could make 3n² measurements. [Shrink](Runvil/crates-engine/runvil-lua/src/compactors/Shrink.lean) checks at most 4n − 1 measurements with one cached size per unit, assuming representable sums. Final rendering is separate.
+
 ## Fixed — parent preparation could step above a mount
 
 [Parent creation](../crates-engine/runvil-vfs/src/real.rs) followed virtual depth after resolving a shorter real path. A test simulating a vanished mount reproduced directory creation above it. All five callers now supply the root. [Parents](Runvil/crates-engine/runvil-vfs/src/real/Parents.lean) checks that probes, creation and rollback are limited to proper descendants. This does not close races with concurrent filesystem changes.

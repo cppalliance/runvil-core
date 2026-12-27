@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Maintains per-unit rendered costs while progressively shrinking a summary transcript. |
+| [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements and exact transcript budget boundaries. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
 | [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
@@ -431,6 +433,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Shrink.lean](Runvil/crates-engine/runvil-lua/src/compactors/Shrink.lean) | **Projection.** Incremental measurement agrees with full recomputation. Progressive planning measures at most 4n − 1 units for n positive. Checks the fitting suffix of formatted lines. |
+| [extract_shrink.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_shrink.py) | **Adapter.** Checks Charon level progression and recording costs. Assumes deterministic rendering and representable byte totals. Excludes final rendering. |
 | [ClientBlocks.lean](Runvil/crates-engine/runvil-lua/src/compactors/ClientBlocks.lean) | **Projection.** Preserves non-client blocks and client identities. Each client consumes one view across message boundaries. With matching object views, each shortened argument reaches its corresponding provider block exactly once. |
 | [extract_client_blocks.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_client_blocks.py) | **Adapter.** Checks Charon iteration and clone sources. Models ordered blocks and object payloads by identity. Excludes metadata sizes and allocator capacity. |
 | [SearchList.lean](Runvil/crates-engine/runvil-lua/src/markdown/SearchList.lean) | **Projection.** Direct and deep Markdown search reserves parent slots before descendants and retains one handle per matched table identity in first occurrence order. |

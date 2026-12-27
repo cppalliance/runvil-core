@@ -480,23 +480,13 @@ pub(crate) fn serialize_for_summary(
     progressive: bool,
 ) -> String {
     let mut levels = vec![ShrinkLevel::Full; units.len()];
-    if progressive && total_joined_len(units, &levels) > transcript_budget {
-        'outer: for next_level in [
-            ShrinkLevel::OutputsClipped,
-            ShrinkLevel::OutputsRemoved,
-            ShrinkLevel::UserOnly,
-        ] {
-            for index in 0..levels.len() {
-                // Keep the newest unit at Full/OutputsClipped so the latest context stays rich.
-                if next_level == ShrinkLevel::UserOnly && index + 1 == levels.len() {
-                    continue;
-                }
-                levels[index] = next_level;
-                if total_joined_len(units, &levels) <= transcript_budget {
-                    break 'outer;
-                }
-            }
-        }
+    if progressive {
+        shrink_levels(&mut levels, transcript_budget, |index, level| {
+            format_unit_lines(&units[index], level)
+                .iter()
+                .map(|line| line.len() + 1)
+                .sum()
+        });
     }
 
     // Level 4: walk from newest to oldest within `transcript_budget`.
@@ -519,19 +509,39 @@ pub(crate) fn serialize_for_summary(
     kept_lines.join("\n")
 }
 
-fn total_joined_len(units: &[RecordUnit], levels: &[ShrinkLevel]) -> usize {
+/// Measure each unit once per level tried. The cost includes a newline
+/// after every line, so the complete transcript omits one final newline.
+pub(super) fn shrink_levels(
+    levels: &mut [ShrinkLevel],
+    transcript_budget: usize,
+    mut measure: impl FnMut(usize, ShrinkLevel) -> usize,
+) {
+    let mut costs = Vec::with_capacity(levels.len());
     let mut total = 0_usize;
-    let mut any = false;
-    for (unit, &level) in units.iter().zip(levels) {
-        for line in format_unit_lines(unit, level) {
-            if any {
-                total += 1;
+    for (index, &level) in levels.iter().enumerate() {
+        let cost = measure(index, level);
+        costs.push(cost);
+        total += cost;
+    }
+    for next_level in [
+        ShrinkLevel::OutputsClipped,
+        ShrinkLevel::OutputsRemoved,
+        ShrinkLevel::UserOnly,
+    ] {
+        for index in 0..levels.len() {
+            if total.saturating_sub(1) <= transcript_budget {
+                return;
             }
-            total += line.len();
-            any = true;
+            // Keep the newest unit even when older tool batches are omitted.
+            if next_level == ShrinkLevel::UserOnly && index + 1 == levels.len() {
+                continue;
+            }
+            levels[index] = next_level;
+            total -= costs[index];
+            costs[index] = measure(index, next_level);
+            total += costs[index];
         }
     }
-    total
 }
 
 /// Builds the handover prompt if a transcript fits in `budget_bytes`, placing
