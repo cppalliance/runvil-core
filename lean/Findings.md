@@ -817,7 +817,9 @@ A [live Render reply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/
 [Both writers](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/EffectSources.lean)
 use chain emitters. [RoundGuard](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/RoundGuard.lean)
 derives at most one unpaired direct attempt and space for both next increments.
-This assumes matching stamp and effect histories, genuine Render receipts,
+[GrowingArena](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/GrowingArena.lean)
+links completed writes to their stamps as chains are added. It assumes
+sink order, fixed emitter identities outside pushes, genuine Render receipts,
 accurate callback attribution and sticky cancellation visible after refusal.
 The [isolated table](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean)
 has no guard at `u64::MAX`.

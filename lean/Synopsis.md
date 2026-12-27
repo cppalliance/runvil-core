@@ -286,6 +286,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [GrowingArena.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/GrowingArena.lean) | **Composition.** Interleave arena pushes, reports and the two effect writers. Earlier slots retain their emitters. Both counters have room under the drive assumptions. Polled and queued effects have distinct replay keys. Stamping copies one path per emitted key plus one per newly registered path. Assumes completed calls in sink order and no other mutations of emitter identities. |
 | [Leaf.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) | **Compiled projection and composition.** Reverse lookup returns the last matching parked chain outside a call wait. It compares the suffix through the match, or the entire arena on a miss. Main deliveries fall back to the prompt and task sends to the destination section. |
 | [extract_leaf.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_leaf.py) | **Adapter.** Checks slice traversal, equality, parking predicate and checked index conversion. Assumes iterator semantics, a representable arena and consistent section views. Counts comparisons, excluding equality internals. |
 | [WaitForChain.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/WaitForChain.lean) | **Compiled projection.** Equal or invalid slots cannot clear a wait. Assumes faithful slot indices and disjoint access. |
