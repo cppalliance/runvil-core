@@ -292,10 +292,11 @@ fn a_found_source_that_fails_to_parse_is_located_in_the_named_prompt() {
 }
 
 #[test]
-fn newlines_before_reports_broken_byte_offset_invariants() {
-    for offset in [1, 4] {
-        let error = crate::sections::newlines_before("é\n", offset)
-            .expect_err("a non-boundary or out-of-range offset must return an error");
+fn line_cursor_rejects_broken_and_backwards_offsets() {
+    let start = crate::sections::LineCursor::new("é\n", 1);
+    let end = start.at(3).expect("at the end of the source");
+    for invalid in [start.at(1), start.at(4), end.at(0)] {
+        let error = invalid.expect_err("invalid byte offset must return an error");
         assert_eq!(error.code, ErrorCode::Internal);
         assert_eq!(
             error.message,

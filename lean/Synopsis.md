@@ -38,8 +38,10 @@ trusted translation. Tests supply evidence for the examples they run.
 | [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Constructs the root prompt and traverses links with a finder and FIFO queue. |
 | [args.rs](../crates-engine/runvil-prompt/src/args.rs) | Checks schema keywords, required names and defaults. Compiled recursion covers array and object traversal. Scalar checks remain inputs. |
 | [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Checks whether a path can be removed and selects the operation. Parent resolution leaves the last component untouched. |
-| [sections.rs](../crates-engine/runvil-prompt/src/sections.rs) | Supplies the label only if Lua needs it. Repeated titles anywhere in the document require the heading line. |
-| [fence.rs](../crates-engine/runvil-prompt/src/fence.rs) | Splits prose and Lua blocks. Prose skips label construction. A Lua section requests a single shared diagnostic label. |
+| [sections.rs](../crates-engine/runvil-prompt/src/sections.rs) | Tracks heading lines in one forward scan and supplies a label only if Lua needs it. Repeated titles anywhere in the document require the heading line. |
+| [tests.rs](../crates-engine/runvil-prompt/src/tests.rs) | Exercises checked source line arithmetic through the cursor. |
+| [line_mapping.rs](../crates-engine/runvil-prompt/src/tests/line_mapping.rs) | Checks LF and CRLF source lines for nested headings, trimmed prose and multiple Lua blocks. |
+| [fence.rs](../crates-engine/runvil-prompt/src/fence.rs) | Splits prose and Lua blocks and tracks fence offsets within each section. Prose skips label construction. A Lua section requests a single shared diagnostic label. |
 | [section_fences.rs](../crates-engine/runvil-prompt/src/tests/section_fences.rs) | Fails if a prose section requests its label and keeps the malformed-fence regression. |
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. Checks signed selection, ambiguity and diagnostic call counts. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
@@ -328,6 +330,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_schema.py](Runvil/crates-engine/runvil-prompt/src/args/extract_schema.py) | **Adapter.** Extracts keyword checks and the object loop. Models decoded presence and set operations and checks the final projection. |
 | [Violation.lean](Runvil/crates-engine/runvil-prompt/src/fence/Violation.lean) | **Extracted.** Checks the Lua-like label prefix, diagnostic precedence and spans for a supplied Markdown fence. Bounds require valid line ranges. |
 | [extract_violation.py](Runvil/crates-engine/runvil-prompt/src/fence/extract_violation.py) | **Adapter.** Extracts the UTF-8 prefix and violation checks with line lookup and range reading as inputs. |
+| [Lines.lean](Runvil/crates-engine/runvil-prompt/src/sections/Lines.lean) | **Compiled projection and model.** Ordered scans count each traversed byte once. A separate prose query costs at most one extra pass over the interval. Source lines agree with prefix counts including overflow refusal. |
+| [extract_lines.py](Runvil/crates-engine/runvil-prompt/src/sections/extract_lines.py) | **Adapter.** Checks cursor advancement and guards the heading, prose and fence call sites. Assumes ordered UTF-8 offsets and valid subslice addresses. Counts bytes passed to newline matching. |
 | [Location.lean](Runvil/crates-engine/runvil-prompt/src/Location.lean) | **Mixed.** Prose skips the location scan and format. A Lua section formats once, including its line exactly when the title occurs at least twice. Counts title comparisons for distinct headings. |
 | [extract_location.py](Runvil/crates-engine/runvil-prompt/src/extract_location.py) | **Adapter.** Extracts the heading comparison and second-match lookup. Checks the lazy Rust call sites and observes formatting arguments, excluding literal text. |
 | [Frontmatter.lean](Runvil/crates-engine/runvil-prompt/src/Frontmatter.lean) | **Extracted.** Accepts exactly the lists of nonempty, distinct prompt names. The first empty or repeated name determines the refusal, regardless of later entries. |

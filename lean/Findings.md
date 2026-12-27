@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — repeated line counting from the start of the prompt
+
+[Headings](../crates-engine/runvil-prompt/src/sections.rs) and
+[blocks](../crates-engine/runvil-prompt/src/fence.rs) rescanned earlier
+text for source positions. Ordered cursors now count just the intervening
+bytes. The [proof](Runvil/crates-engine/runvil-prompt/src/sections/Lines.lean)
+covers advances and extra prose queries. A release probe on 10,000 short
+flat sections fell from 2,656 to 228 ms median across nine warm runs.
+This measures that input only. Sibling comparisons still grow quadratically.
+
 ## Fixed — Pack prelude text copied into every declaring prompt
 
 [Prelude](../crates-engine/runvil-engine-types/src/packs.rs) now keeps the

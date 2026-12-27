@@ -29,11 +29,12 @@ COMPILER = """pub(crate) fn compile_section_blocks<L: AsRef<str>>(
     let start_idx = body.lua_openings.partition_point(|&o| o < sec_start);
     let end_idx = body.lua_openings.partition_point(|&o| o < sec_end);
     let openings = &body.lua_openings[start_idx..end_idx];
+    let mut lines = LineCursor::new(content, content_abs_line);
     if openings.is_empty() {
         let pending = pending_prose(content, sec_start, 0..content.len(), &body.rules).trim();
         return Ok(vec![Block::Prose {
             text: body.body_text(pending)?,
-            line: body.file_line_of(pending)?,
+            line: lines.line_of(pending)?,
         }]);
     }
     let location = location();

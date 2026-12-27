@@ -14,7 +14,7 @@ use pulldown_cmark::CowStr;
 use runvil_lua::LuaProgram;
 use runvil_types::{Error, ErrorCode, ErrorFact};
 
-use crate::sections::{PromptBody, line_add, newlines_before, nz_source_line};
+use crate::sections::{LineCursor, PromptBody, line_add, nz_source_line};
 use crate::{Block, Result, error, placeholder};
 
 /// The message for a `lua` fence whose opening line breaks the Opener rule,
@@ -224,10 +224,11 @@ pub(crate) fn compile_section_blocks<L: AsRef<str>>(
     let start_idx = body.lua_openings.partition_point(|&o| o < sec_start);
     let end_idx = body.lua_openings.partition_point(|&o| o < sec_end);
     let openings = &body.lua_openings[start_idx..end_idx];
+    let mut lines = LineCursor::new(content, content_abs_line);
 
     if openings.is_empty() {
         let pending = pending_prose(content, sec_start, 0..content.len(), &body.rules).trim();
-        let line = body.file_line_of(pending)?;
+        let line = lines.line_of(pending)?;
         placeholder::validate_prose_placeholders(pending, line)?;
         return Ok(vec![Block::Prose {
             text: body.body_text(pending)?,
@@ -256,18 +257,19 @@ pub(crate) fn compile_section_blocks<L: AsRef<str>>(
         };
         let is_leading = index == 0 && opening == leading_start;
         let role_word = if is_leading { "prologue" } else { "epilog" };
-        let before = newlines_before(content, opening);
-        let opening_line = before
+        // Keep the previous cursor for any prose before this fence.
+        let next = lines.at(opening);
+        let opening_line = next
             .as_ref()
             .ok()
-            .and_then(|&newlines| content_abs_line.checked_add(newlines))
+            .map(LineCursor::line)
             .and_then(NonZeroU32::new);
         let (source, rest) = extract_exact_fence(after_open, location, role_word, opening_line)?;
         let fence_end = content.len() - rest.len();
 
         if !(pos == 0 && opening == leading_start) {
             let pending = pending_prose(content, sec_start, pos..opening, &body.rules).trim();
-            let line = body.file_line_of(pending)?;
+            let line = lines.line_of(pending)?;
             placeholder::validate_prose_placeholders(pending, line)?;
             blocks.push(Block::Prose {
                 text: body.body_text(pending)?,
@@ -275,8 +277,8 @@ pub(crate) fn compile_section_blocks<L: AsRef<str>>(
             });
         }
 
-        let line_offset = line_add(before?, 1)?;
-        let abs_line = line_add(content_abs_line, line_offset)?;
+        lines = next?;
+        let abs_line = line_add(lines.line(), 1)?;
         let is_last = index + 1 == openings.len()
             && pending_prose(content, sec_start, fence_end..content.len(), &body.rules)
                 .trim()
@@ -300,7 +302,7 @@ pub(crate) fn compile_section_blocks<L: AsRef<str>>(
 
     let trailing = pending_prose(content, sec_start, pos..content.len(), &body.rules).trim();
     if !trailing.is_empty() {
-        let line = body.file_line_of(trailing)?;
+        let line = lines.line_of(trailing)?;
         placeholder::validate_prose_placeholders(trailing, line)?;
         blocks.push(Block::Prose {
             text: body.body_text(trailing)?,

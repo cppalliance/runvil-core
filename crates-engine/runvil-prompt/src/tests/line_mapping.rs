@@ -6,6 +6,39 @@ use super::*;
 use runvil_lua::LuaProgram;
 
 #[test]
+fn nested_sections_keep_trimmed_prose_and_lua_on_their_file_lines() {
+    let source = "---\nname: x\ndescription: d\n---\n# Tête\n\n## Parent\n \n  Intro.\n\
+                  ### Café\n \t\n    \n  Avant.\n\n```lua\nx = 1\n```\n \n  Après.\n\
+                  \n```lua\nreturn x\n```\n\n  End.\n## Last\n\n  Texte.";
+    for src in [source.to_owned(), source.replace('\n', "\r\n")] {
+        let prompt = parse_ok(&src);
+        let parent = &prompt.sections[0];
+        let child = &parent.children[0];
+        assert_eq!(parent.markdown_line().get(), 9);
+        assert_eq!(child.markdown_line().get(), 13);
+        assert_eq!(prompt.sections[1].markdown_line().get(), 28);
+        let actual: Vec<_> = child
+            .blocks()
+            .iter()
+            .map(|block| match block {
+                Block::Prose { text, line } => (text.as_str(), line.get()),
+                Block::Lua(program) => (program.source(), program.source_line().get()),
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Avant.", 13),
+                ("x = 1", 16),
+                ("Après.", 19),
+                ("return x", 22),
+                ("End.", 25)
+            ]
+        );
+    }
+}
+
+#[test]
 fn each_prose_block_records_the_file_line_its_trimmed_text_starts_on() {
     //  6: Plan.          <- the preamble's prose, which the fence on line 8 consumes
     // 12: ## S

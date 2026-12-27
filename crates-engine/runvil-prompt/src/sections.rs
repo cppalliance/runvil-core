@@ -27,13 +27,51 @@ pub(crate) fn line_add(a: u32, b: u32) -> Result<u32> {
         .ok_or_else(|| error::make_internal_error("parser: source line arithmetic overflowed"))
 }
 
-/// Counts the number of `\n` characters in `text[..byte_offset]`.
-pub(crate) fn newlines_before(text: &str, byte_offset: usize) -> Result<u32> {
-    let prefix = text
-        .get(..byte_offset)
-        .ok_or_else(|| error::make_internal_error("parser: source byte offset invariant broken"))?;
-    u32::try_from(prefix.matches('\n').count())
-        .map_err(|_| error::make_internal_error("parser: newline count exceeded u32 range"))
+/// Tracks a line number across ordered byte offsets without rescanning earlier text.
+#[derive(Debug)]
+pub(crate) struct LineCursor<'a> {
+    text: &'a str,
+    offset: usize,
+    line: u32,
+}
+
+impl<'a> LineCursor<'a> {
+    pub(crate) fn new(text: &'a str, first_line: u32) -> Self {
+        Self {
+            text,
+            offset: 0,
+            line: first_line,
+        }
+    }
+
+    pub(crate) fn line(&self) -> u32 {
+        self.line
+    }
+
+    pub(crate) fn at(&self, offset: usize) -> Result<Self> {
+        let gap = self.text.get(self.offset..offset).ok_or_else(|| {
+            error::make_internal_error("parser: source byte offset invariant broken")
+        })?;
+        let newlines = u32::try_from(gap.matches('\n').count())
+            .map_err(|_| error::make_internal_error("parser: newline count exceeded u32 range"))?;
+        Ok(Self {
+            text: self.text,
+            offset,
+            line: line_add(self.line, newlines)?,
+        })
+    }
+
+    /// The first line of a subslice, including one trimmed to an empty string.
+    pub(crate) fn line_of(&self, part: &str) -> Result<NonZeroU32> {
+        let start = part
+            .as_ptr()
+            .addr()
+            .checked_sub(self.text.as_ptr().addr())
+            .ok_or_else(|| {
+                error::make_internal_error("parser: section text is not a slice of the prompt body")
+            })?;
+        nz_source_line(self.at(start)?.line)
+    }
 }
 
 /// Shared context and single-pass CommonMark index for a prompt body.
@@ -72,6 +110,7 @@ impl<'a> PromptBody<'a> {
         let mut fence_extents: Vec<(Range<usize>, CowStr<'a>)> = Vec::new();
         let mut lua_openings: Vec<usize> = Vec::new();
         let mut rules: Vec<Range<usize>> = Vec::new();
+        let mut lines = LineCursor::new(body, 1);
 
         for (event, range) in Parser::new_ext(body, Options::empty()).into_offset_iter() {
             let is_first = !seen_element && container_depth == 0;
@@ -98,14 +137,14 @@ impl<'a> PromptBody<'a> {
                             has_title = true;
                             preamble_start = span.end;
                         } else {
-                            let content_body_line = line_add(newlines_before(body, span.end)?, 1)?;
-                            let body_line = line_add(newlines_before(body, span.start)?, 1)?;
+                            let heading = lines.at(span.start)?;
+                            lines = heading.at(span.end)?;
                             headings.push(Heading {
                                 level,
                                 title: trimmed.to_owned(),
                                 content: "",
-                                content_body_line,
-                                body_line,
+                                content_body_line: lines.line(),
+                                body_line: heading.line(),
                                 span,
                             });
                         }
@@ -188,22 +227,6 @@ impl<'a> PromptBody<'a> {
             error::make_internal_error("parser: section text is not a slice of the prompt body")
         })
     }
-
-    /// The 1-based file line that `part`, a slice of `shared`, starts on.
-    pub(crate) fn file_line_of(&self, part: &str) -> Result<NonZeroU32> {
-        let body: &str = self.shared;
-        let start = part
-            .as_ptr()
-            .addr()
-            .checked_sub(body.as_ptr().addr())
-            .ok_or_else(|| {
-                error::make_internal_error("parser: section text is not a slice of the prompt body")
-            })?;
-        nz_source_line(line_add(
-            line_add(self.frontmatter_lines, newlines_before(body, start)?)?,
-            1,
-        )?)
-    }
 }
 
 /// A heading with its title and the prose/Lua that follows it (before the next
@@ -262,7 +285,7 @@ impl<'a> SectionWalker<'a> {
         let content = &body[start..end];
         let content_abs_line = line_add(
             self.body.frontmatter_lines,
-            line_add(newlines_before(body, start)?, 1)?,
+            LineCursor::new(body, 1).at(start)?.line(),
         )?;
         let blocks = fence::compile_section_blocks(
             &self.body,
@@ -280,7 +303,7 @@ impl<'a> SectionWalker<'a> {
             blocks,
             children: Vec::new(),
             markdown: self.body.body_text(markdown)?,
-            markdown_line: self.body.file_line_of(markdown)?,
+            markdown_line: LineCursor::new(content, content_abs_line).line_of(markdown)?,
         }))
     }
 
@@ -318,7 +341,7 @@ impl<'a> SectionWalker<'a> {
                 blocks,
                 children,
                 markdown: self.body.body_text(markdown)?,
-                markdown_line: self.body.file_line_of(markdown)?,
+                markdown_line: LineCursor::new(h.content, content_abs_line).line_of(markdown)?,
             });
         }
         Ok(result)
