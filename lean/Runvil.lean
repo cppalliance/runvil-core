@@ -118,6 +118,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Traversal.null_policy,
       ``Siblings.accepted_iff, ``Siblings.one_per_title, ``Siblings.duplicate,
       ``Vfs.MountCache.hit, ``Vfs.MountCache.refused, ``Vfs.MountCache.opened,
       ``Vfs.MountCache.balance, ``Vfs.MountCache.copied_bytes,

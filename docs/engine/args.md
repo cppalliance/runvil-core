@@ -18,7 +18,8 @@ args:
 ```
 
 - Objects reject undeclared fields by default. Set `additionalProperties: true` on an object to accept extras.
-- A missing or null field takes its `default` before the Engine checks `required`. Without a default, a missing required field fails validation and an omitted optional field reads as `nil`.
+- An omitted field takes its `default`, even when required. Without a default, a missing required field fails validation and an omitted optional field reads as `nil`.
+- An explicit `null` counts as omission only for optional fields. In the example, `{"links":["a"],"limit":null}` uses `2`. Required fields reject `null` even when they have a default.
 - Declare defaults on properties. The root and array `items` reject defaults. Every array needs `items`. Only `string` and `integer` accept `enum`.
 
 ## Reading input

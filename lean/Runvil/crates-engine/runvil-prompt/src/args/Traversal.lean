@@ -167,4 +167,14 @@ theorem nested_required (base name : String) (before after : List Child)
   rw [stop_at_first _ _ _ ⟨"required", memberPath s!"{base}[{before.length}]" name⟩ valid]
   simp [fields, field, proceed, refuse, memberPath]
 
+/-- A required field with a default is the only case where omission
+    succeeds but explicit null fails. Undeclared keys in open objects bypass this rule. -/
+theorem null_policy (base name : String) (required : Bool) (fallback : Option Nat) :
+    let omitted := field base ⟨name, required, fallback, none⟩
+    let explicit := field base ⟨name, required, fallback, some none⟩
+    (explicit.issue = none ↔ required = false) ∧
+    (omitted.issue = none ↔ required = false ∨ fallback.isSome = true) ∧
+    (omitted.issue = none ∧ explicit.issue ≠ none ↔ required = true ∧ fallback.isSome = true) := by
+  cases required <;> cases fallback <;> simp [field, refuse, pass]
+
 end Runvil.Traversal

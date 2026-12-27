@@ -9,6 +9,14 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — argument guide accepted null for a required default
+
+The [guide](../docs/engine/args.md) incorrectly said explicit null always
+takes the default. [Lean](Runvil/crates-engine/runvil-prompt/src/args/Traversal.lean)
+and the [Rust cases](../crates-engine/runvil-prompt/src/frontmatter-tests-args-check.rs)
+agree that required fields reject explicit null. A missing required field
+can take its default. Runtime behavior was already correct.
+
 ## Fixed — quadratic sibling title checks
 
 [Section construction](../crates-engine/runvil-prompt/src/sections.rs)

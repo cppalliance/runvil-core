@@ -569,6 +569,32 @@ fn a_required_field_with_a_default_takes_it_when_left_out_and_refuses_a_null() {
 }
 
 #[test]
+fn an_optional_limit_in_the_args_guide_treats_null_like_omission() {
+    let prompt = declaring(
+        "
+        args:
+          type: object
+          properties:
+            links:
+              type: array
+              items: { type: string }
+            limit: { type: integer, default: 2 }
+          required: [links]
+        ",
+    );
+    let held = r#"{"limit":2,"links":["a"]}"#;
+    assert_held(&prompt, r#"{"links":["a"]}"#, held);
+    assert_held(&prompt, r#"{"links":["a"],"limit":null}"#, held);
+    assert_refusal(
+        &prompt,
+        r#"{"links":null}"#,
+        "required",
+        "links",
+        "argument `links` is required, got null",
+    );
+}
+
+#[test]
 fn an_undeclared_field_is_refused_by_a_declaration_with_no_fields() {
     let prompt = declaring("args: { type: object }");
     assert_held(&prompt, "{}", "{}");
