@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — failed Windows rename changed an empty destination
+
+[The Windows backend](../crates-engine/runvil-vfs/src/real/windows.rs) removed the destination before renaming and attempted to recreate it on failure. With the source locked, the original modification time was lost. [RealAccess](../crates-engine/runvil-vfs/src/real.rs) now requests [one host rename](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean). Windows regression tests check unchanged metadata on refusal and replacement after unlocking. Host filesystem guarantees remain external.
+
 ## Fixed — rebuilding both vectors for each pruning pass
 
 [The pruning passes](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned the unit vector and every nested batch even with no changes. In two passes over 10,000 short exchanges the release probe saw 20,002 allocations and 800,000 bytes before and zero after. [TrimBatches](Runvil/crates-engine/runvil-lua/src/compactors/TrimBatches.lean) checks the exact visits and change signal. Changed records still need separate ownership from the source.

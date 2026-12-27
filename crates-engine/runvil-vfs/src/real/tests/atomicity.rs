@@ -204,6 +204,44 @@ fn atomic_write_preserves_existing_unix_permissions() -> Result<(), VfsError> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn a_locked_source_does_not_replace_the_empty_destination_on_failure() -> Result<(), VfsError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::SystemTime;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const SHARE_READ_WRITE: u32 = 3;
+    let temp = TempRoot::new("rename_preserves_empty_destination");
+    let mut access = rooted_access(temp.path())?;
+    let source = path("/source")?;
+    let target = path("/empty")?;
+    access.mkdir(&source, false)?;
+    access.mkdir(&target, false)?;
+    // Give the destination a known time so recreation is visible at any clock resolution.
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(temp.path().join("empty"))
+        .expect("open directory for timestamp update")
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .expect("set destination timestamp");
+    let before = access.stat(&target)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(temp.path().join("source"))
+        .expect("deny rename of source");
+    assert!(access.rename(&source, &target).is_err());
+    assert!(access.exists(&source)?);
+    assert_eq!(access.stat(&target)?, before);
+    drop(lock);
+    access.rename(&source, &target)?;
+    Ok(())
+}
+
 #[test]
 fn rename_reports_destination_errors_under_destination_and_replaces_empty_dir()
 -> Result<(), VfsError> {

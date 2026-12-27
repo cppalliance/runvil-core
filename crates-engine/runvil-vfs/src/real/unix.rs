@@ -66,13 +66,3 @@ pub(super) fn copy_permissions(dest: &Path, file: &fs::File) -> std::io::Result<
         Err(err) => Err(err),
     }
 }
-
-/// Renames `from` to `to` on Unix (atomic over an empty target directory).
-/// Returns `(blame_dest, error)` on failure.
-pub(super) fn rename(
-    from: &Path,
-    to: &Path,
-    _replace_empty_dir: bool,
-) -> Result<(), (bool, std::io::Error)> {
-    fs::rename(from, to).map_err(|err| (false, err))
-}

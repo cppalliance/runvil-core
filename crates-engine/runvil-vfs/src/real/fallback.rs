@@ -48,12 +48,3 @@ pub(super) fn mode_of(_: &fs::Metadata) -> Option<u32> {
 pub(super) fn copy_permissions(_dest: &Path, _file: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
-
-/// Renames `from` to `to`. Returns `(blame_dest, error)` on failure.
-pub(super) fn rename(
-    from: &Path,
-    to: &Path,
-    _replace_empty_dir: bool,
-) -> Result<(), (bool, std::io::Error)> {
-    fs::rename(from, to).map_err(|err| (false, err))
-}

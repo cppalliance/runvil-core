@@ -2,7 +2,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.RealWrite
 
 /-!
 Projection of the Charon branches in RealAccess::rename and check_rename_dest.
-The adapter pins source operands, extracts the separator, replacement flags
+The adapter pins source operands, extracts the separator
 and OS error classes, and checks control flow. Paths and host namespace
 assumptions are those of JoinVirtual. Canonicalization in the descendant
 guard and in the destination check may receive different replies. A
@@ -39,14 +39,14 @@ structure Fs (E : Type) where
   sameCheck : Path → Option Path
   first : Path → Except E (Option (Except E Unit))
   prepare : Path → String → Option Path → Except (Failure E) (List Path)
-  rename : Path → Path → Bool → Except (Bool × E) Unit
+  rename : Path → Path → Except E Unit
 
 inductive Dest where
-  | ready | sameDir | replaceEmptyDir
+  | ready | sameDir
 
 inductive Request where
   | prepare (target : Path) (s : String) (root : Option Path)
-  | rename (source target : Path) (replace : Bool)
+  | rename (source target : Path)
   | rollback (created : List Path)
 
 abbrev Outcome (E : Type) := Result E × List Request
@@ -79,7 +79,7 @@ def checkDest (source target : Path) (directory : Bool) (dst : String) :
         match fs.first target with
         | .error e | .ok (some (.error e)) => .error (io fs dst e)
         | .ok (some (.ok _)) => .error (.notEmpty dst)
-        | .ok none => .ok .replaceEmptyDir
+        | .ok none => .ok .ready
     else .ok .ready
 
 def blameDest (kind : Kind) : Bool :=
@@ -87,16 +87,16 @@ def blameDest (kind : Kind) : Bool :=
   | .NotADirectory | .IsADirectory | .DirectoryNotEmpty => true
   | _ => false
 
-def attempt (a : Access) (src dst : String) (source target : Path) (replace : Bool) : Outcome E :=
+def attempt (a : Access) (src dst : String) (source target : Path) : Outcome E :=
   let prep := Request.prepare target dst a.root
   match fs.prepare target dst a.root with
   | .error e => (.error e, [prep])
   | .ok created =>
-    let move := Request.rename source target replace
-    match fs.rename source target replace with
+    let move := Request.rename source target
+    match fs.rename source target with
     | .ok _ => (.ok (), [prep, move])
-    | .error (forced, e) =>
-      let blame := if forced || blameDest (fs.kind e) then dst else src
+    | .error e =>
+      let blame := if blameDest (fs.kind e) then dst else src
       (.error (io fs blame e), [prep, move, .rollback created])
 
 def descendant (source target : Path) : Bool :=
@@ -117,8 +117,7 @@ def inspect (a : Access) (src dst : String) (source target : Path) : Outcome E :
       match checkDest fs source target directory dst with
       | .error e => (.error e, [])
       | .ok .sameDir => (.ok (), [])
-      | .ok .ready => attempt fs a src dst source target false
-      | .ok .replaceEmptyDir => attempt fs a src dst source target true
+      | .ok .ready => attempt fs a src dst source target
 
 def rename (a : Access) (src dst : String) : Outcome E :=
   if a.read_only then (.error (.readOnly src), [])
@@ -134,16 +133,17 @@ def rename (a : Access) (src dst : String) : Outcome E :=
       | .ok target => inspect fs a src dst source target
 -- END generated
 
-
 variable (a : Access) (src dst : String) (source target : Path)
 
-/-- A true entry replacement flag certifies directory metadata on both
-sides, failure to establish a canonical alias, and a successful empty
-listing. Failing to enumerate a directory never certifies emptiness. -/
-theorem replacement_iff (dir : Bool) :
-    checkDest fs source target dir dst = .ok .replaceEmptyDir ↔
-      dir = true ∧ fs.stat target = .ok true ∧ sameDir fs source target = false ∧
-        fs.first target = .ok none := by
+def Eligible (dir : Bool) : Prop :=
+  (∃ e, fs.stat target = .error e ∧ fs.kind e = .NotFound) ∨
+  (dir = false ∧ fs.stat target = .ok false) ∨
+  (dir = true ∧ fs.stat target = .ok true ∧ sameDir fs source target = false ∧
+    fs.first target = .ok none)
+
+theorem ready_iff (dir : Bool) :
+    checkDest fs source target dir dst = .ok .ready ↔ Eligible fs source target dir := by
+  unfold Eligible
   cases t : fs.stat target with
   | error e => by_cases h : fs.kind e = .NotFound <;> simp [checkDest, t, h]
   | ok d =>
@@ -157,60 +157,79 @@ theorem replacement_iff (dir : Bool) :
         | some entry => cases entry <;> simp
     · simp
 
-theorem ready_iff (dir : Bool) :
+/-- An existing directory may be replaced only by another directory
+and only after a successful empty listing. Alias detection skips
+replacement. Listing failures cannot certify emptiness. -/
+theorem replacement_iff (dir : Bool) (existing : fs.stat target = .ok true) :
     checkDest fs source target dir dst = .ok .ready ↔
-      (∃ e, fs.stat target = .error e ∧ fs.kind e = .NotFound) ∨
-        (dir = false ∧ fs.stat target = .ok false) := by
-  cases t : fs.stat target with
-  | error e => by_cases h : fs.kind e = .NotFound <;> simp [checkDest, t, h]
-  | ok d =>
-    cases dir <;> cases d <;> simp [checkDest, t]
-    cases h : sameDir fs source target
-    · cases first : fs.first target with
-      | error => simp
-      | ok item =>
-        cases item with
-        | none => simp
-        | some entry => cases entry <;> simp
-    · simp
+      dir = true ∧ sameDir fs source target = false ∧ fs.first target = .ok none := by
+  simp [ready_iff, Eligible, existing]
+
+/-- A successful preparation issues exactly one direct host rename, even
+for a directory. There is no prior deletion or recreation request. -/
+theorem once (dirs : List Path) (prepared : fs.prepare target dst a.root = .ok dirs) :
+    (attempt fs a src dst source target).2 =
+      [.prepare target dst a.root, .rename source target] ++
+        match fs.rename source target with
+        | .ok _ => []
+        | .error _ => [.rollback dirs] := by
+  cases result : fs.rename source target <;> simp [attempt, prepared, result]
 
 /-- A failed rename requests rollback only for the directories created
 during preparation. The OS error survives with the right virtual name. -/
-theorem failure (replace forced : Bool) (e : E) (dirs : List Path)
+theorem failure (e : E) (dirs : List Path)
     (prepared : fs.prepare target dst a.root = .ok dirs)
-    (failed : fs.rename source target replace = .error (forced, e)) :
-    let name := if forced = true ∨ fs.kind e = .IsADirectory ∨ fs.kind e = .NotADirectory ∨
+    (failed : fs.rename source target = .error e) :
+    let name := if fs.kind e = .IsADirectory ∨ fs.kind e = .NotADirectory ∨
                    fs.kind e = .DirectoryNotEmpty then dst else src
-    attempt fs a src dst source target replace =
-      (.error (io fs name e), [.prepare target dst a.root, .rename source target replace,
+    attempt fs a src dst source target =
+      (.error (io fs name e), [.prepare target dst a.root, .rename source target,
         .rollback dirs]) := by
-  cases forced <;> cases h : fs.kind e <;> simp [attempt, prepared, failed, blameDest, h]
+  cases h : fs.kind e <;> simp [attempt, prepared, failed, blameDest, h]
 
-private theorem issued (flag : Bool) (x y : Path) (replace : Bool)
-    (sent : Request.rename x y replace ∈ (attempt fs a src dst source target flag).2) :
-    x = source ∧ y = target ∧ replace = flag ∧ ∃ dirs, fs.prepare target dst a.root = .ok dirs := by
+private theorem issued (x y : Path)
+    (sent : Request.rename x y ∈ (attempt fs a src dst source target).2) :
+    x = source ∧ y = target ∧ ∃ dirs, fs.prepare target dst a.root = .ok dirs := by
   cases prep : fs.prepare target dst a.root with
   | error => simp [attempt, prep] at sent
   | ok dirs =>
-    cases action : fs.rename source target flag with
-    | ok => simpa [attempt, prep, action] using sent
-    | error err =>
-      obtain ⟨forced, e⟩ := err
-      simpa [attempt, prep, action] using sent
+    cases action : fs.rename source target <;> simpa [attempt, prep, action] using sent
 
-def Eligible (dir replace : Bool) : Prop :=
-  if replace then
-    dir = true ∧ fs.stat target = .ok true ∧ sameDir fs source target = false ∧
-      fs.first target = .ok none
-  else
-    (∃ e, fs.stat target = .error e ∧ fs.kind e = .NotFound) ∨
-      (dir = false ∧ fs.stat target = .ok false)
+/-- The full method has no mutation before destination preparation.
+This also holds when a prior gate returns success without a rename. -/
+theorem stages :
+    (rename fs a src dst).2 = [] ∨
+      ∃ x y, rename fs a src dst = attempt fs a src dst x y := by
+  unfold rename
+  repeat' first | exact Or.inl rfl | split
+  unfold inspect
+  repeat' first | exact Or.inl rfl | exact Or.inr ⟨_, _, rfl⟩ | split
 
-private theorem eligible (x y : Path) (replace : Bool)
-    (sent : Request.rename x y replace ∈ (inspect fs a src dst source target).2) :
+/-- A successful parent preparation in the full rename issues a single
+host request. No pre-delete or restoration operation surrounds it. -/
+theorem prepared_once (dirs : List Path)
+    (preparing : Request.prepare target dst a.root ∈ (rename fs a src dst).2)
+    (prepared : fs.prepare target dst a.root = .ok dirs) :
+    ∃ x, (rename fs a src dst).2 =
+      [.prepare target dst a.root, .rename x target] ++
+        match fs.rename x target with
+        | .ok _ => []
+        | .error _ => [.rollback dirs] := by
+  rcases stages fs a src dst with empty | ⟨x, y, steps⟩
+  · simp [empty] at preparing
+  rw [steps] at preparing ⊢
+  have eq : target = y := by
+    cases prep : fs.prepare y dst a.root with
+    | error => simpa [attempt, prep] using preparing
+    | ok => cases action : fs.rename x y <;> simpa [attempt, prep, action] using preparing
+  subst y
+  exact ⟨x, once fs a src dst x target dirs prepared⟩
+
+private theorem eligible (x y : Path)
+    (sent : Request.rename x y ∈ (inspect fs a src dst source target).2) :
     x = source ∧ y = target ∧ src ≠ dst ∧ (∃ dirs, fs.prepare target dst a.root = .ok dirs) ∧
       ∃ dir, fs.stat source = .ok dir ∧ (dir && descendant fs source target) = false ∧
-        Eligible fs source target dir replace := by
+        Eligible fs source target dir := by
   cases st : fs.stat source with
   | error => simp [inspect, st] at sent
   | ok dir =>
@@ -226,25 +245,21 @@ private theorem eligible (x y : Path) (replace : Bool)
         | sameDir => simp [inspect, st, diff, cycle, gate] at sent
         | ready =>
           simp [inspect, st, diff, cycle, gate] at sent
-          obtain ⟨rfl, rfl, rfl, prep⟩ := issued fs a src dst source target false x y replace sent
+          obtain ⟨rfl, rfl, prep⟩ := issued fs a src dst source target x y sent
           exact ⟨rfl, rfl, diff, prep, dir, rfl, cycle, (ready_iff fs dst _ _ _).mp gate⟩
-        | replaceEmptyDir =>
-          simp [inspect, st, diff, cycle, gate] at sent
-          obtain ⟨rfl, rfl, rfl, prep⟩ := issued fs a src dst source target true x y replace sent
-          exact ⟨rfl, rfl, diff, prep, dir, rfl, cycle, (replacement_iff fs dst _ _ _).mp gate⟩
 
 /-- Any host rename, even one returning an error, passed *both* rooted
 entry checks, source metadata, the explicit cycle gates, the appropriate
 destination guard and destination parent preparation. -/
-theorem rooted (mount : Path) (root : a.root = some mount) (replace : Bool)
-    (sent : Request.rename source target replace ∈ (rename fs a src dst).2) :
+theorem rooted (mount : Path) (root : a.root = some mount)
+    (sent : Request.rename source target ∈ (rename fs a src dst).2) :
     a.read_only = false ∧ src ≠ "/" ∧ dst ≠ "/" ∧ below src dst = false ∧ src ≠ dst ∧
     mount <+: source ∧ mount <+: target ∧
     (JoinVirtual.resolveNoFollow fs.platform a.root src).1 = .ok source ∧
     (JoinVirtual.resolveNoFollow fs.platform a.root dst).1 = .ok target ∧
     (∃ dirs, fs.prepare target dst a.root = .ok dirs) ∧
     ∃ dir, fs.stat source = .ok dir ∧ (dir && descendant fs source target) = false ∧
-      Eligible fs source target dir replace := by
+      Eligible fs source target dir := by
   cases ro : a.read_only with
   | true => simp [rename, ro] at sent
   | false =>
@@ -262,7 +277,7 @@ theorem rooted (mount : Path) (root : a.root = some mount) (replace : Bool)
         | error => simp [rename, ro, hs, ht, sub, left, right] at sent
         | ok y =>
           simp [rename, ro, hs, ht, sub, left, right] at sent
-          obtain ⟨rfl, rfl, diff, prep, gate⟩ := eligible fs a src dst x y source target replace sent
+          obtain ⟨rfl, rfl, diff, prep, gate⟩ := eligible fs a src dst x y source target sent
           rw [root] at left right
           exact ⟨rfl, hs, ht, rfl, diff, JoinVirtual.contained fs.platform .entry mount _ _ left,
             JoinVirtual.contained fs.platform .entry mount _ _ right, rfl, rfl, prep, gate⟩

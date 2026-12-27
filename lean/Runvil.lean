@@ -229,6 +229,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``RealRename.once, ``RealRename.stages, ``RealRename.prepared_once,
       ``RealRename.rooted, ``RealRename.ready_iff, ``RealRename.replacement_iff,
       ``RealRename.self, ``RealRename.below_iff, ``RealRename.cycle, ``RealRename.failure,
       ``Admission.ResumeDelay.plan_prefix, ``Admission.ResumeDelay.eligible,

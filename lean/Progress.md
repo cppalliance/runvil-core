@@ -8,6 +8,6 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 | Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, events and wire fields, seed, decisions and names | Event decoding and metrics payloads |
 | Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips, absolute paths, ordered search and level shifts | Relative paths and traversal errors |
 | Lua and Plugin | VM setup, native dispatch, arena and iterator lifetime, wrapper freshness, source lines, replay, coroutines, live counter views, budgets, yield routing, calls, conversation-wide pairing, store requests, JSON input, in-place pruning, argument elision, output clipping, summary filtering, excerpts and handover bounds, lists, lines and registration | Payload conversion and remaining copy costs |
-| VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing, pruning, glob retention, host joins, containment, real range reads, staging, write and copy order, publication and parent rollback, append, removal and rename | Platform failures |
+| VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing, pruning, glob retention, host joins, containment, real range reads, staging, write and copy order, publication and parent rollback, append, removal and single-step rename | Host errors and path mapping |
 
 See the [file synopsis](Synopsis.md), [findings](Findings.md) and [checks and trust limits](README.md).

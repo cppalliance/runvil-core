@@ -1,9 +1,10 @@
 """Project RealAccess::rename, check_writable and check_rename_dest from Charon.
 
 Match the nested LLBC branches, including the five copies of the destination
-gate. Read the separator, replacement flags and error attribution set. Pin
+gate. Check the fully qualified direct std::fs::rename call. Read the
+separator and error attribution set. Pin
 the Rust routines as well for arguments, captures and path comparisons.
-platform::rename and other OS responses are parameters, not Unix axioms.
+std::fs::rename and other OS responses are parameters, not Unix axioms.
 """
 
 import hashlib
@@ -32,7 +33,7 @@ def specialize(folder: Path) -> str:
     src = (root / "crates-engine/runvil-vfs/src/real.rs").read_text("utf8")
     bodies = re.findall(r"(?ms)^    fn (?:rename|check_writable)\(.*?^    }|^fn check_rename_dest\(.*?^}", src)
     if len(bodies) != 3 or hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest() != (
-            "491aed1d5e080cd5b34166fb54c4c4d4231d87600f81cdb6dd3d930ecf2d75f5"):
+            "363a84aef9e2b9c44b6cdec5cf588a1edb3526196714161fd95af3344383b399"):
         raise ValueError("review rename and destination gate")
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf8"))
     if data["has_errors"]:
@@ -75,6 +76,8 @@ def specialize(folder: Path) -> str:
                 c = k["Call"]["call"]
                 fn = c["func"]
                 name = "callback" if "Dynamic" in fn else names(decls[fn["Regular"]["kind"]["Fun"]])[-1]
+                if name == "rename":
+                    name = "::".join(names(decls[fn["Regular"]["kind"]["Fun"]]))
                 events.append(name + "".join(literal(a["Const"]) for a in c["args"] if "Const" in a))
             elif "Assign" in k:
                 _, val = k["Assign"]
@@ -113,30 +116,25 @@ def specialize(folder: Path) -> str:
         ("check_rename_dest",): [
             "symlink_metadata Ok0,Err1?(is_dir false1?(|false1?(to_string IsADirectory Err Return|)) "
             "false1?(false1?(|to_string NotADirectory Err Return)|) false1?(false1?(canonicalize ok "
-            "canonicalize ok zip is_some_and false1?(SameDir Ok|read_dir map_err branch Continue0,Break1?("
-            "next Some0?(map_err branch Continue0,Break1?(to_string DirectoryNotEmpty Err|from_residual)|"
-            "ReplaceEmptyDir Ok)|from_residual)) Return|)|) Ready Ok|kind eq false1?(Ready Ok|as_str map_io Err)) "
+            "canonicalize ok zip is_some_and false1?(SameDir Ok Return|read_dir map_err branch Continue0,Break1?("
+            "next Some0?(map_err branch Continue0,Break1?(to_string DirectoryNotEmpty Err|from_residual) "
+            "Return|)|from_residual Return))|)|) Ready Ok|kind eq false1?(Ready Ok|as_str map_io Err)) "
             "Return", "NotFound Return"],
         ("check_rename_dest", "call_once"): ["eq Return", "as_str map_io Return", "as_str map_io Return"],
     }:
         raise ValueError("review rename destination kind and emptiness checks")
 
     # LLBC lowers each unsuccessful canonical guard to the same destination gate.
-    mutation = (
-        "deref as_deref create_parent branch Continue0,Break1?(deref deref rename Ok0,Err1?(Ok|"
-        "deref rollback_dirs false1?(as_str|kind @?(as_str|as_str)) map_io Err) Return|from_residual)"
-    )
     gate = (
-        "deref deref check_rename_dest branch Continue0,Break1?(Ready0,SameDir1,ReplaceEmptyDir2?("
-        + "# " + mutation + "|Ok|# " + mutation + ")|from_residual)"
+        "deref deref check_rename_dest branch Continue0,Break1?(SameDir0?(Ok|"
+        "deref as_deref create_parent branch Continue0,Break1?(std::fs::rename Ok0,Err1?(Ok|"
+        "deref rollback_dirs kind @?(as_str|as_str) map_io Err) Return|from_residual))|from_residual)"
     )
-    pattern = re.escape(gate).replace(r"\#", "(true|false)").replace("@", "([A-Za-z0,]+)")
+    pattern = re.escape(gate).replace("@", "([A-Za-z0,]+)")
     hits = re.findall(pattern, route)
     if len(hits) != 5 or len(set(hits)) != 1:
-        raise ValueError("not all rename branches use the same destination checks")
-    ready, errors, replace, more = hits[0]
-    if errors != more:
-        raise ValueError("review rename failure handling")
+        raise ValueError("not all rename branches directly call std::fs::rename after preparation")
+    errors = hits[0]
     kinds = " | ".join("." + e.removesuffix("0") for e in errors.split(","))
     if re.sub(pattern, "dest", route) != (
         "check_writable branch Continue0,Break1?(|from_residual Return) as_str eq false1?(|as_str eq false1?(|"
@@ -171,7 +169,7 @@ def checkDest (source target : Path) (directory : Bool) (dst : String) :
         match fs.first target with
         | .error e | .ok (some (.error e)) => .error (io fs dst e)
         | .ok (some (.ok _)) => .error (.notEmpty dst)
-        | .ok none => .ok .replaceEmptyDir
+        | .ok none => .ok .ready
     else .ok .ready
 
 def blameDest (kind : Kind) : Bool :=
@@ -179,16 +177,16 @@ def blameDest (kind : Kind) : Bool :=
   | @errors => true
   | _ => false
 
-def attempt (a : Access) (src dst : String) (source target : Path) (replace : Bool) : Outcome E :=
+def attempt (a : Access) (src dst : String) (source target : Path) : Outcome E :=
   let prep := Request.prepare target dst a.root
   match fs.prepare target dst a.root with
   | .error e => (.error e, [prep])
   | .ok created =>
-    let move := Request.rename source target replace
-    match fs.rename source target replace with
+    let move := Request.rename source target
+    match fs.rename source target with
     | .ok _ => (.ok (), [prep, move])
-    | .error (forced, e) =>
-      let blame := if forced || blameDest (fs.kind e) then dst else src
+    | .error e =>
+      let blame := if blameDest (fs.kind e) then dst else src
       (.error (io fs blame e), [prep, move, .rollback created])
 
 def descendant (source target : Path) : Bool :=
@@ -209,8 +207,7 @@ def inspect (a : Access) (src dst : String) (source target : Path) : Outcome E :
       match checkDest fs source target directory dst with
       | .error e => (.error e, [])
       | .ok .sameDir => (.ok (), [])
-      | .ok .ready => attempt fs a src dst source target @ready
-      | .ok .replaceEmptyDir => attempt fs a src dst source target @replace
+      | .ok .ready => attempt fs a src dst source target
 
 def rename (a : Access) (src dst : String) : Outcome E :=
   if a.read_only then (.error (.readOnly src), [])
@@ -224,4 +221,4 @@ def rename (a : Access) (src dst : String) : Outcome E :=
       match (JoinVirtual.resolveNoFollow fs.platform a.root dst).1 with
       | .error e => (.error (.vfs e), [])
       | .ok target => inspect fs a src dst source target
-""".replace("@sep", separator[1]).replace("@ready", ready).replace("@replace", replace).replace("@errors", kinds)
+""".replace("@sep", separator[1]).replace("@errors", kinds)

@@ -446,25 +446,20 @@ impl VfsAccess for RealAccess {
                 reason: PathReason::IntoDescendant,
             });
         }
-        let replace_empty_dir = match check_rename_dest(&real_from, &real_to, from_is_dir, to)? {
-            RenameDest::SameDir => return Ok(()),
-            RenameDest::Ready => false,
-            RenameDest::ReplaceEmptyDir => true,
-        };
+        if let RenameDest::SameDir = check_rename_dest(&real_from, &real_to, from_is_dir, to)? {
+            return Ok(());
+        }
         let created = create_parent(&real_to, to, self.0.root.as_deref())?;
-        match platform::rename(&real_from, &real_to, replace_empty_dir) {
+        // Leave the destination intact until the host commits the rename.
+        match fs::rename(&real_from, &real_to) {
             Ok(()) => Ok(()),
-            Err((blame_dest, err)) => {
+            Err(err) => {
                 rollback_dirs(&created);
-                let blame = if blame_dest {
-                    to.as_str()
-                } else {
-                    match err.kind() {
-                        std::io::ErrorKind::IsADirectory
-                        | std::io::ErrorKind::NotADirectory
-                        | std::io::ErrorKind::DirectoryNotEmpty => to.as_str(),
-                        _ => from.as_str(),
-                    }
+                let blame = match err.kind() {
+                    std::io::ErrorKind::IsADirectory
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::DirectoryNotEmpty => to.as_str(),
+                    _ => from.as_str(),
                 };
                 Err(map_io(blame, &err))
             }
@@ -498,7 +493,6 @@ impl VfsAccess for RealAccess {
 enum RenameDest {
     Ready,
     SameDir,
-    ReplaceEmptyDir,
 }
 
 fn check_rename_dest(
@@ -537,7 +531,6 @@ fn check_rename_dest(
                         path: to.to_string(),
                     });
                 }
-                return Ok(RenameDest::ReplaceEmptyDir);
             }
             Ok(RenameDest::Ready)
         }

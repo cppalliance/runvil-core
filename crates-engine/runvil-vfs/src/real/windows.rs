@@ -55,26 +55,3 @@ pub(super) fn mode_of(_: &fs::Metadata) -> Option<u32> {
 pub(super) fn copy_permissions(_dest: &Path, _file: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
-
-/// Renames `from` to `to` on Windows, removing an empty target directory first
-/// and restoring it if `fs::rename` fails. Returns `(blame_dest, error)` on
-/// failure.
-pub(super) fn rename(
-    from: &Path,
-    to: &Path,
-    replace_empty_dir: bool,
-) -> Result<(), (bool, std::io::Error)> {
-    if replace_empty_dir {
-        fs::remove_dir(to).map_err(|err| (true, err))?;
-    }
-    match fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            if replace_empty_dir {
-                // lint-allow(drop-call-result): best-effort directory restore after failed rename
-                let _ = fs::create_dir(to);
-            }
-            Err((false, err))
-        }
-    }
-}

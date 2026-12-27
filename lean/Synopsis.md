@@ -11,6 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [windows.rs](../crates-engine/runvil-vfs/src/real/windows.rs) | Maps Windows paths and file types. Replacement now uses the shared host rename without removing an existing destination first. |
+| [unix.rs](../crates-engine/runvil-vfs/src/real/unix.rs) | Provides Unix metadata and permission operations. Uses the common rename path. |
+| [fallback.rs](../crates-engine/runvil-vfs/src/real/fallback.rs) | Provides portable metadata defaults. Uses the common rename path. |
 | [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. |
 | [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations and replies across batch boundaries. |
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
@@ -20,7 +23,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks batch storage reuse, pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
-| [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. |
+| [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a locked source preserves the empty destination on Windows, a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
 | [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
@@ -599,8 +602,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
-| [RealRename.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean) | **Projection.** Rooted no-follow lookup, same-directory and cycle checks, eligibility to replace an empty directory, error attribution and rollback requests. |
-| [extract_real_rename.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_rename.py) | **Adapter.** Checks Charon control, path separators and OS error kinds. Platform replacement and rollback outcomes are inputs. |
+| [RealRename.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean) | **Projection.** Rooted no-follow lookup, same-directory and cycle checks, empty-directory eligibility, one host rename with no prior deletion, error attribution and rollback requests. |
+| [extract_real_rename.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_rename.py) | **Adapter.** Checks Charon control, path separators and OS error kinds. Checks the direct standard library call. Host rename and rollback outcomes are inputs. |
 | [RealAppend.lean](Runvil/crates-engine/runvil-vfs/src/real/RealAppend.lean) | **Extracted.** Rooted append requests creation and append mode before one borrowed write. On failure it requests rollback of newly prepared directories. A partial write can remain. |
 | [extract_real_append.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_append.py) | **Adapter.** Translates the Rust method and both closures with hax. Assumes host open, write and directory operations. |
 | [EntryRemoval.lean](Runvil/crates-engine/runvil-vfs/src/real/EntryRemoval.lean) | **Composition.** Rooted entry removal preserves the final leaf and selects nonrecursive deletion for dangling links. Assumes stable host metadata. |
