@@ -246,10 +246,19 @@ private theorem owner (found : s.tasks.entries t = some e) :
     rw [found]
   rfl
 
-private theorem stopped (found : s.tasks.entries t = some e)
+theorem stop_live (a : Arena E) (found : a.entries t = some e)
     (live : e.state.is_live = ok true) :
-    stop s.tasks t .Canceled = pure (some e.backing, s.tasks.put t (canceled e)) := by
+    stop a t .Canceled = pure (some e.backing, a.put t (canceled e)) := by
   simp only [stop, getMut, found, branchMut, pure_bind, isLive, live, total_ok]
+  rfl
+
+theorem stop_terminal (a : Arena E) (found : a.entries t = some e)
+    (dead : e.state.is_live = ok false) :
+    stop a t .Canceled = pure (none, a) := by
+  have same : Delivery.write a.entries t e = a.entries := by
+    funext x
+    by_cases eq : x = t <;> simp [Delivery.write, eq, found]
+  simp only [stop, getMut, found, branchMut, pure_bind, isLive, dead, total_ok, same]
   rfl
 
 /-- Normal drop stops a live timer and clears its reply before reading
@@ -258,7 +267,7 @@ theorem canceled_run (found : s.tasks.entries t = some e) (live : e.state.is_liv
     (cancel : h.cancelRead = true) :
     dropped h s t = pure (ok (), settled s t e false) := by
   simp only [dropped, ownerOf, owner s t e found, call_ok, pure_bind,
-    stopped s t e found live, isNone, cancel]
+    stop_live t e s.tasks found live, isNone, cancel]
   rfl
 
 /-- A fire publishes an empty successful result. An uncanceled drop
@@ -269,7 +278,7 @@ theorem live_timer (fired : Bool) (found : s.tasks.entries t = some e)
   cases fired with
   | false =>
     simp only [resolve, Bool.false_eq_true, ↓reduceIte, dropped, ownerOf, owner s t e found,
-      call_ok, pure_bind, stopped s t e found live, isNone, recover rfl]
+      call_ok, pure_bind, stop_live t e s.tasks found live, isNone, recover rfl]
     rfl
   | true =>
     simp only [resolve, ↓reduceIte, fire, complete, pure_bind,
@@ -281,12 +290,7 @@ theorem live_timer (fired : Bool) (found : s.tasks.entries t = some e)
 theorem terminal (found : s.tasks.entries t = some e) (dead : e.state.is_live = ok false) :
     dropped h s t = pure (ok (), s) ∧
     fire h s t = pure (error (h.reply.route.internal "a fired timer has a live entry"), s) := by
-  have same : Delivery.write s.tasks.entries t e = s.tasks.entries := by
-    funext x
-    by_cases eq : x = t <;> simp [Delivery.write, eq, found]
-  have noStop : stop s.tasks t .Canceled = pure (none, s.tasks) := by
-    simp only [stop, getMut, found, branchMut, pure_bind, isLive, dead, total_ok, same]
-    rfl
+  have noStop := stop_terminal t e s.tasks found dead
   constructor
   · simp only [dropped, ownerOf, owner s t e found, call_ok, pure_bind, noStop, isNone]
     rfl

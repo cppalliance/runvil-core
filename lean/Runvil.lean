@@ -295,6 +295,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Release
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.BatchReport
 import Runvil.«crates-engine».«runvil-prompt».src.placeholder.Syntax
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.Permission
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.CancelTimer
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -303,6 +304,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Timers.stop_live, ``Timers.stop_terminal,
+      ``CancelTimer.refused, ``CancelTimer.live, ``CancelTimer.terminal,
       ``Vfs.ModePolicy.no_late_inspection, ``Vfs.ModePolicy.inspection_refusal,
       ``Vfs.ModePolicy.ended_refusal, ``Vfs.ModePolicy.plan_tree,
       ``Vfs.ModePolicy.blocked_descendant,
