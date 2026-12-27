@@ -5,6 +5,7 @@ import difflib
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import tempfile
 
@@ -24,6 +25,25 @@ def run_hax(out: Path, crate: Path, charon_args: str) -> Path:
         f"--aeneas-args=-dest '{out}'",
     ], cwd=crate, env=env, check=True)
     return out / package.title().replace("-", "") / "Extraction"
+
+
+def run_charon(out: Path, crate: Path, charon_args: str) -> Path:
+    """Use hax's pinned Charon directly when Aeneas cannot translate the body."""
+    folder = out / "llbc"
+    folder.mkdir()
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    binary = cache / "hax/tools/charon/nightly-2026.12.03/charon"
+    if not binary.is_file():
+        raise FileNotFoundError(f"missing {binary}, run cargo hax tools install with hax 0.5.1")
+    dest = folder / (crate.name.replace("-", "_") + ".llbc")
+    subprocess.run([
+        binary, "cargo", "--preset=aeneas", "--dest-file", dest,
+        "--rustc-arg=--cfg=hax_compilation", "--rustc-arg=--cfg=hax_backend_lean",
+        *shlex.split(charon_args), "--", "--locked", "-Zhost-config",
+        "-Ztarget-applies-to-host", "--config",
+        'host.rustflags=["--cfg","hax","--cfg","hax_backend_lean","--cfg","anodized_hax"]',
+    ], cwd=crate, env=dict(os.environ, RUSTUP_TOOLCHAIN=NIGHTLY), check=True)
+    return folder
 
 
 def check_generated(path: Path, result: str, write: bool):
@@ -58,7 +78,8 @@ def main():
         module = adapter.with_name(spec["MODULE"])
         print(f"Extracting {module.relative_to(mirror)}", flush=True)
         with tempfile.TemporaryDirectory() as tmp:
-            folder = run_hax(Path(tmp), crate, spec["ARGS"])
+            extract = run_charon if spec.get("CHARON_ONLY") else run_hax
+            folder = extract(Path(tmp), crate, spec["ARGS"])
             result = spec["specialize"](folder)
         if "BEGIN" in spec:
             before, rest = module.read_text(encoding="utf-8").split(spec["BEGIN"])

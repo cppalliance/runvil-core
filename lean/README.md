@@ -111,7 +111,11 @@ bash check-extraction.sh
 The script installs `nightly-2026-11-25` alongside the default Rust toolchain
 and checks the SHA-256 digest of [cargo-hax 0.5.1](https://github.com/pereq-dev/hax/releases/tag/cargo-hax-v0.5.1).
 hax manages Charon and Aeneas. Each adapter selects functions from the
-locked Rust workspace. The runner compares the adapted output with the
+locked Rust workspace. When lifecycle function pointers block Aeneas,
+[StepChain.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/StepChain.lean) uses the compiled
+Charon control flow directly. Its adapter maps calls to observations and
+checks local data sources. VM results and callee behavior remain inputs.
+The runner compares the adapted output with the
 checked-in definitions. CI runs this comparison before the Lean build.
 With the pinned tools on PATH, `python3 -B extract.py` skips the bootstrap.
 

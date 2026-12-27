@@ -77,6 +77,9 @@ import Runvil.«crates-engine».«runvil-engine-types».src.tools.Origin
 import Runvil.«crates-engine».«runvil-plugin».src.Context
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Thinking
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ModelTurn
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StepChain
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Counters
+import Runvil.«crates-engine».«runvil-lua».src.UsageAnchor
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -85,6 +88,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``UsageAnchor.measured_exact, ``UsageAnchor.replay_precheck,
+      ``UsageAnchor.replay_admission, ``UsageAnchor.changed_history,
+      ``Admission.Counters.addresses, ``Admission.Counters.initial_exact,
+      ``Admission.Counters.agrees,
+      ``StepChain.safety, ``StepChain.deferred, ``StepChain.advance_entry,
+      ``StepChain.missing_answer, ``StepChain.invalid_resume, ``StepChain.prose,
+      ``StepChain.end_section, ``StepChain.install_failure, ``StepChain.vm_failure,
+      ``StepChain.yield_protocol, ``StepChain.completion,
       ``ModelTurn.report_exact, ``ModelTurn.order, ``ModelTurn.ordinary_success,
       ``ModelTurn.debug_success, ``ModelTurn.signed_empty, ``ModelTurn.tool_only,
       ``ModelTurn.refused_all,
