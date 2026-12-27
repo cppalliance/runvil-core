@@ -53,7 +53,7 @@ def specialize(folder: Path) -> str:
     field = body("field", "aa2f9ef477367d6935d5d417d9a78d82f561f1d000910344b4230ac4dd6a8428")
     get = body("get_resolved", "79fc54e77f0f7edc5e1b0fe8d9b645a1f6419fdbea28c63d10f5ee7ea9d37832")
     put = body("set_resolved", "952deb41b00d702a95c49f7149ede02c3e02feee1f015dab298bd84dee2a53a6")
-    push = body("push_value", "c31294e8d23978421545c53fd08c63cee533c88fc5118f77442d22fe06656325")
+    push = body("push_value", "13d4a6b2b9aa5bd2a661f2fbc7ce4ca8cd57fab7d09ba01377e6c30b8ada5dfd")
     if (calls(read) != ["field", "branch", "from_residual", "get_resolved"]
             or calls(write) != ["field", "set_resolved"]
             or [op for op in calls(field) if op not in ("branch", "from_residual")] != [
@@ -88,8 +88,9 @@ def specialize(folder: Path) -> str:
             tag += " bytes"
             cache = "(some bytes)"
         if "push" in ops:
-            ok, err = next(values(branch, "Switch"))["branches"]
-            if "raw_set" not in ops or "push" in calls(err):
+            token, store = values(branch, "Switch")
+            if ("raw_set" not in ops or "push" in calls(token["branches"][1])
+                    or "push" in calls(store["branches"][1])):
                 raise ValueError("review slot publication")
         branches.append(f"  | .{tag} => List.replicate {ops.count('push')} {cache}")
     cases = "\n".join(branches)

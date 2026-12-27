@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{
@@ -445,9 +446,24 @@ impl UserData for PackUserdata {
     }
 }
 
+/// Handles, iterators and frames share a sequence across VMs. A mark
+/// identifies a surviving prefix of a frame by its last token, tagged
+/// with the high bit so it cannot be passed back as a handle.
+const MARK_TAG: u64 = 1 << 63;
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Only uniqueness and increasing order are needed. The frame owns
+/// its entries and never publishes them through this counter.
+fn issue_token(next: &AtomicU64) -> mlua::Result<u64> {
+    next.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        (id < MARK_TAG).then(|| id + 1)
+    })
+    .map_err(|_| mlua::Error::RuntimeError("native Lua token space exhausted".to_owned()))
+}
+
 /// One slot in a call's table-backed handle arena.
 struct ArenaSlot {
-    generation: u32,
+    token: u64,
     kind: LuaKind,
     /// Cached bytes for `LuaKind::String` so `string_bytes` borrows them
     /// for the life of the handle without dangling.
@@ -456,7 +472,7 @@ struct ArenaSlot {
 
 /// One captured deterministic table iterator.
 struct ActiveIter {
-    generation: u32,
+    token: u64,
     data: Table,
     keys: Table,
     count: usize,
@@ -471,11 +487,9 @@ struct HeldError {
     lua_error: Option<mlua::Error>,
 }
 
-/// Shared per-VM call counter so each nested [`LuaHost`] frame gets a
-/// distinct `cx_bits` token.
+/// Nested calls in one VM share fatal errors.
 #[derive(Default)]
-struct VmCallCounter {
-    next_id: u64,
+struct VmErrors {
     fatal: Option<mlua::Error>,
 }
 
@@ -487,11 +501,10 @@ pub struct LuaHost<'lua> {
     in_open: bool,
     arena_table: Table,
     slots: Vec<ArenaSlot>,
-    iters: Vec<Option<ActiveIter>>,
-    next_gen: u32,
+    iters: Vec<ActiveIter>,
     held_error: Option<HeldError>,
     returns: Vec<Value>,
-    counter: Arc<Mutex<VmCallCounter>>,
+    errors: Arc<Mutex<VmErrors>>,
 }
 
 impl fmt::Debug for LuaHost<'_> {
@@ -513,8 +526,7 @@ impl<'lua> LuaHost<'lua> {
     where
         F: FnOnce(&mut LuaHost<'lua>, LuaValue) -> Result<(), String>,
     {
-        let counter = vm_counter(lua);
-        let mut cx = LuaHost::new(lua, true, counter).map_err(error::make_lua_error)?;
+        let mut cx = LuaHost::new(lua, true).map_err(error::make_lua_error)?;
         let env_val = cx
             .push_value(Value::Table(env.clone()))
             .map_err(error::make_lua_error)?;
@@ -540,18 +552,14 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    fn new(
-        lua: &'lua Lua,
-        in_open: bool,
-        counter: Arc<Mutex<VmCallCounter>>,
-    ) -> mlua::Result<Self> {
-        let (cx_bits, fatal) = {
-            let mut c = counter
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            c.next_id = c.next_id.wrapping_add(1).max(1);
-            (c.next_id, c.fatal.clone())
-        };
+    fn new(lua: &'lua Lua, in_open: bool) -> mlua::Result<Self> {
+        let cx_bits = issue_token(&NEXT_TOKEN)?;
+        let errors = vm_errors(lua);
+        let fatal = errors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fatal
+            .clone();
         let arena_table = lua.create_table()?;
         let held_error = fatal.map(|err| HeldError {
             status: LuaStatus::ErrFatal,
@@ -565,21 +573,21 @@ impl<'lua> LuaHost<'lua> {
             arena_table,
             slots: Vec::new(),
             iters: Vec::new(),
-            next_gen: 1,
             held_error,
             returns: Vec::new(),
-            counter,
+            errors,
         })
     }
 
-    /// Returns this frame's `RvCx.bits` token.
+    /// Returns this frame's opaque `RvCx.bits` token. Its numeric value
+    /// depends on other active VMs and is not a deterministic run input.
     #[must_use]
     pub const fn cx_bits(&self) -> u64 {
         self.cx_bits
     }
 
     fn take_fatal(&self) -> Option<mlua::Error> {
-        self.counter
+        self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fatal
@@ -608,7 +616,7 @@ impl<'lua> LuaHost<'lua> {
             return Err(LuaStatus::ErrFatal);
         }
         let shared_fatal = self
-            .counter
+            .errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fatal
@@ -631,7 +639,7 @@ impl<'lua> LuaHost<'lua> {
 
     fn record_fatal(&mut self, err: mlua::Error) -> LuaStatus {
         let message = root_text(&err);
-        self.counter
+        self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fatal = Some(err.clone());
@@ -680,10 +688,9 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::ErrLua
     }
 
-    fn alloc_gen(&mut self) -> u32 {
-        let g = self.next_gen;
-        self.next_gen = self.next_gen.wrapping_add(1).max(1);
-        g
+    fn slot_index(&self, token: u64) -> Option<usize> {
+        // Appends always increase the token and release removes a suffix.
+        self.slots.binary_search_by_key(&token, |s| s.token).ok()
     }
 
     fn push_value(&mut self, value: Value) -> mlua::Result<LuaValue> {
@@ -709,19 +716,18 @@ impl<'lua> LuaHost<'lua> {
             Value::UserData(_) => (LuaKind::UserData, None),
             Value::Thread(_) | Value::Error(_) | Value::Other(_) => (LuaKind::Opaque, None),
         };
-        let generation = self.alloc_gen();
+        let token = issue_token(&NEXT_TOKEN)?;
         let slot_index = self.slots.len() + 1;
         self.arena_table.raw_set(slot_index, value)?;
         self.slots.push(ArenaSlot {
-            generation,
+            token,
             kind,
             string_bytes,
         });
-        let handle = ((u64::from(generation)) << 32) | (slot_index as u64);
         Ok(LuaValue {
             kind: kind.raw(),
             reserved: 0,
-            payload: handle,
+            payload: token,
         })
     }
 
@@ -768,19 +774,14 @@ impl<'lua> LuaHost<'lua> {
                 Ok(Value::LightUserData(LightUserData(ptr)))
             }
             handle_kind => {
-                let slot_index = (v.payload & 0xffff_ffff) as usize;
-                let generation = (v.payload >> 32) as u32;
-                let Some(slot) = slot_index
-                    .checked_sub(1)
-                    .and_then(|idx| self.slots.get(idx))
-                else {
+                let Some(index) = self.slot_index(v.payload) else {
                     return Err(self.misuse("invalid or released handle"));
                 };
-                if slot.generation != generation || slot.kind != handle_kind {
+                if self.slots[index].kind != handle_kind {
                     return Err(self.misuse("invalid or released handle"));
                 }
                 self.arena_table
-                    .raw_get::<Value>(slot_index)
+                    .raw_get::<Value>(index + 1)
                     .map_err(|err| self.lua_error(err))
             }
         }
@@ -841,9 +842,8 @@ impl<'lua> LuaHost<'lua> {
     /// Returns [`LuaStatus::ErrFatal`] if a fatal error is held.
     pub fn mark(&mut self) -> Result<LuaMark, LuaStatus> {
         self.check_fatal()?;
-        let generation = self.alloc_gen();
-        let len = self.slots.len() as u64;
-        Ok(LuaMark(((u64::from(generation)) << 32) | len))
+        let top = self.slots.last().map_or(self.cx_bits, |s| s.token);
+        Ok(LuaMark(MARK_TAG | top))
     }
 
     /// `RvLua::release_to`: releases every handle created after `mark`.
@@ -851,11 +851,16 @@ impl<'lua> LuaHost<'lua> {
         if let Err(s) = self.check_fatal() {
             return s;
         }
-        let generation = (mark.0 >> 32) as u32;
-        let target_len = (mark.0 & 0xffff_ffff) as usize;
-        if generation == 0 || generation >= self.next_gen || target_len > self.slots.len() {
+        let Some(top) = mark.0.checked_sub(MARK_TAG) else {
             return self.misuse("invalid arena mark");
-        }
+        };
+        let target_len = if top == self.cx_bits {
+            0
+        } else if let Some(index) = self.slot_index(top) {
+            index + 1
+        } else {
+            return self.misuse("invalid arena mark");
+        };
         while self.slots.len() > target_len {
             let slot_index = self.slots.len();
             self.slots.pop();
@@ -886,20 +891,17 @@ impl<'lua> LuaHost<'lua> {
     /// Returns [`LuaStatus`] if `value` is not a valid string handle.
     pub fn string_bytes(&mut self, value: LuaValue) -> Result<&[u8], LuaStatus> {
         self.check_fatal()?;
-        let resolved = self.resolve_value(value)?;
-        if !matches!(resolved, Value::String(_)) {
+        if value.kind != LuaKind::String.raw() || value.reserved != 0 {
+            let resolved = self.resolve_value(value)?;
             return Err(self.type_error(format!("expected string, got {}", resolved.type_name())));
         }
-        let slot_index = (value.payload & 0xffff_ffff) as usize;
-        let has_bytes = slot_index
-            .checked_sub(1)
-            .and_then(|idx| self.slots.get(idx))
-            .is_some_and(|slot| slot.string_bytes.is_some());
-        if !has_bytes {
-            return Err(self.misuse("invalid string handle"));
+        let Some(index) = self.slot_index(value.payload) else {
+            return Err(self.misuse("invalid or released handle"));
+        };
+        if self.slots[index].kind != LuaKind::String {
+            return Err(self.misuse("invalid or released handle"));
         }
-        let idx = slot_index - 1;
-        Ok(self.slots[idx].string_bytes.as_deref().unwrap_or(&[]))
+        Ok(self.slots[index].string_bytes.as_deref().unwrap_or(&[]))
     }
 
     /// `RvLua::new_table`: creates a new table, marking it as a list when
@@ -1260,16 +1262,15 @@ impl<'lua> LuaHost<'lua> {
         order::sort_list(&keys, listed, &places, WalkPlace::compare)
             .map_err(|err| self.lua_error(err))?;
         let count = listed + places.len();
-        let generation = self.alloc_gen();
-        let idx = self.iters.len() + 1;
-        self.iters.push(Some(ActiveIter {
-            generation,
+        let token = issue_token(&NEXT_TOKEN).map_err(|err| self.lua_error(err))?;
+        self.iters.push(ActiveIter {
+            token,
             data,
             keys,
             count,
             at: 1,
-        }));
-        Ok(LuaIter(((u64::from(generation)) << 32) | (idx as u64)))
+        });
+        Ok(LuaIter(token))
     }
 
     /// `RvLua::iter_next`: returns `Ok(Some((key, value)))` for the next
@@ -1279,14 +1280,10 @@ impl<'lua> LuaHost<'lua> {
     /// Returns [`LuaStatus`] if `iter` is invalid.
     pub fn iter_next(&mut self, iter: LuaIter) -> Result<Option<(LuaValue, LuaValue)>, LuaStatus> {
         self.check_fatal()?;
-        let idx = (iter.0 & 0xffff_ffff) as usize;
-        let generation = (iter.0 >> 32) as u32;
-        let Some(Some(active)) = idx.checked_sub(1).and_then(|i| self.iters.get_mut(i)) else {
+        let Ok(idx) = self.iters.binary_search_by_key(&iter.0, |it| it.token) else {
             return Err(self.misuse("invalid iterator token"));
         };
-        if active.generation != generation {
-            return Err(self.misuse("invalid iterator token"));
-        }
+        let active = &self.iters[idx];
         let data = active.data.clone();
         let keys = active.keys.clone();
         let count = active.count;
@@ -1298,17 +1295,13 @@ impl<'lua> LuaHost<'lua> {
                 .raw_get(key.clone())
                 .map_err(|err| self.lua_error(err))?;
             if !val.is_nil() {
-                if let Some(Some(slot)) = idx.checked_sub(1).and_then(|i| self.iters.get_mut(i)) {
-                    slot.at = at;
-                }
+                self.iters[idx].at = at;
                 let k_handle = self.push_value(key).map_err(|err| self.lua_error(err))?;
                 let v_handle = self.push_value(val).map_err(|err| self.lua_error(err))?;
                 return Ok(Some((k_handle, v_handle)));
             }
         }
-        if let Some(Some(slot)) = idx.checked_sub(1).and_then(|i| self.iters.get_mut(i)) {
-            slot.at = at;
-        }
+        self.iters[idx].at = at;
         Ok(None)
     }
 
@@ -1601,13 +1594,13 @@ impl<'lua> LuaHost<'lua> {
     }
 }
 
-fn vm_counter(lua: &Lua) -> Arc<Mutex<VmCallCounter>> {
-    if let Some(existing) = lua.app_data_ref::<Arc<Mutex<VmCallCounter>>>() {
+fn vm_errors(lua: &Lua) -> Arc<Mutex<VmErrors>> {
+    if let Some(existing) = lua.app_data_ref::<Arc<Mutex<VmErrors>>>() {
         return Arc::clone(&existing);
     }
-    let counter = Arc::new(Mutex::new(VmCallCounter::default()));
-    lua.set_app_data(Arc::clone(&counter));
-    counter
+    let errors = Arc::new(Mutex::new(VmErrors::default()));
+    lua.set_app_data(Arc::clone(&errors));
+    errors
 }
 
 fn classify_mlua_error(lua: &Lua, err: &mlua::Error) -> Error {
@@ -1641,8 +1634,7 @@ fn create_native_function(
         if args.len() > MAX_VALUES {
             return Err(author_refusal("more than 255 arguments passed".to_owned()));
         }
-        let counter = vm_counter(lua);
-        let mut cx = LuaHost::new(lua, false, counter)?;
+        let mut cx = LuaHost::new(lua, false)?;
         let mut arg_handles = Vec::with_capacity(args.len());
         for arg in args {
             arg_handles.push(cx.push_value(arg)?);
@@ -1684,12 +1676,15 @@ mod tests {
     use std::ffi::c_void;
     use std::ptr;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use runvil_engine_types::packs::Prelude;
     use runvil_types::PackId;
 
-    use super::{LuaHost, LuaKind, LuaStatus, LuaValue, UserdataSpec};
+    use super::{
+        LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MARK_TAG, UserdataSpec,
+        issue_token,
+    };
     use crate::prelude::{attach_native, install_preludes, native_prelude};
     use crate::test_vm::TestVm;
 
@@ -1911,6 +1906,121 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn arena_marks_require_a_live_prefix_and_handles_do_not_alias_after_reuse() {
+        let vm = TestVm::new().build();
+        let mut cx = LuaHost::new(vm.lua(), false).unwrap();
+        let empty = cx.mark().unwrap();
+        let table = cx.new_table(0, 0, 0).unwrap();
+        let n = LuaValue::integer(1);
+        assert_eq!(cx.set(table, n, n), LuaStatus::Ok);
+        let walk = cx.iter_begin(table).unwrap();
+        let base = cx.mark().unwrap();
+        let old = cx.new_string(b"old").unwrap();
+        let gone = cx.mark().unwrap();
+        assert_eq!(cx.release_to(base), LuaStatus::Ok);
+        let live = cx.new_string(b"new").unwrap();
+        let tail = cx.new_string(b"tail").unwrap();
+        assert_eq!(cx.string_bytes(old), Err(LuaStatus::ErrMisuse));
+        assert_eq!(cx.raw_equal(old, live), Err(LuaStatus::ErrMisuse));
+        for invalid in [gone, LuaMark(0), LuaMark(walk.0), LuaMark(table.payload)] {
+            assert_eq!(cx.release_to(invalid), LuaStatus::ErrMisuse);
+        }
+        for bits in [base.0, walk.0, table.payload] {
+            let wrong = LuaValue {
+                payload: bits,
+                ..live
+            };
+            assert_eq!(cx.string_bytes(wrong), Err(LuaStatus::ErrMisuse));
+        }
+        for bits in [base.0, table.payload, live.payload] {
+            assert_eq!(cx.iter_next(LuaIter(bits)), Err(LuaStatus::ErrMisuse));
+        }
+        assert_eq!(cx.clear_error(), LuaStatus::Ok);
+        assert_eq!(cx.string_bytes(live).unwrap(), b"new");
+        assert_eq!(cx.string_bytes(tail).unwrap(), b"tail");
+        assert_eq!(cx.iter_next(walk).unwrap(), Some((n, n)));
+        assert_eq!(cx.release_to(base), LuaStatus::Ok);
+        assert_eq!(cx.string_bytes(live), Err(LuaStatus::ErrMisuse));
+        assert_eq!(cx.raw_len(table).unwrap(), 1);
+        assert_eq!(cx.release_to(empty), LuaStatus::Ok);
+        assert_eq!(cx.raw_len(table), Err(LuaStatus::ErrMisuse));
+    }
+
+    #[test]
+    fn nested_and_later_frames_reject_the_same_positions_from_another_call() {
+        let vm = TestVm::new().build();
+        let table = vm.lua().create_table().unwrap();
+        let mut previous = None;
+        LuaHost::run_open(vm.lua(), &table, |outer, env| {
+            let mark = outer.mark().unwrap();
+            let s = outer.new_string(b"outer").unwrap();
+            let walk = outer.iter_begin(env).unwrap();
+            previous = Some((mark, s, walk));
+            LuaHost::run_open(vm.lua(), &table, |inner, env| {
+                assert_ne!(outer.cx_bits(), inner.cx_bits());
+                let checkpoint = inner.mark().unwrap();
+                let current = inner.new_string(b"inner").unwrap();
+                let iter = inner.iter_begin(env).unwrap();
+                assert_eq!(inner.release_to(mark), LuaStatus::ErrMisuse);
+                assert_eq!(inner.string_bytes(s), Err(LuaStatus::ErrMisuse));
+                assert_eq!(inner.iter_next(walk), Err(LuaStatus::ErrMisuse));
+                assert_eq!(outer.release_to(checkpoint), LuaStatus::ErrMisuse);
+                assert_eq!(outer.string_bytes(current), Err(LuaStatus::ErrMisuse));
+                assert_eq!(outer.iter_next(iter), Err(LuaStatus::ErrMisuse));
+                assert_eq!(inner.string_bytes(current).unwrap(), b"inner");
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(outer.string_bytes(s).unwrap(), b"outer");
+            Ok(())
+        })
+        .unwrap();
+        let (mark, s, walk) = previous.unwrap();
+        LuaHost::run_open(vm.lua(), &table, |later, env| {
+            let checkpoint = later.mark().unwrap();
+            let current = later.new_string(b"later").unwrap();
+            let iter = later.iter_begin(env).unwrap();
+            assert_eq!(later.release_to(mark), LuaStatus::ErrMisuse);
+            assert_eq!(later.string_bytes(s), Err(LuaStatus::ErrMisuse));
+            assert_eq!(later.iter_next(walk), Err(LuaStatus::ErrMisuse));
+            assert_eq!(later.string_bytes(current).unwrap(), b"later");
+            assert_eq!(later.iter_next(iter).unwrap(), None);
+            assert_eq!(later.release_to(checkpoint), LuaStatus::Ok);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn tokens_do_not_repeat_in_concurrent_vms_or_wrap_at_exhaustion() {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let lua = mlua::Lua::new();
+                    let mut cx = LuaHost::new(&lua, false).unwrap();
+                    let t = cx.new_table(0, 0, 0).unwrap();
+                    [
+                        cx.cx_bits(),
+                        t.payload,
+                        cx.iter_begin(t).unwrap().0,
+                        cx.mark().unwrap().0,
+                    ]
+                })
+            })
+            .collect();
+        let ids: std::collections::HashSet<_> = workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 16);
+        let next = AtomicU64::new(MARK_TAG - 1);
+        assert_eq!(issue_token(&next).unwrap(), MARK_TAG - 1);
+        assert!(issue_token(&next).is_err());
+        assert!(issue_token(&next).is_err());
+        assert_eq!(next.load(Ordering::Relaxed), MARK_TAG);
     }
 
     #[test]

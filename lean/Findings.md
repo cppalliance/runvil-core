@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — a stale Lua mark could release another call’s handles
+
+[Native frames](../crates-engine/runvil-lua/src/prelude/native.rs) reused generations. A prior call’s mark released a later string. [ArenaTokens](Runvil/crates-engine/runvil-lua/src/prelude/native/ArenaTokens.lean) checks ordered IDs, mark separation, prefix validity and refusal. The regression now gets ErrMisuse and can still read the current string. Tokens are opaque and vary with issuance order. One loaded Engine image has 2⁶³ − 1 tokens and refuses further issuance on exhaustion.
+
 ## Fixed — quadratic transcript sizing during progressive compaction
 
 [Summary planning](../crates-engine/runvil-lua/src/compactors/prompt.rs) formatted every unit after changing just one. For n positive units and no fit, it could make 3n² measurements. [Shrink](Runvil/crates-engine/runvil-lua/src/compactors/Shrink.lean) checks at most 4n − 1 measurements with one cached size per unit, assuming representable sums. Final rendering is separate.
