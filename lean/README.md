@@ -107,7 +107,7 @@ cargo nextest run --locked -p runvil-runtime -E 'test(effect_table_matches_the_s
 ### Check the link to Rust
 
 On x86-64 Linux or Ubuntu under WSL, with rustup, a native toolchain,
-Python 3, curl, tar and zstd installed, run
+Python 3.11 or later, curl, tar and zstd installed, run
 
 ```sh
 bash check-extraction.sh
@@ -123,6 +123,8 @@ checks local data sources. VM results and callee behavior remain inputs.
 The runner compares the adapted output with the
 checked-in definitions. CI runs this comparison before the Lean build.
 With the pinned tools on PATH, `python3 -B extract.py` skips the bootstrap.
+The JSON publication check uses Python's `tomllib` and the locked vendored
+Lua sources in Cargo's registry cache populated by the build.
 
 To inspect one change, run `bash check-extraction.sh --only resume`.
 After an intentional Rust change, add `--write` to update the generated
