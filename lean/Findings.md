@@ -9,6 +9,15 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — quadratic sibling title checks
+
+[Section construction](../crates-engine/runvil-prompt/src/sections.rs)
+scanned all earlier siblings for each distinct name. A map now borrows
+titles for the duration of one level. [Lean](Runvil/crates-engine/runvil-prompt/src/sections/Siblings.lean)
+checks one insertion per reached title and the first duplicate’s two lines.
+The 10,000-section release probe below fell from 228 to 14.2 ms median.
+This trades a vector for hash buckets. Hash probe costs remain outside the proof.
+
 ## Fixed — repeated line counting from the start of the prompt
 
 [Headings](../crates-engine/runvil-prompt/src/sections.rs) and
@@ -17,7 +26,7 @@ text for source positions. Ordered cursors now count just the intervening
 bytes. The [proof](Runvil/crates-engine/runvil-prompt/src/sections/Lines.lean)
 covers advances and extra prose queries. A release probe on 10,000 short
 flat sections fell from 2,656 to 228 ms median across nine warm runs.
-This measures that input only. Sibling comparisons still grow quadratically.
+This measures that input only. This run predates the sibling fix.
 
 ## Fixed — Pack prelude text copied into every declaring prompt
 

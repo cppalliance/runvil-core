@@ -1,6 +1,7 @@
 //! Walks a prompt body's markdown headings, tracks source positions, and builds
 //! its [`Section`] tree.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
@@ -311,7 +312,7 @@ impl<'a> SectionWalker<'a> {
     pub(crate) fn build_sections(&mut self, parent_level: u8) -> Result<Vec<Section>> {
         let headings = self.headings;
         let mut result = Vec::new();
-        let mut sibling_lines: Vec<(&'a str, u32)> = Vec::new();
+        let mut sibling_lines = HashMap::new();
         while self.pos < headings.len() {
             let h = &headings[self.pos];
             let level = h.level;
@@ -331,8 +332,7 @@ impl<'a> SectionWalker<'a> {
             )?;
             self.pos += 1;
             let children = self.build_sections(level)?;
-            self.check_unique_sibling(&sibling_lines, name, h, heading_abs_line)?;
-            sibling_lines.push((name, heading_abs_line));
+            self.record_sibling(&mut sibling_lines, name, h, heading_abs_line)?;
 
             let markdown = fence::trim_leading_blank_lines(h.content).trim_end();
             result.push(Section {
@@ -380,15 +380,16 @@ impl<'a> SectionWalker<'a> {
         Ok(())
     }
 
-    /// Rejects a section whose name an earlier sibling already took.
-    fn check_unique_sibling(
+    /// Records each sibling's borrowed title once. A duplicate ends this
+    /// level immediately, so the displaced line is its first declaration.
+    fn record_sibling(
         &self,
-        siblings: &[(&str, u32)],
-        name: &str,
+        siblings: &mut HashMap<&'a str, u32>,
+        name: &'a str,
         heading: &Heading<'_>,
         heading_abs_line: u32,
     ) -> Result<()> {
-        if let Some((_, first_line)) = siblings.iter().find(|&&(n, _)| n == name) {
+        if let Some(first_line) = siblings.insert(name, heading_abs_line) {
             return Err(error::make_failure_at_error(
                 ErrorCode::StructureInvalid,
                 format!(

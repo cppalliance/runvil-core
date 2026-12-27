@@ -267,6 +267,44 @@ fn duplicate_sibling_section_names_are_rejected() {
 }
 
 #[test]
+fn a_wide_level_keeps_document_order_and_reports_the_first_repeat() {
+    use std::fmt::Write as _;
+
+    let mut src = "---\nname: x\ndescription: d\n---\n".to_owned();
+    for i in 0..1024 {
+        writeln!(src, "## S{i}").unwrap();
+    }
+    let prompt = parse_ok(&src);
+    assert_eq!(prompt.sections.len(), 1024);
+    for (i, section) in prompt.sections.iter().enumerate() {
+        assert_eq!(section.name(), format!("S{i}"));
+    }
+    src.push_str("## S72\n## S0\n");
+    let error = parse_err(&src);
+    assert_eq!(error.code, ErrorCode::StructureInvalid);
+    assert_eq!(location(&error), Some(("prompt", 1029, 1, 1030, 1)));
+    assert!(
+        error
+            .message
+            .contains("first declared at line 77, again at line 1029"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_child_duplicate_still_precedes_its_parents_duplicate() {
+    let src = "---\nname: x\ndescription: d\n---\n## A\n## A\n### B\n### B\n";
+    let error = parse_err(src);
+    assert_eq!(location(&error), Some(("prompt", 8, 1, 8, 6)));
+    assert!(
+        error
+            .message
+            .contains("first declared at line 7, again at line 8"),
+        "{error}"
+    );
+}
+
+#[test]
 fn section_markdown_is_the_sections_own_content() {
     let own = "  indented first line\n\n```lua\nvar.n = 1\n```\n\ntext\n\n---\n\n{{x}}";
     let src = format!(
