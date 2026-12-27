@@ -110,6 +110,10 @@ import Runvil.«crates-engine».«runvil-vfs».src.Router
 import Runvil.«crates-engine».«runvil-prompt».src.sections.Lines
 import Runvil.«crates-engine».«runvil-vfs».src.router.MountCache
 import Runvil.«crates-engine».«runvil-prompt».src.sections.Siblings
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Rounds
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Release
+import Runvil.«crates-engine».«runvil-vfs».src.router.Close
+import Runvil.«crates-engine».«runvil-prompt».src.args.Scalars
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -118,6 +122,17 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Scalars.whole_iff, ``Scalars.accepted_iff, ``Scalars.integer_write,
+      ``Scalars.type_first, ``Scalars.string_enum, ``Scalars.integer_enum,
+      ``Scalars.supplied_enum,
+      ``Vfs.Close.first_error, ``Vfs.Close.all_attempted, ``Vfs.Close.exactly_once,
+      ``Vfs.Close.access_release, ``Vfs.Close.public_result,
+      ``Admission.Release.exact_release, ``Admission.Release.release_once,
+      ``Admission.Release.wake_preserves, ``Admission.Release.borrowers_visited,
+      ``Admission.Release.no_reclaim,
+      ``Rounds.account, ``Rounds.capacity, ``Rounds.accepted, ``Rounds.refused_direct,
+      ``Rounds.refused_render,
+      ``History.live_source, ``History.render_not_created, ``History.receipt,
       ``Traversal.null_policy,
       ``Siblings.accepted_iff, ``Siblings.one_per_title, ``Siblings.duplicate,
       ``Vfs.MountCache.hit, ``Vfs.MountCache.refused, ``Vfs.MountCache.opened,

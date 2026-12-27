@@ -178,7 +178,7 @@ exercise the boundary with injected counters.
 effect issue spends a distinct ordinary stamp. With a stable emitter task
 per chain, the arena and stamp limits give at most (2³² − 1)² issues,
 even with shared tasks. Successful model requests pay for their own round.
-A refused Render continuation can use the earlier Render issue. Allow one
+A [live Render reply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Rounds.lean) can spend the earlier issue only once. Allow one
 unpaired direct dispatch as the run closes. Under this accounting,
 [`next_ids`](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Capacity.lean)
 proves both next increments fit in `u64`. Establishing these premises for
@@ -200,6 +200,10 @@ guarantee assumes distinct live keys.
 copies the owner path after opening a view, before learning whether issuance
 has a stamp. At exhaustion that copy is discarded. The operation payload moves.
 Moving issuance earlier needs a review of error precedence and view cleanup.
+
+## Enum error formatting
+
+[Scalar checks](Runvil/crates-engine/runvil-prompt/src/args/Scalars.lean) count one rendered string per choice on refusal. The temporary vector and joined string in [the formatter](../crates-engine/runvil-prompt/src/args.rs) are candidates for removal.
 
 ## Observations that do not establish defects
 

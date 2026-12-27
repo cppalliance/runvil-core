@@ -461,4 +461,57 @@ theorem withdrawal_report {s t : State A P E} {xs : List (Event P E)}
     simp only [EffectTable.arrive, Router.removeEntry, key]
     rfl
 
+/-- A call can retain or remove existing continuations. Only an issue can
+    create a live one, and only at the ID just issued. -/
+theorem live_source {s t : State A P E} {event : Event P E} (call : Call s event t)
+    {i w} (held : t.outstanding[i]? = some (some w)) :
+    s.outstanding[i]? = some (some w) ∨ i ∈ event.created.map Issued.id := by
+  cases call with
+  | issue h =>
+    rw [(issued h).2.1] at held
+    simp only [Std.HashMap.getElem?_insert, beq_iff_eq] at held
+    split at held
+    · right; simp [Event.created, *]
+    · exact .inl held
+  | answer h =>
+    rw [arrived h] at held
+    simp only [Std.HashMap.getElem?_erase] at held
+    split at held <;> simp_all
+  | withdraw h =>
+    rw [(withdrawn h).2.2.2] at held
+    split at held
+    · cases h' : s.outstanding[i]? <;> simp [h'] at held
+    · exact .inl held
+  | teardown h =>
+    rw [orphan_all_spec] at h
+    cases h
+    simp only [orphaned_lookup] at held
+    split at held <;> cases held
+  | poll h => rw [take_step_exact] at h; cases h; exact .inl held
+  | round h => rw [(numbered h).1] at held; exact .inl held
+
+theorem render_not_created {s t : State A P E} {c p e r j}
+    (issue : s.issue c p e r = .ok (j, t)) (other : ∀ x, r ≠ .Render x)
+    {i : UInt64} {chain : UInt32} {binding : A} (held : t.outstanding[i]? = some (some ⟨chain, .Render binding⟩)) :
+    s.outstanding[i]? = some (some ⟨chain, .Render binding⟩) := by
+  rw [(issued issue).2.1] at held
+  simp only [Std.HashMap.getElem?_insert] at held
+  split at held
+  · cases held; exact False.elim (other _ rfl)
+  · exact held
+
+/-- An accepted answer has a live source, and removes exactly that slot. -/
+theorem receipt {s t : State A P E} {i w}
+    (reply : s.arrive Router.removeEntry i = .ok (.Awaited w, t)) :
+    s.outstanding[i]? = some (some w) ∧
+      t.outstanding = s.outstanding.erase i := by
+  refine ⟨?_, by rw [arrived reply]⟩
+  unfold EffectTable.arrive Router.removeEntry at reply
+  cases h : s.outstanding[i]? with
+  | none => rw [h] at reply; cases reply
+  | some x =>
+    rw [h] at reply
+    cases x <;> cases reply
+    rfl
+
 end Runvil.History
