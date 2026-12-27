@@ -199,7 +199,7 @@ fn adhoc_info(
     if let Some(key) = unknown.into_key() {
         let shown = match &key {
             Value::String(text) => quoted(&text.as_bytes()),
-            other => key_text(other),
+            other => key_text(other).to_string(),
         };
         return Err(mlua::Error::external(format!(
             "tools.adhoc: unknown key {shown:?}; accepted keys are name, description, parameters, stop"
@@ -1020,7 +1020,7 @@ fn stats_proxy(lua: &Lua, stats: &Stats) -> mlua::Result<Table> {
         member.ok_or_else(|| {
             mlua::Error::external(format!(
                 "{STATS}: unknown key {:?}; accepted keys are total, packs, tools",
-                key_text(&key)
+                key_text(&key).to_string()
             ))
         })
     })?;
@@ -1060,7 +1060,10 @@ fn view_proxy(lua: &Lua, stats: &Stats, view: View) -> mlua::Result<Table> {
                 {
                     return Ok(Ok(n));
                 }
-                let reason = reader.unseeded(view, &key_text(&key), counts)?;
+                let reason = match &text {
+                    Some(name) => reader.unseeded(view, name, counts)?,
+                    None => reader.unseeded(view, &key_text(&key).to_string(), counts)?,
+                };
                 Ok(Err(mlua::Error::external(reason)))
             })
             .map_err(mlua::Error::external)?

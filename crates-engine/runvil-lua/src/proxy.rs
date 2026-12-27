@@ -59,11 +59,28 @@ pub(crate) fn register_view(lua: &Lua, proxy: &Table, backing: Value) -> mlua::R
 
 /// Renders a table key for a refusal: a string as its text, an integer as
 /// its digits, and any other key by its type name.
-pub(crate) fn key_text(key: &Value) -> String {
-    match key {
-        Value::String(name) => name.to_string_lossy(),
-        Value::Integer(index) => index.to_string(),
-        other => other.type_name().to_owned(),
+pub(crate) fn key_text(key: &Value) -> impl fmt::Display + '_ {
+    KeyText(key)
+}
+
+struct KeyText<'a>(&'a Value);
+
+impl fmt::Display for KeyText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Value::String(name) => {
+                // Match from_utf8_lossy without building a second full string.
+                for chunk in name.as_bytes().utf8_chunks() {
+                    f.write_str(chunk.valid())?;
+                    if !chunk.invalid().is_empty() {
+                        f.write_str("�")?;
+                    }
+                }
+                Ok(())
+            }
+            Value::Integer(index) => index.fmt(f),
+            other => f.write_str(other.type_name()),
+        }
     }
 }
 
@@ -301,9 +318,44 @@ pub(crate) fn add_frozen_guard<T, M: UserDataMethods<T>>(methods: &mut M, label:
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::{self, Write as _};
+
     use mlua::{Lua, Table, Value};
 
-    use super::{Unsealed, read_only_proxy, read_only_walk, unseal, view_data};
+    use super::{Unsealed, key_text, read_only_proxy, read_only_walk, unseal, view_data};
+
+    #[test]
+    fn key_text_writes_valid_lua_bytes_directly_to_the_diagnostic() {
+        struct Sink<'a>(&'a [u8]);
+
+        impl fmt::Write for Sink<'_> {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                assert_eq!(text.as_ptr(), self.0.as_ptr());
+                self.0 = &self.0[text.len()..];
+                Ok(())
+            }
+        }
+
+        let lua = Lua::new();
+        let name = lua.create_string("é".repeat(8192)).unwrap();
+        let bytes = name.as_bytes();
+        let mut sink = Sink(&bytes);
+        write!(sink, "{}", key_text(&Value::String(name))).unwrap();
+        assert!(sink.0.is_empty());
+    }
+
+    #[test]
+    fn key_text_preserves_lossy_utf8_across_adjacent_and_incomplete_sequences() {
+        let lua = Lua::new();
+        for first in 0..=u8::MAX {
+            let bytes = [first, 0x80, 0x80, b'a', 0xff, 0xe2, 0x82];
+            let key = Value::String(lua.create_string(bytes).unwrap());
+            assert_eq!(
+                format!("{}", key_text(&key)),
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+    }
 
     #[test]
     fn walking_and_measuring_a_nested_seal_do_not_copy_its_label() {

@@ -164,11 +164,11 @@ fn read_only_json_value(
             lua,
             Value::Table(data),
             move |key| {
-                let field = match key {
-                    Value::String(_) => format!("'{}'", key_text(key)),
-                    other => key_text(other),
-                };
-                format!("{name} is read-only: cannot set field {field}")
+                let quote = if key.is_string() { "'" } else { "" };
+                format!(
+                    "{name} is read-only: cannot set field {quote}{}{quote}",
+                    key_text(key)
+                )
             },
             label,
         )

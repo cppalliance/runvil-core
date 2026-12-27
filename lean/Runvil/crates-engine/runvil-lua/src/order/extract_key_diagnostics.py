@@ -74,7 +74,7 @@ def specialize(folder: Path) -> str:
 
     paths = {
         "array": "9ec0691f04bd72d644e35e98a01f8c85e70dd3b1ba4c90310bad1e6e26fb1e21",
-        "adhoc_info": "1c47b9d8b1cbfc126093b0b51d5e1337515b4289f1390bffd32991cb0676ec70",
+        "adhoc_info": "7593185ef1d50ab21588f7d854b3919f93edfbd2bc9c555e4f56fcd16f267fa5",
         "defined_globals": "95ac1016fb3f4b52da0f615215b527fffe2256afe063ee0801a14665787acf0a",
         "into_key": "f43f0ed9424444b2ee2042767db06d93edaac839d9e5f275c549df8386952694",
     }

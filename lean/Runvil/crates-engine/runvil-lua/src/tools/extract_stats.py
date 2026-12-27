@@ -64,7 +64,7 @@ def specialize(folder: Path) -> str:
     src = (root / "crates-engine/runvil-lua/src/tools.rs").read_text(encoding="utf8")
     proxy = src[src.index("fn view_proxy("):].split("\n}", 1)[0] + "\n}"
     visible = src[src.index("    fn visible(&self,"):src.index("    fn lookup(&self,")].strip()
-    if (digest(proxy) != "34869e61cb1df2088929d3aa2a8f4ed26a74f48e2675fe4c577a6f37fc94acfe"
+    if (digest(proxy) != "9c251c628c979aaf03b7c29e9511f2ee7d54b299a21feda40b4bc5641057acfc"
             or digest(visible) != "fc10d7d5df9f76ed44337121c1aa9f3234713f595bef50ca6b5185040dda56c7"):
         raise ValueError("review Lua visibility and proxy")
     return """def total (k : Nat) (acc : Option Nat) : List Row → Option Nat

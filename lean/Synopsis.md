@@ -58,7 +58,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [lib.rs](../crates-engine/runvil-markdown/src/lib.rs) | Exports `push_escaped_title` for appending to an existing path buffer. |
 | [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
 | [tools.md](../docs/engine/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
-| [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Tests repeated walks, length and the diagnostic conversion. |
+| [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Renders key chunks into the caller’s formatter. Tests repeated walks, length, byte identity and malformed UTF-8. |
 | [prose.rs](../crates-engine/runvil-lua/src/prose.rs) | Takes a shared snapshot before lookup, rejects reentrant reads and caches successful text. Tests recovery after a recursive access. |
 | [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
 | [hardening.rs](../crates-engine/runvil-lua/src/hardening.rs) | Publishes the same cancellation slot to the main hook and native callbacks at VM setup. |
@@ -153,7 +153,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [public-api.txt](../crates/runvil-types/public-api.txt) | Records the borrowed iterator in the shared types API. |
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/answer.rs) | Names the reason for a task suspension and maps it to a Lua status tag. |
 | [request.rs](../crates-engine/runvil-lua/src/protocol/request.rs) | Defines the 22 yielded request variants, including separate cancellation of an internal timer. The dispatch adapter checks their compiled names and order. |
-| [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Shares the live `sys` object with lazy renders and installs arguments after checking their object shape. Diagnostic conversion can itself fail. |
+| [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Shares the live `sys` object with lazy renders and installs arguments after checking their object shape. Quotes string fields directly in read-only diagnostics. Diagnostic conversion can itself fail. |
 | [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
 | [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
@@ -556,6 +556,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [KeyText.lean](Runvil/crates-engine/runvil-lua/src/proxy/KeyText.lean) | **Compiled projection.** Direct key formatting preserves prior text, matches Rust’s lossy UTF-8 chunks and writes the exact output width. At most three bytes per input byte. Valid strings retain their bytes. |
+| [extract_key_text.py](Runvil/crates-engine/runvil-lua/src/proxy/extract_key_text.py) | **Adapter.** Checks Charon dispatch, chunk loop, direct writes, replacement literal and error branches. Assumes the standard UTF-8 partition and successful formatting. Excludes destination capacity, debug quoting and callers that need owned text. |
 | [KeyDiagnostics.lean](Runvil/crates-engine/runvil-lua/src/order/KeyDiagnostics.lean) | **Compiled projection and composition.** Tool arrays, ad hoc options and Pack globals render the first least invalid key once. An iteration fault bypasses all key rendering, even with earlier candidates. Arbitrary per-label costs are charged only to the winner. |
 | [extract_key_diagnostics.py](Runvil/crates-engine/runvil-lua/src/order/extract_key_diagnostics.py) | **Adapter.** Checks compiled selection, iteration error and formatting paths for all three callers. Assumes the supplied entry classifications, shared key order and key formatting. Counts requests for a label, excluding the separate cost of formatting a selected key. |
 | [NumberWriter.lean](Runvil/crates-engine/runvil-lua/src/json/NumberWriter.lean) | **Compiled projection and composition.** Initialized numeric slices fit the 20-byte integer and 24-byte float buffers. Numeric characters cannot inject a row break. The container writer accepts those bytes directly and charges one node. |

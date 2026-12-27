@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — formatting the winning key created an extra full string
+
+[The key formatter](../crates-engine/runvil-lua/src/proxy.rs) copied a Lua string before inserting it into errors. It now writes valid runs directly, with one replacement per invalid chunk. The address regression failed before the change. A Rust allocation probe on the plain-table offer path with a 1 MiB winning key measured 2,097,417 → 1,048,841 requested bytes. [KeyText](Runvil/crates-engine/runvil-lua/src/proxy/KeyText.lean) bounds logical writes. Debug quoting and lookups requiring a string may still allocate.
+
 ## Fixed — discarded tool and prelude keys were formatted eagerly
 
 Tools and prelude validation built descriptions during iteration, although only one could reach the caller. They now render the winning key after a successful walk. For a plain table with key 0 and 128 losing 8 KiB keys, a Rust allocation probe of the offer scan measured 1,050,839 → 2,263 requested bytes with identical error text. The probe used a plain-table view and excludes Lua allocations. [KeyDiagnostics](Runvil/crates-engine/runvil-lua/src/order/KeyDiagnostics.lean) covers error precedence and the exact rendering count.
