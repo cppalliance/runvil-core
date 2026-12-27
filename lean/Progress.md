@@ -1,13 +1,14 @@
 # Engine verification
 
-Goal — prove caller-visible behavior and bound avoidable copies across all eight Engine crates.
+Prove caller-visible behavior and bound avoidable copying in all eight Engine crates.
+The [file synopsis](Synopsis.md) distinguishes extraction, models and tests. See [findings](Findings.md) and [trust limits](README.md).
 
-| Area | Checked so far | Next |
+| Area | Checked examples | Open work |
 | --- | --- | --- |
-| Engine and runtime | Effect provenance, drain from first exhaustion and round bounds, admission, startup, roster, catalog consistency and frozen counter seeding, VM return handoff, chat and tool file permissions, spawn priority, conditional FIFO and responsive polling bounds, reply-clock handoff, separate timer ownership and priority, linear batch readiness and order independence, settlement, cancellation debt, store, schema traversal, paths, JSON kinds, numeric bounds and string probes | Callback contracts and remaining diagnostic costs |
-| Engine types | Stamp exhaustion, cancellation, completed waiter cleanup and bounded-depth release, paths, catalog ownership and early refusal, shared preludes, replay keys, optional task seeds, event tags and decoder positions, tool-call and inference metrics, seed, decisions and names | Remaining nested codecs |
-| Prompt and Markdown | Help index, arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips, absolute and library-relative paths, escaped address round trips, ordered search, first missing step, alternatives, signed indices, level shifts and malformed paths, shared placeholder syntax | Traversal and diagnostic costs |
-| Lua and Plugin | VM setup and cancellation, prelude and Pack identity, live tool arrays and bounded offer snapshots, reusable offer keys and borrowed Pack and statistics scans, views and handles, lazy prose and library cleanup, coroutine errors, task status, timed wait cleanup, aliases and result slots, content sequences and tool envelopes, message grouping and compaction, JSON cache ownership, stable key sorting, pairs snapshots and join and fanout list reuse, store and files | Nested conversion and remaining copy costs |
-| VFS | In-memory I/O in lock order, session closure and reference balance, mode changes, literal descendant names, permissions and path reuse and late refusals, conflicts, reply clocks, idempotent normalization and mount path reuse, metadata, range buffer reuse, glob retention, view sharing, containment, real reads, staging isolation, publication, parent rollback, append, removal, rename, OS, mounted and store errors | Independent mounts and external changes |
+| Engine and runtime | Stamp exhaustion and drain, admission, FIFO, permissions, task and timer isolation, wait priority, replies and settlement | Task sends, callback effects and diagnostic costs |
+| Engine types | Waiter release, shared catalogs, replay keys, events, metrics and decoder positions | Nested codecs |
+| Prompt and Markdown | Source ranges, Unicode, placeholders, address round trips and ordered lookup | Traversal and diagnostic costs |
+| Lua and Plugin | Prelude identity, timed waits, result slots, join and fanout reuse, sorting and tool snapshots | Nested conversion and remaining copy costs |
+| VFS | In-memory operations, mounts, descendant permissions, staging, rollback, publication and I/O errors | Independent mounts and external changes |
 
-The build audits imported public theorems. Rust correspondence ranges from extraction to source-checked models. See the [file synopsis](Synopsis.md), [findings](Findings.md) and [trust limits](README.md).
+After rebasing onto `8f00c6c6`, checkpoint `071fba75` passed 278 extraction checks, fresh kernel replay (1,617 registered claims), 27 effect trace entries and workspace nextest (4,835 passed, 52 skipped).
