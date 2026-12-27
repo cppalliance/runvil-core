@@ -218,4 +218,138 @@ theorem no_reclaim (s : State) (task : UInt32)
       subst i
       simpa [Candidate.holder, UInt32.toNat_inj] using fresh q m
 
+/-- A path back to the cancellation root through inline calls only.
+    Independently owned tasks are handled by abandon_owned_tasks. -/
+private inductive Path (a : Arena) (ids : List UInt32) : UInt32 → UInt32 → Prop
+  | here {i} : Path a ids i i
+  | up {i p r} : i ∈ children a ids p → Path a ids p r → Path a ids i r
+
+private theorem extend {i p r : UInt32} (h : Path a ids i p) (edge : p ∈ children a ids r) :
+    Path a ids i r := by
+  induction h with
+  | here => exact .up edge .here
+  | up e _ ih => exact .up e (ih edge)
+
+private theorem reaches {i r : UInt32} (mem : i ∈ visits a order ids r) : Path a ids i r := by
+  induction r using visits.induct a order ids with
+  | case1 r ih =>
+    rw [visits, List.mem_append] at mem
+    rcases mem with sub | last
+    · obtain ⟨child, _, inside⟩ := List.mem_flatMap.mp sub
+      exact extend a ids (ih child inside) child.property
+    · cases List.mem_singleton.mp last
+      exact .here
+
+include order in
+private theorem lower {i r : UInt32} (path : Path a ids i r) : r.toNat ≤ i.toNat := by
+  induction path with
+  | here => exact Nat.le_refl _
+  | up e _ ih => exact Nat.le_trans ih (Nat.le_of_lt (deeper a order ids e))
+
+private theorem parent_unique {i p q : UInt32} (h : i ∈ children a ids p)
+    (k : i ∈ children a ids q) : p = q := by
+  have x : Id.run (a.kind i).parent = some p := eq_of_beq (List.mem_filter.mp h).2
+  have y : Id.run (a.kind i).parent = some q := eq_of_beq (List.mem_filter.mp k).2
+  exact Option.some.inj (x.symm.trans y)
+
+include order in
+private theorem branch_unique {i x y r : UInt32}
+    (left : Path a ids i x) (right : Path a ids i y)
+    (e : x ∈ children a ids r) (f : y ∈ children a ids r) : x = y := by
+  induction left with
+  | here =>
+    cases right with
+    | here => rfl
+    | up edge rest =>
+      cases parent_unique a ids edge e
+      exact False.elim (Nat.not_le_of_gt (deeper a order ids f) (lower a order ids rest))
+  | up edge rest ih =>
+    cases right with
+    | here =>
+      cases parent_unique a ids edge f
+      exact False.elim (Nat.not_le_of_gt (deeper a order ids e) (lower a order ids rest))
+    | up edge' rest' =>
+      cases parent_unique a ids edge edge'
+      exact ih rest' e
+
+/-- No two sibling calls can lead to the same slot. Each chain is cleaned
+    at most once in one traversal, including already finished calls. -/
+theorem visits_once (unique : ids.Nodup) (r : UInt32) :
+    (visits a order ids r).Nodup := by
+  induction r using visits.induct a order ids with
+  | case1 r ih =>
+    rw [visits, List.Nodup, List.pairwise_append, List.pairwise_flatMap]
+    have kids : (children a ids r).Nodup := unique.sublist List.filter_sublist
+    have pairs : (children a ids r).attach.Pairwise (fun x y => x.val ≠ y.val) := by
+      apply (List.pairwise_map (R := (· ≠ ·)) (f := fun x : { i // i ∈ children a ids r } => x.val)).mp
+      simpa [List.Nodup] using kids
+    refine ⟨⟨fun c _ => ih c, pairs.imp ?_⟩, by simp, ?_⟩
+    · intro x y neq i h j k eq
+      subst j
+      exact neq (branch_unique a order ids (reaches a order ids h) (reaches a order ids k)
+        x.property y.property)
+    · intro i h j k eq
+      cases List.mem_singleton.mp k
+      subst i
+      obtain ⟨child, _, inside⟩ := List.mem_flatMap.mp h
+      exact Nat.not_le_of_gt (deeper a order ids child.property)
+        (lower a order ids (reaches a order ids inside))
+
+/-- Every child vector contains indices only. Across the entire call walk
+    the number of child indices collected is one less than the visit count. -/
+theorem child_indices (r : UInt32) :
+    ((visits a order ids r).flatMap (children a ids)).length + 1 =
+      (visits a order ids r).length := by
+  induction r using visits.induct a order ids with
+  | case1 r ih =>
+    rw [visits, List.flatMap_append, List.length_append, List.length_append,
+        List.flatMap_singleton, List.length_singleton]
+    suffices aux : ∀ xs : List { i // i ∈ children a ids r },
+        let walk := xs.flatMap fun c => visits a order ids c.val
+        (walk.flatMap (children a ids)).length + xs.length = walk.length by
+      simpa using aux (children a ids r).attach
+    intro xs
+    induction xs with
+    | nil => simp
+    | cons c xs step =>
+      have child := ih c
+      simp only [List.flatMap_cons, List.flatMap_append, List.length_append,
+        List.length_cons] at step ⊢
+      omega
+
+private theorem Path.within {i r : UInt32} (path : Path a ids i r)
+    (root : (a.kind r).parent = none) : Within a i r := by
+  induction path with
+  | here => exact .base root
+  | @up i p r edge _ ih =>
+    refine .call ?_ (ih root)
+    have e : Id.run (a.kind i).parent = some p := eq_of_beq (List.mem_filter.mp edge).2
+    cases h : a.kind i <;> rw [h] at e
+    · contradiction
+    · rename_i q
+      change some q = some p at e
+      cases e
+      rfl
+    · contradiction
+
+include complete in
+/-- The direct recursive walk under a task or the run root visits exactly
+    its inline calls and itself. A spawned task starts a separate tree. -/
+theorem visits_iff (r i : UInt32) (root : (a.kind r).parent = none) :
+    i ∈ visits a order ids r ↔ Within a i r :=
+  ⟨fun h => (reaches a order ids h).within a ids root,
+    borrowers_visited a order ids complete⟩
+
+theorem bounded (unique : ids.Nodup) (r : UInt32) (valid : r ∈ ids) :
+    (visits a order ids r).length ≤ ids.length ∧
+      ((visits a order ids r).flatMap (children a ids)).length < ids.length := by
+  have count : (visits a order ids r).length ≤ ids.length := by
+    apply (visits_once a order ids unique r).length_le_of_subset
+    intro i h
+    have path := reaches a order ids h
+    cases path with
+    | here => exact valid
+    | up e _ => exact (List.mem_filter.mp e).1
+  exact ⟨count, by have := child_indices a order ids r; omega⟩
+
 end Runvil.Admission.Release

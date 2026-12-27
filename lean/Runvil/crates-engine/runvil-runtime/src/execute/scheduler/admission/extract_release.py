@@ -108,6 +108,8 @@ def specialize(folder: Path) -> str:
                             if variant is not None and 'Enum' in types[adt['id']]['kind']:
                                 label = types[adt["id"]]["kind"]["Enum"][variant]["name"]
                         val = label + "(" + ",".join(map(operand, items)) + ")"
+                    if "Projection" in dst["kind"]:
+                        trace.append(("write", read(dst), val))
                     write(dst, val)
                 elif "Call" in k:
                     call = k["Call"]["call"]
@@ -142,11 +144,16 @@ def specialize(folder: Path) -> str:
               and "Ident" in f["item_meta"]["name"][-1]]
         return project(f)
 
+    entered = "index_mut." + str(chain.index("entered"))
+    access = "index_mut." + str(chain.index("access"))
     finish = method("chain", "finish")
     before = finish[:finish.index("release") + 1]
     check(before, ["index_mut", "prompt", "as_ref", "current", "section", "index", "map_or", "parent",
                    ([], []), "take", "take", "and_then", "drop", "settle_owned_tasks",
                    (["deref", "join_owned_tasks"], []), "drop", "index_mut", "clear_ended", "release"])
+    check(args["finish"]["index_mut"], [[chains, "2"], [chains, "2"]])
+    check(args["finish"]["take"], [[entered], [access]])
+    check(args["finish"]["clear_ended"], [["index_mut"]])
     check(args["finish"]["release"], [[admission, "2"]])
     check(args["finish"]["settle_owned_tasks"][0][:2], ["1", "2"])
 
@@ -169,7 +176,7 @@ def specialize(folder: Path) -> str:
                   ["next", (["Break"], []), "abort_subtree", "Continue"],
                   "abandon_owned_tasks", "retain", "awaited_by", "into_iter",
                   ["next", (["Break"], []), "abort_effect", "Continue"],
-                  "index_mut", "clear_ended", "take", "drop_aborted",
+                  "index_mut", ("write", entered, "None()"), "clear_ended", "take", "drop_aborted",
                   (["deref", "join_owned_tasks"], []), "return"])
     calls = args["abort_subtree"]
     check(calls["call_children"], [[chains, "2"]])
@@ -178,6 +185,9 @@ def specialize(folder: Path) -> str:
     check(calls["next"], [["into_iter"], ["into_iter"]])
     check(calls["abort_subtree"], [["1", "next.0"]])
     check(calls["abandon_owned_tasks"], [["1", "2", "OwnerAborted()"]])
+    check(calls["index_mut"], [[chains, "2"]])
+    check(calls["clear_ended"], [["index_mut"]])
+    check(calls["take"], [[access]])
     check(calls["drop_aborted"], [[admission, "2"]])
 
     # Check the task-backed entry from cancel_task into this unconditional walk.
