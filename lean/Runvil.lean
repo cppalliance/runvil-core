@@ -227,6 +227,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admissi
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.ReplyClock
 import Runvil.«crates-engine».«runvil-lua».src.var.Rebuild
 import Runvil.«crates-engine».«runvil-lua».src.models.Selection
+import Runvil.«crates-engine».«runvil-lua».src.projection.Fragments
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -235,6 +236,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Fragments.projection,
       ``ModelSelection.publication, ``ModelSelection.failure,
       ``ModelSelection.get_preserves_current, ``ModelSelection.current_iff,
       ``ModelSelection.use_current, ``ModelSelection.catalog,

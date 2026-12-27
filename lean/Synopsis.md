@@ -18,8 +18,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [windows.rs](../crates-engine/runvil-vfs/src/real/windows.rs) | Maps Windows paths and file types. Replacement now uses the shared host rename without removing an existing destination first. |
 | [unix.rs](../crates-engine/runvil-vfs/src/real/unix.rs) | Provides Unix metadata and permission operations. Uses the common rename path. |
 | [fallback.rs](../crates-engine/runvil-vfs/src/real/fallback.rs) | Provides portable metadata defaults. Uses the common rename path. |
-| [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. |
-| [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations and replies across batch boundaries. |
+| [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. Coalesces an authored turn directly into wire blocks. |
+| [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations, replies across batch boundaries and prefix buffer reuse. |
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
@@ -447,6 +447,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Fragments.lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) | **Projection.** For one authored turn of any length, appending text and nonempty parts preserves block order, role separators and the empty-text rule before calls. Charged payload bytes equal emitted bytes. |
+| [extract_fragments.py](Runvil/crates-engine/runvil-lua/src/projection/extract_fragments.py) | **Adapter.** Checks the projection loop, append and finish calls and both moves of the accumulated string. Assumes validated turn boundaries and standard string and block operations. Excludes allocator growth, call arguments and replay. |
 | [Selection.lean](Runvil/crates-engine/runvil-lua/src/models/Selection.lean) | **Projection.** Selecting a model publishes only after configuration and both locks succeed, cloning the binding once. Lookup preserves selection. Current observes the approved binding and catalog filtering keeps order and dense indexes. |
 | [extract_model_selection.py](Runvil/crates-engine/runvil-lua/src/models/extract_model_selection.py) | **Adapter.** Checks four model callbacks against Charon. Assumes configuration, filtering inputs, lock outcomes, stable state and successful Lua returns. |
 | [Rebuild.lean](Runvil/crates-engine/runvil-lua/src/var/Rebuild.lean) | **Projection.** An absent seed or object initializes the variable store. Rebuilding preserves both JSON shapes and child order with one place and two backing tables per container and one conversion per scalar. |

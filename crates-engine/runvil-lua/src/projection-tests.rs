@@ -135,6 +135,53 @@ fn consecutive_same_role_user_messages_normalize_into_one() {
 }
 
 #[test]
+fn mixed_turn_moves_the_text_prefix_and_keeps_parts_boundaries() {
+    let image = MessageRecord {
+        content: MessageContent::Parts(NonEmpty::new(
+            ContentPart::ImageUrl("img".into()),
+            vec![ContentPart::Text("caption".into())],
+        )),
+        ..user("")
+    };
+    let records = [
+        MessageRecord {
+            meta: Some(json!({"local": "hidden"})),
+            ..user("before")
+        },
+        user(""),
+        user("after"),
+        image,
+        user(""),
+        user("last"),
+    ];
+    let original = records.clone();
+    let projected = project_messages(&records).expect("mixed user turn");
+    assert_eq!(records, original);
+    assert_eq!(projected.len(), 1);
+    let mut fragments = super::Fragments::default();
+    fragments.append(&records[0].content, "");
+    fragments.append(&records[2].content, "\n\n");
+    let prefix = fragments.text.as_ptr();
+    fragments.append(&records[3].content, "\n\n");
+    assert_eq!(fragments.text.capacity(), 0);
+    let runvil_types::BlockContent::Text { text, .. } = &fragments.blocks[0].kind else {
+        panic!("expected a plain prefix");
+    };
+    assert_eq!(
+        text.as_ptr(),
+        prefix,
+        "move the accumulated string into its block"
+    );
+    assert_eq!(text, "before\n\nafter");
+    let blocks = &projected[0].blocks;
+    assert_eq!(&blocks[..4], fragments.blocks.as_slice());
+    assert_eq!(
+        &blocks[4..],
+        ["\n\n", "\n\n", "last"].map(runvil_types::MessageBlock::text)
+    );
+}
+
+#[test]
 fn streaming_fragments_coalesce_into_one_assistant_result() {
     let records = vec![
         user("hi"),

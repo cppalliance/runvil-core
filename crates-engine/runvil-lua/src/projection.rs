@@ -23,7 +23,6 @@
 //! - Model output is replayed item for item. Local ids and `meta` stay
 //!   in the list. The provider translator owns its wire format.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use runvil_types::{
@@ -32,7 +31,7 @@ use runvil_types::{
 };
 
 use crate::error::{Result, make_lua_runtime_error};
-use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty, ToolCallRecord};
+use crate::protocol::{ContentPart, MessageContent, MessageRecord, ToolCallRecord};
 
 /// Validates and projects one author-built message list into the wire
 /// messages for one model dispatch.
@@ -43,107 +42,22 @@ use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty, Tool
 pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<Message>> {
     validate(messages)?;
     let system_len = leading_system_len(messages);
-    let mut projected: Vec<Cow<'_, MessageRecord>> = Vec::with_capacity(messages.len());
-    match system_len {
-        0 => {}
-        1 => projected.push(Cow::Borrowed(messages[0].as_ref())),
-        _ => {
-            let mut composed = String::new();
-            for (position, item) in messages[..system_len].iter().enumerate() {
-                if position > 0 {
-                    composed.push_str("\n\n");
-                }
-                if let MessageContent::Text(text) = &item.as_ref().content {
-                    composed.push_str(text);
-                }
+    let mut history = Vec::new();
+    let mut items = messages.iter().map(AsRef::as_ref).peekable();
+    if system_len > 1 {
+        let mut composed = String::new();
+        for (position, record) in items.by_ref().take(system_len).enumerate() {
+            if position > 0 {
+                composed.push_str("\n\n");
             }
-            projected.push(Cow::Owned(MessageRecord {
-                role: MessageRole::System,
-                content: MessageContent::Text(composed),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                meta: None,
-                output: Vec::new(),
-                is_error: false,
-            }));
+            if let MessageContent::Text(text) = &record.content {
+                composed.push_str(text);
+            }
         }
+        history.push(Message::text(MessageRole::System, composed));
     }
-    let coalesce =
-        |left: &mut MessageContent, right: &MessageContent, separator: &str| match (left, right) {
-            (MessageContent::Text(a), MessageContent::Text(b)) => {
-                if a.is_empty() {
-                    a.clone_from(b);
-                } else if !b.is_empty() {
-                    a.push_str(separator);
-                    a.push_str(b);
-                }
-            }
-            (MessageContent::Parts(parts), _) => {
-                if !separator.is_empty() {
-                    parts.extend([ContentPart::Text(separator.to_owned())]);
-                }
-                match right {
-                    MessageContent::Text(text) if !text.is_empty() => {
-                        parts.extend([ContentPart::Text(text.clone())]);
-                    }
-                    MessageContent::Text(_) => {}
-                    MessageContent::Parts(more) => parts.extend(more.iter().cloned()),
-                }
-            }
-            (left @ MessageContent::Text(_), MessageContent::Parts(parts)) => {
-                let leading_text =
-                    match std::mem::replace(left, MessageContent::Text(String::new())) {
-                        MessageContent::Text(text) => text,
-                        MessageContent::Parts(_) => unreachable!("matched MessageContent::Text"),
-                    };
-                let mut combined =
-                    Vec::with_capacity(parts.len() + usize::from(!leading_text.is_empty()) + 1);
-                if !leading_text.is_empty() {
-                    combined.push(ContentPart::Text(leading_text));
-                }
-                if !separator.is_empty() {
-                    combined.push(ContentPart::Text(separator.to_owned()));
-                }
-                combined.extend(parts.iter().cloned());
-                if let Some(non_empty) = NonEmpty::from_vec(combined) {
-                    *left = MessageContent::Parts(non_empty);
-                }
-            }
-        };
-    for item in &messages[system_len..] {
-        let record = item.as_ref();
-        match projected.last_mut() {
-            Some(last) if !last.output.is_empty() || !record.output.is_empty() => {
-                projected.push(Cow::Borrowed(record));
-            }
-            Some(last)
-                if last.role == record.role
-                    && last.tool_calls.is_empty()
-                    && record.tool_calls.is_empty()
-                    && matches!(last.role, MessageRole::User | MessageRole::Assistant) =>
-            {
-                let separator = if last.role == MessageRole::User {
-                    "\n\n"
-                } else {
-                    ""
-                };
-                coalesce(&mut last.to_mut().content, &record.content, separator);
-            }
-            Some(last)
-                if last.role == MessageRole::Assistant
-                    && last.tool_calls.is_empty()
-                    && record.role == MessageRole::Assistant =>
-            {
-                let last = last.to_mut();
-                coalesce(&mut last.content, &record.content, "");
-                last.tool_calls.clone_from(&record.tool_calls);
-            }
-            _ => projected.push(Cow::Borrowed(record)),
-        }
-    }
-    let mut history = Vec::with_capacity(projected.len());
     let mut original_ids = BTreeMap::new();
-    for record in projected {
+    while let Some(record) = items.next() {
         if !record.output.is_empty() {
             let calls = record
                 .output
@@ -152,7 +66,7 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 .filter(|call| call.executor == ToolExecutor::Client);
             for (local, original) in record.tool_calls.iter().zip(calls) {
                 if local.id != original.id {
-                    original_ids.insert(local.id.clone(), original.id.clone());
+                    original_ids.insert(local.id.as_str(), original.id.as_str());
                 }
             }
             history.extend_from_slice(&record.output);
@@ -170,27 +84,34 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                     .collect(),
             };
             history.push(Message::tool_reply(ToolReply {
-                call_id: original_ids.remove(id).unwrap_or_else(|| id.clone()),
+                call_id: original_ids.remove(id.as_str()).unwrap_or(id).to_owned(),
                 content,
                 is_error: record.is_error,
             }));
         } else {
-            let mut blocks = match &record.content {
-                MessageContent::Text(text) if text.is_empty() && !record.tool_calls.is_empty() => {
-                    Vec::new()
-                }
-                MessageContent::Text(text) => vec![MessageBlock::text(text)],
-                MessageContent::Parts(parts) => parts
-                    .iter()
-                    .map(|part| match part {
-                        ContentPart::Text(text) => MessageBlock::text(text),
-                        ContentPart::ImageUrl(url) => {
-                            MessageBlock::new(BlockContent::Image(ImageSource { url: url.clone() }))
-                        }
+            let role = record.role;
+            let mut fragments = Fragments::default();
+            fragments.append(&record.content, "");
+            let mut calls = &record.tool_calls;
+            if matches!(role, MessageRole::User | MessageRole::Assistant) {
+                let separator = if role == MessageRole::User {
+                    "\n\n"
+                } else {
+                    ""
+                };
+                while calls.is_empty()
+                    && let Some(next) = items.next_if(|item| {
+                        item.role == role
+                            && item.output.is_empty()
+                            && (role == MessageRole::Assistant || item.tool_calls.is_empty())
                     })
-                    .collect(),
-            };
-            for call in &record.tool_calls {
+                {
+                    fragments.append(&next.content, separator);
+                    calls = &next.tool_calls;
+                }
+            }
+            let mut blocks = fragments.finish(!calls.is_empty());
+            for call in calls {
                 let call = ToolCall::from_parts(&call.id, &call.name, call.arguments.clone())
                     .map_err(|error| make_lua_runtime_error(error.message))?;
                 blocks.push(MessageBlock::tool_call(call));
@@ -199,6 +120,58 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
         }
     }
     Ok(history)
+}
+
+/// One authored turn. Keep only its outgoing text until the first nonempty
+/// parts list. From that point on, append directly to the outgoing blocks.
+#[derive(Default)]
+struct Fragments {
+    text: String,
+    blocks: Vec<MessageBlock>,
+}
+
+impl Fragments {
+    fn append(&mut self, content: &MessageContent, separator: &str) {
+        if self.blocks.is_empty() {
+            if let MessageContent::Text(text) = content {
+                if !self.text.is_empty() && !text.is_empty() {
+                    self.text.push_str(separator);
+                }
+                self.text.push_str(text);
+                return;
+            }
+            if !self.text.is_empty() {
+                self.blocks
+                    .push(MessageBlock::text(std::mem::take(&mut self.text)));
+            }
+        }
+        if !separator.is_empty() {
+            self.blocks.push(MessageBlock::text(separator));
+        }
+        match content {
+            MessageContent::Text(text) if !text.is_empty() => {
+                self.blocks.push(MessageBlock::text(text));
+            }
+            MessageContent::Text(_) => {}
+            MessageContent::Parts(parts) => {
+                for part in parts {
+                    self.blocks.push(match part {
+                        ContentPart::Text(text) => MessageBlock::text(text),
+                        ContentPart::ImageUrl(url) => {
+                            MessageBlock::new(BlockContent::Image(ImageSource { url: url.clone() }))
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, has_calls: bool) -> Vec<MessageBlock> {
+        if self.blocks.is_empty() && (!has_calls || !self.text.is_empty()) {
+            self.blocks.push(MessageBlock::text(self.text));
+        }
+        self.blocks
+    }
 }
 
 /// The cross-record validation pass: every rule that rejects a list, each

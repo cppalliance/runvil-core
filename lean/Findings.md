@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — merging fragments copied discarded metadata and retained text twice
+
+[Projection](../crates-engine/runvil-lua/src/projection.rs) cloned the first record when merging a turn and copied its contents again into wire blocks. One turn now builds outgoing blocks directly and moves the text prefix. [Lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) checks ordering and explicit byte copies. Charging a second prefix copy fails the proof. A release comparison of 100,000 five-record histories matched. A 1 MB text plus 1 MB URL case with 8 KB local metadata requested 2,001,122 bytes across five allocations, down from 4,009,004 across eleven. These counts exclude input construction and measure allocation requests, not peak residency.
+
 ## Fixed — repeated linear scans of the waiting spawn queue
 
 [Admission](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) searched every queued spawn for each missing holder. [SpawnOrder](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnOrder.lean) checks the sortedness needed for binary search without an auxiliary index. In an isolated release probe, 10,000 absent queries against 10,000 queued IDs took 47.2 ms before and 0.225 ms afterward. This measures membership alone.
