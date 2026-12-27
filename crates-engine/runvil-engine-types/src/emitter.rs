@@ -360,14 +360,15 @@ impl Emitter {
     }
 
     /// Reports one batch of tool calls the model requested in `round`,
-    /// unexecuted.
+    /// unexecuted. The builder runs once for an accepted report while the
+    /// sink is locked. It must not call back into that sink.
     pub fn assistant_tool_calls(
         &self,
         section: &str,
         turn: u32,
         round: InferenceRoundId,
         model: &str,
-        calls: &[ToolCallEvent],
+        calls: impl FnOnce() -> Vec<ToolCallEvent>,
     ) {
         self.emit(section, |section, provenance| Event::AssistantToolCalls {
             section,
@@ -375,7 +376,7 @@ impl Emitter {
             turn,
             round,
             model: model.to_owned(),
-            calls: calls.to_vec(),
+            calls: calls(),
         });
     }
 
@@ -614,6 +615,45 @@ mod tests {
             ],
             "each phase builds its own variant under the loading section"
         );
+    }
+
+    #[test]
+    fn tool_call_report_keeps_the_batch_and_nested_argument_buffers() {
+        let sink = EventSink::default();
+        let walk = emitter(&sink, root());
+        let args = serde_json::json!({"query": ["what is the weather?"]});
+        let events = vec![crate::metrics::ToolCallEvent::new("call_1", "search", args)];
+        let batch = events.as_ptr();
+        let query = events[0].arguments["query"][0]
+            .as_str()
+            .expect("text")
+            .as_ptr();
+        walk.assistant_tool_calls("Chat", 3, InferenceRoundId::new(2), "m", || events);
+        let reports = sink.take();
+        let [Event::AssistantToolCalls { calls, .. }] = reports.as_slice() else {
+            panic!("expected one tool call report")
+        };
+        assert_eq!(calls.as_ptr(), batch);
+        assert_eq!(
+            calls[0].arguments["query"][0]
+                .as_str()
+                .expect("text")
+                .as_ptr(),
+            query
+        );
+    }
+
+    #[test]
+    fn refused_tool_call_report_skips_the_event_batch() {
+        let sink = EventSink::default();
+        let walk = emitter(&sink, root());
+        sink.lock().buffer.seqs.insert(root(), u32::MAX);
+        for _ in 0..2 {
+            walk.assistant_tool_calls("Chat", 3, InferenceRoundId::new(2), "m", || {
+                panic!("a refused report must not construct the tool call records")
+            });
+        }
+        assert!(matches!(sink.take().as_slice(), [Event::RunFailed { .. }]));
     }
 
     #[test]

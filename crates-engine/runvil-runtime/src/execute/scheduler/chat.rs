@@ -551,26 +551,28 @@ impl Scheduler {
                     )
                 })?;
                 let tool_set = chain.ctx.tool_set();
-                let events: Vec<ToolCallEvent> = calls
-                    .iter()
-                    .map(|call| {
-                        let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
-                        let vendor = tool.and_then(|id| tool_set.vendor_for(id));
-                        ToolCallEvent::new(
-                            call.id(),
-                            call.name(),
-                            Value::Object(call.arguments.clone()),
-                        )
-                        .with_tool(tool.cloned())
-                        .with_vendor(vendor.map(str::to_owned))
-                    })
-                    .collect();
+                let events = || {
+                    calls
+                        .iter()
+                        .map(|call| {
+                            let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
+                            let vendor = tool.and_then(|id| tool_set.vendor_for(id));
+                            ToolCallEvent::new(
+                                call.id(),
+                                call.name(),
+                                Value::Object(call.arguments.clone()),
+                            )
+                            .with_tool(tool.cloned())
+                            .with_vendor(vendor.map(str::to_owned))
+                        })
+                        .collect()
+                };
                 reporting.emitter.assistant_tool_calls(
                     section,
                     turn,
                     round,
                     completion.model(),
-                    &events,
+                    events,
                 );
                 if let Some(rogue) = calls
                     .iter()

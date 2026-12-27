@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — tool-call report cloned the whole event batch
+
+[Chat reporting](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) built an owned batch, then
+[the emitter](../crates-engine/runvil-engine-types/src/emitter.rs) deep-copied it and discarded the original.
+Rust tests check the vector and nested JSON buffer addresses and skip the
+builder on refusal. [Lean](Runvil/crates-engine/runvil-engine-types/src/emitter/ToolCalls.lean) checks one
+argument clone per call on success, retained separately by the original
+completion and the report. Refusals build no event batch.
+
 ## Fixed — discarded model-turn strings
 
 [Model reporting](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) cloned the entire assembled reasoning

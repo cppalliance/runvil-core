@@ -80,6 +80,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.Mo
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StepChain
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Counters
 import Runvil.«crates-engine».«runvil-lua».src.UsageAnchor
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ToolCalls
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -88,6 +89,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Emitter.ToolCalls.refused, ``Emitter.ToolCalls.transfer,
+      ``Emitter.ToolCalls.issued, ``Emitter.ToolCalls.arguments_exact,
       ``UsageAnchor.measured_exact, ``UsageAnchor.replay_precheck,
       ``UsageAnchor.replay_admission, ``UsageAnchor.changed_history,
       ``Admission.Counters.addresses, ``Admission.Counters.initial_exact,
