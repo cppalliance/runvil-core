@@ -42,6 +42,35 @@ fn a_literal_backslash_in_a_descendant_cannot_change_the_policy_path() -> Result
 }
 
 #[test]
+#[cfg(unix)]
+fn a_real_name_cannot_redirect_a_glob_result_to_another_file() -> Result<(), VfsError> {
+    let temp = TempRoot::new("a_real_name_cannot_redirect_a_glob_result_to_another_file");
+    let access = rooted(&temp)?.acquire(Origin::new("real glob"))?;
+    access.write("/dir/a/b", b"nested")?;
+    access.write("/ok.txt", b"ok")?;
+    std::fs::write(temp.path().join(r"dir/a\b"), b"literal")
+        .expect("a Unix filename can contain a backslash");
+    let invalid = |path: &str| VfsError::InvalidPath {
+        path: path.to_owned(),
+        reason: crate::PathReason::Backslash,
+    };
+    // Returning "/dir/a\b" would cause a subsequent read to open "/dir/a/b".
+    for pattern in ["/dir/*", "/dir/*.txt", "/dir/*/", "/**"] {
+        assert_eq!(access.glob(pattern), Err(invalid(r"/dir/a\b")), "{pattern}");
+    }
+    assert_eq!(access.list("/dir"), Err(invalid(r"/dir/a\b")));
+    // An unrelated directory is not inspected.
+    assert_eq!(access.glob("/*.txt")?, ["/ok.txt"]);
+    assert_eq!(access.read("/dir/a/b")?, b"nested");
+
+    std::fs::write(temp.path().join(r"x\y"), b"root")
+        .expect("a Unix filename can contain a backslash");
+    assert_eq!(access.list("/"), Err(invalid(r"/x\y")));
+    assert_eq!(access.glob("/*"), Err(invalid(r"/x\y")));
+    Ok(())
+}
+
+#[test]
 fn a_glob_ending_in_double_star_requires_a_descendant() -> Result<(), VfsError> {
     let temp = TempRoot::new("a_glob_ending_in_double_star_requires_a_descendant");
     let real = rooted(&temp)?.acquire(Origin::new("real glob"))?;

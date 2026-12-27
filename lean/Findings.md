@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — a real glob result could point to a different file
+
+On Unix, a literal `a\b` and nested `a/b` can coexist. Glob returned the first spelling, but reading it opened the second file. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) covers both files. Listing and globbing now refuse a literal backslash in a visited directory even on nonmatches. [RealName](Runvil/crates-engine/runvil-vfs/src/real/RealName.lean) checks rejection and canonical spelling under ordinary OS component rules.
+
 ## Fixed — a completed cancellation future retained callbacks
 
 The old poll registered at every ancestor and left all registrations until the future itself was dropped, even for a flag already set. [Two regressions](../crates-engine/runvil-engine-types/src/cancel-tests.rs) failed with a callback still held after Ready. The future now releases the waiter on completion. [Waiters](Runvil/crates-engine/runvil-engine-types/src/cancel/Waiters.lean) checks cleanup under serialized registry operations and distinct live keys. Already detached callbacks can still run.

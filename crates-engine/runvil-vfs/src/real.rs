@@ -807,12 +807,28 @@ fn walk_root(pattern: &str) -> &str {
     }
 }
 
-/// `name`, a real file or directory name that `holder` holds, as UTF-8 text.
+fn virtual_child(holder: &str, name: &str) -> String {
+    if holder == "/" {
+        format!("/{name}")
+    } else {
+        format!("{holder}/{name}")
+    }
+}
+
+/// A single real entry name that can be used verbatim in a virtual path.
+/// A literal Unix backslash would be read as a separator on the way back.
 fn utf8_name<'a>(name: &'a OsStr, holder: &str) -> Result<&'a str, VfsError> {
-    std::str::from_utf8(name.as_encoded_bytes()).map_err(|err| VfsError::NotUtf8 {
+    let name = std::str::from_utf8(name.as_encoded_bytes()).map_err(|err| VfsError::NotUtf8 {
         path: holder.to_owned(),
         valid_up_to: err.valid_up_to(),
-    })
+    })?;
+    if name.contains('\\') {
+        return Err(VfsError::InvalidPath {
+            path: virtual_child(holder, name),
+            reason: PathReason::Backslash,
+        });
+    }
+    Ok(name)
 }
 
 /// Which entry types [`walk_glob`] keeps.
@@ -879,13 +895,7 @@ impl GlobWalker<'_> {
                     continue;
                 }
                 let file_type = entry.file_type().map_err(failed)?;
-                let child_path = || {
-                    if frame.virtual_dir == "/" {
-                        format!("/{name}")
-                    } else {
-                        format!("{}/{name}", frame.virtual_dir)
-                    }
-                };
+                let child_path = || virtual_child(&frame.virtual_dir, name);
                 if file_type.is_symlink() {
                     self.visit_symlink(&entry.path(), child_path(), is_match, should_descend);
                 } else if file_type.is_dir() {
