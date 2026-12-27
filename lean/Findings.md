@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — frontmatter line numbers could wrap
+
+[The header scanner](../crates-engine/runvil-prompt/src/frontmatter.rs) incremented a `u32` without checking. With the loop seeded at `u32::MAX` in an isolated Rust probe, the next delimiter caused a panic with overflow checks and returned zero without them. Both now return the existing parser arithmetic error. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks every count through the closing delimiter. The Rust regression exercises the shared operation at the boundary.
+
 ## Fixed — rejected prompt headers copied the entire body
 
 [Frontmatter splitting](../crates-engine/runvil-prompt/src/frontmatter.rs) normalized the file and allocated shared section text before the header was accepted. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks the borrowed ranges and deferred body cost. A Windows `Prompt::parse` probe moved a prebuilt 1 MiB body through the finder. For malformed YAML, allocation requests of at least 1 MiB totaled 1,048,592 bytes with LF and 2,097,194 with CRLF. Both fell to zero. Smaller allocations remain.

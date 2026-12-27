@@ -490,7 +490,7 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         let raw_line = first_line(&stripped[end..]);
         let line_start = end;
         end += raw_line.len();
-        line_count += 1;
+        line_count = crate::sections::line_add(line_count, 1)?;
         let line = raw_line.trim_end_matches(['\r', '\n']);
         if line.trim_end() == "---" {
             yaml_end = line_start;

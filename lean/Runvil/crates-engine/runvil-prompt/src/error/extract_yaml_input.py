@@ -14,6 +14,8 @@ ARGS = ("--start-from runvil_prompt::frontmatter::parse_frontmatter"
         " --start-from runvil_prompt::error::make_frontmatter_decode_error"
         " --start-from runvil_prompt::prompt::Prompt::parse_source"
         " --start-from runvil_prompt::prompt::Prompt::parse_body"
+        " --start-from runvil_prompt::sections::line_add --include runvil_prompt::sections::line_add"
+        " --opaque runvil_prompt::error::make_internal_error"
         " --opaque runvil_prompt::sections --opaque runvil_prompt::error::with_prompt_context"
         " --opaque runvil_prompt::error::on_line --opaque runvil_prompt::frontmatter::_::checked"
         " --opaque runvil_prompt::args --opaque runvil_lua"
@@ -84,11 +86,13 @@ def specialize(folder: Path) -> str:
           "contains len with_capacity find index push_str push add_with_overflow index strip_prefix push_str")
     check("first_line", "9b47af96e992c2b7448afe7795c6a448e91db21bf97828fddecfb440c7db36a4",
           "find index starts_with add_with_overflow index")
-    block, ops = check("split_frontmatter", "01bf91428f6eb13c6d57d39f6daaf84d90dfd70a7f03513e20fbd73615278db2",
+    check("line_add", "9b18852ca8f6dd9605414d369764fef63dc992b1115b9dc38beb99506a262f43",
+          "checked_add ok_or_else")
+    finish = "into_iter filter_map collect sub_with_overflow index index make_failure_error on_line"
+    block, ops = check("split_frontmatter", "261e704aae2fc6b01ecfae8f3b3c8b5e22edef83b530d418271b272b3440ccf2",
         "strip_prefix unwrap_or first_line trim ne make_failure_error on_line len new len index "
-        "first_line len add_with_overflow add_with_overflow trim_end_matches trim_end eq declared_key "
-        "entry and_modify new or_insert into_iter filter_map collect sub_with_overflow index index "
-        "make_failure_error on_line")
+        "first_line len add_with_overflow line_add branch trim_end_matches trim_end eq "
+        f"{finish} declared_key entry and_modify new or_insert from_residual {finish}")
 
     # Follow the two borrowed ranges through compiler temporaries.
     names = {q["index"]: q["name"] for q in block["locals"]["locals"] if q["name"]}
@@ -107,13 +111,24 @@ def specialize(folder: Path) -> str:
     def operand(label, index, which=-1):
         return origin([c for n, c in ops if n == label][which]["call"]["args"][index])
 
+    # The opening line and each increment use the same u32 constant.
+    init, = [a["Use"][0]["Const"]["Value"] for n, pair in ops if n == "="
+             for v, a in [pair] if names.get(v["kind"].get("Local")) == "line_count"
+             and "Const" in a["Use"][0]]
+    step, = [c["call"]["args"][1] for n, c in ops if n == "line_add"]
+    if (init[1][0] != {"Integer": {"Unsigned": ["U32", "1"]}} or
+            step != {"Const": {"Deduplicated": init[0]}} or operand("line_add", 0) != "line_count"):
+        raise ValueError("review opening and subsequent file line numbers")
     if (operand("sub_with_overflow", 0) != "yaml_start" or
             operand("index", 1, -2) != ("parser_start", "yaml_end") or
             operand("index", 1) != ("end",)):
         raise ValueError("YAML input bounds changed")
     # The one-byte subtraction, format literal and conversion policy are
     # specialized from the pinned source. Library operations remain trusted.
-    return """def parserBytes (file : List UInt8) (first stop : Nat) :=
+    return """def nextLine (line : Nat) : Option Nat :=
+  if line + 1 < 2^32 then some (line + 1) else none
+
+def parserBytes (file : List UInt8) (first stop : Nat) :=
   let start := first - 1
   (file.drop start).take (stop - start)
 

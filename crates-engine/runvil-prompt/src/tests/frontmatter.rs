@@ -7,6 +7,17 @@ use std::num::NonZeroU32;
 use super::*;
 
 #[test]
+fn the_last_source_line_is_representable_but_the_next_is_refused() {
+    use crate::sections::line_add;
+
+    let last = line_add(u32::MAX - 1, 1).expect("last source line");
+    assert_eq!(last, u32::MAX);
+    let error = line_add(last, 1).expect_err("one more line cannot wrap to zero");
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(error.message.contains("source line arithmetic overflowed"));
+}
+
+#[test]
 fn splitting_borrows_the_body_even_when_the_header_is_invalid() {
     for end in ["\n", "\r", "\r\n"] {
         let header = format!("---{end}uses: [a, b}}{end}---{end}");
