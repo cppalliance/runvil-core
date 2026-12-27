@@ -82,6 +82,12 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admissi
 import Runvil.«crates-engine».«runvil-lua».src.UsageAnchor
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ToolCalls
 import Runvil.crates.«runvil-types».src.inference.Exchange
+import Runvil.«crates-engine».«runvil-lua».src.protocol.answer.Blocked
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Parked
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Requests
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StoreDispatch
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StoreAnswer
+import Runvil.«crates-engine».«runvil-runtime».src.execute.section_context.SetupVm
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -90,6 +96,18 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``SetupVm.ready_iff, ``SetupVm.success_trace, ``SetupVm.first_error,
+      ``SetupVm.args_iff, ``SetupVm.bad_args, ``SetupVm.non_object,
+      ``StoreAnswer.lifecycle, ``StoreAnswer.success, ``StoreAnswer.code_matches,
+      ``StoreAnswer.classification, ``StoreAnswer.conflict_escapes,
+      ``StoreAnswer.ordinary_delivered,
+      ``StoreDispatch.no_store, ``StoreDispatch.no_access, ``StoreDispatch.denied,
+      ``StoreDispatch.opened,
+      ``Requests.routing, ``Requests.deferred, ``Requests.forward,
+      ``Requests.deferred_iff, ``Requests.admission_status, ``Requests.retry_admitted,
+      ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
+      ``Status.after_wake,
+      ``Status.distinct_tags,
       ``Exchange.map_exact,
       ``Exchange.projection_exact, ``Exchange.client_iff, ``Exchange.first_and_empty,
       ``Exchange.stops_at_first, ``Exchange.no_client,

@@ -121,6 +121,13 @@ full cycle of 2^64 creations can lose its callback to a new waiter.
 models the displacement. No runtime collision was observed. The wake
 guarantee assumes distinct live keys.
 
+## Store owner path at stamp refusal
+
+[Store dispatch](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/StoreDispatch.lean)
+copies the owner path after opening a view, before learning whether issuance
+has a stamp. At exhaustion that copy is discarded. The operation payload moves.
+Moving issuance earlier needs a review of error precedence and view cleanup.
+
 ## Observations that do not establish defects
 
 * A failed [delivery batch](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean)
