@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — estimating a conversation cloned its projected messages
+
+[Compaction](../crates-engine/runvil-lua/src/compactors.rs) built the entire outgoing history just to estimate its size. Both consumers now share [borrowed turns](../crates-engine/runvil-lua/src/projection.rs). [Estimate](Runvil/crates-engine/runvil-lua/src/compactors/Estimate.lean) checks equivalent totals and fallback under its codec assumptions. In isolated Linux allocation measurements four 1 MiB text records went from 15,729,760 bytes requested to zero, four replay items from 4,195,424 to zero, and a 1 MiB argument plus 1 MiB reply from 2,099,311 to 200. These totals exclude input setup and do not measure peak memory.
+
 ## Fixed — mounted operations rebuilt canonical paths
 
 [Routing](../crates-engine/runvil-vfs/src/router.rs) repeated canonicalization even when the backend needed the original path. [Mount paths](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) checks root reuse and the shorter suffix for nested mounts, including both arguments to copy and rename. A pointer identity regression failed before the fix. Debug builds still validate newly owned suffixes.

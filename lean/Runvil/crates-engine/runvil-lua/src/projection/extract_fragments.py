@@ -40,15 +40,12 @@ def specialize(folder: Path) -> str:
             raise ValueError(f"review {n} validation: {ops}")
         return ops
 
-    check("project_messages", "129721048ad624a6dda3185d92a402557540f49b8e19d90be93ae2a7c29c35ed",
-          "validate branch from_residual leading_system_len new iter map peekable new by_ref take "
-          "enumerate into_iter next push_str deref push_str text push new next is_empty clone new "
-          "into_vec deref iter map collect as_str remove deref unwrap_or to_owned tool_reply push "
-          "default append eq is_empty next_if append is_empty finish into_iter next clone from_parts "
-          "map_err branch from_residual tool_call push new push deref iter flat_map filter deref "
-          "iter zip into_iter next ne as_str as_str insert deref extend_from_slice")
-    check("call_once", "6bf03c71d02454c2ddb45ea11fec7113c6a8da52e0593d5415f688e157e4a2a8",
-          "eq is_empty eq is_empty")
+    check("project_messages", "74e0c50306432d2a133825b3b4ea4b645206b22ce701870ac7ca8aa86838b6b5",
+          "new new turns branch into_iter next new iter map enumerate into_iter next push_str deref push_str text push deref iter flat_map filter deref iter zip into_iter next ne as_str as_str insert deref extend_from_slice clone new into_vec deref iter map collect remove unwrap_or to_owned tool_reply push default append into_iter next trait append is_empty finish into_iter next clone from_parts map_err branch tool_call push from_residual new push from_residual")
+    check("turns", "183324edb04409e7e94508ccd8c3687499715c0a2e8890d2a82c0fece1c76a84",
+          "validate branch from_residual leading_system_len from_fn")
+    check("call_mut", "84c0a688e0ccb497148d4144b74c7fb0145d40f8aa31da842300362e34b9db0f",
+          "take split_first branch from_residual trait is_empty as_slice into_iter next is_empty trait ne is_empty ne is_empty deref deref split_at eq deref split_at")
     check("finish", "8cad56de7ab8b84a9aaf66c173b73dfd4c4025abe2fc01d1113e05a147eedb8b",
           "is_empty is_empty text push text push")
     ops = check("append", "4e47ecb58f41e5b1bde6965eaab38e8a2bb5ad86b6fcca69f6b5086d73e23d25",

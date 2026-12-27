@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [compactors-tests.rs](../crates-engine/runvil-lua/src/compactors-tests.rs) | Compares borrowed estimates against dispatch over all four rounding offsets, mixed parts, replay and escaped tool calls. Checks fallback for invalid calls and lists. |
 | [lib.rs](../crates-engine/runvil-markdown/src/lib.rs) | Exports `push_escaped_title` for appending to an existing path buffer. |
 | [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
 | [tools.md](../docs/engine/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
@@ -42,7 +43,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [windows.rs](../crates-engine/runvil-vfs/src/real/windows.rs) | Maps Windows paths and file types. Replacement now uses the shared host rename without removing an existing destination first. |
 | [unix.rs](../crates-engine/runvil-vfs/src/real/unix.rs) | Provides Unix metadata and permission operations. Uses the common rename path. |
 | [fallback.rs](../crates-engine/runvil-vfs/src/real/fallback.rs) | Provides portable metadata defaults. Uses the common rename path. |
-| [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. Coalesces an authored turn directly into wire blocks. |
+| [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. Shares a borrowed turn iterator with the compaction estimator and coalesces authored turns directly into wire blocks. |
 | [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations, replies across batch boundaries and prefix buffer reuse. |
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
@@ -180,7 +181,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
 | [data.rs](../crates-engine/runvil-lua/src/data.rs) | Charges records and text. The proof assumes the recorded size and excludes the rest of the Lua traversal. |
-| [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. The estimate and compaction plan are supplied. |
+| [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. Counts groups and serialized call bytes without constructing an outgoing history. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded Pack list and linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
 | [chain.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) | Bounds chain creation and maintains walks, call depth, chats and suspended responses. Direct matches and a single-pass reader search expose answer delivery and unread recovery to extraction. |
@@ -489,6 +490,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Estimate.lean](Runvil/crates-engine/runvil-lua/src/compactors/Estimate.lean) | **Composition.** Estimation over borrowed groups agrees with summing the projected messages, including empty fragments, multipart gaps, per-item replay overhead, late rounding and invalid-call fallback. |
+| [extract_estimate.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_estimate.py) | **Adapter.** Checks Charon projection groups and counting sites. Assumes shared grouping, valid parts, equal serialized lengths for borrowed client calls, nested codec behavior and representable totals. Counts explicit payload copies, excluding validation, diagnostics and serializer internals. |
 | [Objects.lean](Runvil/crates-engine/runvil-lua/src/packs/Objects.lean) | **Compiled projection.** Lookup, integer indexing and tool handles share one Pack identity. Fresh extras retain eligible objects in order. Contradictory inputs to a standalone tool set can expose an unavailable Pack. |
 | [extract_pack_objects.py](Runvil/crates-engine/runvil-lua/src/packs/extract_pack_objects.py) | **Adapter.** Checks Charon registration and offer paths. Assumes successful raw operations, stable private registry, fresh tables, canonical IDs, sorted catalog and faithful map operations. The startup gate handles conflicts in an Engine run. |
 | [Views.lean](Runvil/crates-engine/runvil-lua/src/proxy/Views.lean) | **Compiled projection.** Registered targets stay flat and live views retain their identity. Walking and measuring convert no labels. A VM shares one length callback. |

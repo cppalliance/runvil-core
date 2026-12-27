@@ -20,7 +20,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_types::{
-    BlockContent, Message, MessageRole, ModelBinding, ModelDescriptor, TokenUsage, ToolReplyPart,
+    BlockContent, Message, MessageRole, ModelBinding, ModelDescriptor, TokenUsage, ToolExecutor,
+    ToolReplyPart,
 };
 use serde_json::json;
 
@@ -40,8 +41,8 @@ pub(crate) use self::prune::{
     split_leading_system,
 };
 use crate::messages::MessageList;
-use crate::projection::project_messages;
-use crate::protocol::{ContentPart, MessageContent, MessageRecord};
+use crate::projection::{Turn, turns};
+use crate::protocol::{ContentPart, MessageContent, MessageRecord, ToolCallRecord};
 
 /// The most bytes a compaction prompt may take in total, `SUMMARY_PROMPT_PREFIX`
 /// and newline separators included.
@@ -370,15 +371,86 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
     chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * messages.len() as u64
 }
 
-/// Estimates the projected token count of `records` via [`project_messages`],
-/// falling back to a direct record character sum when projection fails.
+/// Count the projected messages without constructing a second conversation.
+/// Invalid projection keeps the existing per-record fallback.
 #[must_use]
 pub(crate) fn estimate_records_tokens(records: &[Arc<MessageRecord>]) -> u64 {
-    if let Ok(projected) = project_messages(records) {
-        return estimate_tokens(&projected);
+    projected_tokens(records).unwrap_or_else(|| {
+        let chars: u64 = records.iter().map(|record| record_chars(record)).sum();
+        chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * records.len() as u64
+    })
+}
+
+fn projected_tokens(records: &[Arc<MessageRecord>]) -> Option<u64> {
+    let mut chars = ByteCounter(0);
+    let mut count = 0;
+    for turn in turns(records).ok()? {
+        match turn {
+            Turn::System(system) => {
+                for (index, record) in system.iter().enumerate() {
+                    if index != 0 {
+                        chars.0 += 2;
+                    }
+                    chars.0 += content_chars(&record.content);
+                }
+            }
+            Turn::Output(record) => {
+                count += record.output.len() as u64;
+                chars.0 += record.output.iter().map(message_chars).sum::<u64>();
+                continue;
+            }
+            Turn::Reply(record, _) => chars.0 += content_chars(&record.content),
+            Turn::Authored {
+                first,
+                rest,
+                separator,
+                calls,
+            } => {
+                let mut text = content_chars(&first.content);
+                let mut parts = matches!(first.content, MessageContent::Parts(_));
+                for record in rest {
+                    let next = content_chars(&record.content);
+                    parts |= matches!(record.content, MessageContent::Parts(_));
+                    // After the first parts array, separators are blocks in
+                    // their own right, including next to empty fragments.
+                    if parts || (text != 0 && next != 0) {
+                        text += separator.len() as u64;
+                    }
+                    text += next;
+                }
+                chars.0 += text;
+                for call in calls {
+                    if !call.arguments.is_object()
+                        || call.id.trim().is_empty()
+                        || call.name.trim().is_empty()
+                    {
+                        return None;
+                    }
+                    let _ = serde_json::to_writer(
+                        &mut chars,
+                        &ProjectedCall {
+                            kind: "tool_call",
+                            call,
+                            executor: ToolExecutor::Client,
+                        },
+                    );
+                }
+            }
+        }
+        count += 1;
     }
-    let chars: u64 = records.iter().map(|record| record_chars(record)).sum();
-    chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * records.len() as u64
+    Some(chars.0 / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * count)
+}
+
+/// Borrow the fields of a client BlockContent::ToolCall for the same
+/// serialized length, including JSON escapes in ids and names.
+#[derive(serde::Serialize)]
+struct ProjectedCall<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    call: &'a ToolCallRecord,
+    executor: ToolExecutor,
 }
 
 /// Counting sink for estimating serialized JSON byte length without allocating
@@ -429,12 +501,8 @@ fn message_chars(message: &Message) -> u64 {
     counter.0
 }
 
-/// One [`MessageRecord`]'s estimated character weight.
-pub(crate) fn record_chars(record: &MessageRecord) -> u64 {
-    if !record.output.is_empty() {
-        return record.output.iter().map(message_chars).sum();
-    }
-    let content = match &record.content {
+fn content_chars(content: &MessageContent) -> u64 {
+    match content {
         MessageContent::Text(text) => text.len() as u64,
         MessageContent::Parts(parts) => parts
             .iter()
@@ -443,7 +511,15 @@ pub(crate) fn record_chars(record: &MessageRecord) -> u64 {
                 ContentPart::ImageUrl(_) => None,
             })
             .sum(),
-    };
+    }
+}
+
+/// One [`MessageRecord`]'s estimated character weight.
+pub(crate) fn record_chars(record: &MessageRecord) -> u64 {
+    if !record.output.is_empty() {
+        return record.output.iter().map(message_chars).sum();
+    }
+    let content = content_chars(&record.content);
     let calls = if record.tool_calls.is_empty() {
         0
     } else {

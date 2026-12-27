@@ -11,11 +11,13 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use super::{
-    CompactionPlan, OverflowReason, UsageAnchor, exhaustion_detail, output_reserve,
-    plan_compaction, precheck,
+    CHARS_PER_TOKEN, CompactionPlan, MESSAGE_OVERHEAD_TOKENS, OverflowReason, UsageAnchor,
+    estimate_records_tokens, estimate_tokens, exhaustion_detail, output_reserve, plan_compaction,
+    precheck, record_chars,
 };
 use crate::error::make_context_exhausted_error;
-use crate::protocol::{MessageContent, MessageRecord, ToolCallRecord};
+use crate::projection::project_messages;
+use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty, ToolCallRecord};
 use crate::tests::{assistant, system, tool_result, user};
 
 #[path = "compactors-tests-prompt.rs"]
@@ -37,6 +39,83 @@ fn tool_batch(call_id: &str, name: &str, args: Value, result: &str) -> Vec<Arc<M
         }),
         Arc::new(tool_result(call_id, result)),
     ]
+}
+
+#[test]
+fn record_estimate_matches_projected_turns_calls_and_replay() {
+    let parts = MessageContent::Parts(NonEmpty::new(
+        ContentPart::ImageUrl("ignored image bytes".into()),
+        vec![ContentPart::Text("café".into())],
+    ));
+    let replay = ProviderReplayData {
+        provider: "test".into(),
+        format: "item.v1".into(),
+        payload: json!({"private": "signature"}),
+    };
+    let mut item = Message::assistant("visible");
+    item.replay = Some(replay.clone());
+    item.blocks[0].replay = Some(replay);
+    // Shift the total through each rounding boundary so even one lost byte matters.
+    for pad in ["", "a", "ab", "abc"] {
+        let id = "call\"\\\n";
+        let records = [
+            system(pad),
+            system(""),
+            system("rules"),
+            user(""),
+            user("before"),
+            user(""),
+            user("after"),
+            MessageRecord {
+                content: parts.clone(),
+                ..user("")
+            },
+            user(""),
+            user("last"),
+            assistant("stream"),
+            MessageRecord {
+                tool_calls: vec![
+                    ToolCallRecord::new(id, "read\t\"", json!({"path": ["a\\b", "\n", "é"]})),
+                    ToolCallRecord::new("two", "list", json!({})),
+                ],
+                ..assistant("ing")
+            },
+            tool_result("two", "done"),
+            MessageRecord {
+                content: parts.clone(),
+                ..tool_result(id, "")
+            },
+            assistant("before replay"),
+            MessageRecord {
+                output: vec![item.clone(), Message::assistant("another item")],
+                ..assistant("local text only")
+            },
+        ]
+        .map(Arc::new);
+        let projected = project_messages(&records).expect("valid records");
+        assert_eq!(
+            estimate_records_tokens(&records),
+            estimate_tokens(&projected)
+        );
+    }
+}
+
+#[test]
+fn record_estimate_falls_back_on_invalid_lists_and_invalid_call_fields() {
+    for mut records in [
+        vec![Arc::new(assistant("continued")), Arc::new(system("late"))],
+        tool_batch("c", "read", json!([]), "ok"),
+        tool_batch(" ", "read", json!({}), "ok"),
+        tool_batch("c", "\t", json!({}), "ok"),
+    ] {
+        records.insert(0, Arc::new(assistant("prefix")));
+        assert!(project_messages(&records).is_err());
+        let chars: u64 = records.iter().map(|record| record_chars(record)).sum();
+        assert_eq!(
+            estimate_records_tokens(&records),
+            chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * records.len() as u64
+        );
+    }
 }
 
 #[test]

@@ -40,86 +40,147 @@ use crate::protocol::{ContentPart, MessageContent, MessageRecord, ToolCallRecord
 /// Returns a `LuaRuntime` failure naming the offending 1-based index when the list
 /// violates a cross-record rule.
 pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<Message>> {
-    validate(messages)?;
-    let system_len = leading_system_len(messages);
     let mut history = Vec::new();
-    let mut items = messages.iter().map(AsRef::as_ref).peekable();
-    if system_len > 1 {
-        let mut composed = String::new();
-        for (position, record) in items.by_ref().take(system_len).enumerate() {
-            if position > 0 {
-                composed.push_str("\n\n");
-            }
-            if let MessageContent::Text(text) = &record.content {
-                composed.push_str(text);
-            }
-        }
-        history.push(Message::text(MessageRole::System, composed));
-    }
     let mut original_ids = BTreeMap::new();
-    while let Some(record) = items.next() {
-        if !record.output.is_empty() {
-            let calls = record
-                .output
-                .iter()
-                .flat_map(Message::tool_calls)
-                .filter(|call| call.executor == ToolExecutor::Client);
-            for (local, original) in record.tool_calls.iter().zip(calls) {
-                if local.id != original.id {
-                    original_ids.insert(local.id.as_str(), original.id.as_str());
+    for turn in turns(messages)? {
+        match turn {
+            Turn::System(system) => {
+                let mut composed = String::new();
+                for (position, record) in system.iter().map(AsRef::as_ref).enumerate() {
+                    if position > 0 {
+                        composed.push_str("\n\n");
+                    }
+                    if let MessageContent::Text(text) = &record.content {
+                        composed.push_str(text);
+                    }
                 }
+                history.push(Message::text(MessageRole::System, composed));
             }
-            history.extend_from_slice(&record.output);
-        } else if let Some(id) = &record.tool_call_id {
-            let content = match &record.content {
-                MessageContent::Text(text) => vec![ToolReplyPart::Text { text: text.clone() }],
-                MessageContent::Parts(parts) => parts
+            Turn::Output(record) => {
+                let calls = record
+                    .output
                     .iter()
-                    .map(|part| match part {
-                        ContentPart::Text(text) => ToolReplyPart::Text { text: text.clone() },
-                        ContentPart::ImageUrl(url) => {
-                            ToolReplyPart::Image(ImageSource { url: url.clone() })
-                        }
-                    })
-                    .collect(),
-            };
-            history.push(Message::tool_reply(ToolReply {
-                call_id: original_ids.remove(id.as_str()).unwrap_or(id).to_owned(),
-                content,
-                is_error: record.is_error,
-            }));
-        } else {
-            let role = record.role;
-            let mut fragments = Fragments::default();
-            fragments.append(&record.content, "");
-            let mut calls = &record.tool_calls;
-            if matches!(role, MessageRole::User | MessageRole::Assistant) {
-                let separator = if role == MessageRole::User {
-                    "\n\n"
-                } else {
-                    ""
-                };
-                while calls.is_empty()
-                    && let Some(next) = items.next_if(|item| {
-                        item.role == role
-                            && item.output.is_empty()
-                            && (role == MessageRole::Assistant || item.tool_calls.is_empty())
-                    })
-                {
-                    fragments.append(&next.content, separator);
-                    calls = &next.tool_calls;
+                    .flat_map(Message::tool_calls)
+                    .filter(|call| call.executor == ToolExecutor::Client);
+                for (local, original) in record.tool_calls.iter().zip(calls) {
+                    if local.id != original.id {
+                        original_ids.insert(local.id.as_str(), original.id.as_str());
+                    }
                 }
+                history.extend_from_slice(&record.output);
             }
-            let mut blocks = fragments.finish(!calls.is_empty());
-            for call in calls {
-                let call = ToolCall::from_parts(&call.id, &call.name, call.arguments.clone())
-                    .map_err(|error| make_lua_runtime_error(error.message))?;
-                blocks.push(MessageBlock::tool_call(call));
+            Turn::Reply(record, id) => {
+                let content = match &record.content {
+                    MessageContent::Text(text) => vec![ToolReplyPart::Text { text: text.clone() }],
+                    MessageContent::Parts(parts) => parts
+                        .iter()
+                        .map(|part| match part {
+                            ContentPart::Text(text) => ToolReplyPart::Text { text: text.clone() },
+                            ContentPart::ImageUrl(url) => {
+                                ToolReplyPart::Image(ImageSource { url: url.clone() })
+                            }
+                        })
+                        .collect(),
+                };
+                history.push(Message::tool_reply(ToolReply {
+                    call_id: original_ids.remove(id).unwrap_or(id).to_owned(),
+                    content,
+                    is_error: record.is_error,
+                }));
             }
-            history.push(Message::new(record.role, blocks));
+            Turn::Authored {
+                first,
+                rest,
+                separator,
+                calls,
+            } => {
+                let mut fragments = Fragments::default();
+                fragments.append(&first.content, "");
+                for record in rest {
+                    fragments.append(&record.as_ref().content, separator);
+                }
+                let mut blocks = fragments.finish(!calls.is_empty());
+                for call in calls {
+                    let call = ToolCall::from_parts(&call.id, &call.name, call.arguments.clone())
+                        .map_err(|error| make_lua_runtime_error(error.message))?;
+                    blocks.push(MessageBlock::tool_call(call));
+                }
+                history.push(Message::new(first.role, blocks));
+            }
         }
     }
     Ok(history)
+}
+
+/// One projection decision. Both dispatch and estimation consume the same
+/// borrowed groups, so tool pairing and message overhead agree.
+pub(crate) enum Turn<'a, R> {
+    System(&'a [R]),
+    Output(&'a MessageRecord),
+    Reply(&'a MessageRecord, &'a str),
+    Authored {
+        first: &'a MessageRecord,
+        rest: &'a [R],
+        separator: &'static str,
+        calls: &'a [ToolCallRecord],
+    },
+}
+
+pub(crate) fn turns<R: AsRef<MessageRecord>>(
+    messages: &[R],
+) -> Result<impl Iterator<Item = Turn<'_, R>>> {
+    validate(messages)?;
+    let system_len = leading_system_len(messages);
+    let mut remaining = messages;
+    let mut compose = system_len > 1;
+    Ok(std::iter::from_fn(move || {
+        if std::mem::take(&mut compose) {
+            let (system, tail) = remaining.split_at(system_len);
+            remaining = tail;
+            return Some(Turn::System(system));
+        }
+        let (first, tail) = remaining.split_first()?;
+        remaining = tail;
+        let first = first.as_ref();
+        if !first.output.is_empty() {
+            return Some(Turn::Output(first));
+        }
+        if let Some(id) = &first.tool_call_id {
+            return Some(Turn::Reply(first, id));
+        }
+        let role = first.role;
+        let mut calls = first.tool_calls.as_slice();
+        let mut len = 0;
+        if matches!(role, MessageRole::User | MessageRole::Assistant) {
+            for item in tail {
+                if !calls.is_empty() {
+                    break;
+                }
+                let item = item.as_ref();
+                if item.role != role
+                    || !item.output.is_empty()
+                    || (role != MessageRole::Assistant && !item.tool_calls.is_empty())
+                {
+                    break;
+                }
+                calls = &item.tool_calls;
+                len += 1;
+            }
+        }
+        let (rest, after) = tail.split_at(len);
+        remaining = after;
+        let separator = if role == MessageRole::User {
+            "\n\n"
+        } else {
+            ""
+        };
+        Some(Turn::Authored {
+            first,
+            rest,
+            separator,
+            calls,
+        })
+    }))
 }
 
 /// One authored turn. Keep only its outgoing text until the first nonempty
