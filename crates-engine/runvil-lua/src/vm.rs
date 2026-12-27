@@ -24,7 +24,7 @@ use crate::bindings::{
 use crate::coro::{StashedFailure, block_guard, install_shims, take_failure};
 use crate::error::{self, Result, authored_at, prompt_file, set_call_line};
 use crate::globals::{
-    SYS_LIVE_POISONED, check_sys_object, install_args, install_item, install_log,
+    LiveSys, SYS_LIVE_POISONED, check_sys_object, install_args, install_item, install_log,
     install_untrusted, seal_sys,
 };
 use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_function};
@@ -63,7 +63,7 @@ pub struct Uninjected;
 #[derive(Debug)]
 pub struct Injected {
     /// Live sealed `sys` JSON, mirrored for prose snapshots.
-    sys_live: Arc<Mutex<Json>>,
+    sys_live: LiveSys,
     /// The current model: what `models.use` stored, starting on the chain's
     /// starting value.
     selection: Arc<Mutex<Option<ModelBinding>>>,
@@ -253,7 +253,7 @@ impl SectionVm<Uninjected> {
         initial_var: Option<&Json>,
         selection: &Arc<Mutex<Option<ModelBinding>>>,
     ) -> std::result::Result<SectionVm, InjectFailure> {
-        let sys_live = Arc::new(Mutex::new(sys.clone()));
+        let sys_live = Arc::new(Mutex::new(Arc::new(sys.clone())));
         let installed = (|| -> Result<()> {
             let globals = self.lua.globals();
             install_args(&self.lua, args)?;
@@ -547,7 +547,7 @@ impl SectionVm {
             .sys_live
             .lock()
             .map_err(|_| error::make_internal_error(SYS_LIVE_POISONED))?;
-        *live = sys.clone();
+        *live = Arc::new(sys.clone());
         Ok(())
     }
 

@@ -32,7 +32,7 @@ def check_sources():
     if [hashlib.sha256(" ".join(b.split()).encode()).hexdigest() for b in bodies] != [
         "982dd08c1cd025272098fcf059b0f7491db119a4c7532e428a4b863c2ae62fbd",
         "eff24adc7fc0156bbf6bc101d6b067cb7c7150870b796327a8b8ff358e50281e",
-        "425ea70ffd32d6bf85dc6f46bf8f36c57b7d17296a13a4480f40f61a42386057",
+        "b0c7d0e33a40a99ab19b500eb616bf5f02ace03fb8e0be2bc79b8d48c2fd949f",
         "3effd41c6285c5258446e1692af212b011e742c28a2e08a6c3658242a921a9c6",
         "8daaa859147acb13594fa8b46a57a7ff1935f60a1b6fa4e3a08cef7127e4aa35",
     ]:
@@ -144,8 +144,8 @@ def specialize(folder: Path) -> str:
         "set_prompt_file inject_values map_err branch Continue call_once Err teardown returnErr",
         "set_prompt_file inject_values map_err branch Continue call_once Ok returnOk",
     ] or sorted(" ".join(t) for t in injection) != [
-        "clone new new call Err new new returnErr",
-        "clone new new call Ok clone returnOk",
+        "clone new new new call Err new new returnErr",
+        "clone new new new call Ok clone returnOk",
     ] or catch != [("teardown",)] or refused != [("teardown",)]):
         raise ValueError("review VM error handling")
     lifecycle, = teardown

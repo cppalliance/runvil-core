@@ -25,7 +25,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use mlua::{Function, Lua, Table, Value};
 use runvil_engine_types::emitter::{Emitter, LibraryLoad};
 use runvil_types::Error;
-use serde_json::Value as Json;
 
 use crate::error::{self, Result};
 use crate::error_value::lua_error_table;
@@ -139,7 +138,7 @@ pub(crate) fn install<R, L, E, P>(
     emitter: &Emitter,
     section: &str,
     depth: &Arc<AtomicU32>,
-    sys_live: &Arc<Mutex<Json>>,
+    sys_live: &crate::globals::LiveSys,
     programs: &Arc<Mutex<Vec<LuaProgram>>>,
 ) -> Result<()>
 where

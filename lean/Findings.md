@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — lazy prose could deadlock on a global lookup
+
+[Rendering](../crates-engine/runvil-lua/src/prose.rs) held the live `sys` lock across Lua lookup. A metamethod reading `sys` or an indirect read of `prose` could wait on its own lock. Both hangs reproduced. The [callback proof](Runvil/crates-engine/runvil-lua/src/prose/Memo.lean) checks that the guard drops before rendering, with no publication on failure. The shared snapshot splits only on a changed model field during model selection.
+
 ## Fixed — native cancellation ignored the first handle
 
 [SectionVm](../crates-engine/runvil-lua/src/vm.rs) promised first install wins. A second install replaced the handle visible to [native callbacks](../crates-engine/runvil-lua/src/prelude/native.rs) alone. Both missed and spurious cancellations reproduced. [Shared polling](Runvil/crates-engine/runvil-lua/src/hardening/Cancellation.lean) now uses one slot for native, main and coroutine checks.

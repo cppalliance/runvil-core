@@ -23,14 +23,14 @@
 //! read back with its memo.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mlua::{Lua, Value};
 use serde_json::Value as Json;
 
 use crate::data::data_of;
 use crate::error::{self, Result, make_lua_runtime_error};
-use crate::globals::SYS_LIVE_POISONED;
+use crate::globals::{LiveSys, SYS_LIVE_POISONED};
 use crate::var::var_to_json;
 
 /// The refusal an assignment of the `prose` global raises.
@@ -71,26 +71,27 @@ impl fmt::Debug for ProseState<'_> {
 
 /// Installs a fresh lazy `prose` over `render` and returns the read it
 /// replaced for [`restore`].
-pub(crate) fn swap<F>(lua: &Lua, sys_live: &Arc<Mutex<Json>>, render: F) -> Result<Value>
+pub(crate) fn swap<F>(lua: &Lua, sys_live: &LiveSys, render: F) -> Result<Value>
 where
     F: Fn(ProseState<'_>) -> mlua::Result<String> + Send + Sync + 'static,
 {
-    let memo = Mutex::new(None::<String>);
+    // A mutable callback rejects indirect recursion through a lookup
+    // metamethod and leaves the memo available for a later retry.
+    let mut memo = None::<String>;
     let sys_live = Arc::clone(sys_live);
     let read = lua
-        .create_function(move |lua, ()| {
-            {
-                let guard = memo.lock().map_err(|_| {
-                    mlua::Error::external(error::make_internal_error("prose memo slot was poisoned"))
-                })?;
-                if let Some(rendered) = guard.as_ref() {
-                    return lua.create_string(rendered);
-                }
+        .create_function_mut(move |lua, ()| {
+            if let Some(rendered) = memo.as_ref() {
+                return lua.create_string(rendered);
             }
             let var = var_to_json(lua).map_err(mlua::Error::external)?;
-            let sys = sys_live.lock().map_err(|_| {
-                mlua::Error::external(error::make_internal_error(SYS_LIVE_POISONED))
-            })?;
+            // The lookups below can run author code that reads or changes sys.
+            let sys = {
+                let live = sys_live.lock().map_err(|_| {
+                    mlua::Error::external(error::make_internal_error(SYS_LIVE_POISONED))
+                })?;
+                Arc::clone(&live)
+            };
             let globals_lookup = |segments: &[&str]| -> Result<GlobalLookup> {
                 let Some((&root, tail)) = segments.split_first() else {
                     return Ok(GlobalLookup::MissingGlobal);
@@ -140,12 +141,8 @@ where
                 sys: &sys,
                 globals: &globals_lookup,
             })?;
-            drop(sys);
             let lua_string = lua.create_string(&rendered)?;
-            let mut guard = memo.lock().map_err(|_| {
-                mlua::Error::external(error::make_internal_error("prose memo slot was poisoned"))
-            })?;
-            *guard = Some(rendered);
+            memo = Some(rendered);
             Ok(lua_string)
         })
         .map_err(error::make_lua_error)?;
@@ -160,6 +157,28 @@ pub(crate) fn restore(lua: &Lua, saved: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::test_vm::TestVm;
+
+    #[test]
+    fn a_recursive_lookup_fails_without_poisoning_a_later_read() {
+        let vm = TestVm::new().build();
+        vm.install_lazy_prose(|state| {
+            let lookup = (state.globals)(&["t", "field"]).map_err(mlua::Error::external)?;
+            let super::GlobalLookup::Found(serde_json::Value::String(value)) = lookup else {
+                return Err(mlua::Error::runtime("expected text"));
+            };
+            Ok(value)
+        })
+        .expect("install a lazy render");
+        let result = vm.eval::<(bool, String, String)>(
+            "t = setmetatable({}, {__index = function() return prose end})
+            local ok = pcall(function() return prose end)
+            t.field = 'retry'
+            local value = prose
+            t.field = 'changed'
+            return ok, value, prose",
+        );
+        assert_eq!(result, (false, "retry".into(), "retry".into()));
+    }
 
     #[test]
     fn a_global_with_a_gap_in_a_list_is_refused_for_the_missing_item() {

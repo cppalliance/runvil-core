@@ -48,7 +48,7 @@ def specialize(folder: Path) -> str:
     if hashlib.sha256(lua.encode()).hexdigest() != "131af485b95f7854142bcb8ed14932e1a1adee606217a3dded33e76d60ebeb20":
         raise ValueError("review Lua close and cache behavior")
 
-    check("install", "24c6ea52a56d8c9e533b9dd20b14b6cff7ae332021f7824504a366d46d447837",
+    check("install", "35973212b4423d104f394ed110377ec8ada7855b7383b7e6e1c42db5c62062ca",
           "default create_function map_err branch clone clone clone clone to_owned create_function map_err branch clone clone clone to_owned create_function map_err branch new clone create_function map_err branch create_function map_err branch create_function map_err branch deref as_ref map_err branch load branch ran_off_marker call map_err branch set_global_function map_err from_residual from_residual from_residual from_residual from_residual from_residual from_residual from_residual from_residual")
     begin = check("call", "8b74d7fffa1c0f9a6736fcd119a25602d7caf9637c443d307b6e1a7a8208592b",
           "new trait map_err branch deref deref library_load prepare and_then into_iter next deref deref contains deref_mut push deref_mut push deref fetch_add deref deref library_load from_residual")

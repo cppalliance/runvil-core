@@ -68,6 +68,10 @@ pub(crate) const ITEM_ASSIGNMENT_REFUSAL: &str =
 /// inside it.
 const ITEM_LABEL: &str = "item is read-only";
 
+/// A render snapshots the current object without holding a lock across
+/// Lua callbacks. A model change can then update the live view independently.
+pub(crate) type LiveSys = Arc<Mutex<Arc<Json>>>;
+
 /// The failure of a poisoned live `sys` slot.
 pub(crate) const SYS_LIVE_POISONED: &str = "sys live slot was poisoned";
 
@@ -210,7 +214,7 @@ pub(crate) fn check_sys_object(sys: &Json) -> Result<()> {
 }
 
 /// Builds a sealed Lua `sys` table backed directly by `sys_live`.
-pub(crate) fn seal_sys(lua: &Lua, sys_live: &Arc<Mutex<Json>>) -> Result<Table> {
+pub(crate) fn seal_sys(lua: &Lua, sys_live: &LiveSys) -> Result<Table> {
     {
         let guard = sys_live
             .lock()

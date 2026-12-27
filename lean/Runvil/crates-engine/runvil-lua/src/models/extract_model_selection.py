@@ -75,7 +75,8 @@ def project(crate):
         return ops
 
     return [(tuple(name(f)[2:]), walk(f["body"]["Structured"]["body"])) for f in functions
-            if f and name(f)[:3] == ["runvil_lua", "models", "install_models"]
+            if f and name(f)[:3] in (["runvil_lua", "models", "install_models"],
+                                     ["runvil_lua", "models", "set_live_model"])
             and "Structured" in f["body"]]
 
 
@@ -89,9 +90,15 @@ def specialize(folder: Path) -> str:
     start = source.index("pub(crate) fn install_models(")
     body = source[start:source.index("\n}", start) + 2]
     if hashlib.sha256(body.encode()).hexdigest() != (
-        "f1e30ec9433e89d84287fc6788284de3fb4db25f2d7b00acd3b54f1afecd045d"
+        "ba28ea709cefec044283fc0e381c72b281463497ece058e390cb876718c1e88e"
     ):
         raise ValueError("review models callbacks and captures")
+    start = source.index("fn set_live_model(")
+    body = source[start:source.index("\n}", start) + 2]
+    if hashlib.sha256(body.encode()).hexdigest() != (
+        "afd2bc4534d24b8b9c83283776cc3f610b046ddae72d1d678c61945d3639a53d"
+    ):
+        raise ValueError("review live model slot and update")
 
     def checked(success, early=False):
         return ["branch", {"0": success, "1": ["from_residual"] + (["return"] if early else []),
@@ -101,8 +108,10 @@ def specialize(folder: Path) -> str:
         return ["deref", "lock", "map_err", *checked(success)]
 
     done = ["from_binding", "Ok", "return"]
-    publish = ["clone", "Some", "deref_mut", "write", "deref_mut", "as_object_mut",
-               "and_then", {"1": ["deployment", "map", "from", "write"], "_": []}, *done]
+    # The clone count measures model bindings. make_mut additionally copies
+    # the old sys object if another reader holds its snapshot.
+    publish = ["clone", "Some", "deref_mut", "write", "deref_mut", "deployment",
+               "map", "set_live_model", *done]
     use = ["deref", "configure", *checked(lock(lock(publish))), "return"]
     get = ["deref", "configure", "map", "return"]
     decision = ["model_checks", "Some", "decide", "map_err", *checked(done)]
@@ -114,12 +123,22 @@ def specialize(folder: Path) -> str:
              *checked(["into_iter", loop, "Ok", "return"])]
     available = ["parse_kind_filter", *checked(build), "return"]
     graph = project(data["translated"])
+    update, = [ops for path, ops in graph if path == ("set_live_model",)]
+    if update != ["deref", "get", {"1": [], "_": ["return"]},
+                  {"0": ["is_null"], "1": ["eq"], "_": ["UB"]},
+                  {"_": [], "False": ["from", "make_mut", "index_mut", "write"]}, "return"]:
+        raise ValueError(f"review live model mutation: {update}")
     calls = [ops for path, ops in graph if path == ("install_models", "call")]
     once = [ops for path, ops in graph if path == ("install_models", "call_once")]
-    if (calls != [use, get, current, available] or ["Some", "ne", "return"] not in once
-            or ["get_mut", "return"] not in once):
+    if calls != [use, get, current, available] or ["Some", "ne", "return"] not in once:
         raise ValueError(f"review model publications: {calls}")
-    return """def useModel (name : α → Option String) (s : State α) (configured : Option α)
+    return """def setLiveModel (slot : Option (Option String)) (model : Option String) :
+    Option (Option String) × Bool :=
+  match slot with
+  | none => (none, false)
+  | some old => if old = model then (slot, false) else (some model, true)
+
+def useModel (name : α → Option String) (s : State α) (configured : Option α)
     (selectionOK liveOK : Bool) : Report α :=
   match configured with
   | none => ⟨s, .error .config, 0, 0⟩
@@ -128,7 +147,7 @@ def specialize(folder: Path) -> str:
     else if !liveOK then ⟨s, .error .liveLock, 2, 0⟩
     else
       let selected := some binding
-      let slot := s.slot.map (fun _ => name binding)
+      let slot := (setLiveModel s.slot (name binding)).1
       ⟨⟨selected, slot⟩, .ok binding, 2, 1⟩
 
 def getModel (s : State α) (configured : Option α) : Report α :=

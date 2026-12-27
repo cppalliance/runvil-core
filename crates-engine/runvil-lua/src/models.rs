@@ -458,6 +458,21 @@ fn parse_kind_filter(
     }
 }
 
+/// A first prose read may still hold a snapshot. Keep sharing it until
+/// an existing field actually changes, even when reselecting a model.
+fn set_live_model(live: &mut Arc<serde_json::Value>, model: Option<&str>) {
+    let Some(current) = live.get("model") else {
+        return;
+    };
+    let unchanged = match model {
+        Some(name) => current == name,
+        None => current.is_null(),
+    };
+    if !unchanged {
+        Arc::make_mut(live)["model"] = serde_json::Value::from(model);
+    }
+}
+
 /// Installs the `models` table the module doc describes into one section VM;
 /// every section installs it through this one path.
 pub(crate) fn install_models(
@@ -466,7 +481,7 @@ pub(crate) fn install_models(
     set: &Arc<ModelBindings>,
     catalog: &Arc<ModelCatalog>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
-    sys_live: &Arc<Mutex<serde_json::Value>>,
+    sys_live: &crate::globals::LiveSys,
 ) -> Result<()> {
     let models = lua.create_table().map_err(error::make_lua_error)?;
 
@@ -483,9 +498,7 @@ pub(crate) fn install_models(
                 ))
             })?;
             *selected = Some(binding.clone());
-            if let Some(slot) = live.as_object_mut().and_then(|map| map.get_mut("model")) {
-                *slot = serde_json::Value::from(binding.deployment().map(ModelId::name));
-            }
+            set_live_model(&mut live, binding.deployment().map(ModelId::name));
             Ok(LuaModelHandle::from_binding(binding))
         })
         .map_err(error::make_lua_error)?;

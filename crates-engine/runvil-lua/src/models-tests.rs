@@ -42,6 +42,58 @@ fn current_label(vm: &BuiltVm) -> Option<String> {
 }
 
 #[test]
+fn changing_a_model_only_forks_a_shared_sys_when_the_slot_changes() {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    for (seed, name) in [
+        (json!({}), Some("absent")),
+        (json!({"model": "same"}), Some("same")),
+        (json!({"model": null}), None),
+    ] {
+        let snapshot = Arc::new(seed);
+        let mut live = Arc::clone(&snapshot);
+        super::set_live_model(&mut live, name);
+        assert!(Arc::ptr_eq(&live, &snapshot));
+    }
+    let snapshot = Arc::new(json!({"model": "old"}));
+    let mut live = Arc::clone(&snapshot);
+    super::set_live_model(&mut live, None);
+    assert_eq!(snapshot["model"], "old");
+    assert_eq!(live["model"], json!(null));
+    super::set_live_model(&mut live, Some("new"));
+    assert_eq!(live["model"], "new");
+}
+
+#[test]
+fn a_prose_lookup_can_read_and_change_live_sys_without_changing_the_snapshot() {
+    let vm = models_vm();
+    vm.re_seal_sys(&serde_json::json!({"model": "m1"}))
+        .expect("the seed model is visible");
+    vm.install_lazy_prose(|state| {
+        let lookup = (state.globals)(&["t", "field"]).map_err(mlua::Error::external)?;
+        let crate::prose::GlobalLookup::Found(serde_json::Value::String(value)) = lookup else {
+            return Err(mlua::Error::runtime("expected a model name"));
+        };
+        assert_eq!(state.sys["model"], "m1");
+        Ok(value)
+    })
+    .expect("install a lazy render");
+    let values = vm.eval::<(String, String, String)>(
+        "t = setmetatable({}, {__index = function()
+            local before = sys.model
+            models.use('strong')
+            return before .. '/' .. sys.model
+        end})
+        local rendered = prose
+        t.field = 'changed'
+        return rendered, sys.model, prose",
+    );
+    assert_eq!(values, ("m1/m2".into(), "m2".into(), "m1/m2".into()));
+}
+
+#[test]
 fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
     let mut models = ModelBindings::default();
     let info = ModelDescriptor::new(

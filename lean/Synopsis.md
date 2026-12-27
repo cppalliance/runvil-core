@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [prose.rs](../crates-engine/runvil-lua/src/prose.rs) | Takes a shared snapshot before lookup, rejects reentrant reads and caches successful text. Tests recovery after a recursive access. |
+| [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
 | [hardening.rs](../crates-engine/runvil-lua/src/hardening.rs) | Publishes the same cancellation slot to the main hook and native callbacks at VM setup. |
 | [cancellation.rs](../crates-engine/runvil-lua/src/tests/cancellation.rs) | Tests native callback status and final error with either the first or second handle canceled. |
 | [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. |
@@ -29,7 +31,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
 | [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed JSON and live walk keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
-| [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
+| [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model and obtains mutable `sys` access only when an existing model field changes. An outstanding snapshot then requires copy-on-write. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
 | [var.rs](../crates-engine/runvil-lua/src/var.rs) | Guards variable writes, preserves dense list indexes and mirrors accepted mutations into stored values. |
@@ -117,7 +119,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [public-api.txt](../crates/runvil-types/public-api.txt) | Records the borrowed iterator in the shared types API. |
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/answer.rs) | Names the reason for a task suspension and maps it to a Lua status tag. |
 | [request.rs](../crates-engine/runvil-lua/src/protocol/request.rs) | Defines the 21 yielded request variants. The dispatch adapter checks their compiled names and order. |
-| [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Installs arguments after checking their object shape. Diagnostic conversion can itself fail. |
+| [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Shares the live `sys` object with lazy renders and installs arguments after checking their object shape. Diagnostic conversion can itself fail. |
 | [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
 | [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
@@ -475,6 +477,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Memo.lean](Runvil/crates-engine/runvil-lua/src/prose/Memo.lean) | **Compiled projection.** The first render retains one shared `sys` snapshot and releases its guard before the callback. A failed read leaves the memo retryable. A successful read publishes once, even with recursive lookups. |
+| [extract_prose_memo.py](Runvil/crates-engine/runvil-lua/src/prose/extract_prose_memo.py) | **Adapter.** Checks Charon guard drop, callback, error paths and string publication. Assumes mlua mutable callback exclusion, Arc and drop semantics. Excludes arbitrary callback termination and Lua string storage. |
 | [Cancellation.lean](Runvil/crates-engine/runvil-lua/src/hardening/Cancellation.lean) | **Compiled projection.** First handle controls main, native and coroutine polls. At equal observations they agree on ancestor cancellation, with at most one read per level. Native classification gives cancellation priority over memory failure. |
 | [extract_cancel_hook.py](Runvil/crates-engine/runvil-lua/src/hardening/extract_cancel_hook.py) | **Adapter.** Checks hook and native paths and VM hookup. Assumes successful mlua setup, retained app data, shared Arc identity and linearized OnceLock operations. The 10,000-instruction interval is a request to Lua. |
 | [Install.lean](Runvil/crates-engine/runvil-lua/src/prelude/Install.lean) | **Checked model.** Declared Pack activation, native-before-Lua order, fatal native errors, visible names, preflight collision refusal and publication prefix on failure. |
@@ -498,7 +502,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Fragments.lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) | **Projection.** For one authored turn of any length, appending text and nonempty parts preserves block order, role separators and the empty-text rule before calls. Charged payload bytes equal emitted bytes. |
 | [extract_fragments.py](Runvil/crates-engine/runvil-lua/src/projection/extract_fragments.py) | **Adapter.** Checks the projection loop, append and finish calls and both moves of the accumulated string. Assumes validated turn boundaries and standard string and block operations. Excludes allocator growth, call arguments and replay. |
 | [Selection.lean](Runvil/crates-engine/runvil-lua/src/models/Selection.lean) | **Projection.** Selecting a model publishes only after configuration and both locks succeed, cloning the binding once. Lookup preserves selection. Current observes the approved binding and catalog filtering keeps order and dense indexes. |
-| [extract_model_selection.py](Runvil/crates-engine/runvil-lua/src/models/extract_model_selection.py) | **Adapter.** Checks four model callbacks against Charon. Assumes configuration, filtering inputs, lock outcomes, stable state and successful Lua returns. |
+| [extract_model_selection.py](Runvil/crates-engine/runvil-lua/src/models/extract_model_selection.py) | **Adapter.** Checks four model callbacks and copy-on-write selection against Charon for null or string model fields. Assumes configuration, filtering inputs, lock outcomes, stable state and successful Lua returns. |
 | [Rebuild.lean](Runvil/crates-engine/runvil-lua/src/var/Rebuild.lean) | **Projection.** An absent seed or object initializes the variable store. Rebuilding preserves both JSON shapes and child order with one place and two backing tables per container and one conversion per scalar. |
 | [extract_var_rebuild.py](Runvil/crates-engine/runvil-lua/src/var/extract_var_rebuild.py) | **Adapter.** Checks construction and recursive writes. Assumes distinct keys, successful Lua operations and faithful scalars. Excludes proxy and metatable allocations. |
 | [WriteGuard.lean](Runvil/crates-engine/runvil-lua/src/var/WriteGuard.lean) | **Projection.** Checks valid names, dense list updates, rejected writes before mutation, mirror order and no guard path construction on success. |
