@@ -193,6 +193,7 @@ import Runvil.«crates-engine».«runvil-markdown».src.parse.Events
 import Runvil.«crates-engine».«runvil-markdown».src.parse.Roundtrip
 import Runvil.«crates-engine».«runvil-lua».src.json.JsonDecode
 import Runvil.«crates-engine».«runvil-lua».src.program.AbsoluteLine
+import Runvil.«crates-engine».«runvil-lua».src.tools.Stats
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -201,6 +202,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Stats.pack_lookup, ``Stats.pack_step, ``Stats.tool_lookup, ``Stats.tool_step,
+      ``Stats.pack_copies_once, ``Stats.tool_copies_once,
       ``AbsoluteLine.exact_or_overflow, ``AbsoluteLine.previous_line,
       ``AbsoluteLine.last_line,
       ``JsonDecode.admission, ``JsonDecode.rejected, ``JsonDecode.publish_iff,

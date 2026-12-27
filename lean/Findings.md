@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — rebuilding every statistics key for one lookup
+
+[Stats](../crates-engine/runvil-lua/src/tools.rs) copied the whole view per read and iterator step. Lookups now borrow keys and each hit in a walk owns only its result key. An isolated 10,000-counter Pack sum used 10,001 allocations before and zero after. [Proof](Runvil/crates-engine/runvil-lua/src/tools/Stats.lean) covers ordering and distinct result keys. Pack iteration may still scan all counters per step. Parsing, Lua and error messages are separate costs.
+
 ## Fixed — Lua diagnostics missed the last representable line
 
 [Chunk line translation](../crates-engine/runvil-lua/src/program.rs)

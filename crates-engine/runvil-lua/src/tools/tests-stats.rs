@@ -101,6 +101,28 @@ fn total_packs_and_tools_are_computed_from_the_one_map_at_each_read() {
 }
 
 #[test]
+fn pack_iteration_orders_names_independently_of_the_full_tool_ids() {
+    let vm = lua_over(catalog_set([echo_tool()]));
+    let counts = vm
+        .install_tool_call_counts(&[])
+        .expect("the counts install");
+    // The full key a-/b precedes a/x, while the Pack a precedes a-.
+    counts.ensure("a-/b").expect("seeded zero");
+    call(&counts, "a/x", 2);
+    call(&counts, "a/y/z", 3);
+    call(&counts, "b/x", 1);
+    let read: (String, i64, i64) = vm.eval(&format!(
+        "{WALK}return walk(tools.stats.packs), tools.stats.packs.a, tools.stats.packs['a-']"
+    ));
+    assert_eq!(read, ("a=5 a-=0 b=1".to_owned(), 5, 0));
+    let error = vm.refusal("return tools.stats.packs.missing");
+    assert!(
+        error.contains(r#"seeded names: ["a", "a-", "b"]"#),
+        "{error}"
+    );
+}
+
+#[test]
 fn tools_stats_and_both_its_tables_refuse_writes_and_protect_their_metatables() {
     let (vm, _) = seeded();
     for (write, refusal) in [

@@ -848,43 +848,92 @@ impl Stats {
         }
     }
 
-    fn view(&self, view: View) -> Result<BTreeMap<String, u64>> {
-        self.counts.with_lock(|snapshot| {
-            let mut held = BTreeMap::new();
-            for (id, &count) in snapshot {
-                match view {
-                    View::Packs => {
-                        let pack = id.split_once('/').map_or(id.as_str(), |(pack, _)| pack);
-                        *held.entry(pack.to_owned()).or_default() += count;
-                    }
-                    View::Tools => {
-                        if self.is_catalog(id) || self.is_adhoc(id)? {
-                            held.insert(id.clone(), count);
-                        }
+    fn visible(&self, id: &str) -> Result<bool> {
+        let Ok(id) = ToolId::parse(id) else {
+            return Ok(false);
+        };
+        if self.tool_set.catalog().get(&id).is_some() {
+            return Ok(true);
+        }
+        self.adhoc.contains_id(&id)
+    }
+
+    fn lookup(&self, counts: &BTreeMap<String, u64>, view: View, key: &str) -> Result<Option<u64>> {
+        match view {
+            View::Packs => Ok(pack_count(counts, key)),
+            View::Tools => match counts.get(key) {
+                Some(&count) if self.visible(key)? => Ok(Some(count)),
+                _ => Ok(None),
+            },
+        }
+    }
+
+    fn next(&self, view: View, after: Option<&str>) -> Result<Option<(String, u64)>> {
+        self.counts.with_lock(|counts| match view {
+            View::Packs => {
+                let next = counts
+                    .keys()
+                    .map(|id| pack_name(id))
+                    .filter(|&name| after.is_none_or(|prev| name > prev))
+                    .min();
+                Ok(next.and_then(|name| pack_count(counts, name).map(|n| (name.to_owned(), n))))
+            }
+            View::Tools => {
+                let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+                for (id, &count) in counts.range::<str, _>((start, Bound::Unbounded)) {
+                    if self.visible(id)? {
+                        return Ok(Some((id.clone(), count)));
                     }
                 }
+                Ok(None)
             }
-            Ok(held)
         })
     }
 
-    fn unseeded(&self, view: View, key: &str, held: &BTreeMap<String, u64>) -> Result<String> {
+    fn unseeded(&self, view: View, key: &str, counts: &BTreeMap<String, u64>) -> Result<String> {
+        // Only a refusal needs the complete sorted list of seeded names.
+        let mut names = Vec::new();
+        for id in counts.keys() {
+            match view {
+                View::Packs => names.push(pack_name(id)),
+                View::Tools if self.visible(id)? => names.push(id.as_str()),
+                View::Tools => {}
+            }
+        }
+        if view == View::Packs {
+            names.sort_unstable();
+            names.dedup();
+        }
         let tools = view == View::Tools;
         let hint = if tools && self.is_catalog(key) {
             " (a catalog tool that was neither offered in this section nor called with tools.call)"
         } else if tools && self.is_adhoc(key)? {
             " (an adhoc tool that was neither offered in this section nor called with tools.call)"
-        } else if held.is_empty() {
+        } else if names.is_empty() {
             ""
         } else {
             " - check for typos or offer it with tools.offer"
         };
-        let names: Vec<&String> = held.keys().collect();
         Ok(format!(
             "{}: {key:?} has no seeded count; seeded names: {names:?}{hint}",
             view.path()
         ))
     }
+}
+
+fn pack_name(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(pack, _)| pack)
+}
+
+/// Keep a seeded zero distinct from an absent Pack.
+fn pack_count(counts: &BTreeMap<String, u64>, key: &str) -> Option<u64> {
+    let mut total = None;
+    for (id, &count) in counts {
+        if pack_name(id) == key {
+            *total.get_or_insert(0) += count;
+        }
+    }
+    total
 }
 
 /// Installs `tools.stats` over a fresh [`ToolCallCounts`] seeded with
@@ -976,42 +1025,31 @@ fn stats_proxy(lua: &Lua, stats: &Stats) -> mlua::Result<Table> {
 fn view_proxy(lua: &Lua, stats: &Stats, view: View) -> mlua::Result<Table> {
     let reader = stats.clone();
     let index = lua.create_function(move |_, (_, key): (Value, Value)| {
-        let held = reader.view(view).map_err(mlua::Error::external)?;
-        let count = match &key {
-            Value::String(name) => match name.to_str() {
-                Ok(name) => held.get(&*name).copied(),
-                Err(_) => None,
-            },
-            _ => None,
-        };
-        match count {
-            Some(count) => Ok(count),
-            None => Err(mlua::Error::external(
-                reader
-                    .unseeded(view, &key_text(&key), &held)
-                    .map_err(mlua::Error::external)?,
-            )),
-        }
+        let text = key.as_string().and_then(|name| name.to_str().ok());
+        reader
+            .counts
+            .with_lock(|counts| {
+                if let Some(name) = &text
+                    && let Some(n) = reader.lookup(counts, view, name)?
+                {
+                    return Ok(Ok(n));
+                }
+                let reason = reader.unseeded(view, &key_text(&key), counts)?;
+                Ok(Err(mlua::Error::external(reason)))
+            })
+            .map_err(mlua::Error::external)?
     })?;
     let walker = stats.clone();
     let step = lua.create_function(move |_, (_, key): (Value, Value)| {
-        let held = walker.view(view).map_err(mlua::Error::external)?;
         let next = match &key {
-            Value::Nil => held.into_iter().next(),
-            Value::String(name) => {
-                if let Ok(after) = name.to_str() {
-                    held.range::<str, _>((Bound::Excluded(&*after), Bound::Unbounded))
-                        .next()
-                        .map(|(id, count)| (id.clone(), *count))
-                } else {
-                    let after = name.to_string_lossy();
-                    held.range::<str, _>((Bound::Excluded(after.as_str()), Bound::Unbounded))
-                        .next()
-                        .map(|(id, count)| (id.clone(), *count))
-                }
-            }
-            _ => None,
-        };
+            Value::Nil => walker.next(view, None),
+            Value::String(name) => match name.to_str() {
+                Ok(after) => walker.next(view, Some(&after)),
+                Err(_) => walker.next(view, Some(&name.to_string_lossy())),
+            },
+            _ => Ok(None),
+        }
+        .map_err(mlua::Error::external)?;
         Ok(next.unzip())
     })?;
     read_only_walk(lua, index, step, view.path())

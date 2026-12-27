@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
+| [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
 | [program.rs](../crates-engine/runvil-lua/src/program.rs) | Translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
 | [events.rs](../crates-engine/runvil-markdown/src/parse/events.rs) | Tracks nesting and extracts heading levels and inline titles. |
@@ -420,6 +422,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Stats.lean](Runvil/crates-engine/runvil-lua/src/tools/Stats.lean) | **Model.** Seeded zeros, Pack totals, visible tool lookup, least successor and distinct returned keys across live iteration. Assumes ordered snapshots, successful visibility and representable sums. |
+| [extract_stats.py](Runvil/crates-engine/runvil-lua/src/tools/extract_stats.py) | **Adapter.** Checks Charon call sites for direct reads and one owned key per hit, and pins visibility and proxy source. Excludes parsing and VM allocations. |
 | [AbsoluteLine.lean](Runvil/crates-engine/runvil-lua/src/program/AbsoluteLine.lean) | **Extracted.** One-based chunk offsets give the exact absolute line whenever representable. The last line succeeds and chunk zero keeps the previous-line convention. |
 | [extract_absolute_line.py](Runvil/crates-engine/runvil-lua/src/program/extract_absolute_line.py) | **Adapter.** Specializes hax and Aeneas checked u32 arithmetic with NonZero and Option operations. Excludes parsing diagnostic text and deciding fallbacks. |
 | [JsonDecode.lean](Runvil/crates-engine/runvil-lua/src/json/JsonDecode.lean) | **Compiled projection.** Admits at most 8 MiB before parsing, publishes successful streams in order, and stops on the first parse failure. Preserves literal map keys, uses the last duplicate and copies only borrowed names. |
