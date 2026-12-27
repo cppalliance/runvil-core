@@ -19,6 +19,7 @@
 //! the installers in setup order.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -555,25 +556,29 @@ fn install_offer(
             }
             let targets = offering.targets(lua, &verb, args)?;
             if let Some(counts) = lua.app_data_ref::<ToolCallCounts>() {
+                // Only a new counter needs to keep a key. Reuse the lookup
+                // buffer across all tools and Packs in this offer.
+                let mut key = String::new();
+                let mut ensure = |id: &ToolId| {
+                    key.clear();
+                    let _ = write!(&mut key, "{id}");
+                    counts.ensure(&key)
+                };
                 for target in &targets {
                     match target {
                         OfferTarget::Tool(id) => {
-                            counts
-                                .ensure(&id.to_string())
-                                .map_err(mlua::Error::external)?;
+                            ensure(id).map_err(mlua::Error::external)?;
                         }
                         OfferTarget::Pack(pack) if is_adhoc(pack) => {
                             offering
                                 .adhoc
-                                .for_each_id(|id| counts.ensure(&id.to_string()))
+                                .for_each_id(&mut ensure)
                                 .map_err(mlua::Error::external)?;
                         }
                         OfferTarget::Pack(pack) => {
                             for (id, _) in offering.set.catalog().tools() {
                                 if pack.contains(id) {
-                                    counts
-                                        .ensure(&id.to_string())
-                                        .map_err(mlua::Error::external)?;
+                                    ensure(id).map_err(mlua::Error::external)?;
                                 }
                             }
                         }

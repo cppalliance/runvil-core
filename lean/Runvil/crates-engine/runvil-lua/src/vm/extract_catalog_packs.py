@@ -28,7 +28,7 @@ ARGS = ("--start-from runvil_lua::vm::SectionVm::current_catalog_packs"
 PINS = {
     "current_catalog_packs": "a84c7e9c7a00dbced421d3a0b0a17f85c6a2f8ac1466b29412406bc8d8763c92",
     "expanded": "f3848a562bc25d48f740113f45aff9a73963bfbe505bf677937c3f3f855175a2",
-    "install_offer": "2310d5feeb8165f22631b62aebdd00f7706b9390103682180c599e206c685cd3",
+    "install_offer": "0fd59075f579b1d3313fa6cd6e315d3cf99c7c7b8572506dc617164615f7c516",
     "target": "a9c597be84a42f81ce445546db45515577c77b75d21365937148bea7e19e012d",
     "named": "224f2b45f23f34216227335f74b100c9c1f00c596da4eeabf3f1b3c5338dad40",
 }
@@ -43,20 +43,28 @@ def specialize(folder: Path) -> str:
     def path(f):
         return [x["Ident"][0] for x in f["item_meta"]["name"] if "Ident" in x]
 
-    def walk(block):
+    # Check the lookup buffer is created outside the target loop and that
+    # both direct visits and nested catalog visits invoke the same writer.
+    lookup = []
+
+    def walk(block, owner, depth=0):
         for row in block["statements"]:
             q = row["kind"]
             if "Call" in q:
                 k = q["Call"]["call"]["func"]["Regular"]["kind"]
                 if "Fun" in k:
                     target = path(fs[k["Fun"]])
+                    if owner in (["install_offer", "call"], ["install_offer", "call_mut"]):
+                        if target[-1] in ("new", "clear", "write_fmt", "call_mut", "for_each_id",
+                                          "ensure", "to_string", "clone", "to_owned", "new_display"):
+                            lookup.append((owner[-1], depth, "/".join(target)))
                     if target[:4] == ["runvil_types", "tool", "definition", "ids"]:
                         yield target[-1]
             if "Switch" in q:
                 for sub in q["Switch"]["branches"]:
-                    yield from walk(sub)
+                    yield from walk(sub, owner, depth)
             if "Loop" in q:
-                yield from walk(q["Loop"])
+                yield from walk(q["Loop"], owner, depth + 1)
 
     pins, ops = {}, defaultdict(list)
     for f in fs:
@@ -68,7 +76,7 @@ def specialize(folder: Path) -> str:
         if len(names) == 1 and (f["item_meta"]["source_text"] or "").startswith(("fn ", "pub fn ")):
             src = f["item_meta"]["source_text"].replace("\r\n", "\n")
             pins[names[0]] = hashlib.sha256(src.encode()).hexdigest()
-        calls = list(walk(f["body"]["Structured"]["body"]))
+        calls = list(walk(f["body"]["Structured"]["body"], names))
         if calls:
             ops[".".join(names)].append(" ".join(calls))
 
@@ -83,6 +91,22 @@ def specialize(folder: Path) -> str:
         "named": ["parse parse contains"],
     }:
         raise ValueError(f"review Pack membership and ownership sites: {pins}, {dict(ops)}")
+
+    if lookup != [
+        ("call", 0, "core/fmt/rt/new_display"),
+        ("call", 0, "core/fmt/rt/new_display"),
+        ("call", 0, "core/fmt/new"),
+        ("call", 0, "alloc/string/new"),
+        ("call", 1, "runvil_lua/tools/install_offer/call_mut"),
+        ("call", 1, "runvil_lua/bindings/for_each_id"),
+        ("call", 2, "runvil_lua/tools/install_offer/call_mut"),
+        ("call_mut", 0, "alloc/string/clear"),
+        ("call_mut", 0, "core/fmt/rt/new_display"),
+        ("call_mut", 0, "core/fmt/new"),
+        ("call_mut", 0, "core/fmt/Write/write_fmt"),
+        ("call_mut", 0, "runvil_lua/bindings/ensure"),
+    ]:
+        raise ValueError(f"review offer count lookup buffers: {lookup}")
 
     borrowed = ops["install_offer.call"][0]
     _, owned, copy = ops["current_catalog_packs"][0].split()
@@ -101,4 +125,8 @@ def step (catalog : List Tool) (r : Report (List String)) : Offer → Report (Li
     if catalog.any (fun t => (matchesPack p t).value) && !r.value.contains p then
       push r ⟨p, {int(copy == 'clone')}, p.utf8ByteSize⟩
     else r
+
+def writeKey (previous canonical : String) : String :=
+  let cleared := previous.take 0
+  cleared.toString ++ canonical
 """

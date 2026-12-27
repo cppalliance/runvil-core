@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Offer registration allocated a lookup string per tool
+
+[Offer registration](../crates-engine/runvil-lua/src/tools.rs) formatted each visited tool ID into a new string even when an earlier offer had already seeded it. [OfferKeys](Runvil/crates-engine/runvil-lua/src/tools/OfferKeys.lean) proves counter preservation, one retained key per new ID and a bound on rows that can require growth of a shared lookup buffer. It assumes normal String capacity behavior and canonical formatting.
+
+A Windows release probe of the formatting and ensure loop over 4,096 three-segment IDs reduced allocator requests from 12,278 to 3 for preseeded counters and from 17,009 to 4,734 for an empty map. This excludes Lua, target discovery and fixture creation.
+
 ## Fixed — Batch readiness repeatedly scanned completed replies
 
 For `n` calls answered in order, dispatch and completion checks visited `n(n+3)/2` slots. At 1,000 replies this was 501,500 probes before final collection. [Tool calls](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) now store a pending count alongside the fixed slots. [BatchCompletion](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/BatchCompletion.lean) proves 1,001 readiness comparisons for that batch in any reply order. The count excludes guarded slot access, shrinking a partially issued batch, allocation and collecting the final result.

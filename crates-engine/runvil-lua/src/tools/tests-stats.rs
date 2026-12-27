@@ -54,6 +54,26 @@ fn call(counts: &ToolCallCounts, id: &str, times: u32) {
 }
 
 #[test]
+fn repeated_mixed_offers_preserve_counts_and_distinct_keys() {
+    let vm = lua_over(catalog_set([
+        tool_at("tools/group/long_name"),
+        tool_at("tools/x"),
+        tool_at("web/fetch"),
+    ]));
+    let counts = vm.install_tool_call_counts(&[]).expect("counts install");
+    vm.exec("tools.adhoc({ name = 'grab', description = 'Grab' }, function() end)");
+    let offer = "tools.offer({'tools', 'web/fetch', 'adhoc', 'tools/x'})";
+    vm.exec(offer);
+    call(&counts, "tools/x", 2);
+    vm.exec(offer);
+    let read: String = vm.eval(&format!("{WALK}return walk(tools.stats.tools)"));
+    assert_eq!(
+        read,
+        "adhoc/grab=0 tools/group/long_name=0 tools/x=2 web/fetch=0"
+    );
+}
+
+#[test]
 fn visibility_uses_the_full_id_path_and_never_the_wire_alias() {
     let vm = lua_over(catalog_set([
         tool_at("a/group/run").with_wire_name("alias"),

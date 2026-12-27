@@ -38,6 +38,10 @@ def step (catalog : List Tool) (r : Report (List String)) : Offer → Report (Li
     if catalog.any (fun t => (matchesPack p t).value) && !r.value.contains p then
       push r ⟨p, 1, p.utf8ByteSize⟩
     else r
+
+def writeKey (previous canonical : String) : String :=
+  let cleared := previous.take 0
+  cleared.toString ++ canonical
 -- END generated
 
 /-- Count seeding and expansion agree even with shared prefixes or nested tool names. -/
