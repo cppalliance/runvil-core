@@ -642,7 +642,7 @@ fn object_node(
                 "`required` names `{name}`, which `properties` does not declare"
             ));
         }
-        if !names.insert(name.clone()) {
+        if let Some(name) = names.replace(name) {
             return Err(format!("`required` names `{name}` twice"));
         }
     }
@@ -1091,3 +1091,7 @@ fn make_args_error(reason: &str, name: Option<&str>, message: impl Into<String>)
     }
     error
 }
+
+#[cfg(test)]
+#[path = "args-tests.rs"]
+mod tests;

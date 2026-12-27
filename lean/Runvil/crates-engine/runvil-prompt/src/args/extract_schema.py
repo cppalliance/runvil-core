@@ -59,12 +59,12 @@ def object_node(text):
         raise ValueError("review loop arguments and order")
     code = body(text, "object_node_loop.body")
     # Forget refusal messages. Both failures must still return failure.
-    message = (r"let a ← core\.fmt\.rt\.Argument\.new_display alloc\.string\.String\.Insts\.CoreFmtDisplay «name» "
+    message = (r"let a ← core\.fmt\.rt\.Argument\.new_display alloc\.string\.String\.Insts\.CoreFmtDisplay (?:«name»|name1) "
                r"let a1 ← core\.fmt\.Arguments\.new \(Array\.make \d+#usize \[ (?:\d+#u8, )*\d+#u8 \]\) "
                r"\(Array\.make 1#usize \[ a \]\) let s\d* ← alloc\.fmt\.format a1 "
                r"let s\d+ ← core\.hint\.must_use s\d* ok \(done \(core\.result\.Result\.Err s\d+\)\)")
-    code = re.sub(r"\n +(?=\S)(?!(?:let \(b1|let s ← alloc\.string|let a ←|if |then |then\n|else|\| |ok \(done \(core.result.Result.Ok))", " ", code)
-    code, count = re.subn(message, "none", code)
+    code = re.sub(r"\n +(?=\S)(?!(?:let \(o1|match o1|let a ←|if |then |then\n|else|\| |ok \(done \(core.result.Result.Ok))", " ", code)
+    code, count = re.subn(message, "(none, [])", code)
     if count != 2:
         raise ValueError("review required field refusals")
     entry = re.sub(r"\n +(?=\S)(?!(?:let |args\.object_node_loop))", " ", body(text, "object_node"))
@@ -73,13 +73,15 @@ def object_node(text):
         ("core.option.Option.None => let b ← core.option.Option.unwrap_or «open» false",
          "[] =>\n    let b := «open».getD false"),
         ("ok (done (core.result.Result.Ok { fields, required := names, «open» := b }))",
-         "some { fields, required := names, «open» := b }"),
+         "(some { fields, required := names, «open» := b }, [])"),
         ("core.option.Option.Some «name» => let b ← alloc.collections.btree.map.BTreeMap.contains_key "
          "(core.borrow.Borrow.Blanket alloc.string.String) alloc.string.String.Insts.CoreCmpOrd "
          "alloc.string.String.Insts.CoreCmpOrd fields «name»", "name :: iter1 =>\n    let b := fields.contains name"),
-        ("let s ← alloc.string.String.Insts.CoreCloneClone.clone «name»", "let s := name"),
-        ("let (b1, names1) ← alloc.collections.btree.set.BTreeSet.insert alloc.string.String.Insts.CoreCmpOrd names s",
-         "let (b1, names1) := insertName names s"),
+        ("let (o1, names1) ← alloc.collections.btree.set.BTreeSet.replace alloc.string.String.Insts.CoreCmpOrd names «name»",
+         "let (o1, names1) := replaceName names name"),
+        ("match o1 with", "record (.move name) <| match o1 with"),
+        ("core.option.Option.None => ok (cont", "none => ok (cont"),
+        ("core.option.Option.Some name1 =>", "some _ =>"),
         ("ok (cont (iter1, names1))", "objectLoop «open» fields names1 iter1"),
     ]:
         code = replace(code, old, new)
@@ -90,12 +92,12 @@ def object_node(text):
         ("core.option.Option.unwrap_or_default (alloc.vec.Vec.Insts.CoreDefaultDefault alloc.string.String) required",
          "required.getD []"),
         ("alloc.vec.Vec.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter v", "v"),
-        ("args.object_node_loop iter «open» fields1 names", "objectLoop «open» fields1 names iter"),
+        ("args.object_node_loop iter «open» fields1 names", "(objectLoop «open» fields1 names iter).1"),
         (" ← ", " := "),
     ]:
         entry = replace(entry, old, new)
     return ("private def objectLoop («open» : Option Bool) (fields names : List String) :\n"
-            "    List String → Option ObjectNode" + code + "\n\n"
+            "    List String → Option ObjectNode × List Ownership" + code + "\n\n"
             "def objectNode (fields required : Option (List String)) («open» : Option Bool) :\n"
             "    Option ObjectNode :=\n" + entry)
 

@@ -157,6 +157,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Schema.moves,
       ``Dispatch.original_buffer, ``Dispatch.invalid_script, ``Dispatch.script_result,
       ``Dispatch.model_result,
       ``Scalars.choice_writes,

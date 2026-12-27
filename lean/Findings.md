@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — copied each required name during argument declaration
+
+[The required set](../crates-engine/runvil-prompt/src/args.rs) cloned
+every name before dropping the input. The [regression](../crates-engine/runvil-prompt/src/args-tests.rs)
+observed a different buffer. Moving the name into the set returns an
+equal displaced key for the duplicate error. [Lean](Runvil/crates-engine/runvil-prompt/src/args/Schema.lean)
+checks ownership on successful and refused declarations.
+
 ## Fixed — copying an owned tool result before dispatch
 
 [Lua dispatch](../crates-engine/runvil-lua/src/dispatch.rs) cloned

@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [args-tests.rs](../crates-engine/runvil-prompt/src/args-tests.rs) | Checks the required-name set retains the decoded string allocation. |
 | [execution.rs](../crates/runvil-types/src/tool/execution.rs) | Exposes consuming access to the result text. |
 | [untrusted.rs](../crates-engine/runvil-engine-types/src/untrusted.rs) | Applies the same disabled envelope policy to borrowed and owned tool text. |
 | [dispatch.rs](../crates-engine/runvil-lua/src/dispatch.rs) | Moves tool text into the result and reports script calls under their trust label. |
@@ -416,8 +417,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_traversal.py](Runvil/crates-engine/runvil-prompt/src/args/extract_traversal.py) | **Adapter.** Tracks ordered fields, recursive visits, paths and unknown-key checks. Inputs include field slots, scalar outcomes and logical default sizes. Excludes heap overhead. |
 | [Accept.lean](Runvil/crates-engine/runvil-prompt/src/args/Accept.lean) | **Compiled trace.** The string and value entry points agree after parsing. Invalid JSON keeps the cause, non-objects fail before field checks and successful validation returns the normalized object without cloning it. |
 | [extract_accept.py](Runvil/crates-engine/runvil-prompt/src/args/extract_accept.py) | **Adapter.** Checks the compiled acceptance branches, errors and moves. Treats parsing and recursive field validation as inputs. |
-| [Schema.lean](Runvil/crates-engine/runvil-prompt/src/args/Schema.lean) | **Extracted.** Checks keyword applicability and error priority. Required names must be distinct declared fields even in open objects. Extra fields default to forbidden. |
-| [extract_schema.py](Runvil/crates-engine/runvil-prompt/src/args/extract_schema.py) | **Adapter.** Extracts keyword checks and the object loop. Models decoded presence and set operations and checks the final projection. |
+| [Schema.lean](Runvil/crates-engine/runvil-prompt/src/args/Schema.lean) | **Extracted.** Checks keyword applicability and error priority. Required names must be distinct declared fields even in open objects. Extra fields default to forbidden. All attempted required-name insertions move their input buffers, including duplicate refusals. |
+| [extract_schema.py](Runvil/crates-engine/runvil-prompt/src/args/extract_schema.py) | **Adapter.** Extracts keyword checks and the object loop. Tracks the consuming set replacement. Assumes decoded presence and set semantics, excluding tree allocations. |
 | [Violation.lean](Runvil/crates-engine/runvil-prompt/src/fence/Violation.lean) | **Extracted.** Checks the Lua-like label prefix, diagnostic precedence and spans for a supplied Markdown fence. Bounds require valid line ranges. |
 | [extract_violation.py](Runvil/crates-engine/runvil-prompt/src/fence/extract_violation.py) | **Adapter.** Extracts the UTF-8 prefix and violation checks with line lookup and range reading as inputs. |
 | [Siblings.lean](Runvil/crates-engine/runvil-prompt/src/sections/Siblings.lean) | **Extracted and modeled.** Each level accepts exactly distinct sibling titles, assuming other checks succeed. One insertion per heading reached, with the original and repeated lines on the first duplicate. |
