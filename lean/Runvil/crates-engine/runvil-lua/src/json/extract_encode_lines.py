@@ -51,9 +51,9 @@ def specialize(folder: Path) -> str:
             fn = c["call"]["func"]["Regular"]["kind"]
             yield name(fns[fn["Fun"]])[-1] if "Fun" in fn else "callback"
 
-    entry = body(("encode_lines",), "5bbc0822312baa38fdec1f6fe5a67ef48e9ab704f8d4ed5712aee4dd0e58e9c8")
+    entry = body(("encode_lines",), "3da4f923033d9d6cbe91afaab3a7cf57889a89797e812e74c5d7beb927b7767e")
     emit = body(("encode_lines", None, "call_mut"),
-                "3d6312e4d32541c79a9dcb5e11211b2e5baaab551a3fbfa849ac2c274a05f1de")
+                "9704688412dee85771f92e385c3cf80aaca5568b5cc75a8b2bd1e3f300b928d9")
     each = body((None, "each_item"), "c2a98023964b5977c8e99351742f98908429cb3456b365122602b06eb46e4c21")
     visit = body((None, "visit_list"), "6eba27985a9b13a6a332529fa93aa55364c21db9b799afbf567c4be62f4abe6f")
     array = body((None, "list"), "4797192108b9483690a2b26dc332fb470f26f54c6e2ff40428cced2867e015be")

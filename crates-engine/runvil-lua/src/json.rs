@@ -455,6 +455,7 @@ fn encode_lines(lua: &Lua, (list, options): (Value, Value)) -> mlua::Result<LuaS
     // writer failure pending: a later conversion error takes precedence.
     let mut output = Ok(Vec::new());
     Encoder::new(lua, FUNCTION, debug).each_item(&list, |item| {
+        // lint-allow(swallowed-error): output retains the first writer error for propagation after validation
         let Ok(bytes) = &mut output else {
             return;
         };
