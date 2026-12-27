@@ -83,7 +83,7 @@ def specialize(folder: Path) -> str:
     # into Frontmatter in addition to the compiled control flow.
     for method, digest in (
         ("check_distinct_packs", "d5b93b016d9eda30b2ad154a50af8ebb3ccf1bf72de211c446ee2629080c5526"),
-        ("check_no_reserved_pack", "83025a7dbab20d98c241a57afbc9fdb49c2b00ad75ed89f9fcbccd631259f44c"),
+        ("check_no_reserved_pack", "e764f29de950cf48851eae4fff3c339223dfaa48e6a31a7317feb3344c1ce053"),
         ("checked", "02b1c1c3771f56d8d1b48558d9c0c0a57882b2767f09e56cca814d4c3fb0b864"),
     ):
         f, = [f for f in crate["fun_decls"] if f and name(f)[:2] == ("runvil_prompt", "frontmatter")
@@ -101,7 +101,7 @@ def specialize(folder: Path) -> str:
     if (distinct != ["new", "iter", "find", {"None": ["Ok"], "Some": [dup, *refusal]}, "return"]
             or excluded != ["iter", "find", {"None": [], "Some": [reserved, *refusal, "return"]}, "Ok", "return"]
             or methods[("check_distinct_packs", None, "call_mut")] != ["id", "insert", "Not", "return"]
-            or methods[("check_no_reserved_pack", None, "call_mut")] != ["id", "is_reserved", "return"]):
+            or methods[("check_no_reserved_pack", None, "call_mut")] != ["id", "is_reserved_pack_id", "return"]):
         raise ValueError("review Pack ID search or refusal")
     callbacks = [ops for path, ops in graphs if path == (None, "checked", None, "call_once")]
     uses = callbacks[1][0]

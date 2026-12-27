@@ -11,8 +11,8 @@
 //! a run drains. [`metrics`] records the tool calls a model requested.
 //! Events report token counts and timings with [`runvil_types::InferenceMetrics`].
 //! [`tools`] holds the caller-provided
-//! [`ToolCatalog`](tools::ToolCatalog) and the origin of each call.
-//! [`packs`] covers Pack declarations, preludes, and reserved IDs. The
+//! [`ToolCatalog`](tools::ToolCatalog).
+//! [`packs`] covers Pack declarations and preludes. The
 //! Harness supplies the implementations and the Engine requests tools
 //! by their [`ToolId`](runvil_types::ToolId).
 //! [`ids`] is the hierarchical, deterministic

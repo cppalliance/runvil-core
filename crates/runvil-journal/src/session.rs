@@ -1320,7 +1320,7 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::Duration;
 
-    use runvil_harness::effect::{Effect, EffectAnswer, ToolCallOrigin, VfsReceipt};
+    use runvil_harness::effect::{Effect, EffectAnswer, VfsReceipt};
     use runvil_harness::event::Event;
     use runvil_harness::harness::{
         FindTextPrompt, MemoryRecorder, Record, RecordKind, Replay, RunHistory, RunId, RunMeta,
@@ -1332,7 +1332,7 @@ mod tests {
     use runvil_types::{
         BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
         ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp,
-        ToolCaller, ToolId, ToolOutput,
+        ToolCallOrigin, ToolCaller, ToolId, ToolOutput,
     };
     use serde_json::{Value, json};
     use tokio::sync::Notify;

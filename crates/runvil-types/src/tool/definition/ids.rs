@@ -8,6 +8,20 @@ use serde_json::Value;
 
 use crate::{Error, ToolDescriptor, make_invalid_id_error};
 
+/// The Pack ids reserved for section tools (`adhoc`), discovery tools
+/// (`dynamic`), and built-in help (`engine`), which no Pack of any vendor
+/// may take.
+///
+/// They are strings because a [`PackId`] cannot be built in a const.
+const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
+
+/// Returns whether this Pack ID is reserved for section tools, discovery
+/// tools, or built-in help. A Pack from any vendor must use a different ID.
+#[must_use]
+pub fn is_reserved_pack_id(id: &PackId) -> bool {
+    RESERVED_PACK_IDS.contains(&id.as_str())
+}
+
 /// Checks one segment of a slash-separated name.
 ///
 /// # Errors
@@ -460,5 +474,23 @@ mod tests {
             serde_json::from_str::<PackId>("\"runvil/user-input\"").is_err(),
             "a 2-segment string is never a Pack id"
         );
+    }
+
+    #[test]
+    fn exactly_adhoc_dynamic_and_engine_are_reserved_and_each_is_a_valid_pack_id() {
+        assert_eq!(super::RESERVED_PACK_IDS, ["adhoc", "dynamic", "engine"]);
+        for reserved in super::RESERVED_PACK_IDS {
+            let id = PackId::parse(reserved).expect("a reserved id is a valid Pack id");
+            assert!(super::is_reserved_pack_id(&id), "{reserved}");
+        }
+        let search = ToolId::parse("dynamic/search").expect("a static valid id");
+        assert!(
+            super::is_reserved_pack_id(&search.pack()),
+            "a tool's Pack id is reserved as a parsed one is"
+        );
+        for free in ["web", "subagents", "adhoc2", "dynamics", "dyn", "x-adhoc"] {
+            let id = PackId::parse(free).expect("a static valid id");
+            assert!(!super::is_reserved_pack_id(&id), "{free} is not reserved");
+        }
     }
 }

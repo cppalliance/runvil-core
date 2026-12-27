@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolOutput};
+use runvil_types::{BoxFuture, Error, PackId, ToolCallOrigin, ToolDescriptor, ToolOutput};
 
 use crate::{NativePrelude, RenderContext, ToolContext};
 
@@ -18,7 +18,7 @@ pub struct ReplayCall<'a> {
     /// The arguments that matched the recorded request.
     pub args: &'a serde_json::Value,
     /// The original script or model caller and section entry.
-    pub origin: &'a crate::ToolCallOrigin,
+    pub origin: &'a ToolCallOrigin,
     /// Model that requested the call, absent for a script.
     pub model: Option<&'a runvil_types::ModelDescriptor>,
     /// Saved output or failure. A dropped call has no result.

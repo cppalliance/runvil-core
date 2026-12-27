@@ -224,12 +224,12 @@ fn plugin_crate_may_dev_depend_on_runvil_harness_facade() {
 #[test]
 fn shared_runvil_types_must_not_depend_on_workspace_crates() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(root.path(), "crates-engine/runvil-vfs", "runvil-vfs", "");
+    write_crate(root.path(), "runvil-vfs", "runvil-vfs", "");
     write_crate(
         root.path(),
         "runvil-types",
         "runvil-types",
-        "[dependencies]\nrunvil-vfs = { path = \"../../crates-engine/runvil-vfs\" }\n",
+        "[dependencies]\nrunvil-vfs = { path = \"../runvil-vfs\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
@@ -251,6 +251,10 @@ fn family_classification_follows_directory_and_prefix_rules() {
     );
     assert_eq!(
         family(Path::new("crates/runvil-types"), "runvil-types"),
+        Family::Shared
+    );
+    assert_eq!(
+        family(Path::new("crates/runvil-vfs"), "runvil-vfs"),
         Family::Shared
     );
     assert_eq!(

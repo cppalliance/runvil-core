@@ -8,9 +8,9 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use runvil_engine::ToolCatalog;
-use runvil_engine::effect::ToolCallOrigin;
 use runvil_types::{
-    ErrorCode, ErrorFact, ModelControls, ModelDescriptor, ModelRole, ThinkingSupport, ToolCaller,
+    ErrorCode, ErrorFact, ModelControls, ModelDescriptor, ModelRole, ThinkingSupport,
+    ToolCallOrigin, ToolCaller,
 };
 use serde_json::{Value, json};
 

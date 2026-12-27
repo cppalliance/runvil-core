@@ -1,4 +1,4 @@
-//! Reserved Pack IDs, prompt declarations ([`PackRef`]), and the code
+//! Prompt declarations ([`PackRef`]) and the code
 //! a declared Pack gives the Engine ([`Prelude`]).
 //!
 //! A Pack has a fully qualified name such as `runvil/web`, and its
@@ -20,22 +20,6 @@ use std::sync::Arc;
 use runvil_types::PackId;
 
 use crate::names::GlobalName;
-
-/// The Pack ids the Engine holds tools under itself, which no Pack of any
-/// vendor may take: `adhoc`, which holds a section's own tools, `dynamic`,
-/// for the Engine's discovery tools, and `engine`, which names the Engine's
-/// language and built-in global help scope.
-///
-/// They are strings because a [`PackId`] cannot be built in a const.
-const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
-
-/// Returns whether the Engine reserves this ID for section tools,
-/// discovery tools, or built-in help. A Pack from any vendor must use
-/// a different ID.
-#[must_use]
-pub fn is_reserved(id: &PackId) -> bool {
-    RESERVED_PACK_IDS.contains(&id.as_str())
-}
 
 /// The vendor a bare `uses:` entry means.
 const RUNVIL_VENDOR: &str = "runvil";
@@ -224,9 +208,9 @@ pub mod detail {
 mod tests {
     use std::sync::Arc;
 
-    use runvil_types::{PackId, ToolId};
+    use runvil_types::PackId;
 
-    use super::{PackRef, Prelude, RESERVED_PACK_IDS, detail, is_reserved};
+    use super::{PackRef, Prelude, detail};
 
     #[test]
     fn prompt_copies_share_the_original_prelude_buffers() {
@@ -272,24 +256,6 @@ mod tests {
                 serde_json::from_value::<PackRef>(serde_json::json!(text)).is_err(),
                 "{text}"
             );
-        }
-    }
-
-    #[test]
-    fn exactly_adhoc_dynamic_and_engine_are_reserved_and_each_is_a_valid_pack_id() {
-        assert_eq!(RESERVED_PACK_IDS, ["adhoc", "dynamic", "engine"]);
-        for reserved in RESERVED_PACK_IDS {
-            let id = PackId::parse(reserved).expect("a reserved id is a valid Pack id");
-            assert!(is_reserved(&id), "{reserved}");
-        }
-        let search = ToolId::parse("dynamic/search").expect("a static valid id");
-        assert!(
-            is_reserved(&search.pack()),
-            "a tool's Pack id is reserved as a parsed one is"
-        );
-        for free in ["web", "subagents", "adhoc2", "dynamics", "dyn", "x-adhoc"] {
-            let id = PackId::parse(free).expect("a static valid id");
-            assert!(!is_reserved(&id), "{free} is not reserved");
         }
     }
 }

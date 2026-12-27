@@ -20,7 +20,7 @@ runvil-plugin = { path = "crates-engine/runvil-plugin" }
 runvil-lua = { path = "crates-engine/runvil-lua" }
 runvil-markdown = { path = "crates-engine/runvil-markdown" }
 runvil-prompt = { path = "crates-engine/runvil-prompt" }
-runvil-vfs = { path = "crates-engine/runvil-vfs" }
+runvil-vfs = { path = "crates/runvil-vfs" }
 # The C Plugin contract, version 0.12, from its own repository, pinned by
 # commit. `version` beside `git` keeps cargo-deny's wildcard check quiet.
 # The crate sets `links`, so Cargo refuses two commits of the contract in

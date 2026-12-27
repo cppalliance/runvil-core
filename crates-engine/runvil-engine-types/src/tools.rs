@@ -6,14 +6,12 @@
 //! tool under.
 //!
 //! The caller supplies a [`ToolCatalog`] of [`ToolDescriptor`] values and
-//! keeps the implementations. [`ToolCallOrigin`] identifies who requested
-//! each call and where.
+//! keeps the implementations.
 
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_types::{Error, ErrorCode, ToolCaller, ToolDescriptor, ToolId, make_invalid_id_error};
-use serde::{Deserialize, Serialize};
+use runvil_types::{Error, ToolDescriptor, ToolId, make_invalid_id_error};
 
 /// A catalog of the tools a run may offer, given as `ToolDescriptor` values.
 ///
@@ -62,7 +60,7 @@ impl ToolCatalog {
     /// This is the only place the catalog checks identities.
     ///
     /// # Errors
-    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue)
+    /// Returns an [`InvalidValue`](runvil_types::ErrorCode::InvalidValue)
     /// error if a `ToolDescriptor` lacks a valid [`ToolId`] or two `ToolDescriptor`
     /// values share a [`ToolId`].
     pub fn new(tools: impl IntoIterator<Item = ToolDescriptor>) -> Result<Self, Error> {
@@ -103,101 +101,6 @@ impl ToolCatalog {
     #[must_use]
     pub fn tools(&self) -> &[(ToolId, Arc<ToolDescriptor>)] {
         &self.entries
-    }
-}
-
-/// Records who made one tool call and where.
-///
-/// It names the section whose Lua was running and the entry of that
-/// section that made the call, and whether the section's
-/// script or a model round asked for the call, with that round's model. A
-/// log uses it to attribute the call. The application can use it to
-/// apply different policy to the same tool depending on who called it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
-pub struct ToolCallOrigin {
-    /// The name of the section that made the call.
-    pub section: String,
-    caller: ToolCaller,
-    /// The section entry that made the call: the value its Lua reads as
-    /// `sys.id`, which differs between two entries of one section. An
-    /// origin serialized without the field reads as `None`, and a `None` is
-    /// left out when serializing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub entry: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for ToolCallOrigin {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename = "ToolCallOrigin")]
-        struct Wire {
-            section: String,
-            caller: ToolCaller,
-            #[serde(default)]
-            entry: Option<String>,
-            #[serde(default)]
-            model: Option<String>,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let mut origin = Self::new(wire.section, wire.caller);
-        origin.entry = wire.entry;
-        match wire.model {
-            Some(name) => origin.with_model(name).map_err(serde::de::Error::custom),
-            None => Ok(origin),
-        }
-    }
-}
-
-impl ToolCallOrigin {
-    /// The origin of a call made by `caller` in the section named
-    /// `section`, naming no entry and no model.
-    #[must_use]
-    pub fn new(section: impl Into<String>, caller: ToolCaller) -> ToolCallOrigin {
-        ToolCallOrigin {
-            section: section.into(),
-            caller,
-            entry: None,
-            model: None,
-        }
-    }
-
-    /// Names `entry` as the section entry that made the call.
-    #[must_use]
-    pub fn with_entry(mut self, entry: impl Into<String>) -> ToolCallOrigin {
-        self.entry = Some(entry.into());
-        self
-    }
-
-    /// Which kind of code asked for the call.
-    #[must_use]
-    pub fn caller(&self) -> ToolCaller {
-        self.caller
-    }
-
-    /// The requesting model's name without its server namespace.
-    /// Script calls and unnamed model calls return `None`.
-    #[must_use]
-    pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
-    }
-
-    /// Names the model whose round requested the call.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if a script requested the call.
-    pub fn with_model(mut self, model: impl Into<String>) -> Result<Self, Error> {
-        if self.caller != ToolCaller::Model {
-            return Err(Error::from_text(
-                ErrorCode::InvalidValue,
-                "only a model tool call can name a requesting model",
-            ));
-        }
-        self.model = Some(model.into());
-        Ok(self)
     }
 }
 

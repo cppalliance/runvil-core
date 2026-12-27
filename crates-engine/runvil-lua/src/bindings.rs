@@ -756,7 +756,7 @@ mod tests {
         for tool in DiscoveryTool::ALL {
             let id = ToolId::parse(tool.id()).expect("a discovery tool id is a valid tool id");
             assert!(
-                runvil_engine_types::packs::is_reserved(&id.pack()),
+                runvil_types::is_reserved_pack_id(&id.pack()),
                 "{} is not under a reserved Pack id",
                 tool.id()
             );

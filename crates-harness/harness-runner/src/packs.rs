@@ -52,7 +52,7 @@ use harness_plugin_loader::{Attachment, HostResources, Plugin, PluginSource, Run
 use runvil_engine::Prompt;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{PackToolSets, ToolCallOrigin};
+use runvil_engine::effect::PackToolSets;
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_plugin::detail::{BuiltinPack, pack_id};
 use runvil_plugin::{
@@ -61,7 +61,8 @@ use runvil_plugin::{
 };
 use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ToolDescriptor, ToolId, ToolOutput,
+    BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ToolCallOrigin, ToolDescriptor, ToolId,
+    ToolOutput,
 };
 use serde_json::{Value, json};
 

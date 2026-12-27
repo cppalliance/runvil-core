@@ -490,7 +490,7 @@ struct Observation {
     pack: Arc<dyn runvil_plugin::Pack>,
     tool: ToolId,
     args: serde_json::Value,
-    origin: runvil_engine::effect::ToolCallOrigin,
+    origin: runvil_types::ToolCallOrigin,
     model: Option<runvil_types::ModelDescriptor>,
 }
 

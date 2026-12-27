@@ -1,6 +1,6 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.History
-import Runvil.«crates-engine».«runvil-vfs».src.vfs_op.Perform
-import Runvil.«crates-engine».«runvil-vfs».src.error.ErrorMapping
+import Runvil.crates.«runvil-vfs».src.vfs_op.Perform
+import Runvil.crates.«runvil-vfs».src.error.ErrorMapping
 
 /-! A single request with the stamp available to each chain at that instant.
     The emitter may refuse the stamp. Its counter and the effects of

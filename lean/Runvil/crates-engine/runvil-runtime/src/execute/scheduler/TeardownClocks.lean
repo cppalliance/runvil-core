@@ -1,5 +1,5 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.TeardownJoins
-import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ClockView
+import Runvil.crates.«runvil-vfs».src.handle.scope.ClockView
 
 /-! Scope clock effects of the serialized teardown pass up to handle
     removal. Access IDs are stable. The handle either upgrades or has

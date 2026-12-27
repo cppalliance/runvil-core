@@ -12,7 +12,6 @@
 #[non_exhaustive] pub struct runvil_engine::ToolCatalog { /* private fields */ }
 #[non_exhaustive] pub struct runvil_engine::effect::IssuedEffect { .. }
 #[non_exhaustive] pub struct runvil_engine::effect::PackToolSets<T> { .. }
-#[non_exhaustive] pub struct runvil_engine::effect::ToolCallOrigin { /* private fields */ }
 #[non_exhaustive] pub struct runvil_engine::ids::Provenance { .. }
 #[non_exhaustive] pub struct runvil_engine::metrics::ToolCallEvent { .. }
 #[non_exhaustive] pub struct runvil_engine::vfs::Entry { .. }
@@ -33,7 +32,6 @@ auto runvil_engine::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !
 auto runvil_engine::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::IssuedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
-auto runvil_engine::effect::ToolCallOrigin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -87,7 +85,6 @@ derives runvil_engine::effect::Effect: Debug
 derives runvil_engine::effect::EffectAnswer: Debug
 derives runvil_engine::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::effect::IssuedEffect: Debug
-derives runvil_engine::effect::ToolCallOrigin: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_engine::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
 derives runvil_engine::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
@@ -217,11 +214,6 @@ pub fn runvil_engine::cancel::CancelHandle::new() -> Self
 pub fn runvil_engine::effect::Effect::record(&self) -> serde_json::value::Value
 pub fn runvil_engine::effect::EffectAnswer::record(&self) -> serde_json::value::Value
 pub fn runvil_engine::effect::PackToolSets::new(pack: runvil_types::PackId, static_set: alloc::vec::Vec<T>, dynamic_set: alloc::vec::Vec<T>) -> runvil_engine::effect::PackToolSets<T>
-pub fn runvil_engine::effect::ToolCallOrigin::caller(&self) -> runvil_types::ToolCaller
-pub fn runvil_engine::effect::ToolCallOrigin::model(&self) -> core::option::Option<&str>
-pub fn runvil_engine::effect::ToolCallOrigin::new(section: impl core::convert::Into<alloc::string::String>, caller: runvil_types::ToolCaller) -> runvil_engine::effect::ToolCallOrigin
-pub fn runvil_engine::effect::ToolCallOrigin::with_entry(self, entry: impl core::convert::Into<alloc::string::String>) -> runvil_engine::effect::ToolCallOrigin
-pub fn runvil_engine::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_engine::effect::VfsReceipt::of(outcome: &runvil_engine::vfs::VfsOutcome) -> runvil_engine::effect::VfsReceipt
 pub fn runvil_engine::estimate_tokens(messages: &[runvil_types::Message]) -> u64
 pub fn runvil_engine::event::Event::provenance(&self) -> &runvil_engine::ids::Provenance
@@ -371,7 +363,7 @@ pub runvil_engine::effect::Effect::ToolCall { .. }
 pub runvil_engine::effect::Effect::ToolCall::alias: alloc::string::String
 pub runvil_engine::effect::Effect::ToolCall::args: serde_json::value::Value
 pub runvil_engine::effect::Effect::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
-pub runvil_engine::effect::Effect::ToolCall::origin: runvil_engine::effect::ToolCallOrigin
+pub runvil_engine::effect::Effect::ToolCall::origin: runvil_types::ToolCallOrigin
 pub runvil_engine::effect::Effect::ToolCall::survives_stop: bool
 pub runvil_engine::effect::Effect::ToolCall::tool: runvil_types::ToolId
 pub runvil_engine::effect::Effect::Vfs { .. }
@@ -396,8 +388,6 @@ pub runvil_engine::effect::IssuedEffect::provenance: runvil_engine::ids::Provena
 pub runvil_engine::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_engine::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_engine::effect::PackToolSets::static_set: alloc::vec::Vec<T>
-pub runvil_engine::effect::ToolCallOrigin::entry: core::option::Option<alloc::string::String>
-pub runvil_engine::effect::ToolCallOrigin::section: alloc::string::String
 pub runvil_engine::effect::VfsAsker::Lua { .. }
 pub runvil_engine::effect::VfsAsker::Lua::store: runvil_engine::ids::ChainId
 pub runvil_engine::effect::VfsAsker::Tool { .. }

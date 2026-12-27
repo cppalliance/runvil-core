@@ -118,8 +118,12 @@ def visitor_machine(folder, crate_name="runvil_engine_types"):
                 ptr = c["call"]["func"]["Regular"]
                 op = method(ptr)
                 if op == "default" and crate_name == "runvil_types":
-                    if resolve(c["dest"]["ty"], scalars) != {"Integer": {"Unsigned": "U32"}}:
-                        raise ValueError("review numeric default")
+                    dest = c["dest"]["ty"]
+                    idx = dest["Deduplicated"] if "Deduplicated" in dest else dest["Value"][0]
+                    is_u32 = idx in scalars and scalars[idx] == {"Integer": {"Unsigned": "U32"}}
+                    is_opt = idx in types and name(d["type_decls"][types[idx]]) == "Option"
+                    if not (is_u32 or is_opt):
+                        raise ValueError("review numeric or option default")
                 # Ignore diagnostic names supplied to Serde. For a JSON map
                 # the actual keys are handled by the generated visit_str.
                 args = c["call"]["args"]

@@ -19,11 +19,11 @@ The workspace is grouped into five flat top-level directories with directory-sco
 
 | Directory / Crate | What it is |
 |---|---|
-| `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
+| `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
 | `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). A Host uses the `runvil-harness` facade to run prompts. |
 | `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `Client` and `Model` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `Broker` for configured models and roles, and `TokioTimer`. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared types for errors, models, tools and inference (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
+| `crates/` (`runvil-types`, `runvil-vfs`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared types for errors, models, tools and inference (`runvil-types`), the std-only virtual filesystem (`runvil-vfs`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
 
 ## Using it from a Host
 

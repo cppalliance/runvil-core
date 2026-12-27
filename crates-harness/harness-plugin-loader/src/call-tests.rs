@@ -13,9 +13,10 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::{ToolCallOrigin, ToolContext, VfsError, VfsOp, VfsOutcome};
+use runvil_plugin::{ToolContext, VfsError, VfsOp, VfsOutcome};
 use runvil_types::{
-    ErrorCode, ModelDescriptor, ModelId, ThinkingSupport, ToolCaller, ToolOutputTrust,
+    ErrorCode, ModelDescriptor, ModelId, ThinkingSupport, ToolCallOrigin, ToolCaller,
+    ToolOutputTrust,
 };
 use serde_json::json;
 

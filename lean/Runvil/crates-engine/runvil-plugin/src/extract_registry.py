@@ -44,7 +44,7 @@ FINISH = """let factory = setup(); self.entries .insert(Arc::clone(&info.fqn), (
 ERROR = re.compile(r'make_refusal_error\( ("[a-z_]+"), format!\( *"[^"]*" *\), fqn, \)')
 GUARDS = {
     "self.entries.contains_key(fqn)": "entries.any (·.fqn == fqn)",
-    "is_reserved(&id)": "reserved id",
+    "is_reserved_pack_id(&id)": "reserved id",
     "let Some(builtin) = BuiltinPack::ALL .into_iter() .map(BuiltinPack::fqn) "
     ".find(|held_fqn| pack_id(held_fqn).is_some_and(|held| held == id))":
         "builtinNames.any (fun name => packId name == some id)",

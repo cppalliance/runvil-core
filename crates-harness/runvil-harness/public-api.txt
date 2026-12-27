@@ -12,7 +12,6 @@
 #[non_exhaustive] pub enum runvil_harness::vfs::Writability
 #[non_exhaustive] pub struct runvil_harness::RunLimits { .. }
 #[non_exhaustive] pub struct runvil_harness::effect::PackToolSets<T> { .. }
-#[non_exhaustive] pub struct runvil_harness::effect::ToolCallOrigin { /* private fields */ }
 #[non_exhaustive] pub struct runvil_harness::ids::Provenance { .. }
 #[non_exhaustive] pub struct runvil_harness::metrics::ToolCallEvent { .. }
 #[non_exhaustive] pub struct runvil_harness::plugin::PackInfo { .. }
@@ -37,7 +36,6 @@ auto runvil_harness::RunSetup: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !Unwin
 auto runvil_harness::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_harness::effect::ToolCallOrigin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -117,7 +115,6 @@ derives runvil_harness::RunSetup: Debug
 derives runvil_harness::effect::Effect: Debug
 derives runvil_harness::effect::EffectAnswer: Debug
 derives runvil_harness::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
-derives runvil_harness::effect::ToolCallOrigin: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_harness::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_harness::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
 derives runvil_harness::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
@@ -313,11 +310,6 @@ pub fn runvil_harness::RunSetup::vfs(self, vfs: runvil_harness::vfs::VfsRef) -> 
 pub fn runvil_harness::effect::Effect::record(&self) -> serde_json::value::Value
 pub fn runvil_harness::effect::EffectAnswer::record(&self) -> serde_json::value::Value
 pub fn runvil_harness::effect::PackToolSets::new(pack: runvil_types::PackId, static_set: alloc::vec::Vec<T>, dynamic_set: alloc::vec::Vec<T>) -> runvil_harness::effect::PackToolSets<T>
-pub fn runvil_harness::effect::ToolCallOrigin::caller(&self) -> runvil_types::ToolCaller
-pub fn runvil_harness::effect::ToolCallOrigin::model(&self) -> core::option::Option<&str>
-pub fn runvil_harness::effect::ToolCallOrigin::new(section: impl core::convert::Into<alloc::string::String>, caller: runvil_types::ToolCaller) -> runvil_harness::effect::ToolCallOrigin
-pub fn runvil_harness::effect::ToolCallOrigin::with_entry(self, entry: impl core::convert::Into<alloc::string::String>) -> runvil_harness::effect::ToolCallOrigin
-pub fn runvil_harness::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_harness::effect::VfsReceipt::of(outcome: &runvil_harness::vfs::VfsOutcome) -> runvil_harness::effect::VfsReceipt
 pub fn runvil_harness::event::Event::provenance(&self) -> &runvil_harness::ids::Provenance
 pub fn runvil_harness::event::Event::section(&self) -> &str
@@ -417,8 +409,8 @@ pub fn runvil_harness::plugin::PackRegistry::new() -> runvil_harness::plugin::Pa
 pub fn runvil_harness::plugin::RenderContext::new(entry: &'a str, model: &'a runvil_types::ModelDescriptor) -> Self
 pub fn runvil_harness::plugin::ToolContext::files(&self) -> &'a dyn runvil_harness::plugin::ToolFiles
 pub fn runvil_harness::plugin::ToolContext::model(&self) -> core::option::Option<&'a runvil_types::ModelDescriptor>
-pub fn runvil_harness::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_harness::effect::ToolCallOrigin, files: &'a dyn runvil_harness::plugin::ToolFiles) -> Self
-pub fn runvil_harness::plugin::ToolContext::origin(&self) -> &'a runvil_harness::effect::ToolCallOrigin
+pub fn runvil_harness::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_types::ToolCallOrigin, files: &'a dyn runvil_harness::plugin::ToolFiles) -> Self
+pub fn runvil_harness::plugin::ToolContext::origin(&self) -> &'a runvil_types::ToolCallOrigin
 pub fn runvil_harness::plugin::ToolContext::tool(&self) -> &'a runvil_types::ToolId
 pub fn runvil_harness::plugin::ToolContext::with_model(self, model: &'a runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_harness::plugin::ToolFiles::request(&self, op: runvil_harness::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>>
@@ -566,7 +558,7 @@ pub runvil_harness::effect::Effect::ToolCall { .. }
 pub runvil_harness::effect::Effect::ToolCall::alias: alloc::string::String
 pub runvil_harness::effect::Effect::ToolCall::args: serde_json::value::Value
 pub runvil_harness::effect::Effect::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
-pub runvil_harness::effect::Effect::ToolCall::origin: runvil_harness::effect::ToolCallOrigin
+pub runvil_harness::effect::Effect::ToolCall::origin: runvil_types::ToolCallOrigin
 pub runvil_harness::effect::Effect::ToolCall::survives_stop: bool
 pub runvil_harness::effect::Effect::ToolCall::tool: runvil_types::ToolId
 pub runvil_harness::effect::Effect::Vfs { .. }
@@ -588,8 +580,6 @@ pub runvil_harness::effect::EffectAnswer::VfsReceipt::0: core::result::Result<ru
 pub runvil_harness::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_harness::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_harness::effect::PackToolSets::static_set: alloc::vec::Vec<T>
-pub runvil_harness::effect::ToolCallOrigin::entry: core::option::Option<alloc::string::String>
-pub runvil_harness::effect::ToolCallOrigin::section: alloc::string::String
 pub runvil_harness::effect::VfsAsker::Lua { .. }
 pub runvil_harness::effect::VfsAsker::Lua::store: runvil_harness::ids::ChainId
 pub runvil_harness::effect::VfsAsker::Tool { .. }
@@ -858,7 +848,7 @@ pub runvil_harness::plugin::RenderContext::entry: &'a str
 pub runvil_harness::plugin::RenderContext::model: &'a runvil_types::ModelDescriptor
 pub runvil_harness::plugin::ReplayCall::args: &'a serde_json::value::Value
 pub runvil_harness::plugin::ReplayCall::model: core::option::Option<&'a runvil_types::ModelDescriptor>
-pub runvil_harness::plugin::ReplayCall::origin: &'a runvil_harness::effect::ToolCallOrigin
+pub runvil_harness::plugin::ReplayCall::origin: &'a runvil_types::ToolCallOrigin
 pub runvil_harness::plugin::ReplayCall::result: core::option::Option<&'a core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
 pub runvil_harness::plugin::ReplayCall::tool: &'a runvil_types::ToolId
 pub runvil_harness::vfs::Entry::description: core::option::Option<alloc::string::String>

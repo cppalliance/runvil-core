@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsReceipt};
+use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsReceipt};
 use runvil_harness::harness::{Record, RecordKind};
 use runvil_harness::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
 use runvil_types::{
@@ -11,8 +11,8 @@ use runvil_types::{
     InferenceRequest, InferenceResponse, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
     Message, ModelBinding, ModelBindingOptions, ModelControlSupport, ModelControls,
     ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId, RawProviderExchange,
-    SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage, ToolCaller,
-    ToolDescriptor, ToolId, ToolOutput, ToolReply,
+    SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage,
+    ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId, ToolOutput, ToolReply,
 };
 use serde_json::{Value, json};
 

@@ -4,8 +4,9 @@
 
 use std::fmt;
 
-use runvil_engine_types::tools::ToolCallOrigin;
-use runvil_types::{BoxFuture, Error, ErrorCode, ModelDescriptor, ToolCaller, ToolId};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ModelDescriptor, ToolCallOrigin, ToolCaller, ToolId,
+};
 use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
 
 /// The files of one tool call: the call asks for a file operation and
@@ -182,8 +183,9 @@ mod tests {
 
     use std::num::NonZeroU32;
 
-    use runvil_engine_types::tools::ToolCallOrigin;
-    use runvil_types::{BoxFuture, ModelDescriptor, ModelId, ThinkingSupport, ToolCaller, ToolId};
+    use runvil_types::{
+        BoxFuture, ModelDescriptor, ModelId, ThinkingSupport, ToolCallOrigin, ToolCaller, ToolId,
+    };
     use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
 
     use super::{RenderContext, ToolContext, ToolFiles};

@@ -165,8 +165,8 @@ extern "C" fn replay_fixture(call: *mut RvCall) -> RvStatus {
 
 #[test]
 fn a_linked_pack_observes_recorded_success_error_and_drop_and_can_refuse() {
-    use runvil_plugin::{ReplayCall, ToolCallOrigin};
-    use runvil_types::{Error, ToolCaller, ToolId, ToolOutput};
+    use runvil_plugin::ReplayCall;
+    use runvil_types::{Error, ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
 
     script_pack_new(|call| {
         set_pack_run(call, instance(PACK_TAG));

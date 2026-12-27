@@ -571,7 +571,7 @@ fn check_distinct_packs(packs: &[PackRef]) -> Result<()> {
 fn check_no_reserved_pack(packs: &[PackRef]) -> Result<()> {
     match packs
         .iter()
-        .find(|pack| runvil_engine_types::packs::is_reserved(pack.id()))
+        .find(|pack| runvil_types::is_reserved_pack_id(pack.id()))
     {
         Some(pack) => Err(error::make_pack_refusal_error(
             "pack_reserved",

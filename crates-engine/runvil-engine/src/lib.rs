@@ -57,7 +57,6 @@ pub mod effect {
     //! The outside work a run asks for, the answers it takes back, and the
     //! records a run log stores for both.
 
-    pub use runvil_engine_types::tools::ToolCallOrigin;
     pub use runvil_runtime::Effect;
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;

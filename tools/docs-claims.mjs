@@ -118,7 +118,7 @@ const ENGINE_ROOTS = [
   "crates-engine/runvil-markdown",
   "crates-engine/runvil-prompt",
   "crates-engine/runvil-runtime",
-  "crates-engine/runvil-vfs",
+  "crates/runvil-vfs",
 ];
 const ENGINE_TEXT = /\.(rs|md|lua|toml|txt)$/;
 // Externally defined senses that keep a lowercase "harness".

@@ -20,12 +20,12 @@ REVIEWED = {
     "refusal(&self)": "19ca610f60c56d63a6c4dd5224343344d5ec922f6b100cba7fa1bd11311a1887",
     "check_packs": "3ce9444f73bbedc5e45a925453ecd6b58323aace22bed854db73f9c7fb696fc6",
     "fill_model_set": "16eede86c69259835de793478c5a9d364df503b832f0f2f464f445029fb75b37",
-    "refusal": "7228f136a77d12076d2095087f9d752148c1abf31adb781c0e04a400550c6afe",
+    "refusal": "aa58b470a575ffddfeea5b25af7ef202e580099069b647e7a6a0f326517af024",
 }
 
 
 def check_source(source: str):
-    if "use runvil_engine_types::packs::{Prelude, is_reserved};" not in source:
+    if "use runvil_types::{" not in source or "is_reserved_pack_id" not in source:
         raise ValueError("review the Pack ID policy import")
     if "#[derive(Default)]\nstruct Requirements {" not in source:
         raise ValueError("review the initial requirements accumulator")

@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_engine_types::packs::is_reserved;
-use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId, is_reserved_pack_id};
 use serde_json::Value;
 
 use crate::{PackDescriptor, PackFactory};
@@ -138,7 +137,7 @@ impl PackRegistry {
                 fqn,
             ));
         }
-        if is_reserved(&id) {
+        if is_reserved_pack_id(&id) {
             return Err(make_refusal_error(
                 "reserved_pack_id",
                 format!("Pack `{fqn}` cannot take the Pack id {id}, which the Engine reserves"),

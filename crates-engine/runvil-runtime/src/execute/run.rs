@@ -12,12 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
-pub use runvil_engine_types::tools::ToolCallOrigin;
 use runvil_prompt::Prompt;
 use runvil_types::{
     Error, InferenceResponse, InferenceRound, InferenceRoundId, Message, ModelBinding,
-    ModelDescriptor, PackId, SamplingTemperature, ToolCall, ToolDescriptor, ToolId, ToolOutput,
-    chat_has_tools,
+    ModelDescriptor, PackId, SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId,
+    ToolOutput, chat_has_tools,
 };
 use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};

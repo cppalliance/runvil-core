@@ -148,8 +148,10 @@ pub use crate::thinking::{
 };
 pub use crate::timestamp::Timestamp;
 pub use crate::tool::definition::descriptor::ToolDescriptor;
-pub use crate::tool::definition::ids::{PackId, ToolId, validate_name_segment};
-pub use crate::tool::execution::{ToolCaller, ToolOutput, ToolOutputTrust};
+pub use crate::tool::definition::ids::{
+    PackId, ToolId, is_reserved_pack_id, validate_name_segment,
+};
+pub use crate::tool::execution::{ToolCallOrigin, ToolCaller, ToolOutput, ToolOutputTrust};
 pub use crate::tool::protocol::{
     ToolArgumentNames, ToolArguments, ToolCall, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart,
     make_schema_error, validate_tool_schema,

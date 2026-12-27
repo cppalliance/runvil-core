@@ -5,19 +5,19 @@
 //! prefix under `crates/`) into a product family, and its dependencies are
 //! checked against the matrix:
 //!
-//! - Engine crates (`crates-engine/*`) may depend only on `crates-engine/*`
-//!   and `runvil-types`; outside crates may depend on `crates-engine/*` only
+//! - Engine crates (`crates-engine/*`) may depend only on `crates-engine/*`,
+//!   `runvil-types`, and `runvil-vfs`; outside crates may depend on `crates-engine/*` only
 //!   through `runvil-engine` or `runvil-plugin`.
 //! - Harness crates (`crates-harness/*`) may depend on `crates-harness/*`,
-//!   `runvil-engine`, `runvil-plugin`, `runvil-types`, and (in
+//!   `runvil-engine`, `runvil-plugin`, `runvil-types`, `runvil-vfs`, and (in
 //!   `[dev-dependencies]` only) `harness-client`; outside crates may depend on
 //!   `crates-harness/*` only through `runvil-harness`.
 //! - Client crates (`crates-client/*`) may depend on `crates-client/*`,
-//!   `runvil-types`, `runvil-harness`, and `runvil-engine` (in `[dev-dependencies]`).
+//!   `runvil-types`, `runvil-vfs`, `runvil-harness`, and `runvil-engine` (in `[dev-dependencies]`).
 //! - Speech crates use their own family and outside libraries. They have
 //!   one entry point, `runvil-speech`, for independent applications.
-//! - `crates/runvil-types` is the shared leaf vocabulary and may depend on no
-//!   workspace crate.
+//! - `crates/runvil-types` and `crates/runvil-vfs` are shared leaf crates and
+//!   may depend on no workspace crate.
 //! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`,
 //!   `runvil-harness` (in `[dev-dependencies]` only), and outside libraries; Engine
 //!   and Harness crates must not depend on `plugin-*` crates.
@@ -65,7 +65,7 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-harness") => Family::Harness,
         Some("crates-client") => Family::Client,
         Some("crates-speech") => Family::Speech,
-        _ if package == "runvil-types" => Family::Shared,
+        _ if matches!(package, "runvil-types" | "runvil-vfs") => Family::Shared,
         _ if package.starts_with("plugin-") => Family::Plugin,
         _ if package.starts_with("build-") => Family::Build,
         _ => Family::Unaffiliated,
@@ -161,9 +161,10 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
     }
 
     if from == Family::Shared {
-        return Some(
-            "shared leaf crate runvil-types must not depend on workspace crates".to_owned(),
-        );
+        return Some(format!(
+            "shared leaf crate {} must not depend on workspace crates",
+            package.package
+        ));
     }
 
     if let Some(reason) = plugin_breach(from, to, dep, is_dev) {

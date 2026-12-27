@@ -24,14 +24,14 @@ use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
 use runvil_engine_types::model_checks::ModelChecks;
-use runvil_engine_types::packs::{Prelude, is_reserved};
+use runvil_engine_types::packs::Prelude;
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
 use runvil_prompt::{Prompt, RoleRequirements};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDecisions, ModelRole, PackId, ThinkingSupport, place,
+    ModelDecisions, ModelRole, PackId, ThinkingSupport, is_reserved_pack_id, place,
 };
 use runvil_vfs::{Store, VfsRef};
 
@@ -785,14 +785,14 @@ impl Requirements {
         let mut reserved: BTreeSet<_> = roster
             .into_iter()
             .flat_map(BTreeMap::keys)
-            .filter(|id| is_reserved(id))
+            .filter(|id| is_reserved_pack_id(id))
             .cloned()
             .collect();
         // A catalog tool also exposes its Pack in Lua. Keep any earlier
         // declaration's diagnostic and report each conflict only once.
         for (tool, _) in params.tools.tools() {
             let id = tool.pack();
-            if is_reserved(&id) {
+            if is_reserved_pack_id(&id) {
                 reserved.insert(id);
             } else if let Some((pack, RosterEntry::Unavailable { reason })) =
                 roster.and_then(|entries| entries.get_key_value(&id))

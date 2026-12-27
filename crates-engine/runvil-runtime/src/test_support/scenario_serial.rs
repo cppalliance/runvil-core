@@ -10,7 +10,7 @@ use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
 use runvil_types::{
     Error, InferenceOptions, InferenceResponse, InferenceRoundId, ModelBindingOptions,
-    ToolDescriptor, ToolId, ToolOutputTrust,
+    ToolCallOrigin, ToolDescriptor, ToolId, ToolOutputTrust,
 };
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;
@@ -18,8 +18,7 @@ use serde_json::Value;
 use super::perform_locally;
 use super::scripted_chat::{ScriptedReply, text};
 use crate::execute::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, ToolCallOrigin,
-    VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, VfsAsker, VfsReceipt,
 };
 
 /// An [`Effect`] with its live handles removed, for test assertions.

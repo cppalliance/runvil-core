@@ -9,7 +9,7 @@ use runvil_lua::{LuaProgram, SectionVm};
 use runvil_prompt::Prompt;
 use runvil_types::{
     Error, ErrorCode, InferenceRound, Message, MessageRole, ModelBindings, SamplingTemperature,
-    ToolCaller, ToolId, ToolOutput,
+    ToolCallOrigin, ToolCaller, ToolId, ToolOutput,
 };
 use runvil_vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use serde_json::{Value, json};
