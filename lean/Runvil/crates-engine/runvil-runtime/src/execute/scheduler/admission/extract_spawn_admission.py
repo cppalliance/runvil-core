@@ -1,7 +1,7 @@
 """Extract spawn ranking keys and successful scan operands from Charon.
 
 Reuse the resumption guard for the enclosing plan, the successful commit
-paths and counters. Follow the key closure, sorted Vec, queue index, id,
+paths and counters. Follow the eligibility test, key closure, sorted Vec, queue index, id,
 can_admit branch, slot charge and selected index through compiled locals.
 """
 
@@ -33,7 +33,7 @@ def specialize(folder: Path) -> str:
     data = json.loads((folder / "runvil_runtime.llbc").read_text(encoding="utf8"))
     fs = data["translated"]["fun_decls"]
     ts = data["translated"]["type_decls"]
-    path = (*resume["A"].split("::"), None, "plan")
+    path = (*resume["A"].split("::"), None)
 
     def body(*end):
         f, = [f for f in fs if f and name(f) == (*path, *end)]
@@ -55,10 +55,43 @@ def specialize(folder: Path) -> str:
             i = local(rhs)
         return i, fields
 
-    rank = body(None, "call_mut")
+    # The first closure borrows the same tree and counters as plan.
+    # Its argument is the original queue entry, before enumeration.
+    helper = body("rank_spawns")
+    records = assignments(helper)
+    closures = [f["body"]["Structured"]["body"] for f in fs
+                if f and name(f) == (*path, "rank_spawns", None, "call_mut")]
+    predicate, = [b for b in closures if calls(b)[0][0] == "can_admit"]
+    rank, = [b for b in closures if calls(b)[0][0] == "ancestors"]
+    (test, operands, result), = calls(predicate)
+    require(test == "can_admit" and result == 0 and
+            [source(assignments(predicate), i) for i in operands] ==
+            [(1, [0]), (1, [1]), (2, [0, 0])])
+    setup = calls(helper)
+    require([op for op, _, _ in setup] == [
+        "iter", "any", "new", "iter", "enumerate", "map", "collect", "deref_mut", "sort_unstable"])
+
+    def captured(i):
+        return [source(records, local(x)) for x in records[setup[i][1][1]]["Aggregate"][1]]
+
+    require(captured(1) == [(2, []), (3, [])] and captured(5) == [(2, [])])
+    require(source(records, setup[1][1][0]) == (setup[0][2], []))
+    decision, = values(helper, "Switch")
+    (key, arm), = decision["data"]["branches"]
+    require(local(decision["data"]["scrutinee"]) == setup[1][2])
+    require(resume["boolean"](data, key, False))
+    stopped = decision["branches"][arm]
+    require(calls(stopped) == [("new", [], 0)] and stopped["statements"][-1]["kind"] == "Return")
+    require(not decision["branches"][decision["data"]["fallback"]]["statements"])
+    require(all(setup[i][1][0] == setup[i-1][2] for i in (4, 5, 6)))
+    require(source(records, setup[7][1][0]) == source(records, 0) == (setup[6][2], []))
+    require(source(records, setup[8][1][0]) == (setup[7][2], []))
+
+    # The successful branch still ranks the original queue by depth and index.
     bindings = assignments(rank)
     (anc, args, walk), (count, it, length) = calls(rank)
     require((anc, count, it) == ("ancestors", "count", [walk]))
+    require(source(bindings, args[0]) == (1, [0]))
     require(source(bindings, args[1]) == (2, [0, 1, 0]))
     reverse, idx = [local(x) for x in bindings[0]["Aggregate"][1]]
     constructor, members = bindings[reverse]["Aggregate"]
@@ -66,27 +99,28 @@ def specialize(folder: Path) -> str:
     ty = name(ts[constructor["Adt"][0]["id"]])
     order = {("core", "cmp", "Reverse"): ">"}[ty]
 
-    plan = body()
+    plan = body("plan")
     assigned = assignments(plan)
     _, resumes, starts, *_ = values(plan, "Loop")
     exhausted = next(values(resumes, "Switch"))["branches"][0]
-    setup = calls(exhausted)[:9]
-    require([op for op, _, _ in setup] == [
-        "new", "is_empty", "iter", "enumerate", "map", "collect", "deref_mut", "sort_unstable", "into_iter"])
+    new, ranking, iterator = calls(exhausted)[:3]
+    require([new[0], ranking[0], iterator[0]] == ["new", "rank_spawns", "into_iter"])
+
     def origin(i):
         return source(assigned, i)
-    require(all(setup[i][1][0] == setup[i-1][2] for i in (3, 4, 5)))
-    require(origin(setup[6][1][0]) == origin(setup[8][1][0]) == (setup[5][2], []))
-    require(origin(setup[7][1][0]) == (setup[6][2], []))
+
+    require(list(map(origin, ranking[1])) == [(1, []), (2, []), (calls(plan)[3][2], [])])
+    require(iterator[1] == [ranking[2]])
     step, *_, index, fit, kind, reject, charge, push = calls(starts)
     require([v[0] for v in (step, index, fit, kind, reject, charge, push)] == [
         "next", "index", "can_admit", "kind", "make_internal_error", "count_slot", "push"])
     queue, = [t for t in ts if t and name(t) == (*resume["A"].split("::"), "Admission")]
     spawned = [f["name"] for f in queue["kind"]["Struct"]].index("spawned")
-    require(origin(step[1][0]) == (setup[8][2], []))
-    require(origin(index[1][0]) == origin(setup[2][1][0]) == (1, [spawned]))
+    require(origin(step[1][0]) == (iterator[2], []))
+    require(origin(index[1][0]) == (1, [spawned]))
+    require(source(records, setup[0][1][0]) == source(records, setup[3][1][0]) == (1, [spawned]))
     require(origin(index[1][1]) == origin(push[1][1]) == (step[2], [0, 1]))
-    require(origin(push[1][0]) == (setup[0][2], []))
+    require(origin(push[1][0]) == (new[2], []))
     require(origin(fit[1][2]) == origin(kind[1][1]) == origin(charge[1][2]) == (index[2], [0]))
     require(origin(fit[1][1]) == origin(charge[1][1]) == (calls(plan)[3][2], []))
 
@@ -105,6 +139,9 @@ def specialize(folder: Path) -> str:
 
 def ranked (t : Tree) (spawns : List Nat) := spawns.zipIdx.mergeSort (priority t)
 
+def ranking (t : Tree) (held spawns : List Nat) : List Entry :=
+  if spawns.any (fun id => fits t held (.spawn id 0)) then ranked t spawns else []
+
 def select (t : Tree) (held : List Nat) : List Entry → List Candidate
   | [] => []
   | (id, index) :: rest =>
@@ -114,5 +151,5 @@ def select (t : Tree) (held : List Nat) : List Entry → List Candidate
 
 def selected (t : Tree) (held : List Nat) (rs : List Resume) (ss : List Nat) :=
   let done := prefixPass t held rs
-  done.admitted.map candidate ++ select t done.held (ranked t ss)
+  done.admitted.map candidate ++ select t done.held (ranking t done.held ss)
 """

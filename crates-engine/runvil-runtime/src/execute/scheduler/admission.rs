@@ -151,6 +151,22 @@ impl Admission {
             .is_ok()
     }
 
+    /// Skip the ranking allocation if no spawn can start. The scan only
+    /// takes more slots, so a blocked queue stays blocked for this pass.
+    fn rank_spawns(&self, tree: &ChainTree<'_>, used: &SlotCounts) -> Vec<(Reverse<usize>, usize)> {
+        if !self.spawned.iter().any(|(id, _)| tree.can_admit(used, *id)) {
+            return Vec::new();
+        }
+        let mut ranked: Vec<_> = self
+            .spawned
+            .iter()
+            .enumerate()
+            .map(|(queue_index, (id, _))| (Reverse(tree.ancestors(*id).count()), queue_index))
+            .collect();
+        ranked.sort_unstable();
+        ranked
+    }
+
     /// Plans one admission pass over every queued chain that can take a
     /// slot now.
     fn plan(&mut self, tree: &ChainTree<'_>) -> Result<Vec<Admit>> {
@@ -175,25 +191,16 @@ impl Admission {
             resumed.push((id, holder));
         }
         let mut started_order: Vec<usize> = Vec::new();
-        if !self.spawned.is_empty() {
-            let mut ranked: Vec<(Reverse<usize>, usize)> = self
-                .spawned
-                .iter()
-                .enumerate()
-                .map(|(queue_index, (id, _))| (Reverse(tree.ancestors(*id).count()), queue_index))
-                .collect();
-            ranked.sort_unstable();
-            for (_, queue_index) in ranked {
-                let id = self.spawned[queue_index].0;
-                if !tree.can_admit(&used, id) {
-                    continue;
-                }
-                if !matches!(tree.kind(id), ChainKind::Task) {
-                    return Err(error::make_internal_error("a queued chain backs a task"));
-                }
-                tree.count_slot(&mut used, id);
-                started_order.push(queue_index);
+        for (_, queue_index) in self.rank_spawns(tree, &used) {
+            let id = self.spawned[queue_index].0;
+            if !tree.can_admit(&used, id) {
+                continue;
             }
+            if !matches!(tree.kind(id), ChainKind::Task) {
+                return Err(error::make_internal_error("a queued chain backs a task"));
+            }
+            tree.count_slot(&mut used, id);
+            started_order.push(queue_index);
         }
         if resumed.is_empty() && started_order.is_empty() {
             return Ok(Vec::new());

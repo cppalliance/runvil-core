@@ -4,7 +4,9 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admissi
     As for ResumeDelay, assume valid distinct task holders, complete ancestry,
     successful allocations and counters fitting usize. Decorate each original
     queue index with its task id. Distinct indices make Rust's unstable sort
-    equivalent to any sort by the same depth and index key. -/
+    equivalent to any sort by the same depth and index key. The guard
+    reads queue IDs before enumeration. The zero index passed to fits
+    is immaterial because only the task's slot holder is consulted. -/
 namespace Runvil.Admission.SpawnAdmission
 open ResumeDelay
 open Runvil.Registration Runvil.Registration.Worker
@@ -18,6 +20,9 @@ def priority (t : Tree) (x y : Entry) : Bool :=
 
 def ranked (t : Tree) (spawns : List Nat) := spawns.zipIdx.mergeSort (priority t)
 
+def ranking (t : Tree) (held spawns : List Nat) : List Entry :=
+  if spawns.any (fun id => fits t held (.spawn id 0)) then ranked t spawns else []
+
 def select (t : Tree) (held : List Nat) : List Entry → List Candidate
   | [] => []
   | (id, index) :: rest =>
@@ -27,7 +32,7 @@ def select (t : Tree) (held : List Nat) : List Entry → List Candidate
 
 def selected (t : Tree) (held : List Nat) (rs : List Resume) (ss : List Nat) :=
   let done := prefixPass t held rs
-  done.admitted.map candidate ++ select t done.held (ranked t ss)
+  done.admitted.map candidate ++ select t done.held (ranking t done.held ss)
 -- END generated
 
 def spawn (x : Entry) := Candidate.spawn x.1 x.2
@@ -51,12 +56,78 @@ private theorem resume_eq (t : Tree) (held : List Nat) (rs : List Resume)
     by_cases h : fits t held (.resume id owner) = true <;>
       simp [prefixPass, scan, candidate, Candidate.holder, h, ih]
 
+/-- The position in a candidate is ignored by the slot test. The Rust
+    guard reads the original IDs before enumerating the queue. -/
+private theorem none_fit (t : Tree) (held ss : List Nat) :
+    ss.any (fun id => fits t held (.spawn id 0)) = false ↔
+      ∀ x ∈ ranked t ss, fits t held (spawn x) = false := by
+  simp only [ranked, List.mem_mergeSort, List.any_eq_false]
+  constructor
+  · intro h x hx
+    have mem := List.mem_map_of_mem (f := Prod.fst) hx
+    rw [List.zipIdx_map_fst] at mem
+    exact Bool.eq_false_iff.mpr (h x.1 mem)
+  · intro h id mem
+    rw [← List.zipIdx_map_fst (l := ss) (i := 0)] at mem
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp mem
+    exact Bool.eq_false_iff.mp (h x hx)
+
+private theorem skip_all (t : Tree) (held : List Nat) (xs : List Entry) :
+    select t held xs = [] ↔ ∀ x ∈ xs, fits t held (spawn x) = false := by
+  induction xs with
+  | nil => simp [select]
+  | cons x xs ih =>
+    obtain ⟨id, i⟩ := x
+    cases eq : fits t held (.spawn id i) <;> simp [select, eq, ih, spawn]
+
+/-- No ranking entries are built exactly when the full priority scan
+    would start no task. This includes a pass where resumptions have just
+    consumed the last available slot. -/
+theorem no_scratch (t : Tree) (held : List Nat) (rs : List Resume) (ss : List Nat) :
+    let done := prefixPass t held rs
+    ranking t done.held ss = [] ↔ selected t held rs ss = done.admitted.map candidate := by
+  intro done
+  change ranking t done.held ss = [] ↔
+    done.admitted.map candidate ++ select t done.held (ranking t done.held ss) =
+      done.admitted.map candidate
+  have cancel (xs ys : List Candidate) : xs ++ ys = xs ↔ ys = [] := by
+    constructor
+    · intro eq
+      exact List.append_cancel_left (eq.trans (List.append_nil _).symm)
+    · simp +contextual
+  rw [cancel]
+  unfold ranking
+  split
+  · rename_i found
+    have starts : select t done.held (ranked t ss) ≠ [] := by
+      rw [Ne, skip_all, ← none_fit, found]
+      decide
+    exact iff_of_false (fun empty => starts (by rw [empty, select])) starts
+  · simp [select]
+
+/-- Ranking still uses one pair per queued spawn if any can start.
+    This counts logical entries, not allocator capacity or sorting work. -/
+theorem ranking_size (t : Tree) (held ss : List Nat) :
+    (ranking t held ss).length =
+      if select t held (ranked t ss) = [] then 0 else ss.length := by
+  simp only [skip_all, ← none_fit]
+  cases h : ss.any (fun id => fits t held (.spawn id 0)) <;> simp [ranking, h, ranked]
+
+private theorem same_choices (t : Tree) (held ss : List Nat) :
+    select t held (ranking t held ss) = select t held (ranked t ss) := by
+  unfold ranking
+  split
+  · rfl
+  · rename_i none
+    exact ((skip_all _ _ _).mpr ((none_fit _ _ _).mp (Bool.eq_false_iff.mpr none))).symm
+
 theorem agrees (t : Tree) (held : List Nat) (rs : List Resume) (ss : List Nat) :
     selected t held rs ss = plan t held rs ss := by
   have ranked_eq : (ranked t ss).map spawn =
       (ss.zipIdx.map spawn).mergeSort (precedes t) :=
     List.map_mergeSort (fun _ _ _ _ => rfl)
   unfold selected
+  simp only [same_choices]
   simp only [select_eq, ranked_eq]
   exact (resume_eq t held rs _).symm
 

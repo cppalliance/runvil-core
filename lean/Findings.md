@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — ranking spawns when every slot was blocked
+
+With two tasks and one root slot, [the planner](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) admitted the first. Lean reduced the next pass to zero starts but one ranking pair. The planner now tests for any eligible task after charging resumptions. [SpawnAdmission](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnAdmission.lean) proves that skipping the sort preserves all choices and builds no ranking entries exactly when no spawn could start. The [Rust test](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) checks zero capacity and retry after release. Compiled checks alone rejected an inverted branch, different counters, eager reservation and requiring every candidate to fit.
+
+The Windows allocation probe described below measured 65,536 → 0 requested bytes for 4,096 blocked root spawns and 65,620 → 84 with distinct nested owners. Busy passes were unchanged at 66,140 bytes for eight starts and 655,624 for 4,096 nested starts. Filtering the vector instead raised the eight-start case to 131,612 bytes from repeated growth. The chosen guard can check a blocked prefix twice and still ranks the entire queue if anything can start.
+
+Moving the check and sort into `rank_spawns` reduced the compiled planner from seven loop bodies to five. The adapter now checks one commit path. It previously had to check two copies of the final loops. Four interleaved Charon runs per version had medians of 1.50 s before and 1.58 s after, excluding Lean. The change simplified the review and showed no extraction speedup.
+
 ## Fixed — slot counters grew with historical chains
 
 Every nonempty [admission pass](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) allocated a zeroed vector the length of the chain arena. A Lean counterexample had 65,536 chains, one held slot and one blocked resumption. The only ancestor was the root. The planner now keeps its count inline. [Sparse](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Sparse.lean) proves the table has exactly one entry per distinct charged non-root ancestor and the selection order agrees with recomputing usage. [The regression](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) checks that looking at an uncharged owner leaves capacity zero. Doubling an increment, changing the root index and cloning the map before lookup each broke extraction or comparison in temporary Rust copies.

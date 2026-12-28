@@ -639,6 +639,7 @@ run_cmd do
       ``NumericBounds.cost, ``NumericBounds.four_failures, ``NumericBounds.diagnostics,
       ``BlockReturn.first_only, ``BlockReturn.renderer_bound, ``BlockReturn.classify,
       ``BlockReturn.resume_chain,
+      ``Admission.SpawnAdmission.no_scratch, ``Admission.SpawnAdmission.ranking_size,
       ``Admission.SpawnAdmission.agrees, ``Admission.SpawnAdmission.admission,
       ``Admission.SpawnAdmission.guaranteed, ``Admission.SpawnAdmission.blocked,
       ``Admission.SpawnAdmission.service,

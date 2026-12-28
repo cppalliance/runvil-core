@@ -109,6 +109,25 @@ fn plan(admission: &mut Admission, tree: &Tree) -> Vec<Admitted> {
 }
 
 #[test]
+fn a_blocked_spawn_queue_needs_no_ranking_storage_and_can_retry() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(1);
+    let first = spawn(&mut admission, &mut tree, root);
+    let second = spawn(&mut admission, &mut tree, root);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(first)]);
+
+    let mut used = SlotCounts::default();
+    tree.view().count_slot(&mut used, first);
+    assert_eq!(admission.rank_spawns(&tree.view(), &used).capacity(), 0);
+    assert!(plan(&mut admission, &tree).is_empty());
+    assert!(admission.is_queued(second));
+
+    admission.park(first, &tree.view(), true);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(second)]);
+}
+
+#[test]
 fn resumed_chains_are_admitted_before_fresh_spawns() {
     let mut tree = Tree::new();
     let mut admission = Admission::default();
