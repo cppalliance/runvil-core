@@ -8,8 +8,8 @@ use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsAsker, VfsRe
 use runvil_harness::harness::{RecordKind, make_recorder_error};
 use runvil_harness::vfs::{VfsError, VfsOutcome};
 use runvil_types::{
-    Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ToolCallOrigin,
-    ToolDescriptor, ToolId, chat_has_tools,
+    Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ModelDescriptor,
+    ModelId, ToolCallOrigin, ToolDescriptor, ToolId, chat_has_tools,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,17 +17,15 @@ use serde_json::Value;
 use crate::answer;
 use crate::inspect::StoredRecord;
 
-mod models;
 mod projection;
 #[cfg(test)]
 mod tests;
 
-use models::{Identity, Model};
 pub(crate) use projection::{matches_detail, matches_payload, semantic_detail};
 
 #[derive(Serialize)]
 struct Binding<'a> {
-    id: Option<Identity>,
+    id: Option<&'a ModelId>,
     alias: &'a str,
     description: &'a str,
     context: Option<NonZeroU32>,
@@ -38,14 +36,14 @@ struct Binding<'a> {
     min_context: Option<NonZeroU32>,
     requested_options: InferenceOptions,
     options: Option<InferenceOptions>,
-    render_info: Option<Model>,
+    render_info: Option<ModelDescriptor>,
 }
 
 impl<'a> Binding<'a> {
     fn new(binding: &'a ModelBinding, has_tools: bool) -> Self {
         let deployment = binding.deployment();
         Self {
-            id: deployment.map(Identity::from),
+            id: deployment,
             alias: binding.alias(),
             description: binding.description(),
             context: binding.context(),
@@ -57,7 +55,7 @@ impl<'a> Binding<'a> {
             // A replayed role can lack a deployment. Live dispatch validates
             // the settings against the model that will actually answer.
             options: binding.effective_options(has_tools).ok(),
-            render_info: deployment.map(|_| Model::from(&binding.render_info())),
+            render_info: deployment.map(|_| binding.render_info()),
         }
     }
 }
@@ -81,7 +79,7 @@ enum Request<'a> {
         alias: &'a str,
         args: &'a Value,
         origin: &'a ToolCallOrigin,
-        model: Option<Model>,
+        model: Option<&'a ModelDescriptor>,
         survives_stop: bool,
     },
     Timer(Duration),
@@ -137,7 +135,7 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
             alias,
             args,
             origin,
-            model: model.as_ref().map(Model::from),
+            model: model.as_ref(),
             survives_stop: *survives_stop,
         },
         Effect::Timer { duration } => Request::Timer(*duration),

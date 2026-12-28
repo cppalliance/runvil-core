@@ -145,10 +145,10 @@ fn anonymous_fanout_handles_retain_choices_and_requirements_until_rebound() {
             local h = models.get('fast', { effort = 'highest', max_tokens = 256 })
             local current = models.use(h, {temperature = 0.25})
             assert(current.name == 'fast' and current.max_tokens == 256)
-            if #models.available() == 0 then
-                assert(current.model_id == nil and current.provider == nil)
-                assert(current.description == nil and current.context == nil)
-                assert(current.effort == 'highest' and current.thinking)
+            if #models.available() == 1 then
+                assert(current.model_id == 'yesterday' and current.provider == 'then')
+                assert(current.context == 131072)
+                assert(current.effort == 'high' and current.thinking)
             end
             return models.infer(item)
         ",
@@ -174,7 +174,10 @@ fn anonymous_fanout_handles_retain_choices_and_requirements_until_rebound() {
             .collect::<BTreeSet<_>>();
         assert_eq!(tasks.len(), 2);
         assert!(!tasks.contains("0"));
-        for choice in &*choices {
+        for choice in choices
+            .iter()
+            .filter(|choice| matches!(choice.input["operation"].as_str(), Some("models.get" | "models.use" | "infer")))
+        {
             assert_eq!(choice.input["role"], "fast");
             assert!(!choice.input.to_string().contains("yesterday"));
             assert!(
@@ -429,10 +432,13 @@ fn live_round_in_the_same_loop_uses_todays_window_and_ignores_replayed_usage() {
     };
     let recording = Arc::new(Decisions::default());
     assert_eq!(run(&recording, test_model("large")), "d".repeat(16_000));
-    assert_eq!(recording.operations(), ["chat", "chat"]);
+    assert_eq!(recording.operations(), ["chat", "sys.model", "chat"]);
     let continuation = recording.playback(1);
     assert_eq!(run(&continuation, small()), "go");
-    assert_eq!(continuation.operations(), ["chat", "compact", "chat"]);
+    assert_eq!(
+        continuation.operations(),
+        ["sys.model", "chat", "compact", "chat"]
+    );
 }
 
 #[test]

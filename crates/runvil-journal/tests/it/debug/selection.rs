@@ -408,7 +408,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 }
 
 #[tokio::test]
-async fn lua_reads_the_current_local_catalog_and_a_live_handle_keeps_its_identity() {
+async fn lua_replays_recorded_catalog_and_reads_current_catalog_after_fork() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let source = "---\nname: roles\ndescription: Use the first local model\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
@@ -416,14 +416,15 @@ async fn lua_reads_the_current_local_catalog_and_a_live_handle_keeps_its_identit
         var.draft = models.infer('draft')\n```\n\n\
         ## Check\n\n```lua\n\
         local prefix = var.draft .. ':' .. var.count\n\
-        if var.count == 0 then return prefix end\n\
-        return prefix .. ':' .. models.infer(models.available()[1], 'check')\n```\n";
+        local fresh = models.available()\n\
+        if #fresh == 0 then return prefix .. ':0' end\n\
+        return prefix .. ':' .. #fresh .. ':' .. models.infer(fresh[1], 'check')\n```\n";
     let old = SharedBroker::new(PRO, FLASH);
     let setup = journal
         .start(launch())
         .setup(old.clone(), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(parent.result.unwrap(), format!("{PRO}:3:{FLASH}"));
+    assert_eq!(parent.result.unwrap(), format!("{PRO}:3:3:{FLASH}"));
     assert_eq!(old.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(*old.calls.lock().unwrap(), [id(PRO), id(FLASH)]);
 
@@ -456,10 +457,10 @@ async fn lua_reads_the_current_local_catalog_and_a_live_handle_keeps_its_identit
         assert_eq!(broker.selections.load(Ordering::SeqCst), count);
         assert_eq!(broker.catalogs.load(Ordering::SeqCst), count);
         if available {
-            assert_eq!(report.result.unwrap(), format!("{PRO}:1:alternate"));
+            assert_eq!(report.result.unwrap(), format!("{PRO}:3:1:alternate"));
             assert_eq!(*broker.calls.lock().unwrap(), [alternate]);
         } else {
-            assert_eq!(report.result.unwrap(), format!("{PRO}:0"));
+            assert_eq!(report.result.unwrap(), format!("{PRO}:3:0"));
             assert!(broker.calls.lock().unwrap().is_empty());
         }
     }

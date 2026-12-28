@@ -9,7 +9,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     Error, SamplingTemperature, ThinkingActivation, ThinkingSupport, make_invalid_id_error,
@@ -21,10 +21,24 @@ use crate::{
 /// servers can offer the same name. Both parts must be nonempty and free of
 /// control characters. The name must contain a character other than whitespace.
 /// [`ModelId::new`] keeps the exact spelling.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct ModelId {
     server: String,
     name: String,
+}
+
+impl<'de> Deserialize<'de> for ModelId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            server: String,
+            name: String,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        ModelId::new(wire.server, wire.name).map_err(serde::de::Error::custom)
+    }
 }
 
 impl ModelId {
@@ -230,7 +244,8 @@ impl fmt::Display for ModelWorkload {
 /// [`InferenceRequest::resolve_for`](crate::InferenceRequest::resolve_for) to
 /// check a request against those limits. An optional field set to `None` means
 /// the catalog did not supply that fact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelDescriptor {
     /// The model's stable identity.
     pub id: ModelId,
@@ -756,5 +771,36 @@ mod tests {
         ));
         let err = ModelCatalog::new(dup).expect_err("duplicate must fail");
         assert!(err.to_string().contains("test/model-000000"), "{err}");
+    }
+
+    #[test]
+    fn model_id_and_descriptor_round_trip_and_validate_on_deserialize() {
+        let info = ModelDescriptor::new(
+            ModelId::new("srv", "m1").expect("valid id"),
+            "desc",
+            NonZeroU32::new(8192),
+            ThinkingSupport::Switchable,
+        )
+        .with_provider("acme")
+        .with_effort_levels(vec!["low".to_owned(), "high".to_owned()]);
+        let raw = serde_json::to_value(&info).expect("descriptor serializes");
+        assert_eq!(
+            serde_json::from_value::<ModelDescriptor>(raw).expect("descriptor deserializes"),
+            info
+        );
+        assert!(
+            serde_json::from_value::<ModelId>(serde_json::json!({"server": "", "name": "m1"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ModelId>(serde_json::json!({"server": "srv", "name": " "}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ModelId>(
+                serde_json::json!({"server": "srv", "name": "m1", "extra": true})
+            )
+            .is_err()
+        );
     }
 }

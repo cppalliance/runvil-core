@@ -32,7 +32,7 @@ use runvil_lua::{
     Uninjected, install_preludes,
 };
 use runvil_prompt::BodyText;
-use runvil_types::{Error, ModelBinding, ModelId, ToolId};
+use runvil_types::{Error, ModelBinding, ToolId};
 
 use super::context::{ChainState, ReportingHandles};
 use crate::section_path::{self, SectionPos};
@@ -639,7 +639,13 @@ fn install_first_call_state<'a>(
     let counts = vm.install_tool_call_counts(ids)?;
     let resolved_model = vm.current_model()?;
     if let Some(binding) = resolved_model.as_ref() {
-        vm.install_sys_model(binding.deployment().map(ModelId::name))?;
+        let model = vm.model_checks().decide(
+            "sys.model",
+            Some(binding),
+            || Ok(serde_json::Value::Null),
+            || Ok(binding.deployment().map(|id| id.name().to_owned())),
+        )?;
+        vm.install_sys_model(model.as_deref())?;
     }
     Ok(counts)
 }

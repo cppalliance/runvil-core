@@ -538,6 +538,12 @@ impl SectionVm {
         set_global_function(&self.lua, "jump", &jump_fn).map_err(error::make_lua_error)
     }
 
+    /// Returns the task's ordered model checks installed on this VM.
+    #[must_use]
+    pub fn model_checks(&self) -> ModelChecks {
+        crate::models::model_checks(&self.lua)
+    }
+
     /// Publishes the selected model on the first tool call. An unresolved
     /// role reads as Lua nil. Earlier prose snapshots keep their values.
     ///

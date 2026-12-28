@@ -1,8 +1,9 @@
 //! The Lua `models` Engine global: `use` / `get` / `current`.
 //!
-//! Each prompt of a run builds its own [`ModelBindings`]. Playback can
-//! select a logical role while only the caller's current deployments
-//! appear in `models.available`. `models.use`
+//! Each prompt of a run builds its own [`ModelBindings`]. Recorded runs
+//! replay `models.available`, handle observations, and `sys.model` updates
+//! through [`ModelChecks`], while new reads after the cutoff inspect the
+//! caller's current deployments. `models.use`
 //! and `models.get` derive a new binding from a role name or handle and
 //! optional sampling and reasoning settings. Only `models.use` selects it.
 //! `models.current` returns the handle for the current model. A handle has
@@ -17,9 +18,9 @@ use std::sync::{Arc, Mutex};
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, Value};
 use runvil_engine_types::model_checks::ModelChecks;
 use runvil_types::{
-    ContextWindowLayout, Error, InferenceOptions, ModelBinding, ModelBindingOptions, ModelBindings,
-    ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelWorkload, SamplingTemperature,
-    ThinkingEffort, ThinkingRequest, ThinkingSupport,
+    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
+    ModelDescriptor, ModelRole, ModelWorkload, SamplingTemperature, ThinkingEffort,
+    ThinkingRequest, ThinkingSupport,
 };
 use serde_json::json;
 
@@ -49,15 +50,36 @@ impl LuaModelHandle {
     pub(crate) fn binding(&self) -> &ModelBinding {
         &self.binding
     }
+}
 
-    fn effective(&self) -> mlua::Result<InferenceOptions> {
-        if self.binding.deployment().is_none() {
-            return Ok(self.binding.invocation().into());
-        }
-        self.binding
-            .effective_options(false)
-            .map_err(mlua::Error::external)
-    }
+fn observe_handle<T: serde::Serialize + serde::de::DeserializeOwned>(
+    lua: &Lua,
+    binding: &ModelBinding,
+    field: &str,
+    live: impl FnMut() -> Result<T>,
+) -> mlua::Result<T> {
+    let target = if ModelRole::ALL.iter().any(|role| role.as_str() == binding.alias()) {
+        None
+    } else {
+        Some(binding.alias())
+    };
+    model_checks(lua)
+        .decide(
+            "models.handle",
+            Some(binding),
+            || Ok(json!({ "field": field, "target": target })),
+            live,
+        )
+        .map_err(mlua::Error::external)
+}
+
+fn observe_sys_model(checks: &ModelChecks, binding: &ModelBinding) -> Result<Option<String>> {
+    checks.decide(
+        "sys.model",
+        Some(binding),
+        || Ok(serde_json::Value::Null),
+        || Ok(binding.deployment().map(|id| id.name().to_owned())),
+    )
 }
 
 impl UserData for LuaModelHandle {
@@ -65,68 +87,96 @@ impl UserData for LuaModelHandle {
         fields.add_field_method_get("name", |lua, this| lua.create_string(this.binding.alias()));
         fields.add_field_method_get("label", |lua, this| lua.create_string(this.binding.alias()));
         fields.add_field_method_get("model_id", |lua, this| {
-            this.binding
-                .deployment()
-                .map(|id| lua.create_string(id.name()))
-                .transpose()
+            let value = observe_handle(lua, &this.binding, "model_id", || {
+                Ok(this.binding.deployment().map(|id| id.name().to_owned()))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
         fields.add_field_method_get("description", |lua, this| {
-            this.binding
-                .deployment()
-                .map(|_| lua.create_string(this.binding.description()))
-                .transpose()
+            let value = observe_handle(lua, &this.binding, "description", || {
+                Ok(this
+                    .binding
+                    .deployment()
+                    .map(|_| this.binding.description().to_owned()))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
-        fields.add_field_method_get("context", |_, this| {
-            Ok(this.binding.context().map(NonZeroU32::get))
+        fields.add_field_method_get("context", |lua, this| {
+            observe_handle(lua, &this.binding, "context", || {
+                Ok(this.binding.context().map(NonZeroU32::get))
+            })
         });
-        fields.add_field_method_get("context_kind", |_, this| {
-            let info = this.binding.render_info();
-            Ok(info.context().map(|_| match info.controls.context_kind {
-                ContextWindowLayout::Shared => "shared",
-                ContextWindowLayout::Independent => "independent",
-            }))
+        fields.add_field_method_get("context_kind", |lua, this| {
+            observe_handle(lua, &this.binding, "context_kind", || {
+                let info = this.binding.render_info();
+                Ok(info.context().map(|_| {
+                    match info.controls.context_kind {
+                        ContextWindowLayout::Shared => "shared",
+                        ContextWindowLayout::Independent => "independent",
+                    }
+                    .to_owned()
+                }))
+            })
+            .and_then(|value| value.map(|s| lua.create_string(s)).transpose())
         });
-        fields.add_field_method_get("max_output", |_, this| {
-            Ok(this.binding.max_output().map(NonZeroU32::get))
+        fields.add_field_method_get("max_output", |lua, this| {
+            observe_handle(lua, &this.binding, "max_output", || {
+                Ok(this.binding.max_output().map(NonZeroU32::get))
+            })
         });
         fields.add_field_method_get("provider", |lua, this| {
-            this.binding
-                .provider()
-                .map(|p| lua.create_string(p))
-                .transpose()
+            let value = observe_handle(lua, &this.binding, "provider", || {
+                Ok(this.binding.provider().map(str::to_owned))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
         fields.add_field_method_get("kind", |lua, this| {
-            let info = this.binding.render_info();
-            info.kind
-                .map(|kind| lua.create_string(kind.as_str()))
-                .transpose()
+            let value = observe_handle(lua, &this.binding, "kind", || {
+                let info = this.binding.render_info();
+                Ok(info.kind.map(|kind| kind.as_str().to_owned()))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
-        fields.add_field_method_get("images", |_, this| Ok(this.binding.render_info().images));
+        fields.add_field_method_get("images", |lua, this| {
+            observe_handle(lua, &this.binding, "images", || {
+                Ok(this.binding.render_info().images)
+            })
+        });
         fields.add_field_method_get("voices", |lua, this| {
-            let info = this.binding.render_info();
-            let out = lua.create_table_with_capacity(info.voices.len(), 0)?;
-            for (idx, voice) in info.voices.iter().enumerate() {
+            let voices = observe_handle(lua, &this.binding, "voices", || {
+                Ok(this.binding.render_info().voices)
+            })?;
+            let out = lua.create_table_with_capacity(voices.len(), 0)?;
+            for (idx, voice) in voices.into_iter().enumerate() {
                 out.raw_set(idx + 1, lua.create_string(voice)?)?;
             }
             Ok(out)
         });
-        fields.add_field_method_get("thinking_mode", |_, this| {
-            Ok(this
-                .binding
-                .render_info()
-                .thinking()
-                .map(|mode| match mode {
-                    ThinkingSupport::Always => "always",
-                    ThinkingSupport::Never => "never",
-                    ThinkingSupport::Switchable => "switchable",
+        fields.add_field_method_get("thinking_mode", |lua, this| {
+            let value = observe_handle(lua, &this.binding, "thinking_mode", || {
+                Ok(this.binding.render_info().thinking().map(|mode| {
+                    match mode {
+                        ThinkingSupport::Always => "always",
+                        ThinkingSupport::Never => "never",
+                        ThinkingSupport::Switchable => "switchable",
+                    }
+                    .to_owned()
                 }))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
         fields.add_field_method_get("effort_levels", |lua, this| {
-            let info = this.binding.render_info();
-            if info.thinking().is_none() && info.effort_levels.is_empty() {
+            let levels = observe_handle(lua, &this.binding, "effort_levels", || {
+                let info = this.binding.render_info();
+                if info.thinking().is_none() && info.effort_levels.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(info.effort_levels))
+            })?;
+            let Some(levels) = levels else {
                 return Ok(None);
-            }
-            let levels = lua.create_sequence_from(info.effort_levels)?;
+            };
+            let levels = lua.create_sequence_from(levels)?;
             read_only_proxy(
                 lua,
                 Value::Table(levels),
@@ -135,16 +185,26 @@ impl UserData for LuaModelHandle {
             )
             .map(Some)
         });
-        fields.add_field_method_get("default_effort", |_, this| {
-            Ok(this.binding.render_info().default_effort)
+        fields.add_field_method_get("default_effort", |lua, this| {
+            observe_handle(lua, &this.binding, "default_effort", || {
+                Ok(this.binding.render_info().default_effort)
+            })
         });
         fields.add_field_method_get("budget_range", |lua, this| {
-            let Some(range) = this.binding.render_info().controls.budget_range else {
+            let range = observe_handle(lua, &this.binding, "budget_range", || {
+                Ok(this
+                    .binding
+                    .render_info()
+                    .controls
+                    .budget_range
+                    .map(|range| (range.start().get(), range.end().get())))
+            })?;
+            let Some((min, max)) = range else {
                 return Ok(None);
             };
             let bounds = lua.create_table_with_capacity(0, 2)?;
-            bounds.raw_set("min", range.start().get())?;
-            bounds.raw_set("max", range.end().get())?;
+            bounds.raw_set("min", min)?;
+            bounds.raw_set("max", max)?;
             read_only_proxy(
                 lua,
                 Value::Table(bounds),
@@ -153,21 +213,39 @@ impl UserData for LuaModelHandle {
             )
             .map(Some)
         });
-        fields.add_field_method_get("thinking", |_, this| {
-            Ok(this
-                .effective()?
-                .thinking
-                .map(|mode| mode != ThinkingRequest::Disabled)
-                .or(this.binding.required_thinking()))
+        fields.add_field_method_get("thinking", |lua, this| {
+            observe_handle(lua, &this.binding, "thinking", || {
+                let effective = if this.binding.deployment().is_none() {
+                    this.binding.invocation().into()
+                } else {
+                    this.binding.effective_options(false)?
+                };
+                Ok(effective
+                    .thinking
+                    .map(|mode| mode != ThinkingRequest::Disabled)
+                    .or(this.binding.required_thinking()))
+            })
         });
         fields.add_field_method_get("effort", |lua, this| {
-            this.effective()?
-                .effort
-                .map(|level| lua.create_string(level.as_str()))
-                .transpose()
+            let value = observe_handle(lua, &this.binding, "effort", || {
+                let effective = if this.binding.deployment().is_none() {
+                    this.binding.invocation().into()
+                } else {
+                    this.binding.effective_options(false)?
+                };
+                Ok(effective.effort.map(|level| level.as_str().to_owned()))
+            })?;
+            value.map(|s| lua.create_string(s)).transpose()
         });
-        fields.add_field_method_get("thinking_budget", |_, this| {
-            Ok(this.effective()?.thinking_budget.map(NonZeroU32::get))
+        fields.add_field_method_get("thinking_budget", |lua, this| {
+            observe_handle(lua, &this.binding, "thinking_budget", || {
+                let effective = if this.binding.deployment().is_none() {
+                    this.binding.invocation().into()
+                } else {
+                    this.binding.effective_options(false)?
+                };
+                Ok(effective.thinking_budget.map(NonZeroU32::get))
+            })
         });
         fields.add_field_method_get("temperature", |_, this| {
             Ok(this
@@ -491,6 +569,21 @@ pub(crate) fn install_models(
     let use_fn = lua
         .create_function(move |lua, args| {
             let binding = configure(lua, "models.use", &frozen, args)?;
+            let sys_has_model = sys_live
+                .lock()
+                .map_err(|_| {
+                    mlua::Error::external(error::make_internal_error(
+                        crate::globals::SYS_LIVE_POISONED,
+                    ))
+                })?
+                .get("model")
+                .is_some();
+            let model_name = if sys_has_model {
+                let checks = model_checks(lua);
+                Some(observe_sys_model(&checks, &binding).map_err(mlua::Error::external)?)
+            } else {
+                None
+            };
             let mut selected = current.lock().map_err(|_| selection_poisoned())?;
             let mut live = sys_live.lock().map_err(|_| {
                 mlua::Error::external(error::make_internal_error(
@@ -498,7 +591,9 @@ pub(crate) fn install_models(
                 ))
             })?;
             *selected = Some(binding.clone());
-            set_live_model(&mut live, binding.deployment().map(ModelId::name));
+            if let Some(name) = model_name {
+                set_live_model(&mut live, name.as_deref());
+            }
             Ok(LuaModelHandle::from_binding(binding))
         })
         .map_err(error::make_lua_error)?;
@@ -546,16 +641,27 @@ pub(crate) fn install_models(
         .create_function(
             move |lua, (kind, rest): (Value, MultiValue)| -> mlua::Result<Table> {
                 let wanted = parse_kind_filter(lua, kind, &rest)?;
-                let entries = catalog.models();
+                let entries = model_checks(lua)
+                    .decide(
+                        "models.available",
+                        None,
+                        || Ok(json!({ "kind": wanted })),
+                        || {
+                            Ok(catalog
+                                .models()
+                                .iter()
+                                .filter(|info| {
+                                    wanted.is_none_or(|expected| info.kind == Some(expected))
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>())
+                        },
+                    )
+                    .map_err(mlua::Error::external)?;
                 let out = lua.create_table_with_capacity(entries.len(), 0)?;
-                let mut idx = 1usize;
-                for info in entries {
-                    if wanted.is_some_and(|expected| info.kind != Some(expected)) {
-                        continue;
-                    }
+                for (idx, info) in entries.iter().enumerate() {
                     let handle = LuaModelHandle::from_binding(catalog_binding(info));
-                    out.raw_set(idx, handle)?;
-                    idx += 1;
+                    out.raw_set(idx + 1, handle)?;
                 }
                 Ok(out)
             },

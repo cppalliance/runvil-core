@@ -986,6 +986,10 @@ pub fn runvil_types::ModelDescriptor::eq(&self, &runvil_types::ModelDescriptor) 
 impl core::fmt::Debug for runvil_types::ModelDescriptor
 pub fn runvil_types::ModelDescriptor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for runvil_types::ModelDescriptor
+impl serde_core::ser::Serialize for runvil_types::ModelDescriptor
+pub fn runvil_types::ModelDescriptor::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelDescriptor
+pub fn runvil_types::ModelDescriptor::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct runvil_types::ModelId
 impl runvil_types::ModelId
 pub fn runvil_types::ModelId::name(&self) -> &str
@@ -1005,6 +1009,10 @@ pub fn runvil_types::ModelId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core:
 impl core::hash::Hash for runvil_types::ModelId
 pub fn runvil_types::ModelId::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for runvil_types::ModelId
+impl serde_core::ser::Serialize for runvil_types::ModelId
+pub fn runvil_types::ModelId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelId
+pub fn runvil_types::ModelId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct runvil_types::ModelSelection
 pub runvil_types::ModelSelection::role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>
 pub runvil_types::ModelSelection::selected_model: core::option::Option<runvil_types::ModelId>
