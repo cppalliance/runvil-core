@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-At the worker seed checkpoint, `cargo xtask verify --full` passed on a stable snapshot. All 322 extraction comparisons matched, 1,916 registered claims built and fresh kernel replay passed. All 27 traces passed. Workspace tests passed 4,892 with 52 skipped.
+At the index delivery checkpoint, 323 extraction comparisons matched, 1,920 registered claims built and replayed, and all 27 traces passed. Workspace tests passed 4,892 with 52 skipped. The later `call_error` guard passed both affected extractions. See [findings](lean/Findings.md) for two changes the previous checks missed.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[Worker seeds](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Seeds.lean) connect registration to index lookup, including call and execute isolation. Trace the supplied index back through Rust parsing and the embedded spawn and fanout scripts. The [flow regression](crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) exercises main, spawn zero and fanout one. Check for repeated handle clones in spawn preparation and check the scheduler’s last label across failed entry and completion.
+[Index delivery](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/SeedDelivery.lean) connects the embedded scripts and parser to the new worker's lookup. It assumes the scheduler resumes the saved request. Check for repeated handle clones in spawn preparation, then trace deferred payloads through redispatch. Also check the scheduler’s last label across failed entry and completion.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 
@@ -26,6 +26,8 @@ cargo xtask verify
 ```
 
 Use `cargo xtask verify --full` before handoff. It runs workspace tests, compares all Rust extractions on Linux x86-64 or the default WSL distribution, builds Lean, runs shared traces and replays proofs in a fresh kernel. The shorter command skips extraction and fresh replay. Ordinary Cargo builds stay independent of Lean.
+
+After a Rust rewrite, start with the intended caller behavior and find the relevant claims in the [synopsis](lean/Synopsis.md). A mismatch can show changed definitions or stop at a guard that needs review. Matching definitions can still miss an unmodeled change. Check changed helpers and assumptions, then try a deliberate violation in a temporary copy. Fresh replay rechecks the Lean proof and cannot find an omitted requirement.
 
 For one adapter run `bash lean/check-extraction.sh --only timer_registration` in Linux or WSL from the repo root. Use `--write` only for intentional changes and review the diff.
 

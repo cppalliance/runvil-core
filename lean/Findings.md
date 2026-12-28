@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Proof coverage — spawn index and catchable errors
+
+Two temporary mutations compiled without changing the projections tested. Dropping `opts.index` in [tasks.spawn](../crates-engine/runvil-lua/src/__impl_tasks.lua) escaped the join, wait-list and argument checks. Changing [call_error](../crates-engine/runvil-lua/src/protocol/parse.rs) to return `Malformed` instead of `Argument` escaped the argument, join-key and initial index checks. [SpawnIndex](Runvil/crates-engine/runvil-lua/src/protocol/parse/SpawnIndex.lean) now guards the embedded script and follows both Rust item paths. The [argument adapter](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_call_args.py) checks the helper's constructor. These were verification gaps found with deliberate changes. No shipping defect was observed.
+
 ## Verification cost — spawn preparation
 
 [dispatch_spawn](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) uses an immediately invoked closure. Checking the seed move requires following the capture field. A private `prepare_spawn` trial removed that step but left 152 compiled assignments and 68 calls in the dispatch and preparation bodies. Four interleaved Charon runs per version on `e6946f12` took median 1.52 s for the closure and 1.58 s for the helper. These are local extraction times. No speedup was evident, so the Rust stayed unchanged.
