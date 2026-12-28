@@ -100,7 +100,10 @@ impl ModelChecks {
             input,
             &mut || checked(serde_json::to_value(live()?)),
         )?;
-        checked(serde_json::from_value(outcome)).inspect_err(|error| history.invalid_outcome(error))
+        checked(serde_json::from_value(outcome)).inspect_err(|error| {
+            history.invalid_outcome(error);
+            emitter.interrupt();
+        })
     }
 }
 

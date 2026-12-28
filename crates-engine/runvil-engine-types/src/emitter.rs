@@ -254,6 +254,12 @@ impl Emitter {
         self.debug
     }
 
+    /// Cancels only this run's private child handle (never the caller's
+    /// handle or sibling runs sharing the same parent).
+    pub fn interrupt(&self) {
+        self.sink.0.interrupt.cancel();
+    }
+
     /// Stamps one issued effect, or an event the Engine returns to its
     /// caller instead of pushing it: this task's next provenance, drawn
     /// from the counter its events advance, so the stamped value orders

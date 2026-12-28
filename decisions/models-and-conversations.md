@@ -40,7 +40,7 @@ For replay the Harness supplies the current local catalog before Lua starts, emp
 
 `RunParams::with_model_decisions` lets the Engine record and replay the checks that determine which request comes next. The journal matches the operation, role when present, requirements and requested settings in each task's order. For example, if `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay raises the same error and leaves the previous selection in place even if today's model accepts `high`. A different attempt stops replay before live work. This matters because the next recorded answer can belong to the fallback model.
 
-Only after the prefix and its stops match can the Harness perform new work, including an unanswered request at the cutoff. It resolves relative choices such as `highest` against the current deployment. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+Only after the prefix and its stops match can the Harness perform new work, including an unanswered request at the cutoff. It resolves relative choices such as `highest` against the current deployment. If a recorded model decision cannot be decoded, the Engine reports it to `ModelDecisions::invalid_outcome` first and then interrupts only the affected run through its private child cancel handle, so Lua `pcall` cannot swallow the corruption and sibling runs sharing a parent cancel handle continue unaffected. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## 2. Choosing a model in Lua
 

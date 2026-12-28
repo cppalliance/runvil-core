@@ -479,3 +479,58 @@ fn replay_uses_the_saved_summary_prompt_even_when_a_new_model_would_skip_it() {
         assert!(playback.operations().is_empty());
     }
 }
+
+#[test]
+fn undecodable_decision_stops_pcall_and_leaves_sibling_handle_clear() {
+    use runvil_engine_types::cancel::CancelHandle;
+
+    #[derive(Default)]
+    struct Corrupt(Mutex<Vec<String>>);
+
+    impl ModelDecisions for Corrupt {
+        fn invalid_outcome(&self, error: &Error) {
+            self.0.lock().unwrap().push(error.to_string());
+        }
+
+        fn decide(
+            &self,
+            _task: &str,
+            _seq: u32,
+            _input: Value,
+            _live: &mut dyn FnMut() -> Result<Value, Error>,
+        ) -> Result<Value, Error> {
+            Ok(json!({"unexpected": "shape"}))
+        }
+    }
+
+    let source = one_section(
+        r"
+        local ok, err = pcall(models.use, 'default', { temperature = 0.5 })
+        store.write('after.md', tostring(ok) .. ':' .. tostring(err))
+        return 'escaped'
+    ",
+    );
+    let parent = CancelHandle::new();
+    let corrupt = Arc::new(Corrupt::default());
+    let run = Scenario::new(&source)
+        .params({
+            let corrupt = Arc::clone(&corrupt);
+            let parent = parent.clone();
+            move |params| {
+                params
+                    .with_cancel(parent)
+                    .with_deferred_models()
+                    .with_model_decisions(corrupt)
+            }
+        })
+        .into_run();
+    let mut effects_seen = 0;
+    let (result, _) = drive(run, |_, _| {
+        effects_seen += 1;
+        unreachable!("corrupt decision must stop before subsequent effects")
+    });
+    assert!(result.expect_err("corrupt replay stops run").is_canceled());
+    assert_eq!(effects_seen, 0);
+    assert_eq!(corrupt.0.lock().unwrap().len(), 1);
+    assert!(!parent.is_canceled(), "parent and sibling runs stay clear");
+}
