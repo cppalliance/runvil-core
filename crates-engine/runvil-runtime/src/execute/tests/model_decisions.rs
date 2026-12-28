@@ -558,7 +558,7 @@ fn deferred_chat_answer_supplies_dispatch_model_for_subsequent_tool_call() {
     let mut turn = 0;
     let run = Scenario::new(&source)
         .tool(echo_tool())
-        .params(|params| params.with_deferred_models())
+        .params(RunParams::with_deferred_models)
         .into_run();
     let (result, _) = drive(run, |_, effect| match effect {
         Effect::Render { .. } => pass_through(effect),
