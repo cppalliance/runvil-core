@@ -16,6 +16,11 @@ private def total (r : RustM α) : α :=
 def finish (settled : State) (id : UInt32) : State :=
   total (settled.release id)
 
+def recipient (a : Arena) (id : UInt32) : Option UInt32 :=
+  match a.kind id with
+  | .Task => none
+  | k => k.parent
+
 def children (a : Arena) (ids : List UInt32) (id : UInt32) :=
   ids.filter fun i => Id.run (a.kind i).parent == some id
 

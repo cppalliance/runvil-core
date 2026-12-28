@@ -190,15 +190,15 @@ theorem child_ready (changes : Changes) (success : dispatch p m ready = (none, c
 
 variable (internal : String → E) (s : Routing.State A E) (i : UInt32)
 
-private theorem inline_spec (err : E) (result : Except E Unit) (next : Chain A E)
-    (sent : (s.chains.states i).deliver internal (.error err) = ok (result, next)) :
-    Routing.inlineAnswer internal s i (.error err) =
+theorem inline_spec (answer : Response A E) (result : Except E Unit) (next : Chain A E)
+    (sent : (s.chains.states i).deliver internal answer = ok (result, next)) :
+    Routing.inlineAnswer internal s i answer =
       ok (result, { s with
         chains := s.chains.put i next,
         ready := if result.isOk then s.ready ++ [i] else s.ready }) := by
-  have expand : Routing.inlineAnswer internal s i (.error err) =
+  have expand : Routing.inlineAnswer internal s i answer =
       (do
-        let (result, c) ← ((s.chains.states i).deliver internal (.error err)).mapError Empty.elim
+        let (result, c) ← ((s.chains.states i).deliver internal answer).mapError Empty.elim
         match result with
         | .ok _ => ok (.ok (), { s with chains := s.chains.put i c, ready := s.ready ++ [i] })
         | .error e => ok (.error e, { s with chains := s.chains.put i c })) := by
@@ -226,7 +226,20 @@ theorem recover (err : E) (changes : Changes)
   obtain ⟨noneInstalled, same⟩ := no_child p m s.ready err changes failed
   obtain ⟨c, sent, saved, _⟩ := accepts_once internal (s.chains.states i) r active empty
     (.error err) (.error err)
-  exact ⟨noneInstalled, same, c, saved, inline_spec internal s i err _ c sent⟩
+  exact ⟨noneInstalled, same, c, saved, inline_spec internal s i (.error err) _ c sent⟩
+
+theorem inline_rejected (answer : Response A E)
+    (blocked : ∀ r, (s.chains.states i).suspended = some r → r.answer ≠ none) :
+    ∃ msg, Routing.inlineAnswer internal s i answer = ok (.error (internal msg), s) := by
+  obtain ⟨msg, sent⟩ := reject_preserves internal (s.chains.states i) answer blocked
+  have unchanged : s.chains.put i (s.chains.states i) = s.chains := by
+    have eq : write s.chains.states i (s.chains.states i) = s.chains.states := by
+      funext j
+      by_cases hit : j = i <;> simp [write, hit]
+    simp [Routing.Arena.put, eq]
+  refine ⟨msg, ?_⟩
+  rw [inline_spec internal s i answer _ _ sent, unchanged]
+  rfl
 
 /-- A missing or occupied answer slot cannot be overwritten or grant
     another turn. The earlier child ID reservation, if any, still stands. -/
@@ -236,14 +249,6 @@ theorem recovery_rejected (err : E) (changes : Changes)
     changes.installed = none ∧ changes.ready = s.ready ∧
     ∃ msg, Routing.inlineAnswer internal s i (.error err) = ok (.error (internal msg), s) := by
   obtain ⟨noneInstalled, same⟩ := no_child p m s.ready err changes failed
-  obtain ⟨msg, sent⟩ := reject_preserves internal (s.chains.states i) (.error err) blocked
-  have unchanged : s.chains.put i (s.chains.states i) = s.chains := by
-    have eq : write s.chains.states i (s.chains.states i) = s.chains.states := by
-      funext j
-      by_cases hit : j = i <;> simp [write, hit]
-    simp [Routing.Arena.put, eq]
-  refine ⟨noneInstalled, same, msg, ?_⟩
-  rw [inline_spec internal s i err _ _ sent, unchanged]
-  rfl
+  exact ⟨noneInstalled, same, inline_rejected internal s i (.error err) blocked⟩
 
 end Runvil.Children

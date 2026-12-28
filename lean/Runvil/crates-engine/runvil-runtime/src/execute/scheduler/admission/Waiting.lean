@@ -1,7 +1,7 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.SpawnQueue
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Workers
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Deferred
-import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Release
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Focus
 
 /-! A deferred request may be admitted behind older work. Track its
     payload through the drain, even across recoverable errors. Charon
@@ -279,7 +279,7 @@ variable {X Y : Type} {project : S → UInt32 → Option (Pause (Request X))}
     not promise a turn. Once selected, dispatch reads the original
     payload and consumes only that slot, including on handler error.
     Supply the admission trace over those heads, a live task holder
-    and exclusive use of the task's slot on the waiting call path. -/
+    and the current call paths at each observation. -/
 theorem dispatched {first out : DispatchReply.State Y} {copies : Nat}
     (history : Deferred.Interval i first out copies) (p : DispatchReply.Payload Y)
     (parked : (first.chains.states i).parked = some (.Deferred p))
@@ -294,7 +294,9 @@ theorem dispatched {first out : DispatchReply.State Y} {copies : Nat}
     (owned : out.owners i = some holder) (restored : Admission.State)
     (held : holder ∈ restored.holding) (retired : List UInt32)
     (path : Slots.Trace out.owners heads retired restored next)
-    (separate : ∀ j ∈ heads, j ≠ holder ∧ out.owners j ≠ some holder)
+    (a : Admission.Arena) (order : Admission.Earlier a)
+    (links : ∀ j, j = i ∨ j ∈ heads → out.owners j = Admission.slot a order j)
+    (observed : ∀ j ∈ heads, ∃ f, Admission.Focus.History a f ∧ f i ∧ f j)
     (survived : holder ∉ retired)
     (run : HandlerResult X Y) (input : StepChain.Inputs) :
     let r := decode p
@@ -309,6 +311,16 @@ theorem dispatched {first out : DispatchReply.State Y} {copies : Nat}
           Except.ok (.called (intended r.kind) r next pause,
             ⟨[.takeParked, .dispatch], if verdict.isOk then .next else .error⟩))) := by
   let plan := older ++ Action.resumed i :: later
+  have distinct : i ∉ heads := by
+    clear links path observed admitted
+    induction turns with
+    | start => simp
+    | next _ other _ _ _ ih => simp [Ne.symm other, ih]
+  have separate : ∀ j ∈ heads, j ≠ holder ∧ out.owners j ≠ some holder := by
+    intro j seen
+    rw [links j (.inr seen)]
+    exact Admission.Focus.separate order ((links i (.inl rfl)).symm.trans owned)
+      heads distinct observed j seen
   let board := Deferred.board out blocked decode
   have prior := Deferred.preserved history p parked
   have same : out.chains.states i = first.chains.states i := congrArg Prod.fst prior.1

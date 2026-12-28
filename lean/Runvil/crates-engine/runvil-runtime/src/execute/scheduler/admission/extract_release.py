@@ -43,6 +43,10 @@ def specialize(folder: Path) -> str:
     outputs = {}
     switches = {}
     tags = {}
+    constants = {}
+    returns = []
+    tests = []
+    flags = []
 
     def collect(node):
         if isinstance(node, list):
@@ -52,6 +56,12 @@ def specialize(folder: Path) -> str:
             value = node.get("Value")
             if isinstance(value, list) and len(value) == 2 and isinstance(value[1], list) and value[1]:
                 c = value[1][0]
+                if isinstance(c, dict) and "Bool" in c:
+                    constants[value[0]] = c["Bool"]
+                if isinstance(c, dict) and "FnDef" in c:
+                    fn = c["FnDef"]["kind"].get("Fun")
+                    if fn is not None:
+                        constants[value[0]] = path(funcs[fn])
                 if isinstance(c, dict) and "Discriminant" in c:
                     ty, index = c["Discriminant"]
                     kind = types[ty["id"]]["kind"]
@@ -61,6 +71,9 @@ def specialize(folder: Path) -> str:
                 collect(v)
 
     collect(tr)
+
+    def constant(x):
+        return constants.get(x.get("Deduplicated", x.get("Value", [None])[0]), "_")
 
     def project(f):
         """Track moves and borrows. Preserve calls, nested branches and nonlocal exits."""
@@ -84,6 +97,8 @@ def specialize(folder: Path) -> str:
                     return read(a["Move"])
                 if "Copy" in a:
                     return read(a["Copy"][0])
+                if "Const" in a and name == "finish":
+                    return constant(a["Const"])
                 return "_"
 
             def write(dst, value):
@@ -110,6 +125,11 @@ def specialize(folder: Path) -> str:
                         val = label + "(" + ",".join(map(operand, items)) + ")"
                     if "Projection" in dst["kind"]:
                         trace.append(("write", read(dst), val))
+                    if name == "finish":
+                        if isinstance(val, bool):
+                            flags.append((read(dst), val))
+                        if dst["kind"].get("Local") == 0:
+                            returns.append(val)
                     write(dst, val)
                 elif "Call" in k:
                     call = k["Call"]["call"]
@@ -125,6 +145,9 @@ def specialize(folder: Path) -> str:
                         arms = [(tags.get(c.get("Deduplicated", c.get("Value", [None])[0])), i)
                                 for c, i in switch["branches"]]
                         switches[name].append((src, arms))
+                    elif name == "finish":
+                        tests.append((operand(switch["scrutinee"]["Value"]),
+                                      [(constant(c), i) for c, i in switch["branches"]], switch["fallback"]))
                     trace.append(tuple(block(b["statements"], env.copy()) for b in k["Switch"]["branches"]))
                 elif "Loop" in k:
                     trace.append(block(k["Loop"]["statements"], env.copy()))
@@ -156,6 +179,24 @@ def specialize(folder: Path) -> str:
     check(args["finish"]["clear_ended"], [["index_mut"]])
     check(args["finish"]["release"], [[admission, "2"]])
     check(args["finish"]["settle_owned_tasks"][0][:2], ["1", "2"])
+
+    # After settling descendants, a determinism error ends the run. On
+    # the continuing non-task arm only a call can answer another chain.
+    kind = "index_mut." + str(chain.index("kind"))
+    check(args["finish"]["parent"], [[kind]])
+    check(finish[len(before):], [(["eq", (["return"], [])], []),
+          ([], [(["map"], ["map", "answer_inline", ([], [])]), "return"]),
+          "map", "complete_task", ([], []), "return"])
+    check(switches["finish"], [(kind, [("Task", 0)]), ("take", [("Some", 0)]),
+          ("settle_owned_tasks", [("Err", 0)]), ("parent", [("None", 0), ("Some", 1)]),
+          ("answer_inline", [("Ok", 0), ("Err", 1)]), ("complete_task", [("Ok", 0), ("Err", 1)])])
+    flag = flags[0][0]
+    check(flags, [(flag, True), (flag, False)])
+    check(tests, [("eq", [(False, 1)], 0), (flag, [(False, 1)], 0)])
+    check(args["finish"]["map"][1], ["settle_owned_tasks", "runvil_lua::protocol::answer::Answer::Call"])
+    check(args["finish"]["answer_inline"], [["1", "parent.0", "map"]])
+    check(returns, ["Some(Err(settle_owned_tasks.0))", "Some(map)", "None()",
+                    "Some(Err(answer_inline.0))", "None()", "Some(Err(complete_task.0))"])
 
     check(method("chain", "call_children"), ["iter", "filter", "map", "return"])
     check(args["call_children"], {"iter": [["1"]], "filter": [["iter", "closure(2)"]],
@@ -223,6 +264,11 @@ def specialize(folder: Path) -> str:
     drop = abort[-3]
     return f"""def finish (settled : State) (id : UInt32) : State :=
   total (settled.{release} id)
+
+def recipient (a : Arena) (id : UInt32) : Option UInt32 :=
+  match a.kind id with
+  | .Task => none
+  | k => k.parent
 
 def children (a : Arena) (ids : List UInt32) (id : UInt32) :=
   ids.filter fun i => Id.run (a.kind i).parent == some id
