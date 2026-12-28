@@ -326,10 +326,13 @@ def load_cache(cache_file: Path) -> dict[str, str]:
 
 
 def save_cache(cache_file: Path, entries: dict[str, str]) -> None:
-    cache_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(entries, sort_keys=True), encoding="utf-8")
-    tmp.replace(cache_file)
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entries, sort_keys=True), encoding="utf-8")
+        tmp.replace(cache_file)
+    except PermissionError:
+        print(f"Skipping extraction cache write ({cache_file}): permission denied")
 
 
 def main() -> None:
