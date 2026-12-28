@@ -98,7 +98,7 @@ Tools and prelude validation built descriptions during iteration, although only 
 
 ## Fixed — virtual directory probes copied every child name
 
-[RoutingAccess](../crates-engine/runvil-vfs/src/router.rs) built a set and vector of owned names for existence and metadata checks. Listings also copied duplicate and already visible names. [MountChildren](Runvil/crates-engine/runvil-vfs/src/router/MountChildren.lean) checks the borrowed scan and exact additions. In a Windows Rust probe using the methods with a missing backend and 8,192 mounts under one shared child, allocation requests fell from 8,194 to zero for stat and 8,195 to three for list. The probe used stand-in paths and entries.
+[RoutingAccess](../crates/runvil-vfs/src/router.rs) built a set and vector of owned names for existence and metadata checks. Listings also copied duplicate and already visible names. [MountChildren](Runvil/crates/runvil-vfs/src/router/MountChildren.lean) checks the borrowed scan and exact additions. In a Windows Rust probe using the methods with a missing backend and 8,192 mounts under one shared child, allocation requests fell from 8,194 to zero for stat and 8,195 to three for list. The probe used stand-in paths and entries.
 
 ## Fixed — failed JSON fields retained unnecessary owned names
 
@@ -122,7 +122,7 @@ Tools and prelude validation built descriptions during iteration, although only 
 
 ## Fixed — copy and rename computed unused destination keys
 
-A destination on a case-insensitive mount could allocate a lowercase suffix even when no claim ran. [ClaimKeys](Runvil/crates-engine/runvil-vfs/src/handle/ClaimKeys.lean) checks that both key lookups now wait for admission without changing its result. [The Windows probe](Runvil/crates-engine/runvil-vfs/src/handle/claim_key_alloc.rs) measured one 65,537-byte request before and zero after for cross-mount copy, rename and closed copy.
+A destination on a case-insensitive mount could allocate a lowercase suffix even when no claim ran. [ClaimKeys](Runvil/crates/runvil-vfs/src/handle/ClaimKeys.lean) checks that both key lookups now wait for admission without changing its result. [The Windows probe](Runvil/crates/runvil-vfs/src/handle/claim_key_alloc.rs) measured one 65,537-byte request before and zero after for cross-mount copy, rename and closed copy.
 
 ## Fixed — each idle-cap check collected all idle tasks
 
@@ -134,7 +134,7 @@ A list with an ignored field containing a sealed view of 50,000 values failed wi
 
 ## Fixed — a real glob result could point to a different file
 
-On Unix, a literal `a\b` and nested `a/b` can coexist. Glob returned the first spelling, but reading it opened the second file. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) covers both files. Listing and globbing now refuse a literal backslash in a visited directory even on nonmatches. [RealName](Runvil/crates-engine/runvil-vfs/src/real/RealName.lean) checks rejection and canonical spelling under ordinary OS component rules.
+On Unix, a literal `a\b` and nested `a/b` can coexist. Glob returned the first spelling, but reading it opened the second file. [The regression](../crates/runvil-vfs/src/real/tests/semantics.rs) covers both files. Listing and globbing now refuse a literal backslash in a visited directory even on nonmatches. [RealName](Runvil/crates/runvil-vfs/src/real/RealName.lean) checks rejection and canonical spelling under ordinary OS component rules.
 
 ## Fixed — a completed cancellation future retained callbacks
 
@@ -142,7 +142,7 @@ The old poll registered at every ancestor and left all registrations until the f
 
 ## Fixed — recursive policy checks rebuilt every child path
 
-The walk now restores one scratch buffer across siblings and sorts the retained paths in place. [DescendantWalk](Runvil/crates-engine/runvil-vfs/src/handle/DescendantWalk.lean) checks path writes, order and multiplicity. [Windows measurements](Runvil/crates-engine/runvil-vfs/src/handle/descendant_alloc.rs) for recursive removal of 8,192 files went from 24,581 allocations and 8,214 reallocations to 16,389 and 23. These counts cover the operation on the memory backend, excluding setup. They do not measure peak memory.
+The walk now restores one scratch buffer across siblings and sorts the retained paths in place. [DescendantWalk](Runvil/crates/runvil-vfs/src/handle/DescendantWalk.lean) checks path writes, order and multiplicity. [Windows measurements](Runvil/crates/runvil-vfs/src/handle/descendant_alloc.rs) for recursive removal of 8,192 files went from 24,581 allocations and 8,214 reallocations to 16,389 and 23. These counts cover the operation on the memory backend, excluding setup. They do not measure peak memory.
 
 ## Fixed — tasks.join rebuilt the entire pending array
 
@@ -158,11 +158,11 @@ The Engine parsed `0.00` as `0.0`, but Lua compared the original spelling to the
 
 ## Fixed — ambiguous descendant names reached policy checks
 
-A literal Unix backslash in a file name triggered a debug assertion during a recursive policy walk. In release the directory rename succeeded with a noncanonical path. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) checks rejection before rename or recursive removal and preservation of the file. [DescendantPath](Runvil/crates-engine/runvil-vfs/src/handle/DescendantPath.lean) proves that accepted names add exactly one unchanged component to a canonical parent.
+A literal Unix backslash in a file name triggered a debug assertion during a recursive policy walk. In release the directory rename succeeded with a noncanonical path. [The regression](../crates/runvil-vfs/src/real/tests/semantics.rs) checks rejection before rename or recursive removal and preservation of the file. [DescendantPath](Runvil/crates/runvil-vfs/src/handle/DescendantPath.lean) proves that accepted names add exactly one unchanged component to a canonical parent.
 
 ## Fixed — ended file access could open a mount
 
-After access ended, recursive removal or rename could surface a backend error instead of `ScopeEnded`. A refusing lazy mount reproduced it. [The regression](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) checks both endings and zero backend calls. [ModePolicy](Runvil/crates-engine/runvil-vfs/src/lib/ModePolicy.lean) checks refusal before descendant inspection, after earlier path and policy gates. The final admission check stays in place. Concurrent closure during a walk is outside this proof.
+After access ended, recursive removal or rename could surface a backend error instead of `ScopeEnded`. A refusing lazy mount reproduced it. [The regression](../crates/runvil-vfs/src/handle/tests/refusals.rs) checks both endings and zero backend calls. [ModePolicy](Runvil/crates/runvil-vfs/src/lib/ModePolicy.lean) checks refusal before descendant inspection, after earlier path and policy gates. The final admission check stays in place. Concurrent closure during a walk is outside this proof.
 
 ## Fixed — Chat staged all call references and resolved each tool twice
 
@@ -196,7 +196,7 @@ For `n` calls answered in order, dispatch and completion checks visited `n(n+3)/
 
 After one session closed its staged file but before rename, a second session could read it, replace it or remove it using a legitimate destination name. On Windows, a paused write of A and a second write of B both succeeded, yet the first destination contained B and the second was gone. Exclusive file creation alone did not protect the interval.
 
-[RealBackend](../crates-engine/runvil-vfs/src/real.rs) now shares a reader-writer lock across acquired sessions and clones. Mutations serialize, even on distinct paths. [StageGate](Runvil/crates-engine/runvil-vfs/src/real/StageGate.lean) composes guard coverage with publication and demonstrates the collision across independent locks. Independently created backends and external processes remain outside the guarantee. The default read-then-write replacement still consists of two operations.
+[RealBackend](../crates/runvil-vfs/src/real.rs) now shares a reader-writer lock across acquired sessions and clones. Mutations serialize, even on distinct paths. [StageGate](Runvil/crates/runvil-vfs/src/real/StageGate.lean) composes guard coverage with publication and demonstrates the collision across independent locks. Independently created backends and external processes remain outside the guarantee. The default read-then-write replacement still consists of two operations.
 
 ## Fixed — Task start lost an explicit null item
 
@@ -224,7 +224,7 @@ A release allocator probe over 4,096 tools cycling through 128 eight-byte Pack n
 
 ## Fixed - canonical paths were built twice
 
-[Canonicalization](../crates-engine/runvil-vfs/src/path.rs) collected borrowed segments and staged a string even when the virtual path already had its final spelling. [Path](Runvil/crates-engine/runvil-vfs/src/Path.lean) proves direct Arc construction agrees with normalization, including refusal paths. An isolated Windows release probe of a canonical 4 KiB path went from 11 allocations requesting 40,913 bytes to one requesting 4,112. Old and new results agreed on all 390,625 eight-character paths over slash, backslash, dot, ASCII and a multibyte name character.
+[Canonicalization](../crates/runvil-vfs/src/path.rs) collected borrowed segments and staged a string even when the virtual path already had its final spelling. [Path](Runvil/crates/runvil-vfs/src/Path.lean) proves direct Arc construction agrees with normalization, including refusal paths. An isolated Windows release probe of a canonical 4 KiB path went from 11 allocations requesting 40,913 bytes to one requesting 4,112. Old and new results agreed on all 390,625 eight-character paths over slash, backslash, dot, ASCII and a multibyte name character.
 
 ## Fixed - join-any allocated an intermediate result vector
 
@@ -248,7 +248,7 @@ A failed length check inside `anyOf` still triggered regex compilation and diagn
 
 ## Fixed - stale VFS contexts corrupted the live count
 
-A backend could save a child's acquisition context, reopen it after the last reference closed, and then decrement the live count a second time. This prematurely ended a parent session in a [regression test](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs). [Release](../crates-engine/runvil-vfs/src/handle/scope.rs) now closes the identity under the attachment lock. A late join can still read the clock. [References](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) checks both lock orders and rollback.
+A backend could save a child's acquisition context, reopen it after the last reference closed, and then decrement the live count a second time. This prematurely ended a parent session in a [regression test](../crates/runvil-vfs/src/handle/tests/refusals.rs). [Release](../crates/runvil-vfs/src/handle/scope.rs) now closes the identity under the attachment lock. A late join can still read the clock. [References](Runvil/crates/runvil-vfs/src/handle/scope/References.lean) checks both lock orders and rollback.
 
 ## Fixed — estimating a conversation cloned its projected messages
 
@@ -256,7 +256,7 @@ A backend could save a child's acquisition context, reopen it after the last ref
 
 ## Fixed — mounted operations rebuilt canonical paths
 
-[Routing](../crates-engine/runvil-vfs/src/router.rs) repeated canonicalization even when the backend needed the original path. [Mount paths](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) checks root reuse and the shorter suffix for nested mounts, including both arguments to copy and rename. A pointer identity regression failed before the fix. Debug builds still validate newly owned suffixes.
+[Routing](../crates/runvil-vfs/src/router.rs) repeated canonicalization even when the backend needed the original path. [Mount paths](Runvil/crates/runvil-vfs/src/router/MountPaths.lean) checks root reuse and the shorter suffix for nested mounts, including both arguments to copy and rename. A pointer identity regression failed before the fix. Debug builds still validate newly owned suffixes.
 
 ## Fixed — formatting a section address duplicated every escaped title
 
@@ -288,7 +288,7 @@ The [loader](../crates-engine/runvil-lua/src/require.rs) incremented depth befor
 
 ## Fixed — a bounded read of every line duplicated the file
 
-[Line selection](../crates-engine/runvil-vfs/src/handle.rs) copied a trimmed slice even when it owned the entire selected file. A bounded plain read spanning the file now truncates in place. A partial read still owns only the excerpt. The [regression](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) checks buffer identity and CRLF. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) checks the selected text and explicit payload copies given valid range boundaries.
+[Line selection](../crates/runvil-vfs/src/handle.rs) copied a trimmed slice even when it owned the entire selected file. A bounded plain read spanning the file now truncates in place. A partial read still owns only the excerpt. The [regression](../crates/runvil-vfs/src/handle/tests/perform.rs) checks buffer identity and CRLF. [Lean](Runvil/crates/runvil-vfs/src/handle/PlainLines.lean) checks the selected text and explicit payload copies given valid range boundaries.
 
 ## Fixed — unchanged Lua failures copied all their text before returning it
 
@@ -300,11 +300,11 @@ The [planner](../crates-engine/runvil-lua/src/compactors.rs) grouped records to 
 
 ## Fixed — a missing mounted file could name an existing file elsewhere
 
-Reading `/m/sub/missing` through two mounts reported `/missing` even when the latter existed. The [router](../crates-engine/runvil-vfs/src/router.rs) now restores each prefix on the backend's absolute error path, including the mount root. It keeps the error kind, payload and free-form detail. The [regression](../crates-engine/runvil-vfs/src/router-tests.rs) failed before the change. [Lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) checks operation errors through cached and new sessions, nested paths and canonical round trips. A missing prefix fails the proof.
+Reading `/m/sub/missing` through two mounts reported `/missing` even when the latter existed. The [router](../crates/runvil-vfs/src/router.rs) now restores each prefix on the backend's absolute error path, including the mount root. It keeps the error kind, payload and free-form detail. The [regression](../crates/runvil-vfs/src/router-tests.rs) failed before the change. [Lean](Runvil/crates/runvil-vfs/src/router/MountedError.lean) checks operation errors through cached and new sessions, nested paths and canonical round trips. A missing prefix fails the proof.
 
 ## Fixed — returning a store error allocated another path
 
-[Store access](../crates-engine/runvil-vfs/src/handle.rs) owned the backend error but constructed a new path on all 19 path-bearing variants. Removing the leading slash in place reuses that allocation. The [regression](../crates-engine/runvil-vfs/src/handle/tests/store.rs) failed on the previous code. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) checks the existing error semantics, buffer identity and the six detail or reason cases. Rooted details can still allocate during replacement.
+[Store access](../crates/runvil-vfs/src/handle.rs) owned the backend error but constructed a new path on all 19 path-bearing variants. Removing the leading slash in place reuses that allocation. The [regression](../crates/runvil-vfs/src/handle/tests/store.rs) failed on the previous code. [Lean](Runvil/crates/runvil-vfs/src/handle/RelativeError.lean) checks the existing error semantics, buffer identity and the six detail or reason cases. Rooted details can still allocate during replacement.
 
 ## Fixed — JSON sorting duplicated each string key before checking output size
 
@@ -320,7 +320,7 @@ Reading `/m/sub/missing` through two mounts reported `/missing` even when the la
 
 ## Fixed — failed Windows rename changed an empty destination
 
-[The Windows backend](../crates-engine/runvil-vfs/src/real/windows.rs) removed the destination before renaming and attempted to recreate it on failure. With the source locked, the original modification time was lost. [RealAccess](../crates-engine/runvil-vfs/src/real.rs) now requests [one host rename](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean). Windows regression tests check unchanged metadata on refusal and replacement after unlocking. Host filesystem guarantees remain external.
+[The Windows backend](../crates/runvil-vfs/src/real/windows.rs) removed the destination before renaming and attempted to recreate it on failure. With the source locked, the original modification time was lost. [RealAccess](../crates/runvil-vfs/src/real.rs) now requests [one host rename](Runvil/crates/runvil-vfs/src/real/RealRename.lean). Windows regression tests check unchanged metadata on refusal and replacement after unlocking. Host filesystem guarantees remain external.
 
 ## Fixed — rebuilding both vectors for each pruning pass
 
@@ -352,7 +352,7 @@ Reading `/m/sub/missing` through two mounts reported `/missing` even when the la
 
 ## Fixed — parent preparation could step above a mount
 
-[Parent creation](../crates-engine/runvil-vfs/src/real.rs) followed virtual depth after resolving a shorter real path. A test simulating a vanished mount reproduced directory creation above it. All five callers now supply the root. [Parents](Runvil/crates-engine/runvil-vfs/src/real/Parents.lean) checks that probes, creation and rollback are limited to proper descendants. This does not close races with concurrent filesystem changes.
+[Parent creation](../crates/runvil-vfs/src/real.rs) followed virtual depth after resolving a shorter real path. A test simulating a vanished mount reproduced directory creation above it. All five callers now supply the root. [Parents](Runvil/crates/runvil-vfs/src/real/Parents.lean) checks that probes, creation and rollback are limited to proper descendants. This does not close races with concurrent filesystem changes.
 
 ## Fixed — discarded original argument copies during successful elision
 
@@ -380,7 +380,7 @@ Reading `/m/sub/missing` through two mounts reported `/missing` even when the la
 
 ## Fixed — staging exposed the destination before rename
 
-[The real backend](../crates-engine/runvil-vfs/src/real.rs) could open the requested destination itself for staging if its missing leaf matched the next temporary name. A regression observed the file before rename. [Staging](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) now checks a different leading dot count for every suffix. Unusual filesystem aliases and concurrent replacement remain outside this proof.
+[The real backend](../crates/runvil-vfs/src/real.rs) could open the requested destination itself for staging if its missing leaf matched the next temporary name. A regression observed the file before rename. [Staging](Runvil/crates/runvil-vfs/src/real/Staging.lean) now checks a different leading dot count for every suffix. Unusual filesystem aliases and concurrent replacement remain outside this proof.
 
 ## Fixed — rebuilding every statistics key for one lookup
 
@@ -443,11 +443,11 @@ request for seven bytes. This excludes construction of the JSON input.
 
 ## Fixed — redundant ordered glob readers
 
-[Claim pruning](../crates-engine/runvil-vfs/src/handle/claims.rs) skipped
+[Claim pruning](../crates/runvil-vfs/src/handle/claims.rs) skipped
 glob patterns. The regression reached the real pruning threshold and kept
 three readers where two sufficed. It now keeps unseen readers plus one
 ordered representative per scope and pattern. The
-[proof](Runvil/crates-engine/runvil-vfs/src/handle/claims/PatternReaders.lean)
+[proof](Runvil/crates/runvil-vfs/src/handle/claims/PatternReaders.lean)
 preserves conflict selection against competing writes. Spare map capacity
 is outside the bound.
 
@@ -549,22 +549,22 @@ intermediate choice strings. The caller still receives every choice in order.
 
 ## Fixed — real glob matched a parent instead of requiring a descendant
 
-[Real traversal](../crates-engine/runvil-vfs/src/real.rs) returned `/a`
+[Real traversal](../crates/runvil-vfs/src/real.rs) returned `/a`
 for `/*/**` even when `/a` was a file. The memory backend excluded it.
 Only interior recursive wildcards may skip the slash without consuming
-a component. [Lean](Runvil/crates-engine/runvil-vfs/src/real/Reachable.lean)
+a component. [Lean](Runvil/crates/runvil-vfs/src/real/Reachable.lean)
 checks component transitions and agreement with the byte matcher for
 that pattern. A local three-level tree probe agreed across 1,168 comparisons.
 
 ## Measured — registration costs
 
-[Registry](../crates-engine/runvil-plugin/src/registry.rs) scans installed
+[Registry](../crates/runvil-plugin/src/registry.rs) scans installed
 IDs in order to reject conflicts, including unavailable Packs.
-[Lean](Runvil/crates-engine/runvil-plugin/src/IdScan.lean) counts
+[Lean](Runvil/crates/runvil-plugin/src/IdScan.lean) counts
 49,995,000 ID comparisons to install 10,000 distinct Packs from empty.
 A local release probe took about 459 ms for 10,000 prepared descriptors
 and 18 μs for 20. A separate index would retain more data.
-[Conversion](Runvil/crates-engine/runvil-plugin/src/Descriptor.lean)
+[Conversion](Runvil/crates/runvil-plugin/src/Descriptor.lean)
 also copies declaration text before refusal. With two 65,536-byte fields,
 duplicate registration requested 131,678 bytes from a declaration or 518
 from a prepared descriptor. Neither cost is fixed.
@@ -626,9 +626,9 @@ checks the bytes and explicit scratch cost across arbitrary successful lookups.
 
 ## Fixed — reallocation for relative glob names
 
-[Handle](../crates-engine/runvil-vfs/src/handle.rs) copied a rooted result
+[Handle](../crates/runvil-vfs/src/handle.rs) copied a rooted result
 to remove its first slash. The buffer identity test caught this separately
-from root mount routing. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeGlob.lean)
+from root mount routing. [Lean](Runvil/crates/runvil-vfs/src/handle/RelativeGlob.lean)
 accounts for the in-place suffix shift and checks that only one slash is removed.
 
 ## Fixed — copied schemas during render validation
@@ -641,18 +641,18 @@ The outgoing request still needs to own its descriptors.
 
 ## Fixed — mount key copied on every lookup
 
-[Routing access](../crates-engine/runvil-vfs/src/router.rs) now borrows
+[Routing access](../crates/runvil-vfs/src/router.rs) now borrows
 the prefix on lookup and only clones it to cache an acquired session.
-First success costs a second map lookup. [Lean](Runvil/crates-engine/runvil-vfs/src/router/MountCache.lean)
-bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/runvil-vfs/src/router/mount_alloc.rs)
+First success costs a second map lookup. [Lean](Runvil/crates/runvil-vfs/src/router/MountCache.lean)
+bounds the per-key copy cost until close. The [Rust probe](Runvil/crates/runvil-vfs/src/router/mount_alloc.rs)
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
 ## Fixed — rebuilding root mount glob results
 
-[Routing](../crates-engine/runvil-vfs/src/router.rs) rejoined the root
-prefix even though the paths were already correct. [Lean](Runvil/crates-engine/runvil-vfs/src/router/RootGlob.lean)
-checks unchanged paths and buffer identity. The [regression](../crates-engine/runvil-vfs/src/router-tests.rs)
+[Routing](../crates/runvil-vfs/src/router.rs) rejoined the root
+prefix even though the paths were already correct. [Lean](Runvil/crates/runvil-vfs/src/router/RootGlob.lean)
+checks unchanged paths and buffer identity. The [regression](../crates/runvil-vfs/src/router-tests.rs)
 failed on both result pointers before the fix. Nested mounts still need prefix translation.
 
 ## Fixed — Markdown line overflow at a caller-supplied starting line
@@ -727,18 +727,18 @@ failed on the old implementation even with no declared Packs.
 
 ## Fixed — full scratch copy during path normalization
 
-[`canonicalize`](../crates-engine/runvil-vfs/src/path.rs) replaced every
+[`canonicalize`](../crates/runvil-vfs/src/path.rs) replaced every
 backslash before splitting, copying even slash-only input. It now splits
-directly on either separator. [Lean](Runvil/crates-engine/runvil-vfs/src/Path.lean)
+directly on either separator. [Lean](Runvil/crates/runvil-vfs/src/Path.lean)
 checks equivalent segments and no scratch copy. Invalid paths still need
 their original text for diagnostics. A mixed-separator regression covers both outcomes.
 
 ## Fixed — copying an origin for a rejected store view
 
-[`Store::view`](../crates-engine/runvil-vfs/src/handle.rs) copied the caller's
+[`Store::view`](../crates/runvil-vfs/src/handle.rs) copied the caller's
 label and file before scope and backend approval. It now defers the copy until
-both accept. The [proof](Runvil/crates-engine/runvil-vfs/src/handle/StoreView.lean)
-counts the UTF-8 payload bytes on each path. The [regression](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs)
+both accept. The [proof](Runvil/crates/runvil-vfs/src/handle/StoreView.lean)
+counts the UTF-8 payload bytes on each path. The [regression](../crates/runvil-vfs/src/handle/tests/refusals.rs)
 checks both refusals and successful origin transfer.
 
 ## Fixed — collecting every pending call for an existence check
@@ -798,9 +798,9 @@ excludes the arena snapshot and the IDs cloned into events.
 
 ## Fixed — file cloned before destination validation
 
-[The memory backend](../crates-engine/runvil-vfs/src/memory.rs) cloned a
+[The memory backend](../crates/runvil-vfs/src/memory.rs) cloned a
 source file before discovering a directory or file ancestor at the destination.
-[The copy proof](Runvil/crates-engine/runvil-vfs/src/Memory.lean) now requires exactly one payload clone
+[The copy proof](Runvil/crates/runvil-vfs/src/Memory.lean) now requires exactly one payload clone
 on successful distinct copies and none on refusals or self-copies. In a
 Windows debug run, four rejected copies of a 64 MiB file raised the peak
 working set above its seeded level by about 64 MiB before the fix and

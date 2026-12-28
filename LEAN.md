@@ -1,6 +1,6 @@
 # Resume Engine verification
 
-Resume in the detached `lean` checkout, fast-forwarded to `716ad6f3`. Use Windows Git on this machine. Check local `master` before integrating.
+Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on this machine. Check local `master` before integrating.
 
 ## Evidence and limits
 

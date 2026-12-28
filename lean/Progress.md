@@ -2,7 +2,7 @@
 
 [Resume instructions and build workflow](../LEAN.md)
 
-Prove caller-visible behavior and bound avoidable copying in all eight Engine crates.
+Prove caller-visible behavior and bound avoidable copying across the Engine, including the shared VFS and Plugin crates.
 The [file synopsis](Synopsis.md) distinguishes extraction, models and tests. See [findings](Findings.md) and [trust limits](README.md).
 
 | Area | Checked examples | Open work |
