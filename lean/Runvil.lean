@@ -358,6 +358,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.C
 import Runvil.«crates-engine».«runvil-runtime».src.execute.section_context.SectionJson
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.FrameEntry
 import Runvil.«crates-engine».«runvil-lua».src.vm.CallbackLabels
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Seeds
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -366,6 +367,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``SeedSlots.worker, ``SeedSlots.refused, ``SeedSlots.child,
       ``CallbackLabels.bound,
       ``FrameEntry.stopped, ``FrameEntry.spend, ``FrameEntry.installed,
       ``SysRead.selected, ``SysRead.absent, ``SysRead.firstModel,

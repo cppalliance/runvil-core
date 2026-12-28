@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Verification cost — spawn preparation
+
+[dispatch_spawn](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) uses an immediately invoked closure. Checking the seed move requires following the capture field. A private `prepare_spawn` trial removed that step but left 152 compiled assignments and 68 calls in the dispatch and preparation bodies. Four interleaved Charon runs per version on `e6946f12` took median 1.52 s for the closure and 1.58 s for the helper. These are local extraction times. No speedup was evident, so the Rust stayed unchanged.
+
 ## Fixed — the sys help page promised a nil index
 
 The [help page](../docs/engine/sys.md) recommended `sys.index or 0`. With no seed the lookup raises before the fallback. [The decision](../decisions/tasks-and-fanout.md) and [existing flow tests](../crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) require absence. The help now agrees with them. A new regression exercises the old expression and the corrected example with spawn zero and fanout one. [SectionJson.luaIndex](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes omission from a number through Lua lookup. Defaulting a missing index to zero breaks the proof. Runtime behavior is unchanged.

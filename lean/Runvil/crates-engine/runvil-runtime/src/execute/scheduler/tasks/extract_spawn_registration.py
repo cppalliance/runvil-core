@@ -16,7 +16,8 @@ def specialize(folder: Path) -> str:
     # Reuse the pinned bodies and control-flow checks for push, registration,
     # enqueue and the two answer paths. Here we follow the values they carry.
     queue["specialize"](folder)
-    fs = json.loads((folder / "runvil_runtime.llbc").read_bytes())["translated"]["fun_decls"]
+    crate = json.loads((folder / "runvil_runtime.llbc").read_bytes())["translated"]
+    fs = crate["fun_decls"]
 
     def body(*suffix):
         path = (*queue["S"].split("::"), *suffix)
@@ -93,13 +94,50 @@ def specialize(folder: Path) -> str:
     branch = calls(switch["branches"][2])
     expect([op for op, _, _ in branch], ["emitter", "deref", "task", "clone"])
     prev = 3  # ctx argument of start_chain
-    for _, args, dest in branch:
-        expect(source(writes, args[0]), (prev, []))
-        prev = dest
+    for _, inputs, result_slot in branch:
+        expect(source(writes, inputs[0]), (prev, []))
+        prev = result_slot
     pushed = writes[calls(start)[-1][1][1]]["Aggregate"][1]
     expect(source(writes, local(pushed[0])), (2, []))  # lineage
     expect(source(writes, local(pushed[4])), (prev, []))  # frame task
-    return """def dispatch (w : World) (owner : UInt32) (m : Metadata) :
+    # The task seed moves into the closure and then into the child
+    # reached through the successful push, before enqueue. Count neither
+    # move as a copy of the item held by the seed's Arc.
+    chain, = [t for t in crate["type_decls"] if t and name(t) == (*queue["S"].split("::"), "chain", "Chain")]
+    slot = [field["name"] for field in chain["kind"]["Struct"]].index("seed")
+    defaults, = [c for c in values(start, "Call") if local(c["dest"]) == local(pushed[slot]["Move"])]
+    expect(name(fs[defaults["call"]["func"]["Regular"]["kind"]["Fun"]]),
+           ("runvil_runtime", "execute", "section_context", None, "default"))
+    capture, = [i for i, x in enumerate(captured) if x.get("Move", {}).get("kind") == {"Local": 5}]
+
+    def seed_writes(b):
+        return [(d, r) for d, r in values(b, "Assign") if list(values(d, "Field")) == [[None, slot]]]
+
+    success, failure = list(values(closure, "Switch"))[-1]["branches"]
+    stores = seed_writes(closure)
+    expect(bool(stores), True)
+    expect(stores, seed_writes(success))
+    expect(seed_writes(failure), [])
+    for d, r in stores:
+        alias = bind[local(d)]["Ref"]
+        expect(alias["kind"], "Mut")
+        expect(local(alias["place"]), dest[12])
+        src = bind[r["Use"][0]["Move"]["kind"]["Local"]]["Use"][0]["Move"]
+        expect((local(src), list(values(src, "Field"))), (1, [[None, capture]]))
+    return """abbrev Seeds := UInt32 → ClearEnded.TaskSeed
+
+def startSeeds (slots : Seeds) (child : UInt32) : Seeds :=
+  fun j => if j = child then (ClearEnded.emptySeed none).1 else slots j
+
+def assign (slots : Seeds) (seed : ClearEnded.TaskSeed)
+    (result : Except Failure (TaskId × UInt32)) : Seeds :=
+  match result with
+  | .error _ => slots
+  | .ok (_, child) =>
+    let fresh := startSeeds slots child
+    fun j => if j = child then seed else fresh j
+
+def dispatch (w : World) (owner : UInt32) (m : Metadata) :
     Build (Except Failure (TaskId × UInt32) × World) := do
   let (reply, parent) ← (w.scheduler.chains owner).next_child_id
   match reply with

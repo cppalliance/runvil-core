@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-At the `sys.index` checkpoint, 1,912 registered claims built and fresh kernel replay passed. All 27 traces passed. Workspace tests passed 4,876 with 52 skipped. The extraction sweep checked 317 adapters while the checkout was changing. Targeted checks covered five new adapters and changes to existing ones. Rerun the full gate on a stable checkout before integration.
+At the worker seed checkpoint, `cargo xtask verify --full` passed on a stable snapshot. All 322 extraction comparisons matched, 1,916 registered claims built and fresh kernel replay passed. All 27 traces passed. Workspace tests passed 4,892 with 52 skipped.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[SectionJson.luaIndex](lean/Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) proves a missing index raises and a supplied number reaches conversion. Trace the seed back through fanout, spawn, call and execute. The [flow regression](crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) exercises main, spawn zero and fanout one. Also check the scheduler’s last label across failed entry and completion. Frame callbacks already share one name.
+[Worker seeds](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Seeds.lean) connect registration to index lookup, including call and execute isolation. Trace the supplied index back through Rust parsing and the embedded spawn and fanout scripts. The [flow regression](crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) exercises main, spawn zero and fanout one. Check for repeated handle clones in spawn preparation and check the scheduler’s last label across failed entry and completion.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 
@@ -31,4 +31,4 @@ For one adapter run `bash lean/check-extraction.sh --only timer_registration` in
 
 ## GitHub Actions
 
-The [CI workflow](.github/workflows/ci.yml) runs Rust tests and Lean in parallel. The Lean job checks all extractions, builds proofs, tests traces and runs fresh kernel replay. `ci-green` requires every job including Lean to succeed. After publishing, confirm a clean runner passes and require [the aggregate check](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging) for master in GitHub. Remote settings and hooks are unchanged.
+The [CI workflow](.github/workflows/ci.yml) runs Lean for changes under `lean/` or manual dispatch with `lean=true`. A Rust-only change skips Lean and `ci-green` accepts a skipped job. Run `cargo xtask verify --full` for a Rust rewrite. Review every assumption affected by the change even if extraction matches. A projection can omit behavior and a library contract can change. Update the caller regression and the theorem together when the intended guarantee changes.
