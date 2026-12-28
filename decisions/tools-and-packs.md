@@ -92,7 +92,7 @@ The schema holds a copy of each description outside the VM's memory, so without 
 
 The handler runs in the coroutine of the Lua block that called it, and the Engine answers the call itself. A `tools.call`, a `store` call, or a `models.infer` inside a handler is an ordinary effect, and the Engine counts it as a script call.
 
-A handler that Rust called outside any coroutine would fail at every `store` call. Inside the block's coroutine, the handler's calls yield the same way as the block's own calls, and a chain needs only one coroutine.
+A handler that Rust called outside any coroutine would fail at every `store` call. Inside the block's coroutine, the handler's calls yield the same way as the block's own calls, and a chain needs only one coroutine. Keeping script caller semantics also keeps `model_only_call` blocked, preserves `pcall` error handling and raw JSON outputs inside Lua, and leaves model-facing output bounds (such as passing `max_chars = 40000` on pass-through `web/fetch` wrappers) to the prompt author.
 
 ### The Engine validates adhoc tool arguments against the tool's parameter schema before running the handler
 

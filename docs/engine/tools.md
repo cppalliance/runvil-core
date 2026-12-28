@@ -34,6 +34,8 @@ Both return `nil`. Pass a tool ID (`"std/read"`), Pack ID (`"std"`), Tool or Pac
 - Supply a `name` matching `^[A-Za-z][A-Za-z0-9_-]{0,63}$` and a `description`.
 - Optional `parameters` accepts an object JSON Schema or a map like `{ count = "integer", topic = { "string", "Subject" } }`. Short types are `string`, `integer`, `number`, and `boolean`.
 
+Inside an adhoc handler, `tools.call` runs with script caller semantics even when a model called the adhoc tool: `model_only_call` tools stay refused, `pcall` catches tool errors, and script-facing outputs (such as raw JSON or uncapped reads) stay intact. Because the handler's returned string goes straight back to the model on a model call, slice or summarize large results in Lua, or pass `max_chars = 40000` when wrapping `web/fetch` as a pass-through.
+
 ## Requiring a result
 
 Offer a tool with `stop = true` to require an accepted call. A plain reply prompts another round. The model may call at most one stop tool per turn, as its last call. Violating either rule rejects the batch before any call runs.
