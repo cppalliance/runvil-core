@@ -77,6 +77,56 @@ def name(item):
     return item["item_meta"]["name"][-1].get("Ident", [None])[0]
 
 
+def check_retry(crate, block):
+    # Trace Option::take and the two moves out of Some(Deferred(box)).
+    # A dispatch event alone does not tell us which chain or request ran.
+    def field(ty, key):
+        decl, = [d for d in crate["type_decls"] if d and name(d) == ty]
+        return [f["name"] for f in decl["kind"]["Struct"]].index(key)
+
+    def prefix(block):
+        for stmt in block["statements"]:
+            op = stmt["kind"]
+            if "Switch" in op:
+                return
+            if "Assign" in op:
+                dest, rhs = op["Assign"]
+                if "Ref" in rhs:
+                    ref = rhs["Ref"]
+                    yield place(dest), ref["kind"], place(ref["place"])
+                else:
+                    operand = rhs["Use"][0]
+                    if "Move" in operand:
+                        yield place(dest), "move", place(operand["Move"])
+                    else:
+                        yield place(dest), "copy", place(operand["Copy"][0])
+            if "Call" in op:
+                call = op["Call"]
+                func = call["call"]["func"]["Regular"]["kind"]["Fun"]
+                yield (place(call["dest"]), name(crate["fun_decls"][func]),
+                       [place(x["Move"]) for x in call["call"]["args"]])
+
+    def first(block):
+        test = next(s["kind"]["Switch"] for s in block["statements"] if "Switch" in s["kind"])
+        # scan also validates the names and source of both discriminants.
+        if [i for _, i in test["data"]["branches"]] != [0] or test["data"]["fallback"] != 1:
+            raise ValueError("review deferred request branch")
+        return test["branches"][0]
+
+    parked = first(block)
+    actual = [*prefix(block), *prefix(parked), *prefix(first(parked))]
+    expected = [
+        ("6", "Mut", f"1.*.{field('Scheduler', 'chains')}"), ("7", "copy", "2"),
+        ("5", "index_mut", ["6", "7"]), ("4", "TwoPhaseMut", f"5.*.{field('Chain', 'parked')}"),
+        ("3", "take", ["4"]), ("8", "move", "3.0.0"),
+        ("11", "TwoPhaseMut", "1.*"), ("12", "copy", "2"), ("13", "move", "8.*"),
+        ("10", "dispatch", ["11", "12", "13"]), ("9", "branch", ["10"]),
+    ]
+    if actual != expected:
+        raise ValueError(f"review deferred dispatch ownership: {actual}")
+
+
+
 def specialize(folder: Path) -> str:
     # Argument payloads and local roles are manually reviewed. Reject source
     # changes even when an edit does not change the projected control flow.
@@ -227,5 +277,10 @@ def specialize(folder: Path) -> str:
     tree = scan(structured["body"]["statements"])
     if len(continuations) < 2 or len(set(continuations)) != 1:
         raise ValueError("review changed start/resume control flow")
-    return ("def afterVM (h : Inputs) : Trace :=\n" + emit(continuations[0])
+    check_retry(crate, structured["body"])
+    return ("""def takeDeferred (slots : UInt32 → Option α) (id : UInt32) :
+    Option (UInt32 × α × (UInt32 → Option α)) :=
+  (slots id).map fun request => (id, request, fun j => if j = id then none else slots j)
+
+""" + "def afterVM (h : Inputs) : Trace :=\n" + emit(continuations[0])
             + "\n\ndef step (h : Inputs) : Trace :=\n" + emit(tree) + "\n")

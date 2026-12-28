@@ -217,4 +217,40 @@ theorem retry_admitted (run : HandlerResult A E) (input : StepChain.Inputs)
     rw [StepChain.deferred _ rfl rfl]
     rfl
 
+/-- The deferred branch moves the saved request into dispatch. These
+    slots track only deferred requests immediately before the handler,
+    excluding anything a handler might park again. -/
+def redispatch (slots : UInt32 → Option (Request A)) (run : HandlerResult A E)
+    (input : StepChain.Inputs) :=
+  (StepChain.takeDeferred slots id).map fun (who, request, rest) =>
+    (rest, retry request s owners who run input)
+
+/-- Restore the required slot and give the chain one step. The same
+    request reaches its handler exactly once, even on error. Nothing
+    remains to retry in this slot and other parked requests survive.
+    No assertion about the time between scheduling and this step. -/
+theorem consumes (work : needsSlot r.kind = true) (holder : UInt32)
+    (owned : owners id = some holder) (prior : State) (missing : holder ∉ prior.holding)
+    (held : holder ∈ s.holding) (others : UInt32 → Option (Request A))
+    (run : HandlerResult A E) (input : StepChain.Inputs) :
+    let saved := fun j => if j = id then some r else others j
+    let rest := fun j => if j = id then none else others j
+    dispatch r prior owners id =
+      ok (.saved r {prior with resuming := prior.resuming ++ [(id, holder)]}) ∧
+    redispatch s owners id saved run input = some (rest, do
+      let pause ← Status.parkedOn r.kind
+      let verdict := run (intended r.kind) r s pause
+      ok (.called (intended r.kind) r s pause,
+        ⟨[.takeParked, .dispatch], if verdict.isOk then .next else .error⟩)) ∧
+    redispatch s owners id rest run input = none := by
+  intro saved rest
+  refine ⟨deferred r prior owners id work holder owned missing, ?_, ?_⟩
+  · have after : (fun j => if j = id then none else saved j) = rest := by
+      funext j
+      by_cases eq : j = id <;> simp [rest, saved, eq]
+    have found : saved id = some r := by simp [saved]
+    simp only [redispatch, StepChain.takeDeferred, found, Option.map_some, after,
+      retry_admitted r s owners id run input holder owned held]
+  · simp [redispatch, StepChain.takeDeferred, rest]
+
 end Runvil.Requests

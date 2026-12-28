@@ -361,6 +361,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.F
 import Runvil.«crates-engine».«runvil-lua».src.vm.CallbackLabels
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Seeds
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.SeedDelivery
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Redispatch
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -1062,6 +1063,7 @@ run_cmd do
       ``StoreDispatch.opened,
       ``Requests.routing, ``Requests.deferred, ``Requests.forward,
       ``Requests.deferred_iff, ``Requests.admission_status, ``Requests.retry_admitted,
+      ``Requests.consumes, ``Admit.resume_head,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
       ``Status.after_wake,
       ``Status.distinct_tags,

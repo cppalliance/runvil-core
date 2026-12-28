@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-At the spawn context checkpoint, `cargo xtask verify --full` passed. All 323 extraction comparisons matched, 1,921 registered claims built and replayed, and all 27 traces passed. Workspace tests passed 4,893 with 52 skipped. See [findings](lean/Findings.md) for two changes the previous checks missed.
+At `804cd6ec`, `cargo xtask verify --full` passed. All 323 extraction comparisons matched and 4,893 Rust tests passed with 52 skipped. The subsequent deferred request work passed targeted `step_chain` extraction, the Lean build with 1,923 registered claims and all 27 traces. Fresh kernel replay passed for Runvil through 1,922 claims and separately for the final Redispatch module. See [findings](lean/Findings.md) for two changes the previous checks missed.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[Index delivery](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/SeedDelivery.lean) connects the embedded scripts and parser to the new worker's lookup. It assumes the scheduler resumes the saved request. Trace deferred payloads through redispatch. Also check the scheduler’s last label across failed entry and completion.
+[Index delivery](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/SeedDelivery.lean) connects the embedded scripts and parser to the worker's lookup. [Redispatch](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Redispatch.lean) covers admission and retry at the head of the ready queue. Track requests across intervening turns and cancellation. Check whether the scheduler can share a frame's section name while preserving the previous name on failed entry and releasing it at chain end.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 
