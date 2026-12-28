@@ -188,8 +188,11 @@ pub(crate) fn open_prelude(
     env: LuaValue,
     pack_id: &PackId,
 ) -> Result<(), String> {
-    let resource_text =
-        crate::plugin::read_resources(&handle.run.resources).map_err(|err| err.to_string())?;
+    let resource_text = match crate::plugin::read_resources(&handle.run.resources) {
+        Ok(text) => text,
+        // `native_prelude` defines a string-only error channel at the Lua boundary.
+        Err(err) => return Err(err.to_string()),
+    };
     let id_text = pack_id.to_string();
     let mut call = runvil_plugin_sys::RvCall {
         resources: rv_str(&resource_text),

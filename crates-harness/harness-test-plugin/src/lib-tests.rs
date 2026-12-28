@@ -415,14 +415,12 @@ fn render_args(size: u32, model: &str, offered: &[RvToolInfo]) -> RvPackRenderAr
 }
 
 /// Step arguments that report `size`, for the tool `tool` with
-/// `arguments`, which lend the step `answer`, the resources `resources`,
-/// and the tests' waker.
+/// `arguments`, which lend the step `answer` and the tests' waker.
 fn step_args(
     size: u32,
     tool: &str,
     arguments: &str,
     answer: *const RvFileAnswer,
-    _resources: &str,
 ) -> RvToolCallArgs {
     RvToolCallArgs {
         size,
@@ -588,13 +586,7 @@ fn delete_pack(call: &mut RvCall) -> RvStatus {
 /// instance that `call` holds, a step that follows no file request and
 /// is lent the resources `resources`.
 fn step_lent(call: &mut RvCall, tool: &str, arguments: &str, resources: &str) -> RvStatus {
-    let args = step_args(
-        size_of_u32::<RvToolCallArgs>(),
-        tool,
-        arguments,
-        ptr::null(),
-        resources,
-    );
+    let args = step_args(size_of_u32::<RvToolCallArgs>(), tool, arguments, ptr::null());
     call.verb = RV_TOOL_CALL;
     call.args = (&raw const args).cast();
     call.resources = rv_str(resources);
@@ -615,7 +607,6 @@ fn step_with(call: &mut RvCall, tool: &str, arguments: &str, answer: &RvFileAnsw
         tool,
         arguments,
         ptr::from_ref(answer),
-        NO_RESOURCES,
     );
     call.verb = RV_TOOL_CALL;
     call.args = (&raw const args).cast();
@@ -1455,7 +1446,6 @@ fn the_resources_tool_wakes_its_call_and_answers_what_its_second_step_is_lent() 
             "hello",
             r#"{"origin":true}"#,
             ptr::null(),
-            NO_RESOURCES,
         )
     };
     call.verb = RV_TOOL_CALL;
@@ -1486,7 +1476,6 @@ fn step_later(call: &mut RvCall, wake: unsafe extern "C" fn(*mut c_void)) -> RvS
             "later",
             "{}",
             ptr::null(),
-            NO_RESOURCES,
         )
     };
     call.verb = RV_TOOL_CALL;
@@ -1982,7 +1971,6 @@ fn a_step_with_the_wrong_arguments_ends_the_call_and_frees_its_state() {
         "never",
         "{}",
         ptr::null(),
-        NO_RESOURCES,
     );
     call.args = (&raw const short).cast();
     assert_eq!(send(&mut call), RV_ERR_UNSUPPORTED, "short arguments");

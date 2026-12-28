@@ -39,7 +39,7 @@ def specialize(folder: Path) -> str:
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
     context = (root / "crates/runvil-plugin/src/context.rs").read_text(encoding="utf-8")
     check(context, """pub fn new(tool: &'a ToolId, origin: &'a ToolCallOrigin, files: &'a dyn ToolFiles) -> Self {
-        Self { tool, origin, model: None, files, }
+        Self { tool, origin, model: None, files, resources: None, }
     }""")
     check(context, """pub fn with_model(mut self, model: &'a ModelDescriptor) -> Result<Self, Error> {
         if self.origin.caller() != ToolCaller::Model {
