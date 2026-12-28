@@ -7,10 +7,10 @@ The [file synopsis](Synopsis.md) distinguishes extraction, models and tests. See
 
 | Area | Checked examples | Open work |
 | --- | --- | --- |
-| Engine and runtime | Stamp exhaustion, replay keys, FIFO, in-place resumption admission, permissions, task isolation, chat lookup, section lookup, label and reply costs, settlement, release, lineage, spawn reference counts, fresh IDs, index delivery, deferred requests across notifications, cancellation and earlier ready turns, slot exclusivity across call handoffs | Current-chain wakeups and counter storage |
+| Engine and runtime | Stamp exhaustion, replay keys, FIFO, in-place resumption admission, permissions, task isolation, chat lookup, section lookup, label and reply costs, settlement, release, lineage, spawn reference counts, fresh IDs, index delivery, deferred requests across notifications, cancellation and earlier ready turns, slot exclusivity and sparse ancestor counters | Current-chain wakeups and spawn ranking storage |
 | Engine types | Waiter release, shared catalogs, borrowed replay keys, provenance copies, terminal event round trips, metrics, tool origins and decoder positions | Remaining nested codecs |
 | Prompt and Markdown | Source ranges, YAML positions and body copy bounds, Unicode, placeholders, address round trips, ordered lookup, line report costs, linked failures and FIFO bounds | Traversal costs |
 | Lua and Plugin | Prelude identity, timed waits, result slots, join and fanout reuse, sorting, hidden views, tool snapshots, nested JSON, numeric sizes, Lua publication and label sharing across callbacks, frames and the scheduler | Conversion accounting |
 | VFS | In-memory operations, virtual directory listings, mount session isolation, descendant permissions, staging, rollback, publication, I/O errors and shared text edits | External changes |
 
-Call handoffs. Answering the child or completing a call as a task broke extraction. See [the handoff](../LEAN.md) for evidence and remaining assumptions.
+Slot counters. Lean bounds distinct map entries. The [measurements](Findings.md) include dense workloads where allocation requests increased. See [the handoff](../LEAN.md) for scope.

@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-Through the call handoff proof, `cargo xtask verify --full` passed with 325 matching Rust extractions, 4,895 passing tests, 52 skipped, 1,956 registered claims, 27 traces and fresh replay. Answering a child in place of its parent or routing a call through task completion failed extraction in temporary Rust copies.
+Through the [slot counter fix](lean/Findings.md), `cargo xtask verify --full` passed with 326 matching Rust extractions, 4,896 passing tests, 52 skipped, 1,963 registered claims, 27 traces and fresh replay. Changing the root index, double charging or cloning the table failed extraction or comparison in temporary Rust copies. The map can cost more for dense nested workloads.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[Focus](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Focus.lean) supplies slot exclusivity to [Waiting](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Waiting.lean) from current synchronous call paths. Establish that wake sources only queue current chains. First address [admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) allocating a counter for every historical chain on every nonempty pass. Compare sparse and dense cases against the [counter proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Counters.lean) and measure the allocation tradeoff.
+[Focus](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Focus.lean) supplies slot exclusivity to [Waiting](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Waiting.lean) from current synchronous call paths. Extend [notifications](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) to callers parked during a synchronous call. Show that timers, inbox traffic and unrelated children cannot deliver their return. Then check remaining wake sources and [spawn ranking](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) storage.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

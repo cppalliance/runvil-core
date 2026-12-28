@@ -1,5 +1,22 @@
 # Engine verification findings
 
+## Fixed — slot counters grew with historical chains
+
+Every nonempty [admission pass](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) allocated a zeroed vector the length of the chain arena. A Lean counterexample had 65,536 chains, one held slot and one blocked resumption. The only ancestor was the root. The planner now keeps its count inline. [Sparse](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Sparse.lean) proves the table has exactly one entry per distinct charged non-root ancestor and the selection order agrees with recomputing usage. [The regression](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) checks that looking at an uncharged owner leaves capacity zero. Doubling an increment, changing the root index and cloning the map before lookup each broke extraction or comparison in temporary Rust copies.
+
+Requested bytes on Windows x64, including the rest of the plan, measured after setup with the [test allocator](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/idle_alloc.py) and the planner methods compiled against stand-in chain and task lookups. These are cumulative allocation and reallocation requests, excluding stack and allocator overhead. They do not measure peak memory.
+
+| Case | Vector | Inline root and map |
+| --- | ---: | ---: |
+| 65,536 chains, one blocked root resumption | 524,288 | 0 |
+| Same size, two different nested owners, root full | 524,288 | 84 |
+| 4,096 root resumptions, eight admitted | 33,380 | 604 |
+| 4,096 distinct nested owners, all admitted | 376,980 | 590,088 |
+
+The dense case costs more because the map grows as owners are charged. Reserving for all potential owners would restore the allocation for blocked work. The byte counts are measurements. The Lean bound covers logical entries.
+
+The new planner drops the vector dereference operations at each site. Four interleaved Charon runs per version during a workspace build gave median times of 9.96 s before and 9.97 s after, with considerable variation. No speedup is established. The separate Aeneas translation of the two table operations took 0.85 s in one run. These timings exclude Lean checking.
+
 ## Fixed — admission copied blocked resumptions
 
 [Admission](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) pushed every blocked pair into a second queue even when no task could run. A Lean check on two blocked pairs required zero scratch writes and found two. The [Rust regression](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) caught a changed buffer address when only the middle task resumed. After both queues validate, the planner removes selected pairs in place. It releases the buffer on a complete drain and can retain spare capacity on a partial drain.

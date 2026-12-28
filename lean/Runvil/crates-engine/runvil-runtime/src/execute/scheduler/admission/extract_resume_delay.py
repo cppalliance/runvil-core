@@ -11,7 +11,8 @@ S = "runvil_runtime::execute::scheduler"
 A = S + "::admission"
 ARGS = (f"--start-from {A}::Admission::plan --opaque runvil_runtime"
         f" --include {A}::_::plan --include {A}::_::commit_resumptions"
-        f" --include {A}::_::count_slot --include {A}::_::can_admit"
+        f" --include {A}::_::count_slot --include {A}::_::can_admit --include {A}::SlotCounts"
+        f" --include {A}::_::charge --include {A}::_::count_at --include {A}::_::default"
         f" --include {A}::Admission --include {A}::Admit --include {A}::SpawnRecord"
         f" --include {A}::ChainTree --include {S}::chain::ChainKind")
 
@@ -66,10 +67,17 @@ def check_commit(plan, helper, callback, fs, data):
     ops = list(operands(plan))
     _, origin = sources(plan)
     commits = [args for op, args, _ in ops if op[-1] == "commit_resumptions"]
-    scratch = ops[9][2]
+    # All three charging sites and both tests use the single empty
+    # SlotCounts table. No counter buffer is sized from the arena.
+    require([op[-1] for op, _, _ in ops[:7]] == [
+        "is_empty", "is_empty", "new", "default", "into_iter", "next", "count_slot"])
+    table = ops[3][2]
+    readers = [origin(args[1]) for op, args, _ in ops if op[-1] in ("can_admit", "count_slot")]
+    require(readers == [(table, [])] * 5)
+    scratch = ops[7][2]
     out, = {dest for op, _, dest in ops if op[-1] == "with_capacity"}
-    require(ops[9][0] == ("alloc", "vec", None, "new") and ops[10][0][-1] == "into_iter")
-    require(origin(ops[10][1][0]) == (1, [0]) and origin(ops[-1][1][0]) == (scratch, []))
+    require(ops[7][0] == ("alloc", "vec", None, "new") and ops[8][0][-1] == "into_iter")
+    require(origin(ops[8][1][0]) == (1, [0]) and origin(ops[-1][1][0]) == (scratch, []))
     require(len(commits) == 2 and all(list(map(origin, args)) == [
         (1, []), (scratch, []), (out, [])] for args in commits))
 
@@ -127,17 +135,26 @@ def specialize(folder: Path) -> str:
         return [name(fs[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1]
                 for c in values(b, "Call")]
 
-    plan = body(("plan",), "2d118022391798922865caea9af7553568741c432e9af76101a677919b05b4b2")
+    plan = body(("plan",), "33ceb0c0c140fdafc86001d4996df0325b996bbd32a8a111c71cf3f1f34b0b35")
     helper = body(("commit_resumptions",), "d535c8538650bce38462d727be921da88c209b8d26561a5c14a275b1f7170431")
     check_commit(plan, helper, body(("commit_resumptions", None, "call_mut")), fs, data)
-    count = body(("count_slot",), "d48733ad2220d0b087f6bc2d14db8ffcf7c6b2f73e81d349cd1c56b186f7533d")
-    fit = body(("can_admit",), "e42d99988a0d804621d1b30f6706f4a3319110ac7aad56dbb054be19ef9cc5d8")
+    count = body(("count_slot",), "2def47c1e7e948aef3a10327e7eb6566beb2311e941e499edf87a038fd572cfc")
+    fit = body(("can_admit",), "105cb05bdb91938501a23c33f4038b5f92a8370b7e17dcc2417414e08f3b242c")
     predicate = body(("can_admit", None, "call_mut"))
+    init = body(("default",))
+    if calls(init) != ["default", "default"]:
+        raise ValueError("review initial slot counts")
+    (ctor, members), = values(init, "Aggregate")
+    ty = data["translated"]["type_decls"][ctor["Adt"][0]["id"]]
+    if (name(ty) != (*A.split("::"), "SlotCounts")
+            or [f["name"] for f in ty["kind"]["Struct"]] != ["root", "others"]
+            or list(values(members, "Local")) != [c["dest"]["kind"]["Local"] for c in values(init, "Call")]):
+        raise ValueError("review empty slot counter fields")
     holders, loop, starts, fresh, prune, fresh2, prune2 = values(plan, "Loop")
-    if (calls(holders) != ["next", "deref_mut", "count_slot"]
-            or calls(fit) != ["ancestors", "all"] or calls(predicate) != ["index", "index", "limit", "get"]
+    if (calls(holders) != ["next", "count_slot"]
+            or calls(fit) != ["ancestors", "all"] or calls(predicate) != ["count_at", "limit", "get"]
             or [op for op, _, _ in values(predicate, "BinaryOp")] != ["Lt"]
-            or [op for op, _, _ in values(count, "BinaryOp")] != [{"Add": "Panic"}]
+            or calls(count) != ["ancestors", "into_iter", "next", "charge"]
             or calls(fresh) != calls(fresh2) or calls(fresh) != ["next", "index_mut", "take", "insert", "push"]
             or calls(prune) != calls(prune2) or "can_admit" not in calls(starts)):
         raise ValueError("review holder accounting and plan output")
@@ -154,12 +171,12 @@ def specialize(folder: Path) -> str:
                                   "map", "collect", "deref_mut", "sort_unstable"]
             or calls(decision["branches"][arm])
             or list(values(decision["branches"][arm], "Continue")) != [0]
-            or calls(loop)[-9:] != ["deref", "can_admit", "kind", "make_internal_error",
-                                     "is_queued", "make_internal_error", "deref_mut", "count_slot", "push"]):
+            or calls(loop)[-7:] != ["can_admit", "kind", "make_internal_error",
+                                     "is_queued", "make_internal_error", "count_slot", "push"]):
         raise ValueError("review blocked and resumed branches")
 
     # Follow tuple projections into the scratch append and slot checks.
-    args = list(values(loop, "Call"))[-9:]
+    args = list(values(loop, "Call"))[-7:]
     local = {d["kind"]["Local"]: r for d, r in values(loop, "Assign") if "Local" in d["kind"]}
 
     def operand(call, i):
@@ -174,15 +191,15 @@ def specialize(folder: Path) -> str:
         fields = [field(local[i]) for i in values(operand(call, 1)["Aggregate"][1], "Local")]
         return ", ".join(("id", "owner")[i] for i in fields)
 
-    if (field(operand(1, 2)) != 1 or field(operand(7, 2)) != 1
-            or args[1]["dest"]["kind"] != decision["data"]["scrutinee"]["Value"]["Move"]["kind"]):
+    if (field(operand(0, 2)) != 1 or field(operand(5, 2)) != 1
+            or args[0]["dest"]["kind"] != decision["data"]["scrutinee"]["Value"]["Move"]["kind"]):
         raise ValueError("review holder operand")
     return f"""def prefixPass (t : Tree) (held : List Nat) : List Resume → Pass
   | [] => ⟨held, [], [], []⟩
   | (id, owner) :: rest =>
     if fits t held (.resume id owner) then
       let more := prefixPass t (owner :: held) rest
-      {{more with admitted := ({pair(8)}) :: more.admitted, writes := ({pair(8)}) :: more.writes}}
+      {{more with admitted := ({pair(6)}) :: more.admitted, writes := ({pair(6)}) :: more.writes}}
     else
       let more := prefixPass t held rest
       {{more with kept := (id, owner) :: more.kept}}

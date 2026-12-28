@@ -14,7 +14,7 @@ use runvil_vfs::{Origin, VfsRef};
 
 use super::super::chain::{Chain, ChainArena, ChainIndex, ChainKind};
 use super::super::tasks::{TaskArena, TaskBacking};
-use super::{Admission, Admit, ChainTree, SpawnRecord};
+use super::{Admission, Admit, ChainTree, SlotCounts, SpawnRecord};
 
 /// The arenas a [`ChainTree`] reads, built up one chain at a time.
 struct Tree {
@@ -193,6 +193,31 @@ fn spawn_membership_survives_priority_removal_abort_and_append() {
     assert!(admission.is_queued(appended));
     admission.clear();
     assert!(!admission.is_queued(appended));
+}
+
+#[test]
+fn slot_counters_only_grow_for_charged_ancestors_beyond_the_root() {
+    let mut tree = Tree::new();
+    let root = tree.root(1);
+    let running = tree.task(root, 1);
+    let owner = tree.task(root, 1);
+    let child = tree.task(owner, 1);
+    let view = tree.view();
+    let mut used = SlotCounts::default();
+
+    view.count_slot(&mut used, running);
+    assert!(!view.can_admit(&used, child));
+    assert_eq!(used.count_at(root), 1);
+    assert_eq!(used.count_at(owner), 0);
+    assert_eq!(used.others.capacity(), 0);
+
+    let mut next = SlotCounts::default();
+    assert!(view.can_admit(&next, child));
+    view.count_slot(&mut next, child);
+    assert_eq!(next.count_at(owner), 1);
+    assert_eq!(next.count_at(root), 1);
+    assert_eq!(next.others.len(), 1);
+    assert!(!view.can_admit(&next, running));
 }
 
 #[test]

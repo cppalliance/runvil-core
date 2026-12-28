@@ -2,7 +2,7 @@
 //! enclosing ancestor before it runs, and gives back while it waits.
 
 use std::cmp::Reverse;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 
 use runvil_engine_types::event::Event;
@@ -32,6 +32,34 @@ enum Admit {
     /// A queued task chain took its slots for the first time, with the
     /// spawn record its start event reports.
     Started(ChainIndex, SpawnRecord),
+}
+
+/// Usage during one plan. Every task counts against the root, so keep
+/// its count inline. Only charged ancestors need other counters.
+#[derive(Default)]
+struct SlotCounts {
+    root: usize,
+    others: HashMap<ChainIndex, usize>,
+}
+
+impl SlotCounts {
+    /// Charges one slot to an ancestor.
+    fn charge(&mut self, id: ChainIndex) {
+        if id.index() == 0 {
+            self.root += 1;
+        } else {
+            *self.others.entry(id).or_default() += 1;
+        }
+    }
+
+    /// Reading a blocked candidate must not allocate counters.
+    fn count_at(&self, id: ChainIndex) -> usize {
+        if id.index() == 0 {
+            self.root
+        } else {
+            self.others.get(&id).copied().unwrap_or_default()
+        }
+    }
 }
 
 /// A read-only view of the chain tree, as admission reads it.
@@ -82,17 +110,17 @@ impl ChainTree<'_> {
 
     /// Counts one slot the task chain `id` holds into `used`, at its owner
     /// and every enclosing ancestor.
-    fn count_slot(&self, used: &mut [usize], id: ChainIndex) {
+    fn count_slot(&self, used: &mut SlotCounts, id: ChainIndex) {
         for ancestor in self.ancestors(id) {
-            used[ancestor.index()] += 1;
+            used.charge(ancestor);
         }
     }
 
     /// Whether `id` can take its slots with the slots `used`: a free slot at
     /// its owner and at every enclosing ancestor.
-    fn can_admit(&self, used: &[usize], id: ChainIndex) -> bool {
+    fn can_admit(&self, used: &SlotCounts, id: ChainIndex) -> bool {
         self.ancestors(id)
-            .all(|ancestor| used[ancestor.index()] < self.limit(ancestor).get())
+            .all(|ancestor| used.count_at(ancestor) < self.limit(ancestor).get())
     }
 }
 
@@ -129,7 +157,7 @@ impl Admission {
         if self.resuming.is_empty() && self.spawned.is_empty() {
             return Ok(Vec::new());
         }
-        let mut used = vec![0; tree.chains.len()];
+        let mut used = SlotCounts::default();
         for &holder in &self.holding {
             tree.count_slot(&mut used, holder);
         }

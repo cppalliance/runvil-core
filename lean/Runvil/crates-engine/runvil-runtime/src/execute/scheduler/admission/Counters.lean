@@ -1,8 +1,8 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Parents
 
 /-! Slot-counter refinement for Admission::plan, count_slot and can_admit.
-    The Rust bodies are guarded by extract_spawn_queue.py. A vector is
-    viewed through indexed reads. The model checks every increment against
+    The Rust bodies are guarded by extract_spawn_queue.py. Sparse.lean connects
+    the extracted table operations to these indexed reads. The model checks every increment against
     a supplied machine maximum. Allocation succeeds and the arena is fixed
     for a pass. Ranking and candidate order come from Admission.queue. -/
 namespace Runvil.Admission.Counters

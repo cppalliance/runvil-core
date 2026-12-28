@@ -79,6 +79,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Thinking
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ModelTurn
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StepChain
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Counters
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Sparse
 import Runvil.«crates-engine».«runvil-lua».src.UsageAnchor
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ToolCalls
 import Runvil.crates.«runvil-types».src.inference.Exchange
@@ -1089,6 +1090,9 @@ run_cmd do
       ``UsageAnchor.replay_admission, ``UsageAnchor.changed_history,
       ``Admission.Counters.addresses, ``Admission.Counters.initial_exact,
       ``Admission.Counters.agrees,
+      ``Admission.Sparse.update, ``Admission.Sparse.storage, ``Admission.Sparse.bound,
+      ``Admission.Sparse.lookup, ``Admission.Sparse.total, ``Admission.Sparse.selection,
+      ``Admission.Sparse.pass,
       ``StepChain.safety, ``StepChain.deferred, ``StepChain.advance_entry,
       ``StepChain.missing_answer, ``StepChain.invalid_resume, ``StepChain.prose,
       ``StepChain.end_section, ``StepChain.install_failure, ``StepChain.vm_failure,

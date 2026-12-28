@@ -78,9 +78,9 @@ def specialize(folder: Path) -> str:
     require(all(setup[i][1][0] == setup[i-1][2] for i in (3, 4, 5)))
     require(origin(setup[6][1][0]) == origin(setup[8][1][0]) == (setup[5][2], []))
     require(origin(setup[7][1][0]) == (setup[6][2], []))
-    step, *_, index, read, fit, kind, reject, write, charge, push = calls(starts)
-    require([v[0] for v in (step, index, read, fit, kind, reject, write, charge, push)] == [
-        "next", "index", "deref", "can_admit", "kind", "make_internal_error", "deref_mut", "count_slot", "push"])
+    step, *_, index, fit, kind, reject, charge, push = calls(starts)
+    require([v[0] for v in (step, index, fit, kind, reject, charge, push)] == [
+        "next", "index", "can_admit", "kind", "make_internal_error", "count_slot", "push"])
     queue, = [t for t in ts if t and name(t) == (*resume["A"].split("::"), "Admission")]
     spawned = [f["name"] for f in queue["kind"]["Struct"]].index("spawned")
     require(origin(step[1][0]) == (setup[8][2], []))
@@ -88,8 +88,7 @@ def specialize(folder: Path) -> str:
     require(origin(index[1][1]) == origin(push[1][1]) == (step[2], [0, 1]))
     require(origin(push[1][0]) == (setup[0][2], []))
     require(origin(fit[1][2]) == origin(kind[1][1]) == origin(charge[1][2]) == (index[2], [0]))
-    require(origin(fit[1][1]) == (read[2], []) and origin(charge[1][1]) == (write[2], []))
-    require(origin(read[1][0]) == origin(write[1][0]) == (calls(plan)[4][2], []))
+    require(origin(fit[1][1]) == origin(charge[1][1]) == (calls(plan)[3][2], []))
 
     decide, task, invalid = list(values(starts, "Switch"))[-3:]
     require(local(decide["data"]["scrutinee"]) == fit[2])

@@ -771,6 +771,7 @@ impl ChainArena {
     }
 
     /// How many chains the run has started.
+    #[cfg(test)]
     pub(in crate::execute::scheduler) fn len(&self) -> usize {
         self.chains.len()
     }
