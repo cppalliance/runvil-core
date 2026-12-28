@@ -170,6 +170,7 @@ pub(super) fn deepseek() -> Vec<Profile> {
             ],
             Switchable,
         )
+        .limits(1_048_576, 393_216)
         .effort(&["low", "high", "max"], Some("high"))
         .controls(|c| {
             c.default_thinking = Some(true);

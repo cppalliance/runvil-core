@@ -316,3 +316,21 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
     );
     assert_eq!(profile("openai", "gpt-4.1-mini").thinking, Some(Never));
 }
+
+#[test]
+fn deepseek_models_report_limits_and_thinking_controls() {
+    for name in [
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+        "deepseek-v4-pro",
+    ] {
+        let info = profile("deepseek", name);
+        assert_eq!(info.context, Some(tokens(1_048_576)), "{name}");
+        assert_eq!(info.max_output, Some(tokens(393_216)), "{name}");
+        assert_eq!(info.thinking, Some(Switchable), "{name}");
+        assert_eq!(info.controls.default_thinking, Some(true), "{name}");
+        assert_eq!(info.effort_levels, ["low", "high", "max"], "{name}");
+        assert_eq!(info.default_effort(), Some("high"), "{name}");
+    }
+}
