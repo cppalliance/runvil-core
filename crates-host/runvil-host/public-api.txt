@@ -680,7 +680,7 @@ pub fn runvil_host::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runv
 pub fn runvil_host::vfs::VfsRefBuilder::build(self) -> runvil_host::vfs::VfsRef
 pub fn runvil_host::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_host::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_host::vfs::VfsRefBuilder
-pub fn runvil_host::vfs::VfsRefBuilder::policy(self, policy: impl runvil_host::vfs::Policy + core::marker::Sync + 'static) -> runvil_host::vfs::VfsRefBuilder
+pub fn runvil_host::vfs::VfsRefBuilder::policy(self, policy: impl runvil_host::vfs::Policy + 'static) -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
 pub fn runvil_host::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
 pub mod runvil_host::client
@@ -1179,6 +1179,6 @@ pub trait runvil_host::keys::KeyBackend: core::marker::Send + core::marker::Sync
 pub trait runvil_host::plugin::Pack: core::marker::Send + core::marker::Sync
 pub trait runvil_host::plugin::PackFactory: core::marker::Send + core::marker::Sync
 pub trait runvil_host::plugin::ToolFiles: core::marker::Send + core::marker::Sync
-pub trait runvil_host::vfs::Policy: core::marker::Send
+pub trait runvil_host::vfs::Policy: core::marker::Send + core::marker::Sync
 pub trait runvil_host::vfs::Vfs: core::marker::Send
 pub trait runvil_host::vfs::VfsAccess: core::marker::Send

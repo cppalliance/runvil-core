@@ -442,7 +442,7 @@ impl Drop for RoutingAccess {
 /// runs, so it is cheap to share through an `Arc`.
 pub struct VfsRefBuilder {
     mounts: Mounts,
-    policy: Option<Arc<dyn Policy + Sync>>,
+    policy: Option<Arc<dyn Policy>>,
     sink: Option<OpSink>,
     folds: CaseFolds,
     /// Whether the built handle checks claims. Only this crate sets it,
@@ -518,7 +518,7 @@ impl VfsRefBuilder {
     ///
     /// [`AllowAll`]: crate::AllowAll
     #[must_use]
-    pub fn policy(mut self, policy: impl Policy + Sync + 'static) -> VfsRefBuilder {
+    pub fn policy(mut self, policy: impl Policy + 'static) -> VfsRefBuilder {
         self.policy = Some(Arc::new(policy));
         self
     }

@@ -101,7 +101,7 @@ type Seen = Arc<Mutex<Vec<(Op, String)>>>;
 
 /// A handle over `/a.txt` behind `policy`, beside the kind and the path
 /// of each event its sink receives.
-fn watched(policy: impl Policy + Sync + 'static) -> (VfsRef, Seen) {
+fn watched(policy: impl Policy + 'static) -> (VfsRef, Seen) {
     let events = Seen::default();
     let recorded = Arc::clone(&events);
     let vfs = VfsRef::builder()

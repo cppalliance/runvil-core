@@ -121,7 +121,7 @@ struct Volume {
 #[derive(Clone)]
 pub struct VfsRef {
     volume: Arc<Volume>,
-    policy: Arc<dyn Policy + Sync>,
+    policy: Arc<dyn Policy>,
 }
 
 impl fmt::Debug for VfsRef {
@@ -161,7 +161,7 @@ impl VfsRef {
     #[must_use]
     pub(crate) fn with_policy(
         backend: impl Vfs + 'static,
-        policy: impl Policy + Sync + 'static,
+        policy: impl Policy + 'static,
     ) -> VfsRef {
         let folds = CaseFolds::of("/", &backend);
         VfsRef {
@@ -292,7 +292,7 @@ impl VfsRef {
 
     pub(crate) fn from_router(
         router: Router,
-        policy: Arc<dyn Policy + Sync>,
+        policy: Arc<dyn Policy>,
         sink: Option<OpSink>,
         folds: CaseFolds,
         checks_claims: bool,
@@ -405,7 +405,7 @@ pub struct Access {
     origin: Option<Origin>,
     store_view: bool,
     volume: Arc<Volume>,
-    policy: Arc<dyn Policy + Sync>,
+    policy: Arc<dyn Policy>,
     scope: Arc<Scope>,
     inner: Mutex<Box<dyn VfsAccess>>,
     released: bool,

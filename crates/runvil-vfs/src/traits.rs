@@ -420,7 +420,7 @@ pub enum Verdict {
 }
 
 /// A hook that decides whether each filesystem operation may proceed.
-pub trait Policy: Send {
+pub trait Policy: Send + Sync {
     /// Decides whether `op` on `path` may proceed.
     fn check(&self, op: Op, path: &VfsPath) -> Verdict;
 }

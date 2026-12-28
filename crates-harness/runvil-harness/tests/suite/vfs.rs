@@ -142,7 +142,7 @@ impl Policy for Shut {
 
 /// An empty memory filesystem behind `policy`, beside the origins its
 /// watcher saw.
-fn watched(policy: impl Policy + Sync + 'static) -> (VfsRef, Seen) {
+fn watched(policy: impl Policy + 'static) -> (VfsRef, Seen) {
     let seen = Seen::default();
     let sink = Arc::clone(&seen);
     let vfs = VfsRef::builder()
