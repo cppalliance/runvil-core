@@ -184,8 +184,7 @@ def specialize(folder: Path) -> str:
         ret]}, ret])
     expect("join_scope", ["scope", "clone", "deref", "id", "root", "attach", *fallible, "deref",
         {"_": ["deref", "deref", "register_scope"], "False": []}, "Ok", ret])
-    expect("acquire_access", ["deref", "Relaxed", "load",
-        {"_": ["deref", "Release", "store"], "False": []}, "join_scope", "branch",
+    expect("acquire_access", ["join_scope", "branch",
         {"0": ["backend", "deref_mut", "dynamic", {
             "0": ["id", "FnOnce.call_once", "clone", "clone", "new", "Ok", ret],
             "1": ["deref", "id", "release", "Err"], "_": ["UB"]}],

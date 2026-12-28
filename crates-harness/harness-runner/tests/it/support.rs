@@ -269,26 +269,6 @@ pub(crate) async fn cancel_when(
     }
 }
 
-pub(crate) async fn drive_canceling(
-    prompt: Arc<Prompt>,
-    setup: RunSetup,
-    tool: impl Pack,
-    delay: Duration,
-) -> Result<String, Error> {
-    let harness = harness_with(prompt, setup, tool);
-    let control = harness.control();
-    cancel_control_after(&control, delay);
-    harness.run().await.and_then(|report| report.result)
-}
-
-pub(crate) fn cancel_control_after(control: &RunControl, delay: Duration) {
-    let trigger = control.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        trigger.cancel();
-    });
-}
-
 pub(crate) fn prompt_of_sections(sections: &[(&str, &str)]) -> Arc<Prompt> {
     parsed(&prompt_using(&[], sections))
 }

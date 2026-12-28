@@ -15,7 +15,7 @@ type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 fn io_err(
     op: &str,
     target: impl std::fmt::Display,
-    err: std::io::Error,
+    err: &std::io::Error,
 ) -> Box<dyn std::error::Error> {
     format!("{op} {target}: {err}").into()
 }
@@ -29,7 +29,7 @@ impl Store {
             process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&dir).map_err(|err| io_err("create dir", dir.display(), err))?;
+        fs::create_dir(&dir).map_err(|err| io_err("create dir", dir.display(), &err))?;
         Ok(Self(dir.join("turns.db")))
     }
 }
@@ -105,13 +105,13 @@ impl Plugin {
             .create(true)
             .append(true)
             .open(&resource_path)
-            .map_err(|err| io_err("open", resource_path.display(), err))?;
+            .map_err(|err| io_err("open", resource_path.display(), &err))?;
         resource
             .write_all(b"x")
-            .map_err(|err| io_err("write", resource_path.display(), err))?;
+            .map_err(|err| io_err("write", resource_path.display(), &err))?;
         resource
             .sync_all()
-            .map_err(|err| io_err("sync", resource_path.display(), err))?;
+            .map_err(|err| io_err("sync", resource_path.display(), &err))?;
         stop_at("effect", stage);
         writer
             .commit(Batch::new("result".parse()?, "A confirmed"))
@@ -156,7 +156,7 @@ async fn child() -> Test {
 }
 
 fn worker(file: &Path, stage: &str) -> Test<Command> {
-    let exe = env::current_exe().map_err(|err| io_err("locate", "current test binary", err))?;
+    let exe = env::current_exe().map_err(|err| io_err("locate", "current test binary", &err))?;
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", "child", "--nocapture"])
         .env("JOURNAL_FIXTURE", file)
@@ -168,24 +168,24 @@ fn kill_at(file: &Path, stage: &str) -> Test {
     let mut process = worker(file, stage)?
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|err| io_err("spawn child for", stage, err))?;
+        .map_err(|err| io_err("spawn child for", stage, &err))?;
     let stdout = process.stdout.take().ok_or("child pipe")?;
     for line in BufReader::new(stdout).lines() {
-        let line = line.map_err(|err| io_err("read child output for", stage, err))?;
+        let line = line.map_err(|err| io_err("read child output for", stage, &err))?;
         if line.contains("READY") {
             process
                 .kill()
-                .map_err(|err| io_err("kill child for", stage, err))?;
+                .map_err(|err| io_err("kill child for", stage, &err))?;
             let status = process
                 .wait()
-                .map_err(|err| io_err("wait for child", stage, err))?;
+                .map_err(|err| io_err("wait for child", stage, &err))?;
             assert!(!status.success());
             return Ok(());
         }
     }
     let status = process
         .wait()
-        .map_err(|err| io_err("wait for child", stage, err))?;
+        .map_err(|err| io_err("wait for child", stage, &err))?;
     Err(format!("child stopped before {stage}: {status}").into())
 }
 
@@ -196,7 +196,7 @@ async fn competing_process_and_independent_chat() -> Test {
     let mut writer = admit(&j, "first").await?;
     let status = worker(&file.0, "compete")?
         .status()
-        .map_err(|err| io_err("run child for", "compete", err))?;
+        .map_err(|err| io_err("run child for", "compete", &err))?;
     assert!(status.success());
     writer
         .commit(Batch::new("intent".parse()?, "owned"))
@@ -282,7 +282,7 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
         assert_eq!(resource.exists(), changed);
         if changed {
             let bytes =
-                fs::read(&resource).map_err(|err| io_err("read", resource.display(), err))?;
+                fs::read(&resource).map_err(|err| io_err("read", resource.display(), &err))?;
             assert_eq!(bytes, b"x");
         }
         if stage == "effect" {
@@ -526,7 +526,7 @@ fn resolved_consumer_dependencies_are_independent() -> Test {
             "none",
         ])
         .output()
-        .map_err(|err| io_err("run", "cargo tree", err))?;
+        .map_err(|err| io_err("run", "cargo tree", &err))?;
     assert!(
         tree.status.success(),
         "{}",

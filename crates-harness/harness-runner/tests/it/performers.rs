@@ -14,24 +14,28 @@ use runvil_types::{BoxFuture, Error};
 use serde_json::json;
 
 use crate::support::{
-    PendingTool, RaiseOnDrop, TIMED_MAIN, Unused, WAITS, assert_canceled, drive_canceling,
-    drive_prompt, loop_setup, prompt_of, prompt_with_child, timed_loop_setup, wait_tool,
+    PendingTool, RaiseOnDrop, TIMED_MAIN, Unused, WAITS, assert_canceled, drive_prompt,
+    harness_with, loop_setup, prompt_of, prompt_with_child, timed_loop_setup, wait_tool,
 };
 
 /// The id the first run on a fresh `MemoryRecorder` receives.
 const FIRST_RUN: RunId = RunId::from_raw(1);
 
 /// A Host's timer: sleeps on the test runtime's clock for the effect's
-/// duration, and raises `dropped` when a sleep is torn down unfinished.
+/// duration, notifies `started` when entered, and raises `dropped` when a
+/// sleep is torn down unfinished.
 #[derive(Default)]
 struct SleepTimer {
+    started: Arc<tokio::sync::Notify>,
     dropped: Arc<AtomicBool>,
 }
 
 impl Timer for SleepTimer {
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let started = Arc::clone(&self.started);
         let raise = RaiseOnDrop(Arc::clone(&self.dropped));
         Box::pin(async move {
+            started.notify_one();
             tokio::time::sleep(duration).await;
             std::mem::forget(raise);
         })
@@ -175,18 +179,24 @@ async fn a_pending_timer_is_torn_down_by_a_cancel() {
     let recorder = Arc::new(MemoryRecorder::new());
     let run_id = FIRST_RUN;
     let timer = SleepTimer::default();
+    let timer_started = Arc::clone(&timer.started);
     let dropped = Arc::clone(&timer.dropped);
 
-    // The main section's 30-second timer is out when the cancel lands; the
-    // run must end at the cancel, not when the timer would have fired.
+    // Wait until the 30-second timer has actually started before canceling,
+    // so a slow CI host cannot race ahead of timer registration.
     let started = Instant::now();
-    let result = drive_canceling(
+    let harness = harness_with(
         prompt_with_child(TIMED_MAIN, WAITS),
         timed_loop_setup(recorder.clone(), Arc::new(timer)),
         PendingTool,
-        Duration::from_millis(50),
-    )
-    .await;
+    );
+    let control = harness.control();
+    let cancel_task = tokio::spawn(async move {
+        timer_started.notified().await;
+        control.cancel();
+    });
+    let result = harness.run().await.and_then(|report| report.result);
+    cancel_task.await.unwrap();
     assert_canceled(&result);
     assert!(
         started.elapsed() < Duration::from_secs(10),
