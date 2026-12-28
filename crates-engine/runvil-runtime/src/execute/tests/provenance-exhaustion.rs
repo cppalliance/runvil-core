@@ -71,8 +71,12 @@ fn finish_at_limit(
 #[test]
 fn rejected_deliveries_before_start_report_one_failure_and_never_start_the_walk() {
     let (mut run, cancel) = run_at(&one_section("return 'done'"), "0", u32::MAX);
-    let mut events = run.deliver("first".into());
-    events.extend(run.deliver("second".into()));
+    let (mut events, message) = run.deliver("first".into());
+    assert!(message.is_none());
+    events.extend(message);
+    let (more, message) = run.deliver("second".into());
+    assert!(message.is_none());
+    events.extend(more);
     let events = finish_at_limit(run, &cancel, events, u32::MAX, &["first", "second"]);
     assert_eq!(events.len(), 1, "{events:?}");
 }
@@ -132,7 +136,9 @@ fn a_rejected_delivery_withdraws_the_last_issued_effect_and_waits_for_its_answer
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].provenance.seq, u32::MAX - 1);
     let id = effects[0].id;
-    events.extend(run.deliver("rejected".into()));
+    let (more, message) = run.deliver("rejected".into());
+    assert!(message.is_none());
+    events.extend(more);
     let Step::Pending {
         effects,
         events: more,

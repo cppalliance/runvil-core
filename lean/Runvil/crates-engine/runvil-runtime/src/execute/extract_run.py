@@ -25,10 +25,12 @@ METHODS = {
     (id : UInt64) (answer : R) : M (Run (Scheduler A I S E)) := do""",
                "Scheduler.resume", "Router.resume k"),
     "deliver": ("""  (self : execute.run.Run) (text : alloc.string.String) :
-  RustM ((alloc.vec.Vec runvil_engine_types.event.Event) × execute.run.Run)
+  RustM (((alloc.vec.Vec runvil_engine_types.event.Event) ×
+    (core.option.Option runvil_engine_types.event.Event)) × execute.run.Run)
   := do""",
-                """def deliver {m : Type → Type} [Monad m] {T X Events : Type}
-    (queue : T → X → m (Events × T)) (self : Run T) (text : X) : m (Events × Run T) := do""",
+                """def deliver {m : Type → Type} [Monad m] {T X Events Event : Type}
+    (queue : T → X → m ((Events × Option Event) × T)) (self : Run T) (text : X) :
+    m ((Events × Option Event) × Run T) := do""",
                 "inbox.Scheduler.queue_message", "queue"),
     "request_file": ("""  (self : execute.run.Run) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :

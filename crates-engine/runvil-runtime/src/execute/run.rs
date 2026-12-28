@@ -159,11 +159,13 @@ impl Run {
         self.scheduler.resume(id, answer);
     }
 
-    /// Queues `text` for the main chain's inbox and returns the events to
-    /// record before the next `step`. The final event is an inbox message
-    /// on acceptance. If the stamp limit is reached, the text is returned
-    /// unread at completion without an inbox event.
-    pub fn deliver(&mut self, text: String) -> Vec<Event> {
+    /// Queues `text` for the main chain's inbox and returns `(prior_events,
+    /// inbox_event)`. Record `prior_events` first (events emitted by answers
+    /// resumed since the previous `step`), then `inbox_event` when `Some`.
+    /// When the run is `Done`, ending without room, or reaches the stamp
+    /// limit, `inbox_event` is `None` and `text` is returned in `unread` at
+    /// completion (or ignored after `Done`).
+    pub fn deliver(&mut self, text: String) -> (Vec<Event>, Option<Event>) {
         self.scheduler.queue_message(text)
     }
 

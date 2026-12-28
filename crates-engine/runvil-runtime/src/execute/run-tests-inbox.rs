@@ -11,14 +11,6 @@ use runvil_vfs::VfsOutcome;
 
 use super::*;
 
-#[track_caller]
-fn only_event(delivered: &[Event]) -> &Event {
-    let [event] = delivered else {
-        panic!("deliver returns the message's event alone: {delivered:?}");
-    };
-    event
-}
-
 fn main_seqs(events: &[Event]) -> Vec<u32> {
     events
         .iter()
@@ -80,8 +72,9 @@ fn deliver_returns_the_inbox_message_event_and_the_applying_step_reports_no_seco
     let mut run = rig_of("local text = tasks.receive()\nlog('read ' .. text)\nreturn text");
     let (_, before, waiting) = run.pending();
     assert!(waiting, "the main chain waits on its inbox");
-    let delivered = run.deliver("hello".to_owned());
-    let event = only_event(&delivered);
+    let (prior, message) = run.deliver("hello".to_owned());
+    assert!(prior.is_empty());
+    let event = message.as_ref().expect("deliver reports the message");
     let Event::InboxMessage {
         section,
         provenance,
@@ -120,8 +113,9 @@ fn deliver_returns_the_inbox_message_event_and_the_applying_step_reports_no_seco
 #[test]
 fn deliver_before_the_run_starts_reports_under_the_prompts_name() {
     let mut run = rig_of("return tasks.receive()");
-    let delivered = run.deliver("early".to_owned());
-    let event = only_event(&delivered);
+    let (prior, message) = run.deliver("early".to_owned());
+    assert!(prior.is_empty());
+    let event = message.as_ref().expect("deliver reports the message");
     assert!(
         matches!(event, Event::InboxMessage { section, text, .. } if section == "t" && text == "early"),
         "no section runs yet, so the event reports under the prompt's name: {event:?}"
@@ -159,9 +153,10 @@ fn waiting_for_input_is_true_exactly_while_the_main_chain_waits_on_its_inbox() {
         effects.is_empty() && waiting,
         "a step with no message leaves the main chain waiting, and is no stall"
     );
-    let delivered = run.deliver("later".to_owned());
+    let (prior, message) = run.deliver("later".to_owned());
+    assert!(prior.is_empty());
     assert_eq!(
-        only_event(&delivered).section(),
+        message.expect("deliver reports the message").section(),
         "Main",
         "the message is reported where the main chain waits, not where the worker does"
     );
@@ -244,8 +239,9 @@ fn a_receive_in_a_call_child_reads_the_main_chains_inbox() {
     let (effects, _, waiting) = run.pending();
     assert!(effects.is_empty(), "{effects:?}");
     assert!(waiting, "the call child waits on the main chain's inbox");
-    let delivered = run.deliver("hello".to_owned());
-    let event = only_event(&delivered);
+    let (prior, message) = run.deliver("hello".to_owned());
+    assert!(prior.is_empty());
+    let event = message.as_ref().expect("deliver reports the message");
     assert_eq!(event.provenance().task, main_task());
     assert_eq!(
         event.section(),

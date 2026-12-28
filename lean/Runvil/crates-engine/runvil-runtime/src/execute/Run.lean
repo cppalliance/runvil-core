@@ -25,8 +25,9 @@ def resume (k : Hooks A I S E R) (self : Run (Scheduler A I S E))
   let s ← Router.resume k self.scheduler id answer
   pure { scheduler := s }
 
-def deliver {m : Type → Type} [Monad m] {T X Events : Type}
-    (queue : T → X → m (Events × T)) (self : Run T) (text : X) : m (Events × Run T) := do
+def deliver {m : Type → Type} [Monad m] {T X Events Event : Type}
+    (queue : T → X → m ((Events × Option Event) × T)) (self : Run T) (text : X) :
+    m ((Events × Option Event) × Run T) := do
   let (v, s) ←
     queue self.scheduler text
   pure (v, { scheduler := s })

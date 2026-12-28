@@ -106,9 +106,9 @@ impl Inboxes {
 }
 
 impl Scheduler {
-    pub(crate) fn queue_message(&mut self, text: String) -> Vec<Event> {
+    pub(crate) fn queue_message(&mut self, text: String) -> (Vec<Event>, Option<Event>) {
         if matches!(self.phase, super::Phase::Done) {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         // Late input must not turn a previously reported result into a
         // second terminal event, even if the last ordinary key was used.
@@ -116,19 +116,19 @@ impl Scheduler {
             && (self.ctx.stamps_exhausted() || self.ctx.emitter().next_seq() == u32::MAX)
         {
             self.inboxes.delivered.push(text);
-            return self.ctx.take_events();
+            return (self.ctx.take_events(), None);
         }
         self.deliver_message(text)
     }
 
     /// Queues `text` for the main chain's inbox, for the next step to
-    /// apply, and returns the events to record before that step.
-    pub(crate) fn deliver_message(&mut self, text: String) -> Vec<Event> {
-        let mut events = self.ctx.take_events();
+    /// apply, returning buffered events separately from the accepted message.
+    pub(crate) fn deliver_message(&mut self, text: String) -> (Vec<Event>, Option<Event>) {
+        let events = self.ctx.take_events();
         let Some(provenance) = self.ctx.emitter().stamp_effect() else {
             self.end(Err(error::make_stamp_limit_error()));
             self.inboxes.delivered.push(text);
-            return events;
+            return (events, None);
         };
         let section = self
             .chains
@@ -138,13 +138,13 @@ impl Scheduler {
                 |leaf| self.chains[leaf].section_name(),
             )
             .to_owned();
-        events.push(Event::InboxMessage {
+        let message = Event::InboxMessage {
             section,
             provenance,
             text: text.clone(),
-        });
+        };
         self.inboxes.delivered.push(text);
-        events
+        (events, Some(message))
     }
 
     /// Applies the main chain's messages `Run::deliver` queued since the

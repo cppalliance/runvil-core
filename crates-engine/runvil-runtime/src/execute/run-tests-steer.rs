@@ -183,7 +183,8 @@ fn a_message_that_lands_as_the_final_request_answers_makes_the_loop_go_on() {
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
     run.resume(round, chat_answer(&text("first")));
-    let delivered = run.deliver("late".to_owned());
+    let (mut delivered, message) = run.deliver("late".to_owned());
+    delivered.extend(message);
     let second = run.step_past_renders();
     assert!(
         second.withdrawn.is_empty(),
@@ -225,7 +226,8 @@ fn deliver_returns_the_events_a_resumed_answer_produced_ahead_of_the_message() {
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
     run.resume(round, chat_answer(&text("first")));
-    let delivered = run.deliver("late".to_owned());
+    let (mut delivered, message) = run.deliver("late".to_owned());
+    delivered.extend(message);
     let completed = position(&delivered, "the round's turn", |event| {
         matches!(event, Event::ModelTurnCompleted { .. })
     });

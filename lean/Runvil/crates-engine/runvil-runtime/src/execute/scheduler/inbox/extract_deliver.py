@@ -46,6 +46,7 @@ def specialize(folder: Path) -> str:
         "execute.scheduler.Scheduler.end": "finishRun",
         "execute.scheduler.Scheduler": "Scheduler",
         "alloc.vec.Vec runvil_engine_types.event.Event": "List Event",
+        "core.option.Option runvil_engine_types.event.Event": "Option Event",
         "execute.scheduler.inbox.main_task": "mainTask",
         "execute.scheduler.chain.ChainArena.leaf_of": "leafOf",
         "alloc.Str.Insts.AllocBorrowToOwnedString.to_owned": "sectionOwned",
@@ -59,11 +60,9 @@ def specialize(folder: Path) -> str:
         "core.result.Result.Err": "Except.error",
         "alloc.string.String.Insts.CoreCloneClone.clone": "cloneText",
         "alloc.string.String": "Payload",
-        "alloc.vec.Vec.push": "push",
         "runvil_engine_types.event.Event.InboxMessage": "Event.inboxMessage",
         "RustM": "Delivery",
-        "ok (events,": "pure (events,",
-        "ok (events1,": "pure (events1,",
+        "ok ((events,": "pure ((events,",
     }.items():
         result, n = re.subn(r"\s+".join(map(re.escape, source.split())), target, result)
         if not n:

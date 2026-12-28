@@ -504,8 +504,9 @@ fn deliver_arriving_mid_file_receipt_queues_in_inbox_until_tool_call_completes()
     run.request_file(call, write("/note.md", "x"))
         .expect("request accepted");
     let (file, _) = only_effect(run.step());
-    let delivered = run.deliver("while-file-open".to_owned());
-    assert_eq!(delivered.len(), 1);
+    let (prior, delivered) = run.deliver("while-file-open".to_owned());
+    assert!(prior.is_empty());
+    assert!(delivered.is_some());
     run.resume(file, EffectAnswer::VfsReceipt(Ok(VfsReceipt::Done)));
     run.assert_still_waiting();
     run.resume(call, echoed("done"));
