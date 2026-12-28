@@ -11,7 +11,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # On pull requests, skip Lean and heavy Rust jobs when only prose changed.
+  # On pushes to master and manual dispatches, run every job.
+  changes:
+    runs-on: [self-hosted, Linux, X64, runvil]
+    outputs:
+      rust: ${{ steps.detect.outputs.rust }}
+      lean: ${{ steps.detect.outputs.lean }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "lean=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          files="$(git diff --name-only "${base}...HEAD")"
+          rust=false
+          lean=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.md|plan/*|decisions/*|docs/*) ;;
+              *) rust=true ;;
+            esac
+            case "$f" in
+              lean/*|crates/*|crates-engine/*|crates-host/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci.yml)
+                lean=true ;;
+            esac
+          done <<< "$files"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "lean=$lean" >> "$GITHUB_OUTPUT"
+          echo "Changed flags: rust=$rust lean=$lean"
+
   lean:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +84,8 @@ jobs:
         run: lake env leanchecker --fresh Runvil
 
   fmt:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +94,8 @@ jobs:
         run: cargo fmt --all --check
 
   clippy:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +111,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features
 
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -96,6 +143,8 @@ jobs:
   # reads directories, through Windows-only code that the Linux job never
   # compiles.
   test-windows:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Windows, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +161,8 @@ jobs:
         run: cargo nextest run --locked --workspace --all-features
 
   docs:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     env:
       RUSTDOCFLAGS: -D warnings
@@ -155,6 +206,8 @@ jobs:
         run: node --test tools/docs-claims.mjs
 
   supply-chain:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -198,6 +251,8 @@ jobs:
   # The date is read from that constant, never repeated here, so the two
   # cannot drift; exporting it as RUSTUP_TOOLCHAIN puts every cargo below on it.
   api-surface:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -243,6 +298,8 @@ jobs:
   # It runs on 24.04: the prebuilt cargo-dylint and dylint-link binaries
   # need glibc 2.38 or later.
   dylint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -265,6 +322,8 @@ jobs:
   # [workspace.package]; this job builds them at that toolchain. The version
   # is read from the manifest, never repeated here, so the two cannot drift.
   msrv:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -296,6 +355,8 @@ jobs:
   # CheapSeek speaks OpenAI Chat Completions and sets CHEAPSEEK_BASE_URL.
   # The Harness runs the shipped prompt through a keyless DirectClient.
   live:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
@@ -327,12 +388,17 @@ jobs:
           fi
 
   deslopfy:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install cargo-deslopfy
-        run: cargo install --locked --git https://github.com/Miki000000/deslopfy --rev 32338b2e05d9691fb2991f48dc01e04c332c81e0
+        run: |
+          if ! command -v cargo-deslopfy >/dev/null 2>&1; then
+            cargo install --locked --git https://github.com/Miki000000/deslopfy --rev 32338b2e05d9691fb2991f48dc01e04c332c81e0
+          fi
 
       - name: Deslopfy
         run: cargo deslopfy --format github
@@ -343,15 +409,19 @@ jobs:
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [lean, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
+    needs: [changes, lean, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
     if: always()
     steps:
       - name: Verify every job succeeded
         shell: bash
         run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes detection did not succeed: ${{ needs.changes.result }}"
+            exit 1
+          fi
           status=0
           for result in ${{ join(needs.*.result, ' ') }}; do
-            if [ "$result" != "success" ]; then
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
               echo "a required job did not succeed: $result"
               status=1
             fi
