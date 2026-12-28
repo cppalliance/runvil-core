@@ -31,7 +31,7 @@
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
 //! - The entry point checks the call size and the `RvHost` table's exact
-//!   version 0.15 before reading `args` or the new scope fields.
+//!   version 0.16 before reading `args` or the new scope fields.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
 //!   at `0.1.0`, inserts its Packs, and sets the instance pointer only
 //!   when all succeed. A failing load frees what it made, and so does a
@@ -147,7 +147,7 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 15;
+const RV_API_MINOR: u32 = 16;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
@@ -593,6 +593,9 @@ struct RvToolCallArgs {
     entry: RvStr,
     /// The JSON text describing the round's model, or empty.
     model: RvStr,
+    emit: Option<unsafe extern "C" fn(*mut c_void, RvStr) -> RvStatus>,
+    request_permission: Option<unsafe extern "C" fn(*mut c_void, RvStr) -> RvStatus>,
+    permission_answer: u32,
 }
 
 /// One call into the Plugin's entry point.
@@ -910,7 +913,7 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     Ok(unsafe { &*args })
 }
 
-/// The fixture's Plugin entry point, speaking contract 0.15.
+/// The fixture's Plugin entry point, speaking contract 0.16.
 ///
 /// # Safety
 /// `call` must point to a valid `RvCall` made as the C contract requires:

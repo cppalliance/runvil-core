@@ -144,6 +144,12 @@ Each field that `RunSetup::new` starts at a default has a method of the same nam
 
 The methods let a Host name only the fields it changes. The constructor supplies the recorder, broker source and timer.
 
+### The Host chooses progress and approval independently
+
+`RunSetup::tool_output` receives a live tool call's effect id and plain text. The Host can discard updates, so it can show progress without delaying the run. Only the final result reaches the prompt or model. Replay uses the recorded answer and skips both callbacks. New calls after replay use the current setup.
+
+`RunSetup::tool_approval` receives the effect id, tool id and origin from the Harness and the proposed action from the Pack. The Host checks the action and target against the selected Plugin, project and caller. It escapes untrusted text for display and denies requests it cannot show in full. A separate future answers each question, even on the same call. The Host returns `Deny` if its deadline passes or the reviewer disconnects. Cancellation drops the future, so the Host must discard late replies. By default a run skips interactive review and uses its configured access checks.
+
 ### Live tool calls share the file system in `RunSetup`
 
 Live tool file requests use `RunSetup.vfs`. Its `Policy` and the operation sink that `VfsRefBuilder::on_op` installs see those operations. Replayed tool requests use their recorded receipts. Lua `store` operations run on separate private memory stores, including during replay.
@@ -222,7 +228,7 @@ At most `RunSetup.max_tool_calls_in_flight` tool calls run at once, 10 by defaul
 
 ### A tool call of a contract Plugin that waits is parked, and its Plugin wakes it
 
-A tool call of a contract Plugin runs as a series of steps, and the Harness sends a step when the call's future is polled. A step that waits on something of the Plugin's own, such as a reply from the network or a timer, parks the call. The loop polls the call again when the Plugin wakes it, from whichever thread the Plugin wakes on, or when the answer to the call's file request is ready ([Tools and Packs](tools-and-packs.md)). A parked call costs the run no polls. It holds one of the run's tool call slots while it waits, and a stop or a cancel drops it at any time, as it drops any call in flight. A call that its Plugin never wakes therefore holds its slot until a stop or a cancel.
+A tool call of a contract Plugin runs as a series of steps, and the Harness sends a step when the call's future is polled. A step that waits on something of the Plugin's own, such as a reply from the network or a timer, parks the call. The loop polls the call again when the Plugin wakes it, from whichever thread the Plugin wakes on, or when the answer to the call's file or permission request is ready ([Tools and Packs](tools-and-packs.md)). A parked call costs the run no polls. It holds one of the run's tool call slots while it waits, and a stop or a cancel drops it at any time, as it drops any call in flight. A call that its Plugin never wakes therefore holds its slot until a stop or a cancel.
 
 A parked call waits the way every other effect of the run waits, on a wake, so a run whose tools wait on the network or on a timer leaves the Host's threads idle.
 

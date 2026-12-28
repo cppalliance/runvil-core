@@ -39,12 +39,14 @@ pub mod plugins {
 pub mod plugin {
     //! The Rust Plugin contract: Packs, factories, registries, and per-call contexts.
 
+    pub use runvil_plugin::Approval;
     pub use runvil_plugin::NativePrelude;
     pub use runvil_plugin::Pack;
     pub use runvil_plugin::PackDescriptor;
     pub use runvil_plugin::PackFactory;
     pub use runvil_plugin::PackInfo;
     pub use runvil_plugin::PackRegistry;
+    pub use runvil_plugin::PermissionRequest;
     pub use runvil_plugin::RenderContext;
     pub use runvil_plugin::ReplayCall;
     pub use runvil_plugin::ToolContext;

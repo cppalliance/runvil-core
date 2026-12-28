@@ -51,6 +51,10 @@ pub(crate) struct Session {
     /// The file request a step made: the one operation a file function
     /// of the step asked for.
     pub(crate) request: Option<VfsOp>,
+    pub(crate) permission: Option<runvil_plugin::PermissionRequest>,
+    pub(crate) output: String,
+    pub(crate) review_enabled: bool,
+    pub(crate) output_enabled: bool,
 }
 
 impl Session {
@@ -66,6 +70,10 @@ impl Session {
             help: None,
             result: None,
             request: None,
+            permission: None,
+            output: String::new(),
+            review_enabled: false,
+            output_enabled: false,
         }
     }
 }

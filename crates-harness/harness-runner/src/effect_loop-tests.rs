@@ -212,6 +212,7 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
 /// driver waited. Unscripted effects are live.
 #[derive(Default)]
 struct History {
+    interactions: Mutex<Vec<String>>,
     recorder: MemoryRecorder,
     ready: bool,
     dispatched: Mutex<Vec<(InferenceRoundId, ModelBinding)>>,
@@ -370,6 +371,11 @@ impl Pack for Probe {
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            cx.request_permission(|| {
+                runvil_plugin::PermissionRequest::new("files.append", "/data")
+            })
+            .await?;
+            cx.emit("writing");
             for op in file_ops() {
                 cx.files().request(op).await.map_err(|error| {
                     Error::from_text(ErrorCode::ToolOther, "probe file operation failed")
@@ -462,7 +468,14 @@ async fn run_probe_lua(
         })
         .await
         .unwrap();
+    let reviews = history.clone();
+    let updates = history.clone();
     let setup = RunSetup::new(history.clone(), Arc::new(Unused), Arc::new(Unused))
+        .tool_approval(move |_, _, _, question| {
+            reviews.interactions.lock().unwrap().push(question.action);
+            async { runvil_plugin::Approval::AllowOnce }
+        })
+        .tool_output(move |_, text| updates.interactions.lock().unwrap().push(text.to_owned()))
         .history(history.clone())
         .live_services(history.clone());
     let report = tokio::time::timeout(
@@ -532,6 +545,10 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     let calls = Arc::new(AtomicUsize::new(0));
     let (report, records) = run_probe(live.clone(), calls.clone()).await.unwrap();
     assert_eq!(report.result, Ok("donesaved".to_owned()));
+    assert_eq!(
+        *live.interactions.lock().unwrap(),
+        ["files.append", "writing"]
+    );
     assert!(calls.load(Ordering::SeqCst) >= 3);
     assert_eq!(
         *live.outcomes.lock().unwrap(),
@@ -576,6 +593,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     let (again, replayed) = run_probe(replay.clone(), calls.clone()).await.unwrap();
     assert_eq!(again.result, report.result);
     assert_eq!(replayed, records);
+    assert!(replay.interactions.lock().unwrap().is_empty());
     assert!(replay.outcomes.lock().unwrap().is_empty());
     assert!(replay.prepared.lock().unwrap().is_empty());
     assert_eq!(
@@ -583,6 +601,19 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         [Some(append - 1), Some(read - 1), Some(parent)]
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let continued = Arc::new(History {
+        script: Mutex::new(script()),
+        ..History::default()
+    });
+    let (again, _) = run_probe_lua(continued.clone(), calls.clone(),
+        "store.write('a.md', 'saved')\nlocal old = tools.call('probe/read')\nreturn old .. tools.call('probe/read')").await.unwrap();
+    assert_eq!(again.result, Ok("donedone".to_owned()));
+    assert_eq!(
+        *continued.interactions.lock().unwrap(),
+        ["files.append", "writing"]
+    );
+    calls.store(0, Ordering::SeqCst);
 
     let canceled = Arc::new(History {
         script: Mutex::new(script()),

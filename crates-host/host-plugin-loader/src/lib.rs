@@ -7,7 +7,7 @@
 //!
 //! - May depend on: `host-resources`, `runvil-plugin`, `runvil-prelude`, and
 //!   `runvil-types` among workspace crates, and `runvil-plugin-sys`, the C
-//!   contract at version 0.15, from its own repository.
+//!   contract at version 0.16, from its own repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
 //!   at load and closed after the last use of its Plugin.
@@ -81,8 +81,11 @@
 //!   and reaches the run's files in no other way, so the Harness performs
 //!   and records every file operation of a library Pack's tool, and the
 //!   run's mode and policy apply to each one.
-//! - A call whose request waits for its outcome gets no step and wakes
-//!   nothing, even when the Plugin wakes the call. The step after the
+//! - A permission request occupies the same slot as a file request. Only
+//!   the next step receives its decision. Dropping the call drops the review.
+//!   A step's bounded progress reaches the caller before its result.
+//! - A call whose request waits for its outcome gets no step, even when
+//!   the Plugin wakes the call. The step after the
 //!   outcome is lent the answer, which stays valid until that step
 //!   returns, and no other step is lent one. The request of a step that
 //!   ends its call is not performed.

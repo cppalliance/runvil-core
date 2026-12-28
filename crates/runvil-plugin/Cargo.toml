@@ -13,6 +13,7 @@ runvil-types.workspace = true
 runvil-prelude.workspace = true
 runvil-vfs.workspace = true
 # The JSON every tool call's arguments arrive as.
+serde.workspace = true
 serde_json.workspace = true
 
 [features]

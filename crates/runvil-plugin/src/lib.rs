@@ -130,7 +130,7 @@ mod registry;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub use context::{RenderContext, ToolContext, ToolFiles};
+pub use context::{Approval, PermissionRequest, RenderContext, ToolContext, ToolFiles};
 pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo, ReplayCall};
 pub use registry::PackRegistry;
 

@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::{mem, panic, ptr};
 
-use runvil_plugin::{ToolContext, ToolFiles, VfsError, VfsOutcome};
+use runvil_plugin::{PermissionRequest, ToolContext, VfsError, VfsOutcome};
 use runvil_plugin_sys::{
-    RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_OK, RV_PENDING, RV_RESULT_BACKEND,
-    RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
-    RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvCaller, RvStatus, RvToolCallArgs,
-    RvToolResult, RvWaker,
+    RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
+    RV_PENDING, RV_PERMISSION_ALLOW_ONCE, RV_PERMISSION_DENY, RV_PERMISSION_NONE,
+    RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+    RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvCaller,
+    RvStatus, RvStr, RvToolCallArgs, RvToolResult, RvWaker,
 };
 use runvil_types::{BoxFuture, Error, ErrorCode, ToolCaller, ToolOutput};
 use serde_json::Value;
@@ -242,6 +243,8 @@ enum Phase<'a> {
         wanted: Wanted,
         outcome: BoxFuture<'a, Result<VfsOutcome, VfsError>>,
     },
+    /// The sole reply channel for this question. Dropping it cancels review.
+    Reviewing(BoxFuture<'a, Result<(), Error>>),
     /// The call has finished or been canceled.
     Ended,
 }
@@ -267,8 +270,7 @@ enum Phase<'a> {
 /// every one of its calls has ended.
 pub(crate) struct Steps<'a> {
     pack: &'a PackHandle,
-    /// The call's files, which each request of a step is asked of.
-    files: &'a dyn ToolFiles,
+    context: ToolContext<'a>,
     /// Who asked for the call: `RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`.
     caller: RvCaller,
     /// The tool's name within its Pack.
@@ -306,7 +308,7 @@ unsafe impl Send for Steps<'_> {}
 
 const _: () = {
     const fn is_send<T: Send>() {}
-    is_send::<(&PackHandle, &dyn ToolFiles, &str, Arc<Parked>, Phase<'_>)>();
+    is_send::<(&PackHandle, ToolContext<'_>, &str, Arc<Parked>, Phase<'_>)>();
 };
 
 impl<'a> Steps<'a> {
@@ -315,7 +317,7 @@ impl<'a> Steps<'a> {
     /// takes a slot for its waker. Nothing is sent until the first poll.
     pub(crate) fn new(
         pack: &'a PackHandle,
-        cx: &ToolContext<'a>,
+        cx: ToolContext<'a>,
         arguments: &Value,
     ) -> Result<Steps<'a>, Error> {
         // The text is built before the slot is taken. Reading a resource
@@ -335,9 +337,9 @@ impl<'a> Steps<'a> {
         };
         Ok(Steps {
             pack,
-            files: cx.files(),
             caller,
             tool: cx.tool().name(),
+            context: cx,
             arguments: arguments.to_string(),
             section: &origin.section,
             entry: origin.entry.as_deref().unwrap_or(""),
@@ -387,7 +389,18 @@ impl Future for Steps<'_> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        let mut permission_answer = RV_PERMISSION_NONE;
         let answer = match &mut this.phase {
+            Phase::Reviewing(review) => {
+                let Poll::Ready(decision) = review.as_mut().poll(cx) else {
+                    return Poll::Pending;
+                };
+                permission_answer = match decision {
+                    Ok(()) => RV_PERMISSION_ALLOW_ONCE,
+                    Err(_) => RV_PERMISSION_DENY,
+                };
+                None
+            }
             Phase::Ended => {
                 return Poll::Ready(Err(Error::from_text(
                     ErrorCode::ToolOther,
@@ -419,7 +432,10 @@ impl Future for Steps<'_> {
         // the Plugin runs, because a Plugin may wake the call on this
         // thread during the step.
         this.parked.clear();
-        let (status, mut session) = session::open(RV_TOOL_CALL, |ctx| {
+        let mut session = session::Session::new(RV_TOOL_CALL);
+        session.review_enabled = this.context.has_approval();
+        session.output_enabled = this.context.has_output();
+        let status = session::open_in(&mut session, |ctx| {
             let args = RvToolCallArgs {
                 size: size_field::<RvToolCallArgs>(),
                 caller: this.caller,
@@ -442,6 +458,9 @@ impl Future for Steps<'_> {
                 section: rv_str(this.section),
                 entry: rv_str(this.entry),
                 model: rv_str(&this.model),
+                emit: this.context.has_output().then_some(emit),
+                request_permission: this.context.has_approval().then_some(request_permission),
+                permission_answer,
             };
             call.args = (&raw const args).cast();
             // SAFETY: `call` carries this call's own pointers and a live
@@ -454,6 +473,9 @@ impl Future for Steps<'_> {
         });
         this.state = call.tool_call;
         let pending = status == RV_PENDING;
+        // Deliver the bounded copy after closing the foreign step, before
+        // publishing even its final result. The sink can borrow call data.
+        this.context.emit(&session.output);
         let request = session.request.take();
         let ended = if let Some(misuse) = session.misuse.take() {
             Some(Err(Error::from_text(
@@ -487,9 +509,14 @@ impl Future for Steps<'_> {
             pending: true,
             answer: None,
         };
+        if let Some(question) = session.permission {
+            this.phase = Phase::Reviewing(this.context.request_permission(move || question));
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         if let Some(op) = request {
             let wanted = Wanted::by(&op);
-            let mut outcome = this.files.request(op);
+            let mut outcome = this.context.files().request(op);
             match outcome.as_mut().poll(cx) {
                 Poll::Ready(outcome) => {
                     this.phase = Phase::Next {
@@ -518,10 +545,51 @@ impl Drop for Steps<'_> {
     fn drop(&mut self) {
         let cancel = matches!(
             self.phase,
-            Phase::Next { pending: true, .. } | Phase::Asking { .. }
+            Phase::Next { pending: true, .. } | Phase::Asking { .. } | Phase::Reviewing(_)
         );
         self.end(cancel);
     }
+}
+
+const OUTPUT: Field = field!("the emitted text", 65536, RV_MAX_TOOL_TEXT);
+const QUESTION: Field = field!("the permission request", 262_144, RV_MAX_TOOL_JSON);
+
+unsafe extern "C" fn emit(ctx: *mut c_void, text: RvStr) -> RvStatus {
+    answer(ctx, RV_TOOL_CALL, |session| {
+        if !session.output_enabled {
+            return Err("the step did not offer emit");
+        }
+        if session.result.is_some() {
+            return Err("a step called emit after it called finish");
+        }
+        // SAFETY: the Plugin lends readable bytes during this callback.
+        let text = unsafe { OUTPUT.read(text) }?;
+        if session.output.len() + text.len() > RV_MAX_TOOL_TEXT {
+            return Err("a step exceeded the output limit");
+        }
+        session.output.push_str(&text);
+        Ok(RV_OK)
+    })
+}
+
+unsafe extern "C" fn request_permission(ctx: *mut c_void, json: RvStr) -> RvStatus {
+    answer(ctx, RV_TOOL_CALL, |session| {
+        if !session.review_enabled {
+            return Err("the step did not offer request_permission");
+        }
+        if session.result.is_some() || session.request.is_some() || session.permission.is_some() {
+            return Err("a step requested permission after finish or another request");
+        }
+        // SAFETY: the Plugin lends readable bytes during this callback.
+        let json = unsafe { QUESTION.read(json) }?;
+        // Serde also accepts positional arrays for structs.
+        let question = serde_json::from_str::<PermissionRequest>(&json)
+            .ok()
+            .filter(|q| json.trim_start().starts_with('{') && q.valid())
+            .ok_or("invalid permission request")?;
+        session.permission = Some(question);
+        Ok(RV_OK)
+    })
 }
 
 /// Records the result a step ends its call with, validated; returns RV_OK
@@ -533,6 +601,9 @@ pub(crate) unsafe extern "C" fn finish(ctx: *mut c_void, result: *const RvToolRe
         }
         if session.request.is_some() {
             return Err(FINISH_AFTER_REQUEST);
+        }
+        if session.permission.is_some() {
+            return Err("a step called finish after it made a permission request");
         }
         // SAFETY: the contract makes `result` point at a readable
         // `RvToolResult` during this call.

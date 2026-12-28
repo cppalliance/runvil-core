@@ -47,6 +47,8 @@ pub use harness_runner::HostBuilder;
 pub use harness_runner::RunControl;
 pub use harness_runner::RunReport;
 pub use harness_runner::RunSetup;
+pub use harness_runner::ToolReviewer;
+pub use harness_runner::ToolSink;
 pub use harness_runner::help;
 pub use host_plugins::PluginSet;
 pub use host_plugins::PluginSetBuilder;
@@ -136,12 +138,14 @@ pub mod plugin {
     //! `build` with the registry. The closure supplies the Plugin's
     //! other arguments.
 
+    pub use runvil_plugin::Approval;
     pub use runvil_plugin::NativePrelude;
     pub use runvil_plugin::Pack;
     pub use runvil_plugin::PackDescriptor;
     pub use runvil_plugin::PackFactory;
     pub use runvil_plugin::PackInfo;
     pub use runvil_plugin::PackRegistry;
+    pub use runvil_plugin::PermissionRequest;
     pub use runvil_plugin::RenderContext;
     pub use runvil_plugin::ReplayCall;
     pub use runvil_plugin::ToolContext;

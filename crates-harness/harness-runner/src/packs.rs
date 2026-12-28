@@ -788,7 +788,10 @@ impl RunPacks {
         model: Option<ModelDescriptor>,
         args: Value,
         files: Arc<dyn ToolFiles>,
+        callbacks: Option<(runvil_engine::effect::EffectId, &crate::RunSetup)>,
     ) -> impl Future<Output = Result<ToolOutput, Error>> + Send + 'static {
+        let callbacks = callbacks
+            .map(|(id, setup)| (id, setup.tool_output.clone(), setup.tool_approval.clone()));
         let pack = self.usable.get(&tool.pack()).cloned();
         async move {
             let Some(pack) = pack else {
@@ -808,7 +811,25 @@ impl RunPacks {
                 Some(model) => cx.with_model(model)?,
                 None => cx,
             };
-            pack.call(cx, args).await
+            let Some((id, output, approval)) = callbacks else {
+                return pack.call(cx, args).await;
+            };
+            let emit = |text: &str| {
+                if let Some(sink) = &output {
+                    sink(id, text);
+                }
+            };
+            let cx = if output.is_some() {
+                cx.with_output(&emit)
+            } else {
+                cx
+            };
+            if let Some(review) = approval {
+                let ask = |question| review(id, &tool, &origin, question);
+                pack.call(cx.with_approval(&ask), args).await
+            } else {
+                pack.call(cx, args).await
+            }
         }
     }
 

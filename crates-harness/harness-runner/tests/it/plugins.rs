@@ -10,7 +10,8 @@ use harness_runner::{
     help,
 };
 use runvil_engine::Prompt;
-use runvil_plugin::{Pack, PackInfo};
+use runvil_engine::vfs::{MemoryBackend, Origin, VfsRef};
+use runvil_plugin::{Approval, Pack, PackInfo, PermissionRequest};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::json;
@@ -26,6 +27,9 @@ const PLAIN: &str = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
 
 #[derive(Default)]
 struct Counts {
+    questions: usize,
+    reads: usize,
+    search: bool,
     loads: usize,
     catalogs: usize,
     notes: usize,
@@ -151,6 +155,21 @@ impl sdk::Pack for Instance {
         call: sdk::ToolCall<'a>,
     ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
+            if self.0.lock().unwrap().search {
+                call.request_permission(|| {
+                    self.0.lock().unwrap().questions += 1;
+                    sdk::PermissionRequest::new("files.search", "/project/src")
+                        .detail("Text to find", "TODO")
+                        .detail("Files to include", "*.rs")
+                        .detail("Include subfolders", "Yes")
+                })
+                .await?;
+                let bytes = call.read("/project/src/main.rs").await.map_err(|error| {
+                    sdk::ToolError::new(sdk::ToolErrorKind::Other, error.text())
+                })?;
+                call.emit("1 file searched\n");
+                return Ok(sdk::ToolOutput::trusted(String::from_utf8_lossy(&bytes)));
+            }
             let gate = self.0.lock().unwrap().gate.clone();
             if let Some(gate) = gate {
                 gate.notified().await;
@@ -241,6 +260,166 @@ fn rust_installation_runs_at_build_once_for_the_shared_set() {
     assert_eq!(installs.load(Ordering::SeqCst), 1);
     let _hosts = [host(&set), host(&set)];
     assert_eq!(installs.load(Ordering::SeqCst), 1);
+}
+
+fn search_files(counts: &Trace) -> VfsRef {
+    let trace = Arc::clone(counts);
+    let files = VfsRef::builder()
+        .mount("/project/src", MemoryBackend::new())
+        .on_op(move |_| trace.lock().unwrap().reads += 1)
+        .build();
+    files
+        .acquire(Origin::new("seed"))
+        .unwrap()
+        .write("/project/src/main.rs", b"TODO")
+        .unwrap();
+    let mut counts = counts.lock().unwrap();
+    counts.search = true;
+    counts.reads = 0;
+    files
+}
+
+#[tokio::test]
+async fn linked_review_is_optional_and_output_tracks_the_live_call() {
+    let counts = trace();
+    let files = search_files(&counts);
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let h = host(&set);
+    let prompt = h.parse("check.md").unwrap();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let display = |setup: RunSetup| {
+        let output = Arc::clone(&output);
+        setup.tool_output(move |id, text| output.lock().unwrap().push((id, text.to_owned())))
+    };
+    let plain = execute(&h, &prompt, display(setup().vfs(files.clone())))
+        .await
+        .unwrap();
+    assert_eq!(plain, "TODO");
+    assert_eq!(counts.lock().unwrap().questions, 0);
+    assert_eq!(counts.lock().unwrap().reads, 2);
+    assert_eq!(output.lock().unwrap().len(), 2);
+    output.lock().unwrap().clear();
+    let denied = setup()
+        .vfs(files.clone())
+        .tool_approval(|_, _, _, _| async { Approval::Deny });
+    assert!(execute(&h, &prompt, denied).await.is_err());
+    assert_eq!(counts.lock().unwrap().reads, 2);
+    let reviews = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&reviews);
+    let allowed = display(setup().vfs(files)).tool_approval(move |id, tool, origin, request| {
+        assert_eq!(origin.caller(), runvil_types::ToolCaller::Script);
+        assert_eq!(
+            request,
+            PermissionRequest::new("files.search", "/project/src")
+                .detail("Text to find", "TODO")
+                .detail("Files to include", "*.rs")
+                .detail("Include subfolders", "Yes")
+        );
+        seen.lock().unwrap().push((id, tool.to_string()));
+        async { Approval::AllowOnce }
+    });
+    let result = execute(&h, &prompt, allowed).await.unwrap();
+    assert_eq!(result, plain);
+    assert_eq!(counts.lock().unwrap().reads, 4);
+    assert_eq!(counts.lock().unwrap().questions, 3);
+    let reviews = reviews.lock().unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert_ne!(reviews[0].0, reviews[1].0);
+    assert_eq!(reviews[0].1, "left/read");
+    assert_eq!(reviews[1].1, "right/read");
+    assert_eq!(
+        *output.lock().unwrap(),
+        [
+            (reviews[0].0, "1 file searched\n".to_owned()),
+            (reviews[1].0, "1 file searched\n".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cancellation_expiry_and_reviewer_loss_close_each_reply() {
+    let counts = trace();
+    let files = search_files(&counts);
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let h = host(&set);
+    let prompt = h.parse("check.md").unwrap();
+    let (send, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let pending = setup().vfs(files.clone()).tool_approval(move |_, _, _, _| {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        send.send(reply).unwrap();
+        async { receive.await.unwrap_or(Approval::Deny) }
+    });
+    let run = Harness::new(Arc::clone(&h), Arc::clone(&prompt), pending);
+    let control = run.control();
+    let (report, late) = tokio::join!(run.run(), async {
+        let reply = replies.recv().await.unwrap();
+        control.cancel();
+        reply
+    });
+    assert!(report.unwrap().result.is_err());
+    assert!(late.send(Approval::AllowOnce).is_err());
+    for expired in [false, true] {
+        let review = setup()
+            .vfs(files.clone())
+            .tool_approval(move |_, _, _, _| async move {
+                let (reply, receive) = tokio::sync::oneshot::channel();
+                if expired {
+                    let result = tokio::time::timeout(std::time::Duration::ZERO, receive).await;
+                    assert!(result.is_err());
+                    assert!(reply.send(Approval::AllowOnce).is_err());
+                    Approval::Deny
+                } else {
+                    drop(reply);
+                    receive.await.unwrap_or(Approval::Deny)
+                }
+            });
+        assert!(execute(&h, &prompt, review).await.is_err());
+    }
+    assert_eq!(counts.lock().unwrap().questions, 3);
+    assert_eq!(counts.lock().unwrap().reads, 0);
+}
+
+#[tokio::test]
+async fn model_calls_use_the_same_review_mode_and_file_policy() {
+    let counts = trace();
+    let files = search_files(&counts);
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let source = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
+        ## Only\n\n```lua\ntools.offer('left')\nmessages:user('search')\nmodels.loop()\nreturn 'ok'\n```\n";
+    for enabled in [false, true] {
+        let broker = crate::scripted::ScriptedBroker::new(|index, _| {
+            Box::pin(async move {
+                if index > 0 {
+                    return crate::scripted::reply("done");
+                }
+                let call = runvil_types::ToolCall::from_parts("one", "left_read", json!({}))?;
+                runvil_types::InferenceResponse::tool_calls(crate::scripted::MODEL, vec![call])
+            })
+        });
+        let mut setup = crate::harness::setup(Arc::new(MemoryRecorder::new()), broker)
+            .vfs(files.clone())
+            .tool_output(|_, _| {});
+        if enabled {
+            setup = setup.tool_approval(|_, tool, origin, _| {
+                assert_eq!(tool.to_string(), "left/read");
+                assert_eq!(origin.caller(), runvil_types::ToolCaller::Model);
+                async { Approval::AllowOnce }
+            });
+        }
+        let report = crate::harness::launch(host(&set), source, setup)
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(report.result.unwrap(), "ok");
+        assert_eq!(counts.lock().unwrap().questions, usize::from(enabled));
+        assert_eq!(counts.lock().unwrap().reads, 1 + usize::from(enabled));
+    }
 }
 
 #[derive(Default)]

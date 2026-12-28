@@ -39,8 +39,13 @@ def specialize(folder: Path) -> str:
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
     context = (root / "crates/runvil-plugin/src/context.rs").read_text(encoding="utf-8")
     check(context, """pub fn new(tool: &'a ToolId, origin: &'a ToolCallOrigin, files: &'a dyn ToolFiles) -> Self {
-        Self { tool, origin, model: None, files, resources: None, }
+        Self { tool, origin, model: None, files, output: None, approval: None, resources: None, }
     }""")
+    check(context, "pub fn with_output(mut self, sink: &'a (dyn Fn(&str) + Send + Sync)) -> Self { self.output = Some(sink); self }")
+    check(context, """pub fn with_approval(
+        mut self,
+        review: &'a (dyn Fn(PermissionRequest) -> BoxFuture<'a, Approval> + Send + Sync),
+    ) -> Self { self.approval = Some(review); self }""")
     check(context, """pub fn with_model(mut self, model: &'a ModelDescriptor) -> Result<Self, Error> {
         if self.origin.caller() != ToolCaller::Model {
             return Err(Error::from_text(
@@ -71,7 +76,11 @@ def specialize(folder: Path) -> str:
     mid = projection(data["translated"], "ModelDescriptor", "id")
     name = projection(data["translated"], "ModelId", "name")
     return f"""def create (tool : T) (origin : Origin) (files : F) : Context T F M :=
-  ⟨tool, origin, none, files⟩
+  ⟨tool, origin, none, files, false, false⟩
+
+def withOutput (self : Context T F M) := {{ self with output := true }}
+
+def withApproval (self : Context T F M) := {{ self with approval := true }}
 
 def attach (self : Context T F M) (model : Model M) : Except Failure (Context T F M) :=
   if callerOf self.origin != .Model then .error .invalidValue

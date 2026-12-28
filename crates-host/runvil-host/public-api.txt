@@ -82,10 +82,12 @@ auto runvil_host::mcp_registry::RegistryEntry: Freeze, RefUnwindSafe, Send, Sync
 auto runvil_host::mcp_registry::RegistryError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::mcp_registry::SearchPage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::mcp_registry::TransportChoice: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::Approval: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::plugin::PermissionRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -187,10 +189,12 @@ derives runvil_host::mcp_registry::RegistryEntry: Clone, Debug, Eq, PartialEq, S
 derives runvil_host::mcp_registry::RegistryError: Debug
 derives runvil_host::mcp_registry::SearchPage: Clone, Debug, Eq, PartialEq, Serialize
 derives runvil_host::mcp_registry::TransportChoice: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::plugin::Approval: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::plugin::NativePrelude: Clone, Debug
 derives runvil_host::plugin::PackDescriptor: Clone, Debug
 derives runvil_host::plugin::PackInfo: Clone, Copy, Debug
 derives runvil_host::plugin::PackRegistry: Debug, Default
+derives runvil_host::plugin::PermissionRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::plugin::RenderContext: Debug
 derives runvil_host::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil_host::plugin::ToolContext: Debug
@@ -313,6 +317,7 @@ pub enum runvil_host::keys::ProviderKind
 pub enum runvil_host::keys::ResolvedMcpTarget
 pub enum runvil_host::keys::StorageKind
 pub enum runvil_host::mcp_registry::TransportChoice
+pub enum runvil_host::plugin::Approval
 pub enum runvil_host::vfs::VfsOp
 pub enum runvil_host::vfs::VfsOutcome
 pub fn runvil_host::AttachedPlugins::begin_run(&self, resources: runvil_host::HostResources) -> runvil_host::PluginRun
@@ -544,16 +549,25 @@ pub fn runvil_host::plugin::PackRegistry::insert_with(&mut self, info: impl core
 pub fn runvil_host::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_host::plugin::PackDescriptor, runvil_types::PackId, core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>, runvil_types::Error>)>
 pub fn runvil_host::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
 pub fn runvil_host::plugin::PackRegistry::new() -> runvil_host::plugin::PackRegistry
+pub fn runvil_host::plugin::PermissionRequest::detail(self, label: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_host::plugin::PermissionRequest::new(action: impl core::convert::Into<alloc::string::String>, target: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_host::plugin::PermissionRequest::valid(&self) -> bool
 pub fn runvil_host::plugin::RenderContext::new(entry: &'a str, model: &'a runvil_types::ModelDescriptor) -> Self
 pub fn runvil_host::plugin::RenderContext::resources(&self) -> core::option::Option<&'a str>
 pub fn runvil_host::plugin::RenderContext::with_resources(self, resources: &'a str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::plugin::ToolContext::emit(&self, text: &str)
 pub fn runvil_host::plugin::ToolContext::files(&self) -> &'a dyn runvil_host::plugin::ToolFiles
+pub fn runvil_host::plugin::ToolContext::has_approval(&self) -> bool
+pub fn runvil_host::plugin::ToolContext::has_output(&self) -> bool
 pub fn runvil_host::plugin::ToolContext::model(&self) -> core::option::Option<&'a runvil_types::ModelDescriptor>
 pub fn runvil_host::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_types::ToolCallOrigin, files: &'a dyn runvil_host::plugin::ToolFiles) -> Self
 pub fn runvil_host::plugin::ToolContext::origin(&self) -> &'a runvil_types::ToolCallOrigin
+pub fn runvil_host::plugin::ToolContext::request_permission<'b>(&self, build: impl core::ops::function::FnOnce() -> runvil_host::plugin::PermissionRequest + core::marker::Send + 'b) -> runvil_types::BoxFuture<'b, core::result::Result<(), runvil_types::Error>> where 'a: 'b
 pub fn runvil_host::plugin::ToolContext::resources(&self) -> core::option::Option<&'a str>
 pub fn runvil_host::plugin::ToolContext::tool(&self) -> &'a runvil_types::ToolId
+pub fn runvil_host::plugin::ToolContext::with_approval(self, review: &'a dyn core::ops::function::Fn(runvil_host::plugin::PermissionRequest) -> runvil_types::BoxFuture<'a, runvil_host::plugin::Approval> + core::marker::Send + core::marker::Sync) -> Self
 pub fn runvil_host::plugin::ToolContext::with_model(self, model: &'a runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::plugin::ToolContext::with_output(self, sink: &'a dyn core::ops::function::Fn(&str) + core::marker::Send + core::marker::Sync) -> Self
 pub fn runvil_host::plugin::ToolContext::with_resources(self, resources: &'a str) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_host::plugin::ToolFiles::request(&self, op: runvil_host::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_host::vfs::VfsOutcome, runvil_host::vfs::VfsError>>
 pub fn runvil_host::plugins::Attachment::begin_run(self: &alloc::sync::Arc<Self>, resources: runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::RunHandle>, runvil_types::Error>
@@ -903,6 +917,8 @@ pub runvil_host::mcp_registry::TransportChoice::Remote::url: alloc::string::Stri
 pub runvil_host::mcp_registry::TransportChoice::Unsupported { .. }
 pub runvil_host::mcp_registry::TransportChoice::Unsupported::label: alloc::string::String
 pub runvil_host::mcp_registry::TransportChoice::Unsupported::reason: alloc::string::String
+pub runvil_host::plugin::Approval::AllowOnce
+pub runvil_host::plugin::Approval::Deny
 pub runvil_host::plugin::PackDescriptor::description: alloc::sync::Arc<str>
 pub runvil_host::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
 pub runvil_host::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
@@ -911,6 +927,9 @@ pub runvil_host::plugin::PackInfo::description: &'static str
 pub runvil_host::plugin::PackInfo::fqn: &'static str
 pub runvil_host::plugin::PackInfo::help: core::option::Option<&'static str>
 pub runvil_host::plugin::PackInfo::prelude: core::option::Option<&'static str>
+pub runvil_host::plugin::PermissionRequest::action: alloc::string::String
+pub runvil_host::plugin::PermissionRequest::details: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub runvil_host::plugin::PermissionRequest::target: alloc::string::String
 pub runvil_host::plugin::RenderContext::entry: &'a str
 pub runvil_host::plugin::RenderContext::model: &'a runvil_types::ModelDescriptor
 pub runvil_host::plugin::ReplayCall::args: &'a serde_json::value::Value
@@ -1137,6 +1156,7 @@ pub struct runvil_host::mcp_registry::SearchPage { .. }
 pub struct runvil_host::plugin::NativePrelude(/* private fields */)
 pub struct runvil_host::plugin::PackDescriptor { .. }
 pub struct runvil_host::plugin::PackRegistry { /* private fields */ }
+pub struct runvil_host::plugin::PermissionRequest { .. }
 pub struct runvil_host::plugin::ReplayCall<'a> { .. }
 pub struct runvil_host::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil_host::plugins::Attachment { /* private fields */ }

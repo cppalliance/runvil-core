@@ -1076,7 +1076,7 @@ run_cmd do
       ``ModelTurn.debug_success, ``ModelTurn.signed_empty, ``ModelTurn.tool_only,
       ``ModelTurn.refused_all,
       ``Emitter.Thinking.issued, ``Emitter.Thinking.refused,
-      ``Context.starts_empty, ``Context.attach_iff, ``Context.refused_iff,
+      ``Context.independent, ``Context.starts_empty, ``Context.attach_iff, ``Context.refused_iff,
       ``Context.decoded_call_iff,
       ``Origin.named_origin, ``Origin.decoded_iff,
       ``Catalog.catalog_iff, ``Catalog.tools_in_order, ``Catalog.lookup_iff,

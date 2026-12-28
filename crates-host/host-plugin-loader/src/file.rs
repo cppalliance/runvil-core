@@ -49,6 +49,9 @@ fn take(ctx: *mut c_void, read: impl FnOnce() -> Result<VfsOp, &'static str>) ->
         if session.request.is_some() {
             return Err(SECOND_REQUEST);
         }
+        if session.permission.is_some() {
+            return Err("a step made a file request after a permission request");
+        }
         session.request = Some(read()?);
         Ok(RV_OK)
     })

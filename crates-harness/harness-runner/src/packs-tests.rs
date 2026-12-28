@@ -571,8 +571,16 @@ async fn call_with(
 ) -> Result<ToolOutput, Error> {
     let origin = ToolCallOrigin::new("Only", ToolCaller::Script);
     let tool = ToolId::parse(tool).unwrap();
-    run.call(tool, "alias".to_owned(), origin, None, json!({}), files)
-        .await
+    run.call(
+        tool,
+        "alias".to_owned(),
+        origin,
+        None,
+        json!({}),
+        files,
+        None,
+    )
+    .await
 }
 
 #[tokio::test]

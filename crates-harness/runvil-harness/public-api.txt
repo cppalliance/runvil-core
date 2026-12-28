@@ -68,10 +68,12 @@ auto runvil_harness::ids::TaskId: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwi
 auto runvil_harness::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::Approval: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::plugin::PermissionRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -150,10 +152,12 @@ derives runvil_harness::ids::TaskId: Clone, Debug, Deserialize, Eq, Hash, Ord, P
 derives runvil_harness::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_harness::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_harness::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::plugin::Approval: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_harness::plugin::NativePrelude: Clone, Debug
 derives runvil_harness::plugin::PackDescriptor: Clone, Debug
 derives runvil_harness::plugin::PackInfo: Clone, Copy, Debug
 derives runvil_harness::plugin::PackRegistry: Debug, Default
+derives runvil_harness::plugin::PermissionRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_harness::plugin::RenderContext: Debug
 derives runvil_harness::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil_harness::plugin::ToolContext: Debug
@@ -261,6 +265,7 @@ pub enum runvil_harness::harness::BrokerSource
 pub enum runvil_harness::harness::RecordKind
 pub enum runvil_harness::harness::Replay
 pub enum runvil_harness::harness::StopCheck
+pub enum runvil_harness::plugin::Approval
 pub enum runvil_harness::vfs::VfsOp
 pub enum runvil_harness::vfs::VfsOutcome
 pub fn runvil_harness::Harness::control(&self) -> runvil_harness::RunControl
@@ -323,6 +328,8 @@ pub fn runvil_harness::RunSetup::seed(self, seed: runvil_harness::RunSeed) -> ru
 pub fn runvil_harness::RunSetup::selected_model(self, model: runvil_types::ModelId) -> runvil_harness::RunSetup
 pub fn runvil_harness::RunSetup::stops(self, stops: alloc::vec::Vec<runvil_harness::harness::StopAt>) -> runvil_harness::RunSetup
 pub fn runvil_harness::RunSetup::streaming(self, sink: impl core::ops::function::Fn(runvil_types::InferenceRound, runvil_types::StreamDelta) + core::marker::Send + core::marker::Sync + 'static) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::tool_approval<F: core::future::future::Future<Output = runvil_harness::plugin::Approval> + core::marker::Send + 'static>(self, review: impl core::ops::function::Fn(runvil_harness::effect::EffectId, &runvil_types::ToolId, &runvil_types::ToolCallOrigin, runvil_harness::plugin::PermissionRequest) -> F + core::marker::Send + core::marker::Sync + 'static) -> Self
+pub fn runvil_harness::RunSetup::tool_output(self, sink: impl core::ops::function::Fn(runvil_harness::effect::EffectId, &str) + core::marker::Send + core::marker::Sync + 'static) -> Self
 pub fn runvil_harness::RunSetup::vfs(self, vfs: runvil_harness::vfs::VfsRef) -> runvil_harness::RunSetup
 pub fn runvil_harness::effect::Effect::record(&self) -> serde_json::value::Value
 pub fn runvil_harness::effect::EffectAnswer::record(&self) -> serde_json::value::Value
@@ -433,16 +440,25 @@ pub fn runvil_harness::plugin::PackRegistry::insert_with(&mut self, info: impl c
 pub fn runvil_harness::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_harness::plugin::PackDescriptor, runvil_types::PackId, core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::PackFactory>, runvil_types::Error>)>
 pub fn runvil_harness::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_harness::plugin::PackDescriptor>
 pub fn runvil_harness::plugin::PackRegistry::new() -> runvil_harness::plugin::PackRegistry
+pub fn runvil_harness::plugin::PermissionRequest::detail(self, label: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_harness::plugin::PermissionRequest::new(action: impl core::convert::Into<alloc::string::String>, target: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_harness::plugin::PermissionRequest::valid(&self) -> bool
 pub fn runvil_harness::plugin::RenderContext::new(entry: &'a str, model: &'a runvil_types::ModelDescriptor) -> Self
 pub fn runvil_harness::plugin::RenderContext::resources(&self) -> core::option::Option<&'a str>
 pub fn runvil_harness::plugin::RenderContext::with_resources(self, resources: &'a str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_harness::plugin::ToolContext::emit(&self, text: &str)
 pub fn runvil_harness::plugin::ToolContext::files(&self) -> &'a dyn runvil_harness::plugin::ToolFiles
+pub fn runvil_harness::plugin::ToolContext::has_approval(&self) -> bool
+pub fn runvil_harness::plugin::ToolContext::has_output(&self) -> bool
 pub fn runvil_harness::plugin::ToolContext::model(&self) -> core::option::Option<&'a runvil_types::ModelDescriptor>
 pub fn runvil_harness::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_types::ToolCallOrigin, files: &'a dyn runvil_harness::plugin::ToolFiles) -> Self
 pub fn runvil_harness::plugin::ToolContext::origin(&self) -> &'a runvil_types::ToolCallOrigin
+pub fn runvil_harness::plugin::ToolContext::request_permission<'b>(&self, build: impl core::ops::function::FnOnce() -> runvil_harness::plugin::PermissionRequest + core::marker::Send + 'b) -> runvil_types::BoxFuture<'b, core::result::Result<(), runvil_types::Error>> where 'a: 'b
 pub fn runvil_harness::plugin::ToolContext::resources(&self) -> core::option::Option<&'a str>
 pub fn runvil_harness::plugin::ToolContext::tool(&self) -> &'a runvil_types::ToolId
+pub fn runvil_harness::plugin::ToolContext::with_approval(self, review: &'a dyn core::ops::function::Fn(runvil_harness::plugin::PermissionRequest) -> runvil_types::BoxFuture<'a, runvil_harness::plugin::Approval> + core::marker::Send + core::marker::Sync) -> Self
 pub fn runvil_harness::plugin::ToolContext::with_model(self, model: &'a runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_harness::plugin::ToolContext::with_output(self, sink: &'a dyn core::ops::function::Fn(&str) + core::marker::Send + core::marker::Sync) -> Self
 pub fn runvil_harness::plugin::ToolContext::with_resources(self, resources: &'a str) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_harness::plugin::ToolFiles::request(&self, op: runvil_harness::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>>
 pub fn runvil_harness::prompt::Frontmatter::description(&self) -> &str
@@ -571,6 +587,8 @@ pub runvil_harness::RunSetup::selected_model: core::option::Option<runvil_types:
 pub runvil_harness::RunSetup::stops: alloc::vec::Vec<runvil_harness::harness::StopAt>
 pub runvil_harness::RunSetup::streaming: core::option::Option<runvil_harness::harness::HostSink>
 pub runvil_harness::RunSetup::timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>
+pub runvil_harness::RunSetup::tool_approval: core::option::Option<runvil_harness::ToolReviewer>
+pub runvil_harness::RunSetup::tool_output: core::option::Option<runvil_harness::ToolSink>
 pub runvil_harness::RunSetup::vfs: runvil_harness::vfs::VfsRef
 pub runvil_harness::effect::Effect::Chat { .. }
 pub runvil_harness::effect::Effect::Chat::after: core::option::Option<(runvil_types::InferenceRoundId, u64)>
@@ -869,6 +887,8 @@ pub runvil_harness::metrics::ToolCallEvent::id: alloc::string::String
 pub runvil_harness::metrics::ToolCallEvent::name: alloc::string::String
 pub runvil_harness::metrics::ToolCallEvent::tool: core::option::Option<runvil_types::ToolId>
 pub runvil_harness::metrics::ToolCallEvent::vendor: core::option::Option<alloc::string::String>
+pub runvil_harness::plugin::Approval::AllowOnce
+pub runvil_harness::plugin::Approval::Deny
 pub runvil_harness::plugin::PackDescriptor::description: alloc::sync::Arc<str>
 pub runvil_harness::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
 pub runvil_harness::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
@@ -877,6 +897,9 @@ pub runvil_harness::plugin::PackInfo::description: &'static str
 pub runvil_harness::plugin::PackInfo::fqn: &'static str
 pub runvil_harness::plugin::PackInfo::help: core::option::Option<&'static str>
 pub runvil_harness::plugin::PackInfo::prelude: core::option::Option<&'static str>
+pub runvil_harness::plugin::PermissionRequest::action: alloc::string::String
+pub runvil_harness::plugin::PermissionRequest::details: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub runvil_harness::plugin::PermissionRequest::target: alloc::string::String
 pub runvil_harness::plugin::RenderContext::entry: &'a str
 pub runvil_harness::plugin::RenderContext::model: &'a runvil_types::ModelDescriptor
 pub runvil_harness::plugin::ReplayCall::args: &'a serde_json::value::Value
@@ -1083,6 +1106,7 @@ pub struct runvil_harness::packs::PackRef { /* private fields */ }
 pub struct runvil_harness::plugin::NativePrelude(/* private fields */)
 pub struct runvil_harness::plugin::PackDescriptor { .. }
 pub struct runvil_harness::plugin::PackRegistry { /* private fields */ }
+pub struct runvil_harness::plugin::PermissionRequest { .. }
 pub struct runvil_harness::plugin::ReplayCall<'a> { .. }
 pub struct runvil_harness::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil_harness::prompt::Frontmatter { /* private fields */ }
@@ -1110,5 +1134,7 @@ pub trait runvil_harness::plugin::ToolFiles: core::marker::Send + core::marker::
 pub trait runvil_harness::vfs::Policy: core::marker::Send
 pub trait runvil_harness::vfs::Vfs: core::marker::Send
 pub trait runvil_harness::vfs::VfsAccess: core::marker::Send
+pub type runvil_harness::ToolReviewer = alloc::sync::Arc<dyn core::ops::function::Fn(runvil_harness::effect::EffectId, &runvil_types::ToolId, &runvil_types::ToolCallOrigin, runvil_harness::plugin::PermissionRequest) -> runvil_types::BoxFuture<'static, runvil_harness::plugin::Approval> + core::marker::Send + core::marker::Sync>
+pub type runvil_harness::ToolSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil_harness::effect::EffectId, &str) + core::marker::Send + core::marker::Sync>
 pub type runvil_harness::harness::HostSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil_types::InferenceRound, runvil_types::StreamDelta) + core::marker::Send + core::marker::Sync>
 pub type runvil_harness::harness::RunModels = (alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>, runvil_types::ModelCatalog)

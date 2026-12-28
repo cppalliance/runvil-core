@@ -13,11 +13,13 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use host_plugins::HostResources;
 use runvil_engine::cancel::CancelHandle;
+use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
+use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRound, ModelCatalog, ModelDescriptor,
-    ModelId, ModelRole, ModelSelection, StreamDelta,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRound, ModelCatalog,
+    ModelDescriptor, ModelId, ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
 };
 use serde_json::Value;
 
@@ -32,6 +34,16 @@ use crate::{LiveServices, RunModels};
 /// The tool calls a run has in flight at once unless its setup says
 /// otherwise.
 const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(9);
+
+/// A plain text progress sink keyed by the live tool effect.
+pub type ToolSink = Arc<dyn Fn(EffectId, &str) + Send + Sync>;
+
+/// The Harness supplies the effect, tool and origin. The Pack describes the attempt.
+pub type ToolReviewer = Arc<
+    dyn Fn(EffectId, &ToolId, &ToolCallOrigin, PermissionRequest) -> BoxFuture<'static, Approval>
+        + Send
+        + Sync,
+>;
 
 /// A Host's callback for live `models.loop` previews. A `models.infer`
 /// call returns only the finished reply.
@@ -125,6 +137,10 @@ pub struct RunSetup {
     /// Host that reacts to a piece does so from its own code, outside the
     /// callback.
     pub streaming: Option<HostSink>,
+    /// Live progress only. See [`Self::tool_output`].
+    pub tool_output: Option<ToolSink>,
+    /// Optional interactive review. See [`Self::tool_approval`].
+    pub tool_approval: Option<ToolReviewer>,
     /// The seed of the run this one resumes, as `RunMeta` gave it to the
     /// recorder.
     /// `None` draws a new seed from the OS random source.
@@ -193,6 +209,8 @@ impl RunSetup {
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
             has_user: false,
             streaming: None,
+            tool_output: None,
+            tool_approval: None,
             seed: None,
             stops: Vec::new(),
         }
@@ -327,6 +345,31 @@ impl RunSetup {
         self
     }
 
+    /// Display untrusted progress beside a live tool call. Copy or discard it
+    /// promptly without reentering the Harness. Replay skips this callback.
+    #[must_use]
+    pub fn tool_output(mut self, sink: impl Fn(EffectId, &str) + Send + Sync + 'static) -> Self {
+        self.tool_output = Some(Arc::new(sink));
+        self
+    }
+
+    /// Enable review of live attempts. Check the action and target against
+    /// the supplied tool and origin. Give each request its own reply channel.
+    /// Return `Deny` on timeout or reviewer loss. Cancellation drops the future.
+    #[must_use]
+    pub fn tool_approval<F: Future<Output = Approval> + Send + 'static>(
+        mut self,
+        review: impl Fn(EffectId, &ToolId, &ToolCallOrigin, PermissionRequest) -> F
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.tool_approval = Some(Arc::new(move |id, tool, origin, question| {
+            Box::pin(review(id, tool, origin, question))
+        }));
+        self
+    }
+
     /// Sets the run's seed, so that a run the Host resumes derives the same
     /// nonce and the same `math.random` draws as the run it resumes.
     ///
@@ -368,6 +411,8 @@ impl fmt::Debug for RunSetup {
             .field("limits", &self.limits)
             .field("max_tool_calls_in_flight", &self.max_tool_calls_in_flight)
             .field("has_user", &self.has_user)
+            .field("tool_output", &self.tool_output.is_some())
+            .field("tool_approval", &self.tool_approval.is_some())
             .field("streaming", &self.streaming.is_some())
             .field("seed", &self.seed)
             .field("stops", &self.stops)

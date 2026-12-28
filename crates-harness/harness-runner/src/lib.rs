@@ -118,7 +118,7 @@ pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup};
+pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink};
 pub use help::{HelpScope, help};
 pub use history::{LiveServices, Replay, RunHistory, RunModels};
 pub use host::{Host, HostBuilder};

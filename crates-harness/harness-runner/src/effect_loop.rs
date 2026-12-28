@@ -1177,7 +1177,15 @@ impl Driver<'_> {
                 let target = Target::Tool(tool.clone(), Arc::clone(&desk.files));
                 let call = self
                     .packs
-                    .call(tool, alias, origin, model, args, desk.files.clone())
+                    .call(
+                        tool,
+                        alias,
+                        origin,
+                        model,
+                        args,
+                        desk.files.clone(),
+                        Some((id, self.setup)),
+                    )
                     .map(EffectAnswer::ToolCall);
                 let answer = dispatch.future(self.setup, target, Box::pin(call));
                 self.flights

@@ -355,7 +355,7 @@ fn host_with(size: u32, api_major: u32, api_minor: u32) -> RvHost {
 
 /// A table the way the loader builds it.
 fn host() -> RvHost {
-    host_with(size_of_u32::<RvHost>(), 0, 15)
+    host_with(size_of_u32::<RvHost>(), 0, 16)
 }
 
 /// The `ctx` the tests hand the Plugin. The Plugin never reads through it,
@@ -454,6 +454,9 @@ fn step_args(
         section: rv_str("Only"),
         entry: rv_str("0.0"),
         model: rv_str(""),
+        emit: None,
+        request_permission: None,
+        permission_answer: 0,
     }
 }
 
@@ -789,7 +792,7 @@ fn the_arguments_structs_keep_the_layout_the_contract_pins() {
     assert_eq!(offset_of!(RvWaker, ctx), 0);
     assert_eq!(offset_of!(RvWaker, wake), 8);
 
-    assert_eq!(size_of::<RvToolCallArgs>(), 216);
+    assert_eq!(size_of::<RvToolCallArgs>(), 240);
     assert_eq!(offset_of!(RvToolCallArgs, size), 0);
     assert_eq!(offset_of!(RvToolCallArgs, caller), 4);
     assert_eq!(offset_of!(RvToolCallArgs, ctx), 8);
@@ -813,6 +816,9 @@ fn the_arguments_structs_keep_the_layout_the_contract_pins() {
     assert_eq!(offset_of!(RvToolCallArgs, section), 168);
     assert_eq!(offset_of!(RvToolCallArgs, entry), 184);
     assert_eq!(offset_of!(RvToolCallArgs, model), 200);
+    assert_eq!(offset_of!(RvToolCallArgs, emit), 216);
+    assert_eq!(offset_of!(RvToolCallArgs, request_permission), 224);
+    assert_eq!(offset_of!(RvToolCallArgs, permission_answer), 232);
 }
 
 #[test]
@@ -862,7 +868,7 @@ fn the_verbs_and_the_version_keep_their_numbers() {
     assert_eq!(RV_RUN_END, 13);
     assert_eq!(RV_PACK_OBSERVE_REPLAY, 15);
     assert_eq!(RV_API_MAJOR, 0);
-    assert_eq!(RV_API_MINOR, 15);
+    assert_eq!(RV_API_MINOR, 16);
     assert_eq!(RV_CALLER_MODEL, 0);
     assert_eq!(RV_CALLER_SCRIPT, 1);
 }
@@ -951,9 +957,9 @@ fn a_host_reporting_version_0_2_is_unsupported_and_leaves_no_instance() {
 }
 
 #[test]
-fn a_table_that_is_too_short_or_not_version_0_15_is_unsupported_and_leaves_no_instance() {
+fn a_table_that_is_too_short_or_not_version_0_16_is_unsupported_and_leaves_no_instance() {
     let full = size_of_u32::<RvHost>();
-    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 15));
+    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 16));
     let versions = [
         (1, 12),
         (2, 12),
@@ -965,7 +971,8 @@ fn a_table_that_is_too_short_or_not_version_0_15_is_unsupported_and_leaves_no_in
         (0, 12),
         (0, 13),
         (0, 14),
-        (0, 16),
+        (0, 15),
+        (0, 17),
         (0, u32::MAX),
     ]
     .map(|(major, minor)| (full, major, minor));
@@ -986,7 +993,7 @@ fn a_table_that_is_too_short_or_not_version_0_15_is_unsupported_and_leaves_no_in
 
 #[test]
 fn a_table_longer_than_the_one_the_fixture_knows_still_loads() {
-    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 15);
+    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 16);
     let mut call = loaded(&host);
     assert!(!call.plugin.is_null());
     assert_eq!(unload(&mut call), RV_OK);

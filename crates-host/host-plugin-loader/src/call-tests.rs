@@ -12,7 +12,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::{ToolContext, VfsError, VfsOp, VfsOutcome};
+use runvil_plugin::{Approval, PermissionRequest, ToolContext, VfsError, VfsOp, VfsOutcome};
+use runvil_plugin_sys::{RV_PERMISSION_ALLOW_ONCE, RV_PERMISSION_DENY, RV_PERMISSION_NONE};
 use runvil_types::{
     ErrorCode, ModelDescriptor, ModelId, ThinkingSupport, ToolCallOrigin, ToolCaller,
     ToolOutputTrust,
@@ -24,6 +25,203 @@ use crate::plugin::HostResources;
 
 #[path = "call-tests-wake.rs"]
 mod wake;
+
+const SEARCH: &str =
+    r#"{"action":"files.search","target":"/src","details":[["Text","TODO"],["Files","*.rs"]]}"#;
+
+fn question(call: *mut RvCall, json: &str) -> RvStatus {
+    let args = step_args(call);
+    // SAFETY: the open step lends this callback and the JSON lives through it.
+    unsafe { args.request_permission.unwrap()(args.ctx, rv_str(json)) }
+}
+
+fn update(call: *mut RvCall, bytes: &[u8]) -> RvStatus {
+    let args = step_args(call);
+    // SAFETY: bytes remain readable throughout the open step's callback.
+    unsafe { args.emit.unwrap()(args.ctx, rv_str_bytes(bytes)) }
+}
+
+#[test]
+fn invalid_interactions_never_reach_review_and_cancel_pending_once() {
+    for invalid in [
+        "[]",
+        r#"["read","a",[]]"#,
+        "{}",
+        "not JSON",
+        r#"{"action":"read","target":"a","details":[],"extra":1}"#,
+        r#"{"action":"read","action":"send","target":"a","details":[]}"#,
+        r#"{"action":"read","target":" ","details":[]}"#,
+        r#"{"action":"BAD","target":"a","details":[]}"#,
+        r#"{"action":"read","target":"a","details":[[" ","x"]]}"#,
+        r#"{"action":"read","target":"a","details":[["label",1]]}"#,
+        &format!("{SEARCH}{}", " ".repeat(RV_MAX_TOOL_JSON)),
+    ] {
+        let invalid = invalid.to_owned();
+        misuse(move |call| question(call, &invalid));
+    }
+    misuse(|call| update(call, &[0xff]));
+    misuse(|call| {
+        update(call, &vec![b'a'; RV_MAX_TOOL_TEXT]);
+        update(call, b"x")
+    });
+    misuse(|call| {
+        finish(call, RV_RESULT_TRUSTED, "done");
+        update(call, b"late")
+    });
+    misuse(|call| {
+        finish(call, RV_RESULT_TRUSTED, "done");
+        question(call, SEARCH)
+    });
+    misuse(|call| {
+        question(call, SEARCH);
+        finish(call, RV_RESULT_TRUSTED, "done")
+    });
+    misuse(|call| {
+        question(call, SEARCH);
+        question(call, SEARCH)
+    });
+    misuse(|call| {
+        question(call, SEARCH);
+        ask_file(call, FileReq::Stat("/src"))
+    });
+    misuse(|call| {
+        ask_file(call, FileReq::Stat("/src"));
+        question(call, SEARCH)
+    });
+}
+
+fn misuse(step: impl Fn(*mut RvCall) -> RvStatus + 'static) {
+    let refused = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&refused);
+    let pack = made(script_step(move |call| {
+        observed.store(step(call) == RV_ERR_MISUSE, Ordering::SeqCst);
+        RV_PENDING
+    }));
+    let call = test_call("tool");
+    let cx = call
+        .context()
+        .with_output(&|_| {})
+        .with_approval(&|_| panic!("invalid step"));
+    assert_eq!(
+        block_on(pack.call(cx, json!({}))).unwrap_err().code,
+        ErrorCode::ToolOther
+    );
+    assert!(refused.load(Ordering::SeqCst));
+    assert_eq!(scripted_counts().2, 1);
+}
+
+#[test]
+fn direct_review_matches_each_answer_and_delivers_the_last_update() {
+    let mut step = 0;
+    let pack = made(script_step(move |call| {
+        let args = step_args(call);
+        step += 1;
+        match (step, args.permission_answer, args.answer.is_null()) {
+            (1, RV_PERMISSION_NONE, true) => {
+                update(call, b"before ");
+                question(call, SEARCH);
+                RV_PENDING
+            }
+            (2, RV_PERMISSION_ALLOW_ONCE, true) => {
+                ask_file(call, FileReq::Read("/src/a.rs", 0, 4));
+                RV_PENDING
+            }
+            (3, RV_PERMISSION_NONE, false) => {
+                update(call, b"read ");
+                question(call, SEARCH);
+                RV_PENDING
+            }
+            (4, RV_PERMISSION_DENY, true) => {
+                update(call, b"denied");
+                finish(call, RV_RESULT_UNTRUSTED, r#"{"found":1}"#)
+            }
+            _ => RV_ERR_MISUSE,
+        }
+    }));
+    let call = seeded_call("tool", &[("/src/a.rs", "TODO")]);
+    let output = Mutex::new(String::new());
+    let sink = |text: &str| output.lock().unwrap().push_str(text);
+    let reviews = AtomicUsize::new(0);
+    let review = |request: PermissionRequest| -> runvil_types::BoxFuture<'_, Approval> {
+        assert_eq!(
+            request,
+            PermissionRequest::new("files.search", "/src")
+                .detail("Text", "TODO")
+                .detail("Files", "*.rs")
+        );
+        let nth = reviews.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if nth == 0 {
+                Approval::AllowOnce
+            } else {
+                Approval::Deny
+            }
+        })
+    };
+    let cx = call.context().with_output(&sink).with_approval(&review);
+    let result = block_on(pack.call(cx, json!({}))).unwrap();
+    assert_eq!(result.trust(), ToolOutputTrust::Untrusted);
+    assert_eq!(result.text(), r#"{"found":1}"#);
+    assert_eq!(*output.lock().unwrap(), "before read denied");
+    assert_eq!(reviews.load(Ordering::SeqCst), 2);
+    assert_eq!(scripted_counts().2, 0);
+}
+
+#[test]
+fn concurrent_calls_wait_for_their_own_reply_and_cancel_once() {
+    let pack = made(script_step(|call| {
+        let args = step_args(call);
+        match args.permission_answer {
+            RV_PERMISSION_NONE => {
+                question(call, SEARCH);
+                wake_call(call);
+                RV_PENDING
+            }
+            RV_PERMISSION_ALLOW_ONCE => finish(call, RV_RESULT_TRUSTED, "allowed"),
+            _ => finish(call, RV_RESULT_OTHER, "denied"),
+        }
+    }));
+    let call = test_call("tool");
+    let pending = |_: PermissionRequest| -> runvil_types::BoxFuture<'_, Approval> {
+        Box::pin(std::future::pending())
+    };
+    let mut first = pack.call(call.context().with_approval(&pending), json!({}));
+    let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..3 {
+        assert!(first.as_mut().poll(&mut task).is_pending());
+    }
+    let cx = call
+        .context()
+        .with_approval(&|_| Box::pin(async { Approval::AllowOnce }));
+    assert_eq!(
+        block_on(pack.call(cx, json!({}))).unwrap().text(),
+        "allowed"
+    );
+    assert!(first.as_mut().poll(&mut task).is_pending());
+    // lint-allow(drop-call-result): dropping the pending future must cancel exactly once
+    drop(first);
+    assert_eq!(scripted_counts().2, 1);
+}
+
+#[test]
+fn disabled_review_skips_rust_builders_and_rejects_reused_callbacks() {
+    let call = test_call("tool");
+    let cx = call.context().with_output(&|_| {});
+    block_on(cx.request_permission(|| panic!("review is disabled"))).unwrap();
+    let pack = made(script_step(|call| {
+        let args = step_args(call);
+        if args.request_permission.is_some() || args.emit.is_none() {
+            return RV_ERR_MISUSE;
+        }
+        // SAFETY: simulate a Plugin reusing a function from another call
+        // with the current context and live text.
+        unsafe { super::request_permission(args.ctx, rv_str(SEARCH)) };
+        RV_PENDING
+    }));
+    let error = block_on(pack.call(cx, json!({}))).unwrap_err();
+    assert!(error.message.contains("did not offer request_permission"));
+    assert_eq!(scripted_counts().2, 1);
+}
 
 pack_fake!(
     echo,

@@ -505,7 +505,7 @@ impl Pack for EntryPack {
         cx: ToolContext<'a>,
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        match Steps::new(&self.handle, &cx, &args) {
+        match Steps::new(&self.handle, cx, &args) {
             Ok(steps) => Box::pin(steps),
             Err(error) => Box::pin(std::future::ready(Err(error))),
         }

@@ -46,6 +46,65 @@ pub trait ToolFiles: Send + Sync {
     fn request(&self, op: VfsOp) -> BoxFuture<'_, Result<VfsOutcome, VfsError>>;
 }
 
+/// The Host's decision for one attempt. A lost or expired reply means `Deny`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    /// Try the described action once, subject to the configured access checks.
+    AllowOnce,
+    /// Stop before attempting the action.
+    Deny,
+}
+
+/// One proposed action. Omit secrets. Only the action and effective target
+/// identify the operation. Details are ordered display text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionRequest {
+    /// A lowercase ASCII action identifier.
+    pub action: String,
+    /// The effective destination of this attempt.
+    pub target: String,
+    /// Nonblank labels and their values.
+    pub details: Vec<(String, String)>,
+}
+
+impl PermissionRequest {
+    /// Describe an action with no display details.
+    #[must_use]
+    pub fn new(action: impl Into<String>, target: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            target: target.into(),
+            details: Vec::new(),
+        }
+    }
+
+    /// Add a display label and its value.
+    #[must_use]
+    pub fn detail(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
+        self.details.push((label.into(), value.into()));
+        self
+    }
+
+    /// Whether this description fits the Plugin contract.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        (1..=64).contains(&self.action.len())
+            && self
+                .action
+                .bytes()
+                .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+            && !self.target.trim().is_empty()
+            && self
+                .details
+                .iter()
+                .all(|(label, _)| !label.trim().is_empty())
+            && serde_json::to_vec(self).is_ok_and(|json| json.len() <= 262_144)
+    }
+}
+
+type Reviewer<'a> = dyn Fn(PermissionRequest) -> BoxFuture<'a, Approval> + Send + Sync + 'a;
+
 /// What one tool call lends its Pack: facts about that call alone, the
 /// called tool's id, the call's files, who made the call, and the model
 /// of the round that asked for it.
@@ -71,6 +130,8 @@ pub struct ToolContext<'a> {
     origin: &'a ToolCallOrigin,
     model: Option<&'a ModelDescriptor>,
     files: &'a dyn ToolFiles,
+    output: Option<&'a (dyn Fn(&str) + Send + Sync)>,
+    approval: Option<&'a Reviewer<'a>>,
     resources: Option<&'a str>,
 }
 
@@ -95,8 +156,81 @@ impl<'a> ToolContext<'a> {
             origin,
             model: None,
             files,
+            output: None,
+            approval: None,
             resources: None,
         }
+    }
+
+    /// Receive untrusted progress text. Copy what you need and return promptly.
+    #[must_use]
+    pub fn with_output(mut self, sink: &'a (dyn Fn(&str) + Send + Sync)) -> Self {
+        self.output = Some(sink);
+        self
+    }
+
+    /// Enable review for this call. Give each question its own future.
+    /// Return `Deny` on timeout or disconnection. Drop closes the question.
+    #[must_use]
+    pub fn with_approval(
+        mut self,
+        review: &'a (dyn Fn(PermissionRequest) -> BoxFuture<'a, Approval> + Send + Sync),
+    ) -> Self {
+        self.approval = Some(review);
+        self
+    }
+
+    /// Whether the caller accepts progress.
+    #[must_use]
+    pub fn has_output(&self) -> bool {
+        self.output.is_some()
+    }
+
+    /// Whether the caller requires review.
+    #[must_use]
+    pub fn has_approval(&self) -> bool {
+        self.approval.is_some()
+    }
+
+    /// Offer a plain text update of at most 64 KiB, separate from the result.
+    pub fn emit(&self, text: &str) {
+        if let Some(output) = self.output
+            && !text.is_empty()
+            && text.len() <= 65_536
+        {
+            let _ignored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output(text)));
+        }
+    }
+
+    /// Build the question only when review is enabled. Success permits one
+    /// attempt under the usual access checks.
+    ///
+    /// # Errors
+    /// Returns a tool error for an invalid question or a refusal.
+    pub fn request_permission<'b>(
+        &self,
+        build: impl FnOnce() -> PermissionRequest + Send + 'b,
+    ) -> BoxFuture<'b, Result<(), Error>>
+    where
+        'a: 'b,
+    {
+        let approval = self.approval;
+        Box::pin(async move {
+            let Some(review) = approval else {
+                return Ok(());
+            };
+            let question = build();
+            if !question.valid() {
+                return Err(Error::from_text(
+                    ErrorCode::ToolOther,
+                    "invalid permission request",
+                ));
+            }
+            match review(question).await {
+                Approval::AllowOnce => Ok(()),
+                Approval::Deny => Err(Error::from_text(ErrorCode::ToolOther, "permission denied")),
+            }
+        })
     }
 
     /// Overrides the run's `HostResources` with one pre-serialized JSON
