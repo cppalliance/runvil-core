@@ -310,6 +310,24 @@ impl ChatAnchor {
     }
 }
 
+/// The walk can advance before the next frame is built. Keep the last
+/// successful entry's name through that gap, including a failed entry.
+pub(super) enum ChainLabel {
+    Initial,
+    Entered(Arc<str>),
+    Cleared,
+}
+
+impl ChainLabel {
+    pub(super) fn get<'a>(&'a self, walk: &Walk, ctx: &'a ChainState) -> &'a str {
+        match self {
+            Self::Initial => walk.current().name(ctx.prompt()),
+            Self::Entered(name) => name,
+            Self::Cleared => "",
+        }
+    }
+}
+
 /// One chain: a contained line of section execution.
 pub(super) struct Chain {
     /// The chain's hierarchical [`ChainId`].
@@ -340,7 +358,7 @@ pub(super) struct Chain {
     /// The chain's walk through the prompt tree the run shares.
     pub(super) walk: Walk,
     /// The last section name, released when the chain ends.
-    pub(super) entered_name: String,
+    pub(super) entered_name: ChainLabel,
     /// The walk's `var` table.
     pub(super) var: Arc<serde_json::Value>,
     /// The chain's call nesting depth, which the recursion cap checks.
@@ -358,7 +376,7 @@ impl fmt::Debug for Chain {
             .field("kind", &self.kind)
             .field("task", &self.task)
             .field("walk", &self.walk)
-            .field("entered_name", &self.entered_name)
+            .field("entered_name", &self.section_name())
             .field("block", &self.entered.as_ref().map(|entered| entered.block))
             .field("parked", &self.parked)
             .field("call_depth", &self.call_depth)
@@ -534,12 +552,12 @@ impl Chain {
 
     /// The chain's current section name for observations and errors.
     pub(super) fn section_name(&self) -> &str {
-        &self.entered_name
+        self.entered_name.get(&self.walk, &self.ctx)
     }
 
     /// Releases per-chain payloads that nothing reads after the chain ends.
     pub(super) fn clear_ended(&mut self) {
-        self.entered_name = String::new();
+        self.entered_name = ChainLabel::Cleared;
         self.var = null_var();
         self.anchor = ChatAnchor::default();
         self.seed = TaskSeed::default();
@@ -572,14 +590,10 @@ impl Chain {
             entered_name,
             ..
         } = self;
-        let prompt = ctx.prompt().as_ref();
-        let Some(section) = walk.current().section(prompt) else {
-            return Ok(false);
-        };
         let frame =
             SectionContext::new(ctx, selection, walk.current(), section_id, task, var, seed)?;
+        *entered_name = ChainLabel::Entered(Arc::clone(frame.section_name()));
         *entered = Some(Entered::new(frame));
-        section.name().clone_into(entered_name);
         Ok(true)
     }
 
@@ -685,7 +699,7 @@ impl Chain {
             access: None,
             entered: None,
             walk: Walk::new(SectionPos::top(SectionIndex::FIRST)),
-            entered_name: "Only".to_owned(),
+            entered_name: ChainLabel::Initial,
             var: empty_args(),
             call_depth: CallDepth::ROOT,
             concurrency,
@@ -868,7 +882,6 @@ impl Scheduler {
             ChainKind::Call { parent } => self.chains[*parent].task.clone(),
             ChainKind::Task => ctx.emitter().task().clone(),
         };
-        let entered_name = start.name(ctx.prompt()).to_owned();
         self.chains.push(Chain {
             lineage,
             next_child: 0,
@@ -882,7 +895,7 @@ impl Scheduler {
             access: Some(access),
             entered: None,
             walk: Walk::new(start),
-            entered_name,
+            entered_name: ChainLabel::Initial,
             var,
             call_depth,
             concurrency,
@@ -1032,12 +1045,13 @@ mod tests {
     //! counters, and the arena that holds the chains.
 
     use std::num::NonZeroUsize;
+    use std::sync::Arc;
 
     use runvil_engine_types::ids::ChainId;
     use runvil_lua::{Blocked, UsageAnchor};
     use runvil_types::{Message, ModelId, TokenUsage};
 
-    use super::{Chain, ChainArena, ChainIndex, ChainKind, ChatAnchor, Parked, Walk};
+    use super::{Chain, ChainArena, ChainIndex, ChainKind, ChainLabel, ChatAnchor, Parked, Walk};
     use crate::section_path::{JumpTarget, SectionIndex, SectionPos};
 
     fn usage(prompt: u32, completion: u32) -> TokenUsage {
@@ -1243,6 +1257,25 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_keeps_the_frame_label_until_cleared() {
+        let mut chain = chain(ChainId::root(), ChainKind::Root);
+        let initial = chain.walk.current().name(chain.ctx.prompt());
+        assert_eq!(initial, "Only");
+        assert!(std::ptr::eq(chain.section_name(), initial));
+        assert!(chain.enter_section().expect("first entry"));
+        let label = chain.frame().expect("active frame").section_name();
+        assert!(std::ptr::eq(chain.section_name(), label.as_ref()));
+        let weak = Arc::downgrade(label);
+        chain.end_section().expect("fall through");
+        assert!(!chain.enter_section().expect("past the end"));
+        assert_eq!(chain.section_name(), "Only");
+        assert_eq!(weak.strong_count(), 1);
+        chain.clear_ended();
+        assert_eq!(chain.section_name(), "");
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
     fn ended_chains_release_the_section_name_and_leave_the_live_label_visible() {
         let mut arena = ChainArena::new();
         let mut parent = chain(ChainId::root(), ChainKind::Root);
@@ -1251,11 +1284,13 @@ mod tests {
         let mut child = chain(ChainId::root().child(1), call_of(root));
         child.task = arena[root].task.clone();
         child.parked = Some(Parked::Inbox { waiting: true });
-        child.entered_name = "x".repeat(1 << 20);
+        let label: Arc<str> = Arc::from("x".repeat(1 << 20));
+        let weak = Arc::downgrade(&label);
+        child.entered_name = ChainLabel::Entered(label);
         let id = arena.push(child).expect("room for call");
         assert_eq!(arena.leaf_of(&arena[root].task), Some(id));
         arena[id].clear_ended();
-        assert_eq!(arena[id].entered_name.capacity(), 0);
+        assert!(weak.upgrade().is_none());
         assert_eq!(arena.leaf_of(&arena[root].task), None);
         arena[root].parked = Some(Parked::Inbox { waiting: true });
         assert_eq!(arena.leaf_of(&arena[root].task), Some(root));

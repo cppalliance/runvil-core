@@ -19,7 +19,7 @@ OPAQUE = [
     "runvil_runtime::execute::context::_::emitter", f"{S}::chain::ChainArena",
     f"{S}::tasks::TaskArena", f"{S}::inbox::Inboxes", f"{S}::admission::Admission",
     f"{S}::effects::Pending", f"{S}::chain::_::index_mut", f"{S}::chain::Walk",
-    f"{S}::chain::_::current", f"{S}::chain::_::block_in", f"{S}::chain::_::end_section",
+    f"{S}::chain::_::get", f"{S}::chain::_::current", f"{S}::chain::_::block_in", f"{S}::chain::_::end_section",
     f"{S}::chain::_::apply_jump", f"{S}::chain::_::advance_entry",
     f"{S}::chain::_::install_lazy_prose", f"{S}::chain::_::vm", f"{S}::_::answer_inline",
     f"{S}::_::dispatch", "runvil_runtime::section_path::_::section",
@@ -35,17 +35,17 @@ ARGS = f"--start-from {S}::Scheduler::step_chain " + " ".join("--opaque " + n fo
 # Result::branch maps Ok to Continue and Err to Break.
 SWITCH = {
     "3": ("parked", "Option", "take"), "3.0": ("deferred", "Parked", "take"),
-    "29": ("entered", "Option", "as_mut"), "50": ("running", "Option", "take"),
-    "52.1": ("answered", "Option", "running"),
-    "58": ("hasBlock", "Option", "block_in"), "68": ("hasBlock", "Option", "block_in"),
-    "58.0.*": ("lua", "Block", "block_in"), "68.0.*": ("lua", "Block", "block_in"),
-    "49": ("vmOK", "Result", "result"), "127": ("yielded", "CoroStep", "step"),
-    "79": ("installed", "Result", "install_lazy_prose"),
-    "9": ("dispatched", "ControlFlow", "branch"), "164": ("dispatched", "ControlFlow", "branch"),
-    "173": ("inlined", "ControlFlow", "branch"), "190": ("jumped", "ControlFlow", "branch"),
-    "114": ("ended", "ControlFlow", "branch"),
-    "138": ("parsed", "YieldParse", "request_from_yield"),
-    "182": ("done", "LuaBlockResult", "done"),
+    "29": ("entered", "Option", "as_mut"), "52": ("running", "Option", "take"),
+    "54.1": ("answered", "Option", "running"),
+    "60": ("hasBlock", "Option", "block_in"), "70": ("hasBlock", "Option", "block_in"),
+    "60.0.*": ("lua", "Block", "block_in"), "70.0.*": ("lua", "Block", "block_in"),
+    "51": ("vmOK", "Result", "result"), "129": ("yielded", "CoroStep", "step"),
+    "81": ("installed", "Result", "install_lazy_prose"),
+    "9": ("dispatched", "ControlFlow", "branch"), "166": ("dispatched", "ControlFlow", "branch"),
+    "175": ("inlined", "ControlFlow", "branch"), "192": ("jumped", "ControlFlow", "branch"),
+    "116": ("ended", "ControlFlow", "branch"),
+    "140": ("parsed", "YieldParse", "request_from_yield"),
+    "184": ("done", "LuaBlockResult", "done"),
 }
 ENUMS = {
     "Option": ("Some", "None"), "Parked": ("Deferred", "Simple", "Batch", "Tasks", "Inbox"),
@@ -62,7 +62,7 @@ CALLS = {
     "place": "place", "make_internal_error": "internal",
 }
 ACCESSORS = {"index_mut", "as_mut", "prompt", "as_ref", "current", "section", "index",
-             "map_or", "as_str", "emitter", "block_in", "vm", "deref", "file", "next", "branch"}
+             "map_or", "emitter", "block_in", "vm", "deref", "file", "next", "branch"}
 
 
 def place(p):
@@ -134,7 +134,7 @@ def specialize(folder: Path) -> str:
     source = (root / "crates-engine/runvil-runtime/src/execute/scheduler.rs").read_text("utf-8")
     body, = re.findall(r"^    fn step_chain\(.*?^    }", source, re.M | re.S)
     digest = hashlib.sha256(" ".join(body.split()).encode()).hexdigest()
-    if digest != "90a89ec2f529399f66eefb1d3d1d3f18af6fa929a27808c3b7425817ee3b0345":
+    if digest != "641170ff322ada69703886932e5ad8356a1a105eab8bbf47a7b9352133388d44":
         raise ValueError("review step_chain LLBC observation bindings and call arguments")
     data = json.loads((folder / "runvil_runtime.llbc").read_text("utf-8"))
     if data["has_errors"]:
@@ -166,14 +166,21 @@ def specialize(folder: Path) -> str:
         fun = op["call"]["func"]["Regular"]["kind"]["Fun"]
         key = name(crate["fun_decls"][fun])
         target = place(op["dest"])
-        if target != "0" and target != "49":
+        if target != "0" and target != "51":
             origins[target] = key
         if target == "0" and key not in {"advance_entry", "from_residual"}:
             raise ValueError("unknown result callback")
         if key in ACCESSORS or key == "from_residual":
             return None
+        if key == "get":
+            # ChainLabel::get is checked by extract_chain_progress.
+            path = "::".join(p["Ident"][0] for p in crate["fun_decls"][fun]["item_meta"]["name"]
+                             if "Ident" in p)
+            if path != S + "::chain::get" or target != "45":
+                raise ValueError("review scheduler section name")
+            return None
         if key == "take":
-            return {"3": "takeParked", "50": "takeRunning", "77": "takeProse"}[place(op["dest"])]
+            return {"3": "takeParked", "52": "takeRunning", "79": "takeProse"}[place(op["dest"])]
         if key == "report":
             ident = op["call"]["args"][-1]["Read"]["kind"]["Global"]["id"]
             return {"LUA_CHUNK_STARTED": "started", "LUA_CHUNK_FAILED": "failed",

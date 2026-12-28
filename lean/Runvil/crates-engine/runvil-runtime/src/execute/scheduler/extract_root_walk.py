@@ -11,7 +11,7 @@ S = "runvil_runtime::execute::scheduler"
 ARGS = (f"--start-from {S}::Scheduler::start_root_walk --opaque runvil_runtime " +
         " ".join(f"--include {S}::{item}" for item in [
             "Scheduler", "chain::_::start_root_walk", "chain::_::start_chain", "chain::Chain",
-            "chain::ChainArena", "chain::ChainKind", "chain::_::push", "chain::CallDepth"]))
+            "chain::ChainArena", "chain::ChainKind", "chain::ChainLabel", "chain::_::push", "chain::CallDepth"]))
 
 # Reuse the child dispatcher's LLBC interpreter without its child-only globals.
 children = runpy.run_path(str(Path(__file__).with_name("extract_children.py")))
@@ -62,6 +62,7 @@ def trace(graph, fail=None):
             check((a[0], a[1][0]), ("array", "Chain"))
             record = dict(zip(graph.fields["Chain"], a[1][1:], strict=True))
             check(record["kind"], ("Root",))
+            check(record["entered_name"], ("Initial",))
             check(record["lineage"], ("root",))
             check(record["ctx"], "ctx")
             check(record["access"], ("Some", ("new", "access")))
@@ -91,7 +92,7 @@ def trace(graph, fail=None):
             return a[0]
         elif n not in {"prompt", "entry", "as_slice", "map_or", "frontmatter", "name",
                        "prompt_origin", "vfs", "root", "default_binding", "new", "top",
-                       "empty_args", "from", "to_owned", "default", "len"}:
+                       "empty_args", "from", "default", "len"}:
             raise ValueError(f"unexpected root operation: {n}")
         return (n, *a)
 

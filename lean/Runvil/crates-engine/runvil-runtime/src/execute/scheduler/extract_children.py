@@ -11,7 +11,7 @@ S = "runvil_runtime::execute::scheduler"
 ARGS = (f"--start-from {S}::Scheduler::dispatch_call --start-from {S}::Scheduler::dispatch_execute"
         " --opaque runvil_runtime " + " ".join(f"--include {S}::{item}" for item in [
             "Scheduler", "_::dispatch_call", "_::dispatch_execute", "chain::Chain", "chain::ChainArena",
-            "chain::ChainKind", "chain::_::start_chain", "chain::_::push", "chain::_::next_child_id",
+            "chain::ChainKind", "chain::ChainLabel", "chain::_::start_chain", "chain::_::push", "chain::_::next_child_id",
             "chain::_::deeper", "chain::CallDepth"]))
 
 
@@ -270,7 +270,7 @@ def trace(graph, mode, shape, fail=None):
             lineage=line, next_child=0, next_entry=0, kind=("Call", "id"), task="task",
             seed=("default",), parked=("None",), ctx=ctx, selection=("new", ("new", model)),
             access=("Some", "access"), entered=("None",), walk=("new", start),
-            entered_name=("to_owned", ("name", start, ("prompt", ctx))),
+            entered_name=("Initial",),
             var="var" if mode == "call" else ("empty_args",),
             call_depth=("CallDepth", ("add", "depth", 1)), concurrency="concurrency",
             anchor=("default",))])

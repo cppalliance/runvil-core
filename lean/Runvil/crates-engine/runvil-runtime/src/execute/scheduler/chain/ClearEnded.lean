@@ -18,10 +18,24 @@ structure ChatAnchor where
   in_flight : Option (Nat × List Nat)
   measured : Option (Nat × Nat)
 
-/-- Bytes owned by the per-slot diagnostic label. -/
-structure Label where
+/-- The identity distinguishes separate allocations containing equal text. -/
+structure NameBuffer where
   text : String
-  capacity : Nat
+  identity : Nat
+
+inductive Label where
+  | Initial
+  | Entered (name : NameBuffer)
+  | Cleared
+
+def Label.read (initial : String) : Label → String
+  | .Initial => initial
+  | .Entered name => name.text
+  | .Cleared => ""
+
+def Label.references : Label → Nat
+  | .Entered _ => 1
+  | _ => 0
 
 structure Chain where
   entered_name : Label
@@ -71,7 +85,6 @@ def Chain.clear_ended
   (self : Chain) :
   Work Chain
   := do
-  let s ← ok (Label.mk "" 0)
   let a ← ok none
   let ca ←
     emptyAnchor
@@ -101,7 +114,7 @@ def Chain.clear_ended
         parked := none,
         ctx := cs,
         walk := w,
-        entered_name := s,
+        entered_name := Label.Cleared,
         var := a,
         anchor := ca
     }
@@ -112,7 +125,7 @@ abbrev Payload := Chain × Option Nat
 def clear (p : Payload) : Payload := p.1.clear_ended p.2
 
 def Released (p : Payload) : Prop :=
-  p.1.entered_name = ⟨"", 0⟩ ∧ p.2 = none ∧ p.1.var = none ∧ p.1.parked = none ∧ p.1.walk.below = [] ∧
+  p.1.entered_name = .Cleared ∧ p.2 = none ∧ p.1.var = none ∧ p.1.parked = none ∧ p.1.walk.below = [] ∧
   p.1.anchor.in_flight = none ∧ p.1.anchor.measured = none ∧
   p.1.seed.item = none ∧ p.1.seed.index = none ∧
   p.1.ctx.store = none ∧ p.1.ctx.args = empty
@@ -128,14 +141,15 @@ theorem idempotent (p : Payload) : clear (clear p) = clear p := by
   rcases p with ⟨⟨_, _, poison, _⟩, _⟩
   cases poison <;> rfl
 
-/-- No completed slot retains a label buffer. String::new is modeled with
-    zero capacity. This does not count labels copied to published events. -/
+/-- Completed slots hold no references to shared name buffers. Published
+    events can own their own copies. -/
 theorem no_retained_labels (ps : List Payload) :
-    ((ps.map clear).map (fun p => p.1.entered_name.capacity)).sum = 0 := by
+    ((ps.map clear).map (fun p => p.1.entered_name.references)).sum = 0 := by
   induction ps with
   | nil => rfl
   | cons p ps ih =>
     have h := (cleared p).1.1
-    simp only [List.map_cons, List.sum_cons, h, ih, Nat.zero_add]
+    rw [List.map_cons, List.map_cons, List.sum_cons, h, ih]
+    rfl
 
 end Runvil.ClearEnded

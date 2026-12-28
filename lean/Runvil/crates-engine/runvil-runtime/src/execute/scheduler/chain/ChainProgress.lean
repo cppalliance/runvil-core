@@ -281,4 +281,28 @@ theorem straight (slice : SlicePath)
     | more _ _ ih => simpa only [noExtra, Nat.add_zero] using ih
   simpa [initial, remaining, suffix, stack] using bounded d reads start returns 0 bnd
 
+/-- Before the first frame, the scheduler borrows a label from the
+    starting position. A continuing turn either keeps the same cursor
+    or enters that exact section. Even an exhausted starting slice has
+    no parent to pop. After entry the chain uses the shared frame name. -/
+theorem initial_cursor (d : Doc) (p : SectionPos) (t : Turn) (next : Cursor)
+    (run : turn d ⟨⟨p, []⟩, none⟩ t = ok (some next)) :
+    next = ⟨⟨p, []⟩, none⟩ ∨
+      (next = ⟨⟨p, []⟩, some 0⟩ ∧ (d p.slice)[p.index]?.isSome ∧ t.enterOK) := by
+  unfold turn action at run
+  have shape := classify { t.vm with entered := false, hasBlock := decide (0 < size d p) }
+  unfold Shape at shape
+  change update d ⟨⟨p, []⟩, none⟩ t.enterOK t.target (change (step
+    { t.vm with entered := false, hasBlock := decide (0 < size d p) })) = ok (some next) at run
+  generalize h : change _ = k at shape run
+  cases k <;> simp only [Bool.false_eq_true, false_and] at shape <;> try contradiction
+  · simp only [update, entry] at run
+    split at run
+    · split at run <;> cases run
+      exact .inr ⟨rfl, by assumption, by assumption⟩
+    · cases run
+  · cases run
+    exact .inl rfl
+  · cases run
+
 end Runvil.ChainProgress

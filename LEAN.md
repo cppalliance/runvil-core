@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-Through recursive cancellation, `cargo xtask verify --full` passed. All 323 extraction comparisons matched and 4,893 Rust tests passed with 52 skipped. Lean built 1,930 registered claims, ran 27 traces and passed fresh kernel replay. Inverting the ready predicate in a temporary Rust copy failed extraction. Dropping all ready entries failed the proof that live chains keep their turns.
+Through shared section names, `cargo xtask verify --full` passed. All 323 extraction comparisons matched and 4,894 Rust tests passed with 52 skipped. Lean built 1,934 registered claims, ran 27 traces and passed fresh kernel replay. The section-name pointer regression failed before the fix and passes now. Both copying a name and publishing it after a failed entry broke the proof in temporary trials.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers notifications through admission when selected first. [Recursive cancellation](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/ReleaseTree.lean) also excludes canceled descendants from the next plan. Connect unrelated scheduler turns to these guarantees. Check whether the scheduler can share the frame's section name, retain it on failed entry and release it at chain end.
+The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers notifications through admission when selected first. [Recursive cancellation](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/ReleaseTree.lean) also excludes canceled descendants from the next plan. Extend [worker traces](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Workers.lean) to writes to parked requests. Check earlier ready turns, failed steps and cancellation between admission and dispatch. An existing FIFO bound protects the chain's place but does not track its payload. The shared frame name relies on SectionPos for the initial name and frontmatter fallback.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

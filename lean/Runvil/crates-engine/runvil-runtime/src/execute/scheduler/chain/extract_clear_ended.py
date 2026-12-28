@@ -65,7 +65,7 @@ def specialize(folder: Path) -> str:
     body, _ = body.split("end runvil_runtime")
     body = body.replace("execute.scheduler.chain.", "").replace("execute.section_context.", "")
     for source, target in {
-        "alloc.string.String.new": 'ok (Label.mk "" 0)',
+        "ChainLabel.Cleared": "Label.Cleared",
         "alloc.vec.Vec.clear": "dropFrames",
         "alloc.vec.Vec.shrink_to_fit": "ok",
         "ChatAnchor.Insts.CoreDefaultDefault.default": "emptyAnchor",

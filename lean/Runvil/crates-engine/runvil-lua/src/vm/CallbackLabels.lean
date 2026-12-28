@@ -17,13 +17,13 @@ inductive Owner where
   | frame | privateCopy (callback : Nat)
   deriving DecidableEq
 
-private def owners (callbacks : List Capture) : List Owner :=
+def owners (callbacks : List Capture) : List Owner :=
   callbacks.zipIdx.map fun (c, i) =>
     match c with
     | .copy => .privateCopy i
     | .move | .share => .frame
 
-private def copied (bytes : Nat) (callbacks : List Capture) : Nat :=
+def copied (bytes : Nat) (callbacks : List Capture) : Nat :=
   (callbacks.map fun c => match c with | .copy => bytes | _ => 0).sum
 
 /-- On any setup prefix, including a failure between creating the

@@ -608,7 +608,7 @@ impl Scheduler {
             .current()
             .section(prompt)
             .map_or(&[][..], Section::blocks);
-        let name = entered_name.as_str();
+        let name = entered_name.get(walk, ctx);
         let emitter = ctx.emitter();
         let result = if let Some(running) = entered.running.take() {
             let Running {

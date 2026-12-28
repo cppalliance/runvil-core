@@ -1,3 +1,5 @@
+import Runvil.«crates-engine».«runvil-lua».src.vm.CallbackLabels
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ClearEnded
 import Runvil.«crates-engine».«runvil-runtime».src.execute.section_context.SectionJson
 
 /-! One entry between frames. Assume stable section lookup during a
@@ -21,6 +23,14 @@ def enter (c : Reservations.Chain) (task : TaskId) (here : Bool)
     match build text task with
     | some e => return (.failed e, next)
     | none => return (.installed text task, next)
+
+def labelCapture : CallbackLabels.Capture := .share
+
+def capture (attempt : Outcome ε × ClearEnded.NameBuffer) :
+    Option ClearEnded.NameBuffer × List CallbackLabels.Capture :=
+  match attempt with
+  | (.installed .., name) => (some name, [labelCapture])
+  | _ => (none, [])
 -- END generated
 
 variable (build : ReplayKey.Bytes → TaskId → Option ε)
@@ -96,5 +106,76 @@ theorem installed (link : Linked w cs es g) (live : i.toNat < w.arena.chains.len
           obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := ok
           obtain ⟨lookup, fresh, _, read⟩ := SectionJson.luaIdentity m link live run
           exact ⟨h, rfl, lookup, fresh, read⟩
+
+open ClearEnded CallbackLabels
+
+/-- A trace contains the outcome of each entry attempt. Only an installed
+    frame supplies a new name. For other outcomes the second component is
+    arbitrary. The initial cursor does not advance before first entry. -/
+abbrev Attempt (ε : Type) := Outcome ε × NameBuffer
+
+def successful : Attempt ε → Option NameBuffer
+  | (.installed .., name) => some name
+  | _ => none
+
+def observe (old : Label) (attempt : Attempt ε) : Label :=
+  ((capture attempt).1.map Label.Entered).getD old
+
+private theorem effect (x : Attempt ε) (old : Label) :
+    observe old x = ((successful x).map Label.Entered).getD old := by
+  rcases x with ⟨outcome, _⟩
+  cases outcome <;> rfl
+
+/-- Across failures, exhaustion and movement between frames, the chain
+    still reports the last successfully installed name. Before that it
+    borrows the starting name, including the frontmatter fallback. -/
+theorem last_label (attempts : List (Attempt ε)) (initial : String) :
+    let slot := attempts.foldl observe Label.Initial
+    let last := (attempts.filterMap successful).getLast?
+    slot = (last.map Label.Entered).getD .Initial ∧
+    slot.read initial = (last.map NameBuffer.text).getD initial ∧
+    slot.references = if last.isSome then 1 else 0 := by
+  obtain ⟨xs, rfl⟩ : ∃ xs, attempts = List.reverse xs := ⟨attempts.reverse, by simp⟩
+  induction xs with
+  | nil => exact ⟨rfl, rfl, rfl⟩
+  | cons x xs ih =>
+    rw [List.reverse_cons, List.foldl_append, List.foldl_cons, List.foldl_nil, List.filterMap_append]
+    rw [effect]
+    cases h : successful x with
+    | none => simpa only [Option.map_none, Option.getD_none, List.filterMap_cons, h,
+        List.filterMap_nil, List.append_nil] using ih
+    | some n => simp [h, Label.read, Label.references]
+
+/-- The scheduler shares the installed frame's buffer with all three
+    Lua callbacks. Count only persistent captures at successful setup,
+    excluding JSON and independently published event records. -/
+theorem shared_label (name : NameBuffer) (old : Label) (id task) :
+    let all := [labelCapture, log, beginLoad, endLoad]
+    let slot := observe old ((.installed id task : Outcome ε), name)
+    slot = .Entered name ∧ slot.references = 1 ∧
+      owners all = List.replicate 4 Owner.frame ∧
+      copied name.text.utf8ByteSize all = 0 ∧ labelCapture = .share := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Count actual scheduler captures, including on unsuccessful attempts.
+    Only an installation should add a handle. At most one survives each turn. -/
+theorem label_cost (attempts : List (Attempt ε)) :
+    let events := attempts.map (fun x => (capture x).2)
+    (attempts.map (fun x => copied x.2.text.utf8ByteSize (capture x).2)).sum = 0 ∧
+      events.flatten = List.replicate (attempts.filterMap successful).length Capture.share ∧
+      (attempts.foldl observe Label.Initial).references ≤ 1 := by
+  refine ⟨?_, ?_, by rw [(last_label attempts "").2.2]; split <;> decide⟩
+  · induction attempts with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.map_cons, List.sum_cons, ih]
+      rcases x with ⟨outcome, _⟩
+      cases outcome <;> rfl
+  · induction attempts with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.map_cons, List.flatten_cons, ih]
+      rcases x with ⟨outcome, _⟩
+      cases outcome <;> simp [List.filterMap_cons, capture, successful, labelCapture, List.replicate_succ]
 
 end Runvil.FrameEntry

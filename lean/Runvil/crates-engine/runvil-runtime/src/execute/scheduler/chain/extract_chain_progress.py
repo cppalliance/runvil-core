@@ -22,12 +22,18 @@ ARGS = (f"--start-from {S}::Scheduler::advance_entry"
         f" --include {C}::_::end_section --include {C}::_::complete_section"
         f" --include {C}::_::apply_jump --include {C}::_::block_in"
         f" --include {C}::_::next --include {C}::_::new --include {C}::Entered"
-        f" --include {C}::StreamBlockPosition --include {C}::Chain")
+        f" --include {C}::StreamBlockPosition --include {C}::Chain"
+        f" --include {C}::ChainLabel --include {C}::_::get --include {C}::_::section_name"
+        " --include runvil_runtime::execute::section_context::_::section_name"
+        " --include runvil_runtime::execute::section_context::SectionContext"
+        f" --start-from {C}::Chain::section_name")
 
 # Recheck payload erasure, frame lifetime and caller effects on any edit.
 PINS = {
+    "section_name": "09a67f40b4e2cf0509da7fb5cee25c62a56b19743da5df471cc6b51049cf0a28",
+    "get": "746a57d1236c20d970987a91390b2c59d6da7aec35d91260d82a845e04336a5b",
     "advance_entry": "1a630bac6c8adbe08d801e35800fb4882756639453b06b0193b0039e611a6817",
-    "enter_section": "957710949121bc1a6e1083b702bb47755d5343b2b6def79eb856fa7328da5077",
+    "enter_section": "0ca151cd119da18ef520519ba866224f5ce6ce5a65e4b7eb194bb8ad2ea681fb",
     "end_section": "0ff39348bb54e237edbd38a51f4012aa04f5a1c14dc03d46781d30b41885e6f2",
     "apply_jump": "cae741486df1220631273fcb4db0784ab90ff98473c1abe958099a06e7f472b4",
     "complete_section": "62694ae21acf4737038fbeb1222a0047f10cd08f259c18abf573f0711c50baf1",
@@ -92,12 +98,19 @@ def specialize(folder: Path) -> str:
             or false_branch(entered) != ["index_mut", "pop", "finish"]
             or false_branch(popped) != ["finish"]):
         raise ValueError("review section entry, parent return and finish")
+    # The initial branch borrows the prompt. Once entered, reading the
+    # label must not consult the walk, which can already have advanced.
+    getter, = values(body("get"), "Switch")
+    if (calls(body("section_name")) != ["get"]
+            or [calls(arm) for arm in getter["branches"]] !=
+               [["current", "prompt", "deref", "name"], ["deref"], []]):
+        raise ValueError("review chain label lookup")
     setup = body("enter_section")
-    absent, counter, lookup, frame = values(setup, "Switch")
+    absent, counter, frame = values(setup, "Switch")
     if (calls(setup)[:5] != ["current", "prompt", "deref", "section", "is_none"]
             or false_branch(absent)[:2] != ["next_entry_id", "branch"]
-            or calls(counter["branches"][1]) != ["from_residual"] or calls(lookup["branches"][1])
-            or calls(frame["branches"][0]) != ["new", "name", "clone_into"]
+            or calls(counter["branches"][1]) != ["from_residual"]
+            or calls(frame["branches"][0]) != ["section_name", "clone", "new"]
             or calls(frame["branches"][1]) != ["from_residual"]
             or calls(body("block_in")) != ["get"]
             or calls(body("complete_section"))[6:12] != ["take", "read_var", "map_err",

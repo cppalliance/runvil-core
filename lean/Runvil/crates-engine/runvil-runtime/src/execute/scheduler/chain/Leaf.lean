@@ -139,13 +139,13 @@ open ClearEnded in
 /-- Dropping an ended slot's label cannot change which section is visible
     to an inbox lookup. The old behavior retained the same unparked slot
     with its previous label. Non-call and call parks both become absent. -/
-theorem visible_label (p : ClearEnded.Payload) (task query : List UInt32)
+theorem visible_label (p : ClearEnded.Payload) (initial : String) (task query : List UInt32)
     (before after : List Leaf.Row)
     (fits : before.length + 1 + after.length < 2^32) :
     let out := clear p
     let state : Leaf.State := if out.1.parked.isSome then .parked else .running
-    let new : Leaf.Row := ⟨task, state, out.1.entered_name.text⟩
-    let old : Leaf.Row := ⟨task, .running, p.1.entered_name.text⟩
+    let new : Leaf.Row := ⟨task, state, out.1.entered_name.read initial⟩
+    let old : Leaf.Row := ⟨task, .running, p.1.entered_name.read initial⟩
     Leaf.current (before ++ new :: after) query = Leaf.current (before ++ old :: after) query := by
   have gone := (cleared p).1.2.2.2.1
   simp only [gone, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]

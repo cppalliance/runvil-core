@@ -18,8 +18,8 @@ def local(x):
 
 
 def specialize(folder: Path) -> str:
-    # Recheck pinned setup and its four exits. Assume the two lookups
-    # of the unchanged walk and prompt give the same answer.
+    # Recheck pinned setup and its four exits. Assume the lookup in the builder
+    # agrees with the initial test of the unchanged walk and prompt.
     cursor["specialize"](folder)
     crate = json.loads((folder / "runvil_runtime.llbc").read_bytes())["translated"]
     fs = crate["fun_decls"]
@@ -64,7 +64,7 @@ def specialize(folder: Path) -> str:
     (reserved, (owner,)), = calls("next_entry_id")
     (built, args), (installed, (frame,)) = calls("new")
     (counter, (first,)), (creation, (second,)) = calls("branch")
-    _, check, _, ready = values(b, "Switch")
+    _, check, ready = values(b, "Switch")
     if (source(owner) != 1 or (reserved, built) != (first, second)
             or local(check["data"]["scrutinee"]) != counter or local(ready["data"]["scrutinee"]) != creation
             or not moved(args[3], counter) or not moved(frame, creation)):
@@ -79,10 +79,30 @@ def specialize(folder: Path) -> str:
     success = ready["branches"][0]
     if not writes or writes != [(d, r) for d, r in values(success, "Assign") if "Projection" in d["kind"]]:
         raise ValueError("frame write outside successful construction")
+    # The Arc must be cloned from the very frame installed on this path.
+    (label, (owner,)), = calls("section_name")
+    (shared, (borrow,)), = calls("clone")
+    clone, = [fs[c["call"]["func"]["Regular"]["kind"]["Fun"]] for c in values(b, "Call")
+              if name(fs[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1] == "clone"]
+    if (name(clone) != ("alloc", "rcs", "arc", None, "clone")
+            or local(bind[frame]["Use"][0]["Move"]) != local(bind[owner]["Ref"]["place"])
+            or source(borrow) != label):
+        raise ValueError("review shared section name")
+    # A borrowed frame name is required, even if a new helper would
+    # return text equal to that of the installed frame.
+    accessor, = [f for f in fs if f and name(f) ==
+                 ("runvil_runtime", "execute", "section_context", None, "section_name")]
+    if " ".join(accessor["item_meta"]["source_text"].split()) != (
+            "pub(super) fn section_name(&self) -> &Arc<str> { &self.section_name }"):
+        raise ValueError("review frame label borrow")
+    stores = set()
     for d, r in writes:
         ty, payload = bind[local(r["Use"][0]["Move"])]["Aggregate"]
-        if source(local(d)) != "entered" or ty["Adt"][1] != 1 or local(payload[0]["Move"]) != installed:
-            raise ValueError("chain does not install the new frame")
+        decl, variant, _ = ty["Adt"]
+        constructor = crate["type_decls"][decl["id"]]["kind"]["Enum"][variant]["name"]
+        stores.add((source(local(d)), constructor, local(payload[0]["Move"])))
+    if stores != {("entered", "Some", installed), ("entered_name", "Entered", shared)}:
+        raise ValueError("chain does not install the new frame and its name")
     init = {local(d): r for d, r in values(body("new"), "Assign")}
     arg = init[0]["Aggregate"][1][fields("Entered").index("frame")]
     if local(init[local(arg["Move"])]["Use"][0]["Move"]) != 1:
@@ -98,4 +118,12 @@ def specialize(folder: Path) -> str:
     match build text task with
     | some e => return (.failed e, next)
     | none => return (.installed text task, next)
+
+def labelCapture : CallbackLabels.Capture := .share
+
+def capture (attempt : Outcome ε × ClearEnded.NameBuffer) :
+    Option ClearEnded.NameBuffer × List CallbackLabels.Capture :=
+  match attempt with
+  | (.installed .., name) => (some name, [labelCapture])
+  | _ => (none, [])
 """

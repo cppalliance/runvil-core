@@ -373,7 +373,7 @@ run_cmd do
   let claims : List Lean.Name := [
       ``SeedSlots.worker, ``SeedSlots.refused, ``SeedSlots.child,
       ``SeedSlots.delivered,
-      ``CallbackLabels.bound,
+      ``CallbackLabels.bound, ``FrameEntry.last_label, ``FrameEntry.shared_label, ``FrameEntry.label_cost,
       ``FrameEntry.stopped, ``FrameEntry.spend, ``FrameEntry.installed,
       ``SysRead.selected, ``SysRead.absent, ``SysRead.firstModel,
       ``SectionJson.published, ``SectionJson.identity, ``SectionJson.luaIdentity, ``SectionJson.luaIndex,
@@ -733,7 +733,7 @@ run_cmd do
       ``Vfs.RelativeError.update_spec, ``Vfs.RelativeError.preserves,
       ``Vfs.RelativeError.already_relative, ``Vfs.RelativeError.rooted,
       ``ChainProgress.classify, ``ChainProgress.progress, ``ChainProgress.Prefix.cost,
-      ``ChainProgress.bounded, ``ChainProgress.straight,
+      ``ChainProgress.initial_cursor, ``ChainProgress.bounded, ``ChainProgress.straight,
       ``JsonTable.cycle, ``JsonTable.depth, ``JsonTable.too_many, ``JsonTable.balanced,
       ``JsonTable.invariant,
       ``ErrorMapping.stable, ``ErrorMapping.separate, ``ErrorMapping.stable_reason,

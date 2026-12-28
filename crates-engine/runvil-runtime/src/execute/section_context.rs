@@ -385,6 +385,11 @@ impl SectionContext {
         live_vm(self.vm.as_ref())
     }
 
+    /// Shared with the chain so it can still report this name between frames.
+    pub(super) fn section_name(&self) -> &Arc<str> {
+        &self.section_name
+    }
+
     /// The section entry's id: the value its Lua reads as `sys.id`, which
     /// the walk assigned when it entered the section.
     pub(super) fn entry_id(&self) -> &str {

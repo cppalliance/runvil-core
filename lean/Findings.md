@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — the scheduler copied the section name on creation and entry
+
+[Chain setup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) used to allocate the starting name and copy every successful entry's name into that string. The frame and callbacks already shared the same text. Both pointer comparisons failed independently before the fix. The chain now borrows the starting name, takes one Arc handle per successful entry and keeps the previous name across failures. The regression checks one surviving owner after the frame exits and none after cleanup. [FrameEntry](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FrameEntry.lean) rejects a private copy and a write on failed entry. JSON and published events have separate owners.
+
+Removing a redundant section lookup reduced [entry](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_chain_progress.py) from four compiled branches to three and 20 call sites to 16. The cursor projection stayed identical. Four interleaved Charon extractions per version took a median 1.40 s each, including the new label checks in the updated extraction scope. No measured speedup. Passing the walk and context to the label accessor shifted local numbers throughout [step_chain](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_step_chain.py). Binding observations by producer and field would reduce future review work.
+
 ## Fixed — spawning built a temporary chain context
 
 [Spawn preparation](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) used to clone or replace arguments in a temporary context before checking the model, target, access and child ID. [The task constructor](../crates-engine/runvil-runtime/src/execute/context.rs) then copied the handles again. With a store, the old path acquired nine references with supplied arguments or ten with inherited arguments. The single fork takes three or four respectively. The JSON payload was already moved or shared. [ForkContext](Runvil/crates-engine/runvil-runtime/src/execute/context/ForkContext.lean) counts direct Arc operations separately from the emitter's sink. A duplicate reference breaks the proof. [Tests](../crates-engine/runvil-runtime/src/execute/context-tests.rs) check text buffer identity, inherited arguments and independent turns. Arena rejection can still follow construction.
@@ -38,7 +44,7 @@ The [log](../crates-engine/runvil-lua/src/globals.rs) and two [library](../crate
 
 ## Fixed — ended chains retained the last section name
 
-[Chain cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) left the label buffer in every ended arena slot. A Rust regression measured 1,048,576 bytes of capacity before the fix and zero afterward. [ClearEnded](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ClearEnded.lean) checks that a fresh empty string replaces the old label. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) checks that removing it leaves inbox label lookup unchanged. Terminal events use the recorded task target.
+[Chain cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) left the label buffer in every ended arena slot. A Rust regression measured 1,048,576 bytes of capacity before the fix and zero afterward. [ClearEnded](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ClearEnded.lean) now checks that clearing the slot drops its last label handle. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) checks that removing it leaves inbox label lookup unchanged. Terminal events use the recorded task target.
 
 ## Fixed — ambiguity diagnostics allocated a string for every line
 
