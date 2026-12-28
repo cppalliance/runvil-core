@@ -203,6 +203,7 @@ import Runvil.«crates-engine».«runvil-lua».src.compactors.Clip
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.NativeDispatch
 import Runvil.crates.«runvil-vfs».src.real.RealWrite
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Absolute
+import Runvil.«crates-engine».«runvil-runtime».src.section_path.StartName
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Elision
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.FieldKeys
 import Runvil.crates.«runvil-vfs».src.real.Publication
@@ -373,6 +374,7 @@ run_cmd do
   let claims : List Lean.Name := [
       ``SeedSlots.worker, ``SeedSlots.refused, ``SeedSlots.child,
       ``SeedSlots.delivered,
+      ``StartName.present, ``StartName.fallback_iff, ``StartName.addressed, ``StartName.missing, ``StartName.probes,
       ``CallbackLabels.bound, ``FrameEntry.last_label, ``FrameEntry.shared_label, ``FrameEntry.label_cost,
       ``FrameEntry.stopped, ``FrameEntry.spend, ``FrameEntry.installed,
       ``SysRead.selected, ``SysRead.absent, ``SysRead.firstModel,
