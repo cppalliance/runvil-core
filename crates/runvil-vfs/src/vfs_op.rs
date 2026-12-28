@@ -237,7 +237,11 @@ impl RawWriteBody {
         let bytes = match (self.contents, self.contents_hex) {
             (Some(text), None) => text.into_bytes(),
             (None, Some(hex)) => hex_decode(&hex)?,
-            _ => return Err(E::custom("expected exactly one of contents or contents_hex")),
+            _ => {
+                return Err(E::custom(
+                    "expected exactly one of contents or contents_hex",
+                ));
+            }
         };
         Ok((self.path, bytes))
     }
@@ -411,9 +415,7 @@ impl<'de> Deserialize<'de> for VfsOp {
                 Self::Append { path, contents }
             }
             VfsOpWire::Read { path, start, end } => Self::Read { path, start, end },
-            VfsOpWire::ReadNumbered { path, start, end } => {
-                Self::ReadNumbered { path, start, end }
-            }
+            VfsOpWire::ReadNumbered { path, start, end } => Self::ReadNumbered { path, start, end },
             VfsOpWire::StrReplace { path, old, new } => Self::StrReplace { path, old, new },
             VfsOpWire::Delete { path } => Self::Delete { path },
             VfsOpWire::Glob { pattern } => Self::Glob { pattern },
@@ -448,10 +450,7 @@ mod bytes_obj {
         Hex { contents_hex: String },
     }
 
-    pub(super) fn serialize<S: Serializer>(
-        bytes: &[u8],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         let wire = if let Ok(text) = std::str::from_utf8(bytes) {
             BytesRef::Text { contents: text }
         } else {
@@ -546,10 +545,21 @@ mod tests {
             let raw = serde_json::to_value(&op).unwrap();
             assert_eq!(serde_json::from_value::<VfsOp>(raw).unwrap(), op);
         }
-        assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a", "contents": "x", "contents_hex": "78"}})).is_err());
+        assert!(
+            serde_json::from_value::<VfsOp>(
+                json!({"Write": {"path": "a", "contents": "x", "contents_hex": "78"}})
+            )
+            .is_err()
+        );
         assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a"}})).is_err());
-        assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a", "contents_hex": "+a"}})).is_err());
-        assert!(serde_json::from_value::<VfsOp>(json!({"Exists": {"path": "a", "extra": true}})).is_err());
+        assert!(
+            serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a", "contents_hex": "+a"}}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VfsOp>(json!({"Exists": {"path": "a", "extra": true}}))
+                .is_err()
+        );
 
         let outcomes = [
             VfsOutcome::Unit,
@@ -565,7 +575,14 @@ mod tests {
             let raw = serde_json::to_value(&outcome).unwrap();
             assert_eq!(serde_json::from_value::<VfsOutcome>(raw).unwrap(), outcome);
         }
-        assert!(serde_json::from_value::<VfsOutcome>(json!({"Bytes": {"contents": "a", "contents_hex": "61"}})).is_err());
-        assert!(serde_json::from_value::<VfsOutcome>(json!({"Bytes": {"contents_hex": "f"}})).is_err());
+        assert!(
+            serde_json::from_value::<VfsOutcome>(
+                json!({"Bytes": {"contents": "a", "contents_hex": "61"}})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VfsOutcome>(json!({"Bytes": {"contents_hex": "f"}})).is_err()
+        );
     }
 }

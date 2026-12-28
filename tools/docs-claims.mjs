@@ -121,8 +121,8 @@ const ENGINE_ROOTS = [
   "crates/runvil-vfs",
 ];
 const ENGINE_TEXT = /\.(rs|md|lua|toml|txt)$/;
-// Externally defined senses that keep a lowercase "harness".
-const ENGINE_HARNESS_ALLOWED = /harness = false|test harness/g;
+// Externally defined senses that keep a lowercase "harness" or "host_unreachable".
+const ENGINE_HARNESS_ALLOWED = /harness = false|test harness|host_unreachable/g;
 const ENGINE_RULES = [
   [/(?<![A-Za-z])host(s|ed|ing)?(?![A-Za-z])/i, 'names the Host: Engine crates say "the caller" or "application state"'],
   [/\b(workshop|papergate)\b/i, "names a Host application"],

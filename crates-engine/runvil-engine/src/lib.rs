@@ -8,14 +8,26 @@
 //!
 //! [`Run::step`] lists only newly issued effects in [`Step::Pending`].
 //! The caller tracks outstanding effects by id and answers each exactly
-//! once through [`Run::resume`]. After a partial answer the next step
-//! can list zero effects while earlier ones are still outstanding.
+//! once through [`Run::resume`], in any order. After a partial answer the
+//! next step can list zero effects while earlier ones are still outstanding.
 //! `withdrawn` names effects whose answers the run will discard, even
-//! effects issued in the same step. Answer skipped or aborted work with
-//! [`effect::EffectAnswer::Dropped`].
+//! effects issued in the same step; during normal execution each id appears
+//! once, and the step that decides the run re-lists every still-unanswered
+//! effect (earlier withdrawals included). Answer skipped or aborted work with
+//! [`effect::EffectAnswer::Dropped`]. Answering a non-withdrawn awaited effect
+//! with `Dropped` resumes its chain with `ErrorCode::Canceled`, which Lua
+//! `pcall` can catch while the cancel handle stays clear. Wrong variants,
+//! `Vfs` / `VfsReceipt` mismatches, unknown ids, and duplicate answers end
+//! the run with `ErrorCode::Internal`. Calling `step` again after `Step::Done`
+//! returns `Step::Done` with `ErrorCode::Internal`; `resume`, `deliver`, and
+//! `request_file` become no-ops after `Step::Done`.
 //! A tool whose call is open asks the caller for each file operation it
 //! needs, and the caller reports the request with [`Run::request_file`],
-//! so the run issues that operation as an effect too.
+//! which returns the `EffectId` that the next step emits.
+//! `survives_stop` on [`effect::Effect::ToolCall`] guides caller-driven
+//! cooperative stops; canceling through [`cancel::CancelHandle`] tears down
+//! every chain and withdraws every outstanding effect, including calls marked
+//! `survives_stop`.
 //!
 //! `waiting_for_input` means the main chain waits in `tasks.receive()`.
 //! [`Run::deliver`] or cancellation can wake it. Other tasks can still
@@ -32,11 +44,15 @@
 //! The first step checks the versions of the prompt and its linked prompts,
 //! then the arguments, then requirements. A failed check can return
 //! [`Step::Done`] before the first event. The Engine checks required Packs
-//! when the caller supplies a roster through [`RunParams::with_packs`],
+//! by [`PackId`](runvil_types::PackId) when the caller supplies a roster through
+//! [`RunParams::with_packs`] (vendor selection against `uses:` belongs to the
+//! caller before building the roster; omitting the roster skips declared-Pack
+//! checks, while passing an empty roster marks every declared Pack missing),
 //! and model requirements on fresh runs when the role map is nonempty.
 //! Such a map must include `default`. Playback checks current models when
-//! binding live work. Reserved Pack ids in the tool catalog or roster also
-//! count as gaps. [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet) reports the gaps together.
+//! binding live work. Reserved Pack ids (`adhoc`, `dynamic`, and `engine`)
+//! in the tool catalog or roster also count as gaps.
+//! [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet) reports the gaps together.
 //!
 //! The crate's `greeter` example is the loop for a prompt that never waits on
 //! a message, so it takes no `waiting_for_input` arm.

@@ -46,7 +46,10 @@ fn effect_ids() -> (EffectId, EffectId) {
         panic!("the fixture run issues an effect");
     };
     let first = effects[0].id;
-    run.resume(first, runvil_engine::effect::EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))));
+    run.resume(
+        first,
+        runvil_engine::effect::EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))),
+    );
     let Step::Pending { effects, .. } = run.step() else {
         panic!("the fixture run issues a second effect");
     };
@@ -147,7 +150,10 @@ fn the_requests_of_one_call_resolve_by_their_bound_effect_id() {
         path: "/second.md".to_owned(),
     };
     desk.deliver(first_id, Ok(VfsOutcome::Bool(true)));
-    assert!(poll(&mut second, &woken).is_pending(), "its outcome is bound separately");
+    assert!(
+        poll(&mut second, &woken).is_pending(),
+        "its outcome is bound separately"
+    );
     assert_eq!(
         poll(&mut first, &woken),
         Poll::Ready(Ok(VfsOutcome::Bool(true)))

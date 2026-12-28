@@ -793,7 +793,10 @@ fn range_failures_round_trip_only_the_line_readers_reasons() {
             .unwrap_err();
         assert!(matches!(failure, VfsError::InvalidRange { .. }));
         let mut raw = serde_json::to_value(&failure).unwrap();
-        assert_eq!(serde_json::from_value::<VfsError>(raw.clone()).unwrap(), failure);
+        assert_eq!(
+            serde_json::from_value::<VfsError>(raw.clone()).unwrap(),
+            failure
+        );
         raw["reason"] = json!("unknown backend rule");
         assert!(serde_json::from_value::<VfsError>(raw).is_err());
     }

@@ -174,10 +174,12 @@ fn anonymous_fanout_handles_retain_choices_and_requirements_until_rebound() {
             .collect::<BTreeSet<_>>();
         assert_eq!(tasks.len(), 2);
         assert!(!tasks.contains("0"));
-        for choice in choices
-            .iter()
-            .filter(|choice| matches!(choice.input["operation"].as_str(), Some("models.get" | "models.use" | "infer")))
-        {
+        for choice in choices.iter().filter(|choice| {
+            matches!(
+                choice.input["operation"].as_str(),
+                Some("models.get" | "models.use" | "infer")
+            )
+        }) {
             assert_eq!(choice.input["role"], "fast");
             assert!(!choice.input.to_string().contains("yesterday"));
             assert!(

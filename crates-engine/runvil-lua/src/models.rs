@@ -58,7 +58,10 @@ fn observe_handle<T: serde::Serialize + serde::de::DeserializeOwned>(
     field: &str,
     live: impl FnMut() -> Result<T>,
 ) -> mlua::Result<T> {
-    let target = if ModelRole::ALL.iter().any(|role| role.as_str() == binding.alias()) {
+    let target = if ModelRole::ALL
+        .iter()
+        .any(|role| role.as_str() == binding.alias())
+    {
         None
     } else {
         Some(binding.alias())

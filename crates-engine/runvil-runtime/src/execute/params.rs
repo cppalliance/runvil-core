@@ -190,9 +190,13 @@ impl RunParams {
     /// Lua sees the declared Packs and the Packs with a tool in the catalog.
     ///
     /// The run's first step checks each Pack that the prompt, or a prompt
-    /// it links, declares against the roster: one the roster lacks is
-    /// missing, and one it lists as unavailable fails the run with its
-    /// reason. A run given no roster checks no declared Pack.
+    /// it links, declares against the roster by [`PackId`] (matching a
+    /// `uses:` entry's vendor is the caller's job before assembling the
+    /// roster): one the roster lacks is missing, and one it lists as
+    /// unavailable fails the run with its reason. Reserved Pack ids (`adhoc`,
+    /// `dynamic`, and `engine`) in the roster or tool catalog also count as
+    /// gaps. Omitting `with_packs` skips declared-Pack checks, whereas
+    /// passing an empty roster rejects every declared Pack as missing.
     ///
     /// The caller reports each usable Pack's vendor, as it picked the
     /// Pack. Every tool-call and tool-result event for a catalog tool of
@@ -210,7 +214,10 @@ impl RunParams {
     /// Sets the run's Pack preludes, which the section VMs of the run
     /// install.
     ///
-    /// A prelude is Lua source that a Pack contributed. A section VM
+    /// A prelude contributes Lua source, a native opener
+    /// ([`Prelude::native`](crate::Prelude::native)), or both
+    /// ([`Prelude::with_native`](crate::Prelude::with_native)). When both are
+    /// present, the native opener runs first. A section VM
     /// installs the preludes of the Packs its own prompt declares, in the
     /// order that prompt declares them, and no other: the run's prompt and
     /// each prompt it links has its own `uses:` list. So the caller passes
@@ -269,10 +276,14 @@ impl RunParams {
         self
     }
 
-    /// Records or replays each task's model-dependent checks before dispatch.
-    /// During playback the current catalog remains visible to Lua, but role
-    /// requirements are checked when the caller binds new work. The caller
-    /// must rebind resumed requests before sending them to a deployment.
+    /// Records or replays each task's model-dependent checks and Lua model
+    /// observations (`models.available`, handle reads, and `sys.model`) before
+    /// dispatch. During playback, recorded observations replay up to each
+    /// task's cutoff, while new reads inspect the current catalog; role
+    /// requirements are checked when the caller binds new work. An undecodable
+    /// outcome notifies [`ModelDecisions::invalid_outcome`] and interrupts
+    /// only the affected run through its private child cancel handle. The
+    /// caller must rebind resumed requests before sending them to a deployment.
     #[must_use]
     pub fn with_model_decisions(mut self, decisions: Arc<dyn ModelDecisions>) -> RunParams {
         self.resolution.decisions = Some(decisions);

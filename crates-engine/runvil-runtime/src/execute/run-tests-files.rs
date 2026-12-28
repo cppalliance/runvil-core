@@ -426,7 +426,10 @@ fn a_file_request_on_a_run_whose_result_is_decided_leaves_that_result() {
 fn a_file_request_on_a_run_that_has_returned_done_does_nothing() {
     let mut run = files_run(&[("Only", "return 'x'")], &VfsRef::default());
     assert_eq!(run.finished().as_deref(), Ok("x"));
-    assert_eq!(run.request_file(EffectId(0), write("/note.md", "x")), Ok(None));
+    assert_eq!(
+        run.request_file(EffectId(0), write("/note.md", "x")),
+        Ok(None)
+    );
     let (result, events) = run.finish();
     assert!(
         events.is_empty(),

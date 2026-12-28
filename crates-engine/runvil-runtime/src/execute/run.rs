@@ -51,11 +51,12 @@ pub enum Step {
         /// unperformed, or abort it, and answer it
         /// [`EffectAnswer::Dropped`]; it still owes each one answer. A step
         /// withdraws every effect whose chain stopped waiting on it, and
-        /// the step that decides the run's result withdraws every effect
-        /// still outstanding, so a caller that follows this list drops
-        /// everything it holds for the run. It may name an effect that
-        /// `effects` lists, because one step can issue an effect and then
-        /// withdraw it.
+        /// the step that decides the run's result re-lists every effect
+        /// still outstanding (including earlier unanswered withdrawals), so
+        /// a caller that follows this list drops everything it holds for
+        /// the run. During normal execution each withdrawn id is reported
+        /// once. It may name an effect that `effects` lists, because one
+        /// step can issue an effect and then withdraw it.
         withdrawn: Vec<EffectId>,
         /// The main chain waits on its inbox, so only [`Run::deliver`] or
         /// a cancel can move it.
@@ -150,11 +151,26 @@ impl Run {
 
     /// Advances the run until it needs an answer, and returns the effects
     /// it issued and the events it reported.
+    ///
+    /// Calling `step` again after it has returned [`Step::Done`] returns
+    /// [`Step::Done`] with [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal).
     pub fn step(&mut self) -> Step {
         self.scheduler.step()
     }
 
     /// Delivers the answer to one effect the run issued.
+    ///
+    /// Effects may be answered in any order, each exactly once. A
+    /// [`Vfs`](Effect::Vfs) effect takes [`EffectAnswer::Vfs`] for
+    /// [`VfsAsker::Lua`] and [`EffectAnswer::VfsReceipt`] for
+    /// [`VfsAsker::Tool`]. Answering a non-withdrawn awaited effect with
+    /// [`EffectAnswer::Dropped`] resumes its waiting chain with
+    /// [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled) (which Lua
+    /// `pcall` can catch while the run's cancel handle stays clear; for
+    /// `VfsAsker::Tool` it leaves the tool call open). A wrong variant, a
+    /// `Vfs` / `VfsReceipt` mismatch, an unknown id, or a duplicate answer
+    /// ends the run with [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal).
+    /// After [`Step::Done`], `resume` is a no-op.
     pub fn resume(&mut self, id: EffectId, answer: EffectAnswer) {
         self.scheduler.resume(id, answer);
     }
@@ -421,10 +437,12 @@ pub enum Effect {
         /// The model of the round that asked for the call; `None` for a
         /// script call.
         model: Option<ModelDescriptor>,
-        /// Whether a stop leaves the call in flight, from the binding the
-        /// call resolved to: the run catalog's flag for a catalog tool, and
-        /// the flag the section entry's render gave a tool only the model
-        /// sees.
+        /// Whether a caller-driven cooperative stop leaves the call in flight,
+        /// from the binding the call resolved to: the run catalog's flag for
+        /// a catalog tool, and the flag the section entry's render gave a tool
+        /// only the model sees. Canceling through `CancelHandle::cancel` tears
+        /// down every chain and withdraws every outstanding effect, including
+        /// calls with `survives_stop: true`.
         survives_stop: bool,
     },
     /// One file operation, which the caller performs with
@@ -677,9 +695,7 @@ impl Effect {
 pub enum EffectAnswer {
     /// The model round's completion paired with the resolved dispatch model
     /// descriptor, or its failure.
-    Chat(
-        std::result::Result<(Box<InferenceResponse>, Box<ModelDescriptor>), runvil_types::Error>,
-    ),
+    Chat(std::result::Result<(Box<InferenceResponse>, Box<ModelDescriptor>), runvil_types::Error>),
     /// Each offered Pack's rendered tools for each set, in the order the
     /// render asked.
     Render(Vec<PackToolSets<ToolDescriptor>>),

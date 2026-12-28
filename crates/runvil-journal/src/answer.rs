@@ -261,8 +261,11 @@ mod tests {
         let second = ToolCall::from_parts("c2", "bare", json!({})).expect("call 2");
         let original =
             InferenceResponse::tool_calls("gemini-2.5-pro", vec![first, second]).unwrap();
-        let stored = of_chat(&Ok((Box::new(original.clone()), test_model("gemini-2.5-pro"))))
-            .expect("serializes");
+        let stored = of_chat(&Ok((
+            Box::new(original.clone()),
+            test_model("gemini-2.5-pro"),
+        )))
+        .expect("serializes");
         let EffectAnswer::Chat(Ok((rebuilt, _))) = chat(&stored).expect("rebuilds") else {
             panic!("expected response");
         };

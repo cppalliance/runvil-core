@@ -212,7 +212,10 @@ impl Prelude {
 /// Kept outside the facade so `runvil-engine` only exposes `Prelude::has_native`.
 #[must_use]
 pub fn native_opener(prelude: &Prelude) -> Option<&NativePrelude> {
-    prelude.native.as_ref().map(|AssertUnwindSafe(opener)| opener)
+    prelude
+        .native
+        .as_ref()
+        .map(|AssertUnwindSafe(opener)| opener)
 }
 
 #[cfg(test)]

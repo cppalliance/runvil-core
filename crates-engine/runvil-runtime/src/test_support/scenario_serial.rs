@@ -174,7 +174,11 @@ pub(crate) fn chat_answer(reply: &ScriptedReply) -> EffectAnswer {
         None,
         None,
     );
-    EffectAnswer::Chat(reply.answer().map(|response| (Box::new(response), Box::new(model))))
+    EffectAnswer::Chat(
+        reply
+            .answer()
+            .map(|response| (Box::new(response), Box::new(model))),
+    )
 }
 
 /// The answer to `effect`, a render, that leaves every offered tool as

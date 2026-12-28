@@ -125,7 +125,9 @@ impl Entry {
 /// Signed Unix-epoch timestamps (`{ secs, nanos }`) so pre-epoch metadata
 /// round-trips without losing sub-second precision.
 mod opt_time {
-    use super::{Deserialize, Deserializer, Duration, Serialize, Serializer, SystemTime, UNIX_EPOCH, de};
+    use super::{
+        Deserialize, Deserializer, Duration, Serialize, Serializer, SystemTime, UNIX_EPOCH, de,
+    };
 
     const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
@@ -227,8 +229,14 @@ mod tests {
         let entry = Entry::new("link", stat.clone()).with_description(Some("info".to_owned()));
         let raw = serde_json::to_value(&entry).unwrap();
         assert_eq!(raw["stat"]["file_type"], "symlink");
-        assert_eq!(raw["stat"]["modified"], serde_json::json!({"secs": 1, "nanos": 500_000_000}));
-        assert_eq!(raw["stat"]["created"], serde_json::json!({"secs": -2, "nanos": 500_000_000}));
+        assert_eq!(
+            raw["stat"]["modified"],
+            serde_json::json!({"secs": 1, "nanos": 500_000_000})
+        );
+        assert_eq!(
+            raw["stat"]["created"],
+            serde_json::json!({"secs": -2, "nanos": 500_000_000})
+        );
         assert_eq!(serde_json::from_value::<Entry>(raw).unwrap(), entry);
         let mut bad = serde_json::to_value(&stat).unwrap();
         bad["modified"]["nanos"] = serde_json::json!(1_000_000_000);
