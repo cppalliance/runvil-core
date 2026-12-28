@@ -56,7 +56,7 @@ impl PluginSet {
             Ok(snapshot) => self
                 .plugins
                 .iter()
-                .map(|plugin| plugin.attach_snapshot(&snapshot))
+                .map(|plugin| host_plugin_loader::attach_snapshot(plugin, &snapshot))
                 .collect(),
             Err(error) => self.plugins.iter().map(|_| Err(error.clone())).collect(),
         };
@@ -87,7 +87,7 @@ impl PluginSet {
         let mut entries = Vec::with_capacity(selected_set.plugins.len());
         for plugin in &selected_set.plugins {
             if plugins.iter().any(|name| name == plugin.name()) {
-                entries.push(Ok(plugin.attach_snapshot(&snapshot)?));
+                entries.push(Ok(host_plugin_loader::attach_snapshot(plugin, &snapshot)?));
             } else {
                 entries.push(Err(Error::setup(
                     "plugins",

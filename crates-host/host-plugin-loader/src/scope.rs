@@ -81,41 +81,41 @@ impl Plugin {
         resources: &HostResources,
     ) -> Result<Arc<Attachment>, Error> {
         let resource_text = read_resources(resources)?;
-        self.attach_snapshot(&resource_text)
+        attach_snapshot(self, &resource_text)
     }
+}
 
-    /// Attaches a new Host using a pre-read JSON object snapshot so multiple
-    /// Plugins attached together observe the exact same environment.
-    ///
-    /// # Errors
-    /// Returns the Plugin's refusal, callback misuse or failing status.
-    pub fn attach_snapshot(
-        self: &Arc<Self>,
-        resource_text: &str,
-    ) -> Result<Arc<Attachment>, Error> {
-        let mut call = RvCall {
-            resources: session::rv_str(resource_text),
-            ..new_call(RV_HOST_ATTACH, self.instance.plugin)
+/// Attaches a new Host using a pre-read JSON object snapshot so multiple
+/// Plugins attached together observe the exact same environment.
+///
+/// # Errors
+/// Returns the Plugin's refusal, callback misuse or failing status.
+pub fn attach_snapshot(
+    plugin: &Arc<Plugin>,
+    resource_text: &str,
+) -> Result<Arc<Attachment>, Error> {
+    let mut call = RvCall {
+        resources: session::rv_str(resource_text),
+        ..new_call(RV_HOST_ATTACH, plugin.instance.plugin)
+    };
+    let (status, session) = session::open(RV_HOST_ATTACH, |ctx| {
+        let args = RvAttachArgs {
+            size: size_field::<RvAttachArgs>(),
+            reserved: 0,
+            ctx,
+            refuse: session::refuse::<RV_HOST_ATTACH>,
+            reserved_settings: zero_str(),
         };
-        let (status, session) = session::open(RV_HOST_ATTACH, |ctx| {
-            let args = RvAttachArgs {
-                size: size_field::<RvAttachArgs>(),
-                reserved: 0,
-                ctx,
-                refuse: session::refuse::<RV_HOST_ATTACH>,
-                reserved_settings: zero_str(),
-            };
-            call.args = (&raw const args).cast();
-            // SAFETY: this loaded Plugin owns the entry and instance.
-            // The fresh call and arguments live until the entry returns.
-            unsafe { (self.instance.entry)(&raw mut call) }
-        });
-        check_scope(self, "RV_HOST_ATTACH", status, session)?;
-        Ok(Arc::new(Attachment {
-            plugin: Arc::clone(self),
-            plugin_host: call.plugin_host,
-        }))
-    }
+        call.args = (&raw const args).cast();
+        // SAFETY: this loaded Plugin owns the entry and instance.
+        // The fresh call and arguments live until the entry returns.
+        unsafe { (plugin.instance.entry)(&raw mut call) }
+    });
+    check_scope(plugin, "RV_HOST_ATTACH", status, session)?;
+    Ok(Arc::new(Attachment {
+        plugin: Arc::clone(plugin),
+        plugin_host: call.plugin_host,
+    }))
 }
 
 impl Attachment {
