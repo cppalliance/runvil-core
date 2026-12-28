@@ -40,7 +40,7 @@ theorem policy (h : FileRequest.Hooks A P VfsOp S E)
     (FileRequest.Allowed declared op →
       ∀ posted p, Registered posted s.effects →
         (s.rest.chains chain).ctx = some p → s.effects.next_effect.toNat + 1 < 2^64 →
-        ∃ next, Public.requestFile h ⟨s⟩ call op = .ok (.ok (), next) ∧
+        ∃ next, Public.requestFile h ⟨s⟩ call op = .ok (.ok (some s.effects.next_effect), next) ∧
           Registered posted next.scheduler.effects ∧
           Added s.effects next.scheduler.effects chain p (.Vfs (.Tool call) access op) .ToolVfs) := by
   have live : s.effects.asking call = .ok (.Awaited chain access declared) := by

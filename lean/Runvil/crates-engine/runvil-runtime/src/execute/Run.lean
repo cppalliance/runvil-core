@@ -33,7 +33,7 @@ def deliver {m : Type → Type} [Monad m] {T X Events : Type}
 
 def requestFile (h : FileRequest.Hooks A P VfsOp S E)
     (self : Run (FileRequest.State A P VfsOp S E)) (call : UInt64) (op : VfsOp) :
-    M (Except VfsError Unit × Run (FileRequest.State A P VfsOp S E)) := do
+    M (Except VfsError (Option UInt64) × Run (FileRequest.State A P VfsOp S E)) := do
   let (r, s) ←
     FileRequest.request h self.scheduler call op
   pure (r, { scheduler := s })
@@ -122,7 +122,7 @@ theorem tool_file (h : FileRequest.Hooks A P VfsOp S (Diagnostic L F))
     (room : s.effects.next_effect.toNat + 1 < 2^64) :
     let id := s.effects.next_effect
     let item : Issued P (FileRequest.Effect A VfsOp) := ⟨id, p, .Vfs (.Tool call) access op⟩
-    ∃ run, requestFile h ⟨s⟩ call op = .ok (.ok (), run) ∧
+    ∃ run, requestFile h ⟨s⟩ call op = .ok (.ok (some id), run) ∧
       (advance d run.scheduler = .ok run.scheduler →
         ∃ events withdrawn input next,
           step d run = .ok (.Pending (s.effects.issued.push item) events withdrawn input, next) ∧

@@ -148,7 +148,7 @@ theorem request_file {s : FileRequest.State A P VfsOp S Err}
     {changes : Bool} (openCall : s.effects.asking call = .ok (.Awaited c access changes))
     (allowed : FileRequest.Allowed changes op)
     (stamp : (s.rest.chains c).ctx = some p) (space : s.effects.next_effect.toNat + 1 < 2^64) :
-    ∃ next, Public.requestFile h ⟨s⟩ call op = .ok (.ok (), next) ∧
+    ∃ next, Public.requestFile h ⟨s⟩ call op = .ok (.ok (some s.effects.next_effect), next) ∧
       Registered posted next.scheduler.effects ∧
       Added s.effects next.scheduler.effects c p (.Vfs (.Tool call) access op) .ToolVfs := by
   rw [Public.requestFile, FileRequest.open_call h s call op c access active openCall allowed p stamp space]

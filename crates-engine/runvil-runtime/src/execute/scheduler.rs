@@ -462,6 +462,10 @@ impl Scheduler {
 
     /// Applies one file request of the open tool call `call`.
     ///
+    /// Returns `Ok(Some(id))` for the issued `Vfs` effect, or `Ok(None)` when
+    /// no effect is issued (withdrawn call, exhausted stamps, invalid call
+    /// ending the run, or finished run).
+    ///
     /// # Errors
     /// Returns [`VfsError::PermissionDenied`] when a tool whose descriptor
     /// leaves `changes_files` false asks for a mutating file operation.
@@ -469,9 +473,9 @@ impl Scheduler {
         &mut self,
         call: EffectId,
         op: VfsOp,
-    ) -> std::result::Result<(), VfsError> {
+    ) -> std::result::Result<Option<EffectId>, VfsError> {
         if matches!(self.phase, Phase::Done) {
-            return Ok(());
+            return Ok(None);
         }
         match self.effects.asking(call) {
             Asking::Awaited(chain, access, changes_files) => {
@@ -486,17 +490,19 @@ impl Scheduler {
                     access,
                     op,
                 };
-                if self.issue(chain, effect, Continuation::ToolVfs).is_none() {
+                if let Some(id) = self.issue(chain, effect, Continuation::ToolVfs) {
+                    Ok(Some(id))
+                } else {
                     self.end(Err(error::make_stamp_limit_error()));
+                    Ok(None)
                 }
-                Ok(())
             }
-            Asking::Orphaned => Ok(()),
+            Asking::Orphaned => Ok(None),
             Asking::NotACall => {
                 self.end(Err(error::make_internal_error(
                     "a file request named an effect that is no outstanding tool call of the run",
                 )));
-                Ok(())
+                Ok(None)
             }
         }
     }

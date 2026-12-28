@@ -30,7 +30,8 @@ PATH = """def execute.scheduler.op_path (op : runvil_vfs.vfs_op.VfsOp) : RustM S
 REQUEST = """def execute.scheduler.Scheduler.request_file
   (self : execute.scheduler.Scheduler) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :
-  RustM ((core.result.Result Unit runvil_vfs.error.VfsError) ×
+  RustM ((core.result.Result (core.option.Option execute.run.EffectId)
+    runvil_vfs.error.VfsError) ×
     execute.scheduler.Scheduler)
   := do"""
 
@@ -47,7 +48,7 @@ def specialize(folder: Path) -> str:
     result += "\n\ndef is_mutating (op : VfsOp) : M Bool := do" + body(MUTATING)
     result += "\n\ndef op_path (op : VfsOp) : M String := do" + body(PATH)
     result += """\n\ndef request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
-    (call : UInt64) (op : VfsOp) : M (Except VfsError Unit × State A P VfsOp S E) := do""" + body(REQUEST)
+    (call : UInt64) (op : VfsOp) : M (Except VfsError (Option UInt64) × State A P VfsOp S E) := do""" + body(REQUEST)
     for old, new in {
         "execute.scheduler.chain.ChainArena.Insts.CoreOpsIndexIndexChainIndexChain.index": "lookup",
         "self.chains": "self.rest.chains",

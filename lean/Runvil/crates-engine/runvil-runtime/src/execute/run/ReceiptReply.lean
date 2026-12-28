@@ -59,7 +59,7 @@ theorem round_trip {s : File A P S} {posted : List (Item A P)}
     let k := s.effects.next_effect
     let item : Item A P := ⟨k, p, .Vfs (.Tool call) tool.access op⟩
     k ≠ call ∧ ∃ next : File A P S,
-      Public.requestFile request ⟨s⟩ call op = .ok (.ok (), ⟨next⟩) ∧
+      Public.requestFile request ⟨s⟩ call op = .ok (.ok (some k), ⟨next⟩) ∧
       next.effects.take_step = .ok ((s.effects.issued.push item,
         (report next.effects).toArray), (collected next).effects) ∧
       ∃ final : File A P S,

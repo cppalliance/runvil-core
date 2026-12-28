@@ -285,7 +285,7 @@ impl Driver {
                 && !registered.ops.is_empty()
             {
                 for op in &registered.ops {
-                    self.run.request_file(id, op.clone())?;
+                    let _ = self.run.request_file(id, op.clone())?;
                 }
                 let answer = EffectAnswer::ToolCall((registered.handler)(args));
                 self.pending_tool = Some((held, answer));

@@ -124,9 +124,12 @@ fn undeclared_mutations_leave_the_same_tool_call_open_for_reading() {
     let read = VfsOp::Exists {
         path: source.to_owned(),
     };
-    run.request_file(call, read.clone())
-        .expect("a read needs no changes_files declaration");
+    let issued_id = run
+        .request_file(call, read.clone())
+        .expect("a read needs no changes_files declaration")
+        .expect("an open call issues a file effect");
     let (file, effect) = only_effect(run.step());
+    assert_eq!(file, issued_id);
     assert!(matches!(
         effect,
         Effect::Vfs { asker: VfsAsker::Tool { call: owner }, op, .. }
@@ -147,12 +150,15 @@ fn a_file_request_is_issued_as_a_vfs_effect_that_names_the_call_and_the_call_sta
     let (call, made_by) = tool_call(&effects);
 
     let op = write("/note.md", "from the tool");
-    run.request_file(call, op.clone())
-        .expect("request accepted");
+    let issued_id = run
+        .request_file(call, op.clone())
+        .expect("request accepted")
+        .expect("open call returns its file effect id");
     let (effects, events, withdrawn) = run.stepped();
     let [issued] = effects.as_slice() else {
         panic!("the request is the step's one effect: {effects:?}");
     };
+    assert_eq!(issued.id, issued_id);
     let Effect::Vfs {
         asker,
         access,
@@ -282,8 +288,11 @@ fn a_file_request_for_a_call_whose_chain_stopped_waiting_is_discarded() {
     assert_eq!(withdrawn, [call]);
     let second_store = store_call(&effects);
 
-    run.request_file(call, write("/late.md", "x"))
-        .expect("request accepted");
+    assert_eq!(
+        run.request_file(call, write("/late.md", "x")),
+        Ok(None),
+        "a withdrawn call issues no file effect"
+    );
     run.assert_still_waiting();
 
     run.resume(call, EffectAnswer::Dropped);
@@ -311,8 +320,11 @@ fn a_file_request_that_names_a_withdrawn_effect_that_is_no_tool_call_is_discarde
     assert_eq!(withdrawn, [call, file]);
     let second_store = store_call(&effects);
 
-    run.request_file(file, write("/late.md", "x"))
-        .expect("request accepted");
+    assert_eq!(
+        run.request_file(file, write("/late.md", "x")),
+        Ok(None),
+        "a withdrawn non-tool effect issues no file effect"
+    );
     run.assert_still_waiting();
 
     run.resume(call, EffectAnswer::Dropped);
@@ -339,14 +351,13 @@ fn a_file_request_for_an_id_that_names_no_open_tool_call_ends_the_run_with_an_in
     let mut run = one_call_run(&VfsRef::default());
     let (effects, ..) = run.stepped();
     let (call, ..) = tool_call(&effects);
-    run.request_file(EffectId(call.0 + 99), op())
-        .expect("request accepted");
+    assert_eq!(run.request_file(EffectId(call.0 + 99), op()), Ok(None));
     assert_ended_as_no_call(&mut run, call);
 
     let mut run = files_run(&[("Only", "return store.exists('x')")], &VfsRef::default());
     let (effects, ..) = run.stepped();
     let store = store_call(&effects);
-    run.request_file(store, op()).expect("request accepted");
+    assert_eq!(run.request_file(store, op()), Ok(None));
     assert_ended_as_no_call(&mut run, store);
 
     let mut run = files_run(
@@ -361,7 +372,7 @@ fn a_file_request_for_an_id_that_names_no_open_tool_call_ends_the_run_with_an_in
     run.resume(answered, echoed("first"));
     let (effects, ..) = run.stepped();
     let (open, ..) = tool_call(&effects);
-    run.request_file(answered, op()).expect("request accepted");
+    assert_eq!(run.request_file(answered, op()), Ok(None));
     assert_ended_as_no_call(&mut run, open);
 }
 
@@ -401,8 +412,10 @@ fn a_file_request_on_a_run_whose_result_is_decided_leaves_that_result() {
     assert!(ended(&events), "the chain returned: {events:?}");
     assert_eq!(withdrawn, [file]);
 
-    run.request_file(EffectId(file.0 + 99), write("/late.md", "x"))
-        .expect("request accepted");
+    assert_eq!(
+        run.request_file(EffectId(file.0 + 99), write("/late.md", "x")),
+        Ok(None)
+    );
     run.assert_still_waiting();
 
     run.resume(file, EffectAnswer::Dropped);
@@ -413,8 +426,7 @@ fn a_file_request_on_a_run_whose_result_is_decided_leaves_that_result() {
 fn a_file_request_on_a_run_that_has_returned_done_does_nothing() {
     let mut run = files_run(&[("Only", "return 'x'")], &VfsRef::default());
     assert_eq!(run.finished().as_deref(), Ok("x"));
-    run.request_file(EffectId(0), write("/note.md", "x"))
-        .expect("request accepted");
+    assert_eq!(run.request_file(EffectId(0), write("/note.md", "x")), Ok(None));
     let (result, events) = run.finish();
     assert!(
         events.is_empty(),

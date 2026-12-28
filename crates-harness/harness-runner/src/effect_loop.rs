@@ -827,19 +827,42 @@ impl Driver<'_> {
                             .await
                             .map(drop);
                     }
-                    if let Some(op) = self
+                    if let Some((ticket, op)) = self
                         .flights
                         .desk(call)
                         .and_then(|desk| desk.files.next_request())
                     {
-                        if let Err(error) = self.run.request_file(call, op) {
-                            if let Some(desk) = self.flights.desk(call) {
-                                desk.files.deliver(Err(error));
+                        match self.run.request_file(call, op) {
+                            Ok(Some(effect_id)) => {
+                                if let Some(desk) = self.flights.desk(call) {
+                                    desk.files.bind(effect_id, ticket);
+                                }
+                                self.requested = true;
+                                return Ok(());
                             }
-                            return Ok(());
+                            Ok(None) => {
+                                if let Some(desk) = self.flights.desk(call) {
+                                    if desk.replaying {
+                                        desk.files.clear_ticket(ticket);
+                                    } else {
+                                        desk.files.deliver_ticket(
+                                            ticket,
+                                            Err(VfsError::ScopeEnded {
+                                                path: String::new(),
+                                            }),
+                                        );
+                                    }
+                                }
+                                self.requested = true;
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                if let Some(desk) = self.flights.desk(call) {
+                                    desk.files.deliver_ticket(ticket, Err(error));
+                                }
+                                return Ok(());
+                            }
                         }
-                        self.requested = true;
-                        return Ok(());
                     }
                 }
                 Woken::Landed(id, provenance, answer) => {
@@ -1266,7 +1289,7 @@ impl Driver<'_> {
             // History keeps the original observation. The Engine consumes
             // its receipt and only the replay scheduler needs to wake up.
             self.answer(id, provenance, answer, None).await?;
-            files.acknowledge();
+            files.acknowledge(id);
             return Ok(());
         }
         let outcome = perform_contained(access, op);
@@ -1278,7 +1301,7 @@ impl Driver<'_> {
             Some(&outcome),
         )
         .await?;
-        files.deliver(outcome);
+        files.deliver(id, outcome);
         Ok(())
     }
 

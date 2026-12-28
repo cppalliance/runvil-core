@@ -118,7 +118,7 @@ def op_path (op : VfsOp) : M String := do
     asStr «from»
 
 def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
-    (call : UInt64) (op : VfsOp) : M (Except VfsError Unit × State A P VfsOp S E) := do
+    (call : UInt64) (op : VfsOp) : M (Except VfsError (Option UInt64) × State A P VfsOp S E) := do
   let (p, b) ←
     match self.phase with
     | Phase.Fresh =>
@@ -128,7 +128,7 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
     | Phase.Ending _ => ok (self.phase, false)
     | Phase.Done => ok (Phase.Done, true)
   if b
-  then ok (Except.ok (), { self with phase := p })
+  then ok (Except.ok none, { self with phase := p })
   else
     let a ← EffectTable.asking self.effects call
     match a with
@@ -145,8 +145,8 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
           let e ← ok hooks.stampLimit
           let self2 ←
             hooks.finish self1 (Except.error e)
-          ok (Except.ok (), self2)
-        else ok (Except.ok (), self1)
+          ok (Except.ok none, self2)
+        else ok (Except.ok o, self1)
       else
         let b1 ← is_mutating op
         if b1
@@ -170,10 +170,10 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
             let e ← ok hooks.stampLimit
             let self2 ←
               hooks.finish self1 (Except.error e)
-            ok (Except.ok (), self2)
-          else ok (Except.ok (), self1)
+            ok (Except.ok none, self2)
+          else ok (Except.ok o, self1)
     | Asking.Orphaned =>
-      ok (Except.ok (), { self with phase := p })
+      ok (Except.ok none, { self with phase := p })
     | Asking.NotACall =>
       let e ←
         hooks.internal (
@@ -181,7 +181,7 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
       let self1 ←
         hooks.finish { self with phase := p }
           (Except.error e)
-      ok (Except.ok (), self1)
+      ok (Except.ok none, self1)
 -- END generated
 
 /-- A successful stamp labels the new effect with that precise provenance.
@@ -244,8 +244,8 @@ private theorem permitted (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (i
       let (id, next) ← issue s chain (.Vfs (.Tool i) access op) .ToolVfs
       if ← missing id then
         let ended ← h.finish next (.error h.stampLimit)
-        ok (.ok (), ended)
-      else ok (.ok (), next)) := by
+        ok (.ok none, ended)
+      else ok (.ok id, next)) := by
   unfold request
   rw [openCall, (classification op).1]
   cases s with
@@ -265,7 +265,7 @@ theorem stamp_limit (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (i : UIn
     (empty : (s.rest.chains chain).ctx = none) :
     request h s i op = (do
       let ended ← h.finish s (.error h.stampLimit)
-      ok (.ok (), ended)) := by
+      ok (.ok none, ended)) := by
   rw [permitted h s i op chain access active authorized allowed, issue_refused _ chain _ _ empty]
   rfl
 
@@ -280,7 +280,7 @@ theorem open_call (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (i : UInt6
     let id := s.effects.next_effect
     let item : Issued P (Effect A VfsOp) :=
       ⟨id, p, .Vfs (.Tool i) access op⟩
-    request h s i op = ok (.ok (), { s with effects := { s.effects with
+    request h s i op = ok (.ok (some id), { s with effects := { s.effects with
       next_effect := id + 1
       issued := s.effects.issued.push item
       outstanding := s.effects.outstanding.insert id (some ⟨chain, .ToolVfs⟩) } }) := by
@@ -293,7 +293,7 @@ theorem invalid_call (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (op : V
     (i : UInt64) (active : s.phase ≠ .Done) (bad : s.effects.asking i = ok .NotACall) :
     ∃ msg, request h s i op = (do
       let ended ← h.finish s (.error (← h.internal msg))
-      ok (.ok (), ended)) := by
+      ok (.ok none, ended)) := by
   unfold request
   rw [bad]
   cases s with
@@ -309,8 +309,8 @@ theorem closed_call (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (op : Vf
     if xs.any (History.Event.pays i) then
       ∃ msg, request h s i op = (do
       let ended ← h.finish s (.error (← h.internal msg))
-      ok (.ok (), ended))
-    else request h s i op = ok (.ok (), s) := by
+      ok (.ok none, ended))
+    else request h s i op = ok (.ok none, s) := by
   split
   · rename_i paid
     exact invalid_call h s op i active (by rw [History.access_after_issue issued history, ite_eq_left paid])
@@ -321,7 +321,7 @@ theorem closed_call (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (op : Vf
     cases s with | mk t phase rest => cases phase <;> rfl
 
 theorem finished (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (op : VfsOp) (i : UInt64)
-    (done : s.phase = .Done) : request h s i op = ok (.ok (), s) := by
+    (done : s.phase = .Done) : request h s i op = ok (.ok none, s) := by
   cases s with | mk t phase rest => cases phase <;> first | rfl | contradiction
 
 end Runvil.FileRequest

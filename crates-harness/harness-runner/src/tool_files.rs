@@ -7,12 +7,12 @@
 //! first polled, and the call's id joins the run's [`Asked`] queue, which
 //! wakes the effect loop. The loop takes the call's oldest request off
 //! the desk and reports it to the run, and the run issues it as a `Vfs`
-//! effect whose asker is the call. The loop performs that effect inline,
-//! records its answer, and hands the whole outcome to the desk, which
-//! wakes the request's future. The run issues the effects of one call in
-//! the order the loop reported its requests, so the desk matches each
-//! outcome to the oldest request it sent. Replay uses the same tickets
-//! and queue, but waits only for the driver to commit the recorded receipt.
+//! effect whose asker is the call. The loop binds the returned
+//! `EffectId` to the request's ticket, performs that effect inline,
+//! records its answer, and hands the whole outcome to the desk for that
+//! `EffectId`, which wakes the request's future. Replay uses the same
+//! tickets and queue, but waits only for the driver to commit the recorded
+//! receipt.
 //!
 //! A request whose future is dropped before the loop takes it is never
 //! reported. One dropped later stays reported, so the loop still performs
@@ -130,9 +130,9 @@ struct Requests {
     next: u64,
     /// The requests the loop has not taken, oldest first.
     queued: VecDeque<(u64, VfsOp)>,
-    /// The requests the loop reported to the run, oldest first, each
-    /// owed an outcome.
-    sent: VecDeque<u64>,
+    /// The requests the loop reported to the run, keyed by the issued file
+    /// effect's id, each owed an outcome.
+    sent: HashMap<EffectId, u64>,
     /// Each request a future still waits on: its waker until its outcome
     /// arrives, then the outcome.
     waiting: HashMap<u64, Waiting>,
@@ -158,24 +158,33 @@ impl CallDesk {
     }
 
     /// Takes the call's oldest request for the loop to report to the run,
-    /// and notes that it is owed an outcome. `None` when every request
-    /// was taken or dropped.
-    pub(crate) fn next_request(&self) -> Option<VfsOp> {
+    /// returning its ticket alongside the operation. `None` when every
+    /// request was taken or dropped.
+    pub(crate) fn next_request(&self) -> Option<(u64, VfsOp)> {
         let mut requests = lock(&self.requests);
-        let (ticket, op) = requests.queued.pop_front()?;
-        requests.sent.push_back(ticket);
-        Some(op)
+        requests.queued.pop_front()
     }
 
-    /// Hands `outcome` to the oldest request the loop reported, and wakes
-    /// the future that waits on it. The outcome of a request whose future
-    /// was dropped is discarded.
-    pub(crate) fn deliver(&self, outcome: Result<VfsOutcome, VfsError>) {
+    /// Records that `ticket` was issued as file effect `effect_id`.
+    pub(crate) fn bind(&self, effect_id: EffectId, ticket: u64) {
+        lock(&self.requests).sent.insert(effect_id, ticket);
+    }
+
+    /// Hands `outcome` to the request bound to `effect_id`, and wakes the
+    /// future that waits on it. The outcome of a request whose future was
+    /// dropped is discarded.
+    pub(crate) fn deliver(&self, effect_id: EffectId, outcome: Result<VfsOutcome, VfsError>) {
+        let ticket = lock(&self.requests).sent.remove(&effect_id);
+        if let Some(ticket) = ticket {
+            self.deliver_ticket(ticket, outcome);
+        }
+    }
+
+    /// Hands `outcome` directly to `ticket` (for requests that never got an
+    /// effect id) and wakes the future waiting on it.
+    pub(crate) fn deliver_ticket(&self, ticket: u64, outcome: Result<VfsOutcome, VfsError>) {
         let waker = {
             let mut requests = lock(&self.requests);
-            let Some(ticket) = requests.sent.pop_front() else {
-                return;
-            };
             let Some(waiting) = requests.waiting.get_mut(&ticket) else {
                 return;
             };
@@ -185,6 +194,15 @@ impl CallDesk {
             }
         };
         if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Drops an unissued replay or live ticket and wakes its waiter without
+    /// manufacturing a file outcome.
+    pub(crate) fn clear_ticket(&self, ticket: u64) {
+        let waiting = lock(&self.requests).waiting.remove(&ticket);
+        if let Some(Waiting::For(waker)) = waiting {
             waker.wake();
         }
     }
@@ -212,11 +230,12 @@ impl CallDesk {
         .await;
     }
 
-    /// Settle the replay ticket without manufacturing a file outcome.
-    pub(crate) fn acknowledge(&self) {
+    /// Settle the replay ticket bound to `effect_id` without manufacturing
+    /// a file outcome.
+    pub(crate) fn acknowledge(&self, effect_id: EffectId) {
         let waiting = {
             let mut requests = lock(&self.requests);
-            let Some(ticket) = requests.sent.pop_front() else {
+            let Some(ticket) = requests.sent.remove(&effect_id) else {
                 return;
             };
             requests.waiting.remove(&ticket)

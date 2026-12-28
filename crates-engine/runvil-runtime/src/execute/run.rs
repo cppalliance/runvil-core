@@ -170,6 +170,13 @@ impl Run {
     /// Reports one file request of an open tool call: the tool behind the
     /// `ToolCall` effect `call` asks for `op`.
     ///
+    /// Returns `Ok(Some(id))` with the `EffectId` that the next `step` lists
+    /// (which may already appear in `withdrawn`). Do not perform the operation
+    /// until `step` issues it. Returns `Ok(None)` when no effect is issued:
+    /// `call` was withdrawn, the run is already `Done`, stamps ran out, or
+    /// `call` is unknown/closed/not a tool call (which schedules `Internal` on
+    /// the next `step` unless a result is already decided).
+    ///
     /// # Errors
     /// Returns [`VfsError::PermissionDenied`] when a tool whose
     /// descriptor leaves `changes_files` false requests a mutating file
@@ -178,7 +185,7 @@ impl Run {
         &mut self,
         call: EffectId,
         op: VfsOp,
-    ) -> std::result::Result<(), runvil_vfs::VfsError> {
+    ) -> std::result::Result<Option<EffectId>, runvil_vfs::VfsError> {
         self.scheduler.request_file(call, op)
     }
 
