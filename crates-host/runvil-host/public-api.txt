@@ -674,7 +674,6 @@ pub fn runvil_host::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_host::vfs::VfsRef::acquire(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<runvil_host::vfs::Access, runvil_host::vfs::VfsError>
 pub fn runvil_host::vfs::VfsRef::acquire_scope(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<(runvil_host::vfs::Access, runvil_host::vfs::ScopeHandle), runvil_host::vfs::VfsError>
 pub fn runvil_host::vfs::VfsRef::builder() -> runvil_host::vfs::VfsRefBuilder
-pub fn runvil_host::vfs::VfsRef::is_fresh_default(&self) -> bool
 pub fn runvil_host::vfs::VfsRef::new(backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
 pub fn runvil_host::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
 pub fn runvil_host::vfs::VfsRefBuilder::build(self) -> runvil_host::vfs::VfsRef

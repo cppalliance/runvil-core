@@ -414,7 +414,11 @@ fn a_setup_built_in_one_chain_holds_each_value_its_methods_set() {
     let files = vfs.acquire(Origin::new("setup chain test")).unwrap();
     files.write("/held.md", b"here").unwrap();
     drop(files);
-    let held = setup.vfs.acquire(Origin::new("setup chain test")).unwrap();
+    let held = setup
+        .vfs
+        .expect("setup holds the filesystem its `vfs` method set")
+        .acquire(Origin::new("setup chain test"))
+        .unwrap();
     assert_eq!(
         held.read_string("/held.md"),
         Ok("here".to_owned()),

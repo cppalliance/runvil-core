@@ -541,7 +541,6 @@ pub fn runvil_harness::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_harness::vfs::VfsRef::acquire(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<runvil_harness::vfs::Access, runvil_harness::vfs::VfsError>
 pub fn runvil_harness::vfs::VfsRef::acquire_scope(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<(runvil_harness::vfs::Access, runvil_harness::vfs::ScopeHandle), runvil_harness::vfs::VfsError>
 pub fn runvil_harness::vfs::VfsRef::builder() -> runvil_harness::vfs::VfsRefBuilder
-pub fn runvil_harness::vfs::VfsRef::is_fresh_default(&self) -> bool
 pub fn runvil_harness::vfs::VfsRef::new(backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
 pub fn runvil_harness::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
 pub fn runvil_harness::vfs::VfsRefBuilder::build(self) -> runvil_harness::vfs::VfsRef
@@ -588,7 +587,7 @@ pub runvil_harness::RunSetup::streaming: core::option::Option<runvil_harness::ha
 pub runvil_harness::RunSetup::timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>
 pub runvil_harness::RunSetup::tool_approval: core::option::Option<runvil_harness::ToolReviewer>
 pub runvil_harness::RunSetup::tool_output: core::option::Option<runvil_harness::ToolSink>
-pub runvil_harness::RunSetup::vfs: runvil_harness::vfs::VfsRef
+pub runvil_harness::RunSetup::vfs: core::option::Option<runvil_harness::vfs::VfsRef>
 pub runvil_harness::effect::Effect::Chat { .. }
 pub runvil_harness::effect::Effect::Chat::after: core::option::Option<(runvil_types::InferenceRoundId, u64)>
 pub runvil_harness::effect::Effect::Chat::binding: runvil_types::ModelBinding

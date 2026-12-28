@@ -105,11 +105,12 @@ pub struct RunSetup {
     pub broker: BrokerSource,
     /// Stamps the run's start and performs the run's `Timer` effects.
     pub timer: Arc<dyn Timer>,
-    /// The filesystem the run's tool calls work in. No store of the run is
-    /// part of it: the Engine makes each run an empty store of its own,
-    /// and one more for each prompt the run executes, which no setup fills
-    /// and no report hands back.
-    pub vfs: VfsRef,
+    /// The filesystem the run's tool calls work in, or `None` to let the
+    /// Harness and journal manage an empty in-memory filesystem. No store of
+    /// the run is part of it: the Engine makes each run an empty store of its
+    /// own, and one more for each prompt the run executes, which no setup
+    /// fills and no report hands back.
+    pub vfs: Option<VfsRef>,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
     /// The default when [`Self::role_models`] omits [`ModelRole::Default`].
@@ -200,7 +201,7 @@ impl RunSetup {
             live_services: None,
             broker,
             timer,
-            vfs: VfsRef::default(),
+            vfs: None,
             resources: None,
             selected_model: selection.selected_model,
             role_models: selection.role_models,
@@ -276,7 +277,7 @@ impl RunSetup {
     /// Sets the filesystem the run's tool calls work in.
     #[must_use]
     pub fn vfs(mut self, vfs: VfsRef) -> RunSetup {
-        self.vfs = vfs;
+        self.vfs = Some(vfs);
         self
     }
 
@@ -786,7 +787,7 @@ async fn prepare(
     let params = params
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)
-        .with_vfs(setup.vfs.clone())
+        .with_vfs(setup.vfs.clone().unwrap_or_default())
         // Share the immutable catalog with the driver for replay subscriptions.
         .with_tools(packs.catalog.clone())
         .with_packs(std::mem::take(&mut packs.roster))

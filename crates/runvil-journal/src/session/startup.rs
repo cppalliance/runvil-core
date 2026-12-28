@@ -207,9 +207,9 @@ fn prepare_files(
     saved: &Value,
     config: &mut Value,
 ) -> Result<(), Error> {
-    // An explicit mount, a populated handle or a live workdir proxy belongs
-    // to the caller. Never probe it or use it to apply historical changes.
-    if !setup.vfs.is_fresh_default() || saved["agent"]["policy"]["vfs"] == "workdir" {
+    // An explicitly supplied handle or a live workdir proxy belongs to the
+    // caller. Never probe it or use it to apply historical changes.
+    if setup.vfs.is_some() || saved["agent"]["policy"]["vfs"] == "workdir" {
         config["vfs"] = Value::from("external");
         return Ok(());
     }
@@ -230,7 +230,7 @@ fn prepare_files(
         config["vfs_from"] = Value::from(first);
     }
     if first < prefix.len() {
-        setup.vfs = rebuild_memory(&prefix[first..])?;
+        setup.vfs = Some(rebuild_memory(&prefix[first..])?);
     }
     Ok(())
 }
@@ -479,7 +479,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         let prompt = host.parse("files").unwrap();
         let mut options = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         if let Some(vfs) = vfs {
-            options.vfs = vfs;
+            options.vfs = Some(vfs);
         }
         let report = Harness::new(host, prompt, options).run().await.unwrap();
         (report.run_id, report.result.unwrap())
@@ -591,13 +591,25 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         let mut child = json!({"config": {}});
         let external = json!({"config": {"vfs": "external"}});
         prepare_files(&mut fresh, &rows, &external, &mut child["config"]).unwrap();
-        assert!(fresh.vfs.is_fresh_default());
+        assert!(fresh.vfs.is_none());
         assert_eq!(child["config"]["vfs_from"], rows.len());
+        // An explicitly supplied empty default still counts as caller-owned
+        // even when it is the sole handle.
+        let mut explicit = setup().vfs(VfsRef::default());
+        let mut explicit_cfg = json!({});
+        let memory = json!({"config": {"vfs": "memory"}});
+        prepare_files(&mut explicit, &rows, &memory, &mut explicit_cfg).unwrap();
+        assert_eq!(explicit_cfg["vfs"], "external");
+        assert!(explicit.vfs.is_some());
         let mut mixed = rows.clone();
         mixed.extend([append(4), answer(4, Ok(VfsOutcome::Unit))]);
         let mut replay = setup();
         prepare_files(&mut replay, &mixed, &child, &mut json!({})).unwrap();
-        let access = replay.vfs.acquire(Origin::new("check suffix")).unwrap();
+        let access = replay
+            .vfs
+            .expect("memory suffix is restored")
+            .acquire(Origin::new("check suffix"))
+            .unwrap();
         assert_eq!(access.read("/file").unwrap(), b"4");
 
         assert!(rebuild_memory(&rows[..5]).is_err());

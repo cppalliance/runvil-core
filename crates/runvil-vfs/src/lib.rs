@@ -505,33 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unshared_unused_default_is_fresh() -> Result<(), VfsError> {
-        let files = VfsRef::default();
-        assert!(files.is_fresh_default());
-        let other = files.clone();
-        assert!(!files.is_fresh_default());
-        assert!(!other.is_fresh_default());
-        other
-            .acquire(Origin::new("fill"))?
-            .write("/file", b"data")?;
-        drop(other);
-        assert!(!files.is_fresh_default());
-        assert!(!VfsRef::new(super::MemoryBackend::new()).is_fresh_default());
-        assert!(
-            !VfsRef::builder()
-                .mount("/", VfsRef::default())
-                .build()
-                .is_fresh_default()
-        );
-        assert!(
-            !VfsRef::default()
-                .overlay("/work", VfsRef::default())
-                .is_fresh_default()
-        );
-        Ok(())
-    }
-
-    #[test]
     fn the_default_handle_is_one_empty_memory_mount_at_the_root() -> Result<(), VfsError> {
         let access = VfsRef::default().acquire(Origin::new("default handle test"))?;
         // The mount at `/` serves the whole namespace, and holds nothing.

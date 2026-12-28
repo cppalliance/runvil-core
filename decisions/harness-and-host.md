@@ -108,7 +108,7 @@ A run that has started holds its parsed prompt and every prompt that one links, 
 
 `RunSetup::new(recorder, broker, timer)` takes `selected_model` and `role_models` from `broker.model_selection()` once. The Host can replace either field for this run without changing what another run inherits. `role_models(...)` replaces the whole map. To change just one role, insert it into the public map.
 
-The other defaults are an empty in-memory file system in `vfs`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`. The default limits include 24 loop rounds and 8 concurrent tasks. `resources` defaults to `None`, so the run inherits the Host's resources.
+The other defaults are `None` in `vfs` (so the Harness and journal manage an empty in-memory file system; supplying `Some(handle)` or calling `.vfs(handle)` marks it caller-owned), the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`. The default limits include 24 loop rounds and 8 concurrent tasks. `resources` defaults to `None`, so the run inherits the Host's resources.
 
 `RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. `RunSetup::live_services` sets the `prepare_tool` and `prepare_render` hooks independently of model resolution, so a Host can prepare tools even with a ready broker.
 
