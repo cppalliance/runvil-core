@@ -8,7 +8,6 @@
 
 use std::ffi::c_void;
 use std::num::NonZeroU32;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,9 +108,10 @@ fn every_step_of_a_call_is_lent_one_waker_and_the_resources_as_they_were_when_th
     let seen = Arc::clone(&lent);
     let entry = script_step(move |call| {
         let args = step_args(call);
+        // SAFETY: `call` is a live `RvCall` for this step.
         seen.lock()
             .expect("lock")
-            .push((text(args.resources), args.waker.ctx.addr()));
+            .push((text(unsafe { (*call).resources }), args.waker.ctx.addr()));
         let steps = tool_call(call).addr();
         if steps < 2 {
             set_tool_call(call, ptr::without_provenance_mut(steps + 1));
@@ -134,9 +134,10 @@ fn every_step_of_a_call_is_lent_one_waker_and_the_resources_as_they_were_when_th
 
     let lent = lent.lock().expect("lock").clone();
     let texts: Vec<&str> = lent.iter().map(|(text, _)| text.as_str()).collect();
-    let (first, second) = (r#"{"acme/count":1}"#, r#"{"acme/count":2}"#);
+    // Reads occur once for begin_run, once for new_pack, and once per call.
+    let (first, second) = (r#"{"acme/count":3}"#, r#"{"acme/count":4}"#);
     assert_eq!(texts, [first, first, first, second, second, second]);
-    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
     for call in lent.chunks(3) {
         let waker_ctx = call[0].1;
         assert_ne!(waker_ctx, 0);
@@ -147,7 +148,8 @@ fn every_step_of_a_call_is_lent_one_waker_and_the_resources_as_they_were_when_th
 #[test]
 fn a_call_of_a_host_that_offers_nothing_is_lent_an_empty_object() {
     let pack = made(script_step(|call| {
-        finish(call, RV_RESULT_TRUSTED, &text(step_args(call).resources))
+        // SAFETY: `call` is a live `RvCall` for this step.
+        finish(call, RV_RESULT_TRUSTED, &text(unsafe { (*call).resources }))
     }));
     let output = call_tool(&*pack, "tool", json!({})).expect("the call succeeds");
     assert_eq!(output.text(), "{}");
@@ -228,7 +230,8 @@ fn a_resource_that_panics_as_it_is_read_ends_that_call_alone_and_sends_it_nothin
     let seen_steps = Arc::clone(&steps);
     let entry = script_step(move |call| {
         seen_steps.fetch_add(1, Ordering::SeqCst);
-        finish(call, RV_RESULT_TRUSTED, &text(step_args(call).resources))
+        // SAFETY: `call` is a live `RvCall` for this step.
+        finish(call, RV_RESULT_TRUSTED, &text(unsafe { (*call).resources }))
     });
     let broken = Arc::new(AtomicBool::new(true));
     let flag = Arc::clone(&broken);
@@ -239,20 +242,53 @@ fn a_resource_that_panics_as_it_is_read_ends_that_call_alone_and_sends_it_nothin
             Some(json!(true))
         })
         .expect("the name is a vendor and a name");
-    let (plugin, pack) = made_with(entry, &resources);
+    let (plugin, pack) = made_with(entry, &HostResources::new());
+    let run = plugin
+        .attach()
+        .expect("attaches")
+        .begin_run(HostResources::new())
+        .expect("begins");
+    let _ = run;
+    let call_res = call_tool(&*pack, "tool", json!({}));
+    assert!(call_res.is_ok());
 
+    let broken_host = plugin.attach().expect("attaches");
+    assert!(broken_host.begin_run(resources.clone()).is_err());
+    assert_eq!(steps.load(Ordering::SeqCst), 1);
+
+    let healthy_pack = {
+        let ok_flag = Arc::new(AtomicBool::new(false));
+        let ok_read = Arc::clone(&ok_flag);
+        let mut r = HostResources::new();
+        r.provide("acme/flaky", move || {
+            assert!(!ok_read.load(Ordering::SeqCst), "the resource is broken");
+            Some(json!(true))
+        })
+        .expect("valid name");
+        let run = broken_host.begin_run(r).expect("begins healthy");
+        let pack = run.new_pack(FAKE_PACK).expect("new pack");
+        ok_flag.store(true, Ordering::SeqCst);
+        pack
+    };
     let call = test_call("tool");
-    let started = catch_unwind(AssertUnwindSafe(|| {
-        // lint-allow(drop-call-result): call() panics before returning; catch_unwind asserts the panic
-        drop(pack.call(call.context(), json!({})));
-    }));
-    assert!(started.is_err());
-    assert_eq!(steps.load(Ordering::SeqCst), 0);
+    let error = block_on(healthy_pack.call(call.context(), json!({})))
+        .expect_err("panicking reader fails before invoking the Plugin");
+    assert_eq!(error.code, ErrorCode::ToolOther);
+    assert_eq!(steps.load(Ordering::SeqCst), 1);
     assert_eq!(scripted_counts().2, 0);
-    assert_eq!(plugin.slots.made(), 0);
+    assert_eq!(plugin.slots.made(), 1);
+    drop(healthy_pack);
+    drop(broken_host);
 
     broken.store(false, Ordering::SeqCst);
-    let output = call_tool(&*pack, "tool", json!({})).expect("the next call succeeds");
+    let (_p2, pack2) = made_with(
+        script_step(|call| {
+            // SAFETY: `call` is a live `RvCall` for this step.
+            finish(call, RV_RESULT_TRUSTED, &text(unsafe { (*call).resources }))
+        }),
+        &resources,
+    );
+    let output = call_tool(&*pack2, "tool", json!({})).expect("the next call succeeds");
     assert_eq!(output.text(), r#"{"acme/flaky":true}"#);
 }
 

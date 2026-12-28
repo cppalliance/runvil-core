@@ -7,7 +7,7 @@
 //!
 //! - May depend on: `host-resources`, `runvil-plugin`, `runvil-prelude`, and
 //!   `runvil-types` among workspace crates, and `runvil-plugin-sys`, the C
-//!   contract at version 0.14, from its own repository.
+//!   contract at version 0.15, from its own repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
 //!   at load and closed after the last use of its Plugin.
@@ -137,7 +137,7 @@ mod session;
 
 pub use plugin::{
     HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
-    insert_plugin_dir, insert_plugin_file, load_directory_with, load_file_with, load_plugin,
-    load_plugin_dir, load_plugin_file, load_with, make_report, pack_failure,
+    insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_dir_with,
+    load_plugin_file, load_plugin_file_with, load_plugin_with, make_report, pack_failure,
 };
 pub use scope::{Attachment, RunHandle};

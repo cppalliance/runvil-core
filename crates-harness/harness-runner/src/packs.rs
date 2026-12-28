@@ -939,7 +939,7 @@ mod manifest_tests {
             sdk::PackInfo::new("vendor/other"),
         ];
 
-        fn load() -> Result<Self, sdk::Refusal> {
+        fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
             Ok(Self)
         }
     }

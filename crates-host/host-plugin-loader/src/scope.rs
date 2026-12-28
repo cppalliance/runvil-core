@@ -11,7 +11,7 @@ use runvil_plugin_sys::{
 };
 use runvil_types::{Error, ErrorCode};
 
-use crate::plugin::{HostResources, Plugin, new_call};
+use crate::plugin::{HostResources, Plugin, new_call, read_resources, zero_str};
 use crate::session::{self, Session, size_field};
 
 #[cfg(test)]
@@ -64,26 +64,34 @@ impl fmt::Debug for RunHandle {
 }
 
 impl Plugin {
-    /// Attaches a new Host to this Plugin.
+    /// Attaches a new Host to this Plugin with empty resources (`"{}"`).
     ///
     /// # Errors
     /// Returns the Plugin's refusal, callback misuse or failing status.
     pub fn attach(self: &Arc<Self>) -> Result<Arc<Attachment>, Error> {
-        self.attach_with("{}")
+        self.attach_with(&HostResources::new())
     }
 
-    /// Attach using only this Plugin's public JSON settings.
+    /// Attaches a new Host with `resources` read before invoking `RV_HOST_ATTACH`.
+    ///
     /// # Errors
-    /// A refusal, callback misuse or failing status.
-    pub fn attach_with(self: &Arc<Self>, settings: &str) -> Result<Arc<Attachment>, Error> {
-        let mut call = new_call(RV_HOST_ATTACH, self.instance.plugin);
+    /// Returns a reader failure, refusal, callback misuse or failing status.
+    pub fn attach_with(
+        self: &Arc<Self>,
+        resources: &HostResources,
+    ) -> Result<Arc<Attachment>, Error> {
+        let resource_text = read_resources(resources)?;
+        let mut call = RvCall {
+            resources: session::rv_str(&resource_text),
+            ..new_call(RV_HOST_ATTACH, self.instance.plugin)
+        };
         let (status, session) = session::open(RV_HOST_ATTACH, |ctx| {
             let args = RvAttachArgs {
                 size: size_field::<RvAttachArgs>(),
                 reserved: 0,
                 ctx,
                 refuse: session::refuse::<RV_HOST_ATTACH>,
-                settings: session::rv_str(settings),
+                reserved_settings: zero_str(),
             };
             call.args = (&raw const args).cast();
             // SAFETY: this loaded Plugin owns the entry and instance.
@@ -109,9 +117,13 @@ impl Attachment {
     /// Begins an execution with the resources authorized for its calls.
     ///
     /// # Errors
-    /// Returns the Plugin's refusal, callback misuse or failing status.
+    /// Returns a reader failure, refusal, callback misuse or failing status.
     pub fn begin_run(self: &Arc<Self>, resources: HostResources) -> Result<Arc<RunHandle>, Error> {
-        let mut call = self.new_call(RV_RUN_BEGIN);
+        let resource_text = read_resources(&resources)?;
+        let mut call = RvCall {
+            resources: session::rv_str(&resource_text),
+            ..self.new_call(RV_RUN_BEGIN)
+        };
         let (status, session) = session::open(RV_RUN_BEGIN, |ctx| {
             let args = RvRunBeginArgs {
                 size: size_field::<RvRunBeginArgs>(),

@@ -2,7 +2,6 @@
 //! C ABI Plugins (`runvil-plugin-sdk`) with zero Engine or Harness crates.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +10,7 @@ use runvil_plugin::testing::TestCall;
 use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{BoxFuture, Error, ErrorCode, PackId, ToolDescriptor, ToolId, ToolOutput};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 #[derive(Default)]
 struct Trace {
@@ -105,16 +104,12 @@ impl sdk::Plugin for SiblingPlugin {
         sdk::PackInfo::new("acme/beta").description("Second sibling Pack"),
     ];
 
-    fn load() -> Result<Self, sdk::Refusal> {
-        Self::load_with("{}")
-    }
-
-    fn load_with(credentials: &str) -> Result<Self, sdk::Refusal> {
+    fn load(resources: &str) -> Result<Self, sdk::Refusal> {
         SIBLING_TRACE.loads.fetch_add(1, Ordering::SeqCst);
-        let parsed: Value = serde_json::from_str(credentials)
-            .map_err(|_| sdk::Refusal::new("malformed credentials"))?;
+        let parsed: Value = serde_json::from_str(resources)
+            .map_err(|_| sdk::Refusal::new("malformed resources"))?;
         let cred_tag = parsed
-            .get("token")
+            .get("acme/tok")
             .and_then(Value::as_str)
             .unwrap_or("anon")
             .to_owned();
@@ -122,21 +117,17 @@ impl sdk::Plugin for SiblingPlugin {
         Ok(Self { cred_tag })
     }
 
-    fn attach_host(&self) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
-        self.attach_with("{}")
-    }
-
-    fn attach_with(
+    fn attach_host(
         &self,
-        settings: &str,
+        resources: &str,
     ) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
         let parsed: Value =
-            serde_json::from_str(settings).map_err(|_| sdk::Refusal::new("bad settings"))?;
-        if parsed.get("refuse").and_then(Value::as_bool) == Some(true) {
+            serde_json::from_str(resources).map_err(|_| sdk::Refusal::new("bad resources"))?;
+        if parsed.get("acme/refuse").and_then(Value::as_bool) == Some(true) {
             return Err(sdk::Refusal::new("siblings refused attachment"));
         }
         let host_tag = parsed
-            .get("workspace")
+            .get("acme/workspace")
             .and_then(Value::as_str)
             .unwrap_or("default")
             .to_owned();
@@ -168,7 +159,7 @@ impl sdk::Plugin for SiblingPlugin {
 }
 
 impl sdk::PluginHost for SiblingHost {
-    fn begin_run(&self) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
+    fn begin_run(&self, _resources: &str) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
         let run_no = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
         SIBLING_TRACE.run_begins.fetch_add(1, Ordering::SeqCst);
         SIBLING_TRACE.push(format!("run_begin:{}:{run_no}", self.host_tag));
@@ -184,7 +175,7 @@ impl sdk::PluginHost for SiblingHost {
 struct SiblingRunHolder(Arc<SiblingRun>);
 
 impl sdk::PluginRun for SiblingRunHolder {
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+    fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
         SIBLING_TRACE.push(format!("pack_new:{pack}:{}", self.0.run_no));
         Ok(Box::new(SiblingPack {
             pack_fqn: pack.to_owned(),
@@ -255,21 +246,17 @@ impl sdk::Plugin for UnusedPlugin {
     const VERSION: &'static str = "1.0.0";
     const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("other/unused")];
 
-    fn load() -> Result<Self, sdk::Refusal> {
+    fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
         Ok(UnusedPlugin)
     }
 
-    fn attach_host(&self) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
-        Ok(Some(Box::new(UnusedHost)))
-    }
-
-    fn attach_with(
+    fn attach_host(
         &self,
-        settings: &str,
+        resources: &str,
     ) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
         let parsed: Value =
-            serde_json::from_str(settings).map_err(|_| sdk::Refusal::new("bad settings"))?;
-        if parsed.get("fail").and_then(Value::as_bool) == Some(true) {
+            serde_json::from_str(resources).map_err(|_| sdk::Refusal::new("bad resources"))?;
+        if parsed.get("acme/fail").and_then(Value::as_bool) == Some(true) {
             return Err(sdk::Refusal::new("unused refused selected attach"));
         }
         Ok(Some(Box::new(UnusedHost)))
@@ -277,7 +264,7 @@ impl sdk::Plugin for UnusedPlugin {
 }
 
 impl sdk::PluginHost for UnusedHost {
-    fn begin_run(&self) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
+    fn begin_run(&self, _resources: &str) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
         UNUSED_RUNS.fetch_add(1, Ordering::SeqCst);
         Err(sdk::Refusal::new("unused should never start a run"))
     }
@@ -290,11 +277,14 @@ impl sdk::Plugin for RefusingAttachPlugin {
     const VERSION: &'static str = "1.0.0";
     const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("broken/pack")];
 
-    fn load() -> Result<Self, sdk::Refusal> {
+    fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
         Ok(RefusingAttachPlugin)
     }
 
-    fn attach_host(&self) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
+    fn attach_host(
+        &self,
+        _resources: &str,
+    ) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
         Err(sdk::Refusal::new("broken host attachment"))
     }
 }
@@ -387,12 +377,14 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
     let _ = SIBLING_TRACE.take_events();
     UNUSED_RUNS.store(0, Ordering::SeqCst);
 
-    let mut creds = Map::new();
-    creds.insert("token".to_owned(), json!("sec-1"));
+    let mut load_res = HostResources::new();
+    load_res
+        .provide("acme/tok", || Some(json!("sec-1")))
+        .unwrap();
 
     let rust_info = PackInfo::new("rust/echo").description("Rust echo Pack");
     let (set, reports) = PluginSet::builder()
-        .with_credentials(creds)
+        .with_resources(load_res)
         .with_plugin(sdk::entry::<SiblingPlugin>)
         .with_plugin(sdk::entry::<UnusedPlugin>)
         .with_plugin(sdk::entry::<RefusingAttachPlugin>)
@@ -430,9 +422,11 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
     );
 
     // Ordinary `attach_with` isolates `RefusingAttachPlugin`'s refusal.
-    let attached = set.attach_with(|plugin| {
-        (plugin.name() == "siblings").then(|| json!({ "workspace": "ws-a" }))
-    });
+    let mut attach_res = HostResources::new();
+    attach_res
+        .provide("acme/workspace", || Some(json!("ws-a")))
+        .unwrap();
+    let attached = set.attach_with(&attach_res);
     assert!(attached.pack_state("broken/pack").unwrap().is_err());
     assert!(attached.pack_state("acme/alpha").unwrap().is_ok());
 
@@ -534,23 +528,23 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
         .build();
 
     // Unknown Plugin name is rejected.
-    let mut unknown = BTreeMap::new();
-    unknown.insert("missing".to_owned(), json!({}));
-    assert!(set.attach_selected(&unknown).is_err());
-
-    // Non-object settings value is rejected.
-    let mut scalar = BTreeMap::new();
-    scalar.insert("siblings".to_owned(), json!("not-an-object"));
-    assert!(set.attach_selected(&scalar).is_err());
+    let unknown = ["missing".to_owned()];
+    assert!(
+        set.attach_selected(&unknown, &HostResources::new())
+            .is_err()
+    );
 
     // Atomic rollback: `siblings` attaches first, then `unused` refuses;
     // `siblings` must be detached before `attach_selected` returns `Err`.
     let detaches_before = SIBLING_TRACE.detaches.load(Ordering::SeqCst);
     let attaches_before = SIBLING_TRACE.attaches.load(Ordering::SeqCst);
-    let mut atomic_fail = BTreeMap::new();
-    atomic_fail.insert("siblings".to_owned(), json!({ "workspace": "rollback" }));
-    atomic_fail.insert("unused".to_owned(), json!({ "fail": true }));
-    assert!(set.attach_selected(&atomic_fail).is_err());
+    let atomic_fail = ["siblings".to_owned(), "unused".to_owned()];
+    let mut fail_res = HostResources::new();
+    fail_res
+        .provide("acme/workspace", || Some(json!("rollback")))
+        .unwrap();
+    fail_res.provide("acme/fail", || Some(json!(true))).unwrap();
+    assert!(set.attach_selected(&atomic_fail, &fail_res).is_err());
     assert_eq!(
         SIBLING_TRACE.attaches.load(Ordering::SeqCst),
         attaches_before + 1
@@ -561,10 +555,13 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
     );
 
     // Selecting only `siblings` hides `other/unused` and `rust/echo`.
-    let mut only_siblings = BTreeMap::new();
-    only_siblings.insert("siblings".to_owned(), json!({ "workspace": "ws-sel" }));
+    let only_siblings = ["siblings".to_owned()];
+    let mut sel_res = HostResources::new();
+    sel_res
+        .provide("acme/workspace", || Some(json!("ws-sel")))
+        .unwrap();
     let selected = set
-        .attach_selected(&only_siblings)
+        .attach_selected(&only_siblings, &sel_res)
         .expect("valid selection attaches");
     let fqns: Vec<&str> = selected.packs().map(|d| d.fqn.as_ref()).collect();
     assert_eq!(fqns, ["acme/alpha", "acme/beta"]);
@@ -584,20 +581,47 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
 }
 
 #[tokio::test]
-async fn credential_conflict_and_readiness_failures_are_isolated() {
-    let preloaded = host_plugins::load_plugin(sdk::entry::<UnusedPlugin>).unwrap();
-    let mut creds = Map::new();
-    creds.insert("k".to_owned(), json!("v"));
-    let (conflict_set, conflict_reports) = PluginSet::builder()
+async fn preloaded_plugin_keeps_its_load_env_and_readiness_failures_are_isolated() {
+    let mut pre_res = HostResources::new();
+    pre_res.provide("acme/tok", || Some(json!("orig"))).unwrap();
+    let preloaded = host_plugins::load_plugin_with(sdk::entry::<SiblingPlugin>, &pre_res).unwrap();
+    let mut set_res = HostResources::new();
+    set_res
+        .provide("acme/tok", || Some(json!("newer")))
+        .unwrap();
+    let (shared_set, shared_reports) = PluginSet::builder()
         .with_loaded_plugin(preloaded)
-        .with_credentials(creds)
+        .with_resources(set_res)
         .build();
-    assert_eq!(conflict_set.plugins().len(), 0);
-    assert_eq!(conflict_reports.len(), 1);
-    assert_eq!(
-        conflict_reports[0].failures()[0].code,
-        ErrorCode::InvalidValue
+    assert_eq!(shared_set.plugins().len(), 1);
+    assert!(shared_reports[0].failures().is_empty());
+    let mut run = shared_set.attach().begin_run(HostResources::new());
+    let alpha = run.pack("acme/alpha").await.expect("preloaded Pack opens");
+    let text = invoke_tool(&alpha, "alpha/ping", json!({})).await.unwrap();
+    assert!(text.contains("cred=orig"), "{text}");
+
+    let id = ToolId::parse("alpha/ping").unwrap();
+    let c1 = TestCall::new(id.clone());
+    let c2 = TestCall::new(id.clone());
+    assert!(
+        TestCall::new(id)
+            .context()
+            .with_resources(r#"["not-an-object"]"#)
+            .is_err()
     );
+    let cx1 = c1
+        .context()
+        .with_resources(r#"{"acme/res":"perm-A"}"#)
+        .unwrap();
+    let cx2 = c2
+        .context()
+        .with_resources(r#"{"acme/res":"perm-B"}"#)
+        .unwrap();
+    let (r1, r2) = tokio::join!(alpha.call(cx1, json!({})), alpha.call(cx2, json!({})));
+    assert!(r1.unwrap().into_text().contains("res=perm-A"));
+    assert!(r2.unwrap().into_text().contains("res=perm-B"));
+    drop(alpha);
+    drop(run);
 
     let (set, _) = PluginSet::builder()
         .with_rust_plugin(|packs| {

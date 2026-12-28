@@ -57,7 +57,7 @@ const PACK_DESCRIPTION: Field = field!("the Pack's description", 1024, RV_MAX_LI
 const PACK_LUA_PRELUDE: Field = field!("the Pack's Lua prelude", 65536, RV_MAX_TOOL_TEXT);
 
 /// An `RvCall` that sends `verb` to the Plugin instance `plugin`, with the
-/// loader's `RvHost` table and nothing else set.
+/// loader's `RvHost` table, `"{}"` resources, and nothing else set.
 pub(crate) fn new_call(verb: RvVerb, plugin: *mut c_void) -> RvCall {
     RvCall {
         size: size_field::<RvCall>(),
@@ -69,7 +69,25 @@ pub(crate) fn new_call(verb: RvVerb, plugin: *mut c_void) -> RvCall {
         tool_call: ptr::null_mut(),
         plugin_host: ptr::null_mut(),
         plugin_run: ptr::null_mut(),
+        resources: session::rv_str("{}"),
     }
+}
+
+/// A zeroed retired `RvStr` slot (`ptr = NULL, len = 0`).
+pub(crate) const fn zero_str() -> runvil_plugin_sys::RvStr {
+    runvil_plugin_sys::RvStr {
+        ptr: ptr::null(),
+        len: 0,
+    }
+}
+
+/// Reads `resources` once before invoking a Plugin, turning a panicking
+/// reader into a `ToolOther` error without quoting any resource value.
+pub(crate) fn read_resources(resources: &HostResources) -> Result<String, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host_resources::resource_text(resources)
+    }))
+    .map_err(|_| Error::from_text(ErrorCode::ToolOther, "Host resource reader panicked"))
 }
 
 /// Whether `name` is one name segment: a Pack id segment of at most 64
@@ -330,13 +348,16 @@ unsafe impl Sync for Instance {}
 /// must follow the contract in `runvil-plugin-sys` and must not unwind.
 #[must_use]
 pub fn load_plugin_dir(directory: &Path) -> Vec<Result<Arc<Plugin>, Error>> {
-    load_directory_with(directory, "{}")
+    load_plugin_dir_with(directory, &HostResources::new())
 }
 
-/// Load trusted directory entries with one borrowed credential object.
+/// Loads trusted directory entries with `resources` read once per load.
 /// Individual failures keep their ordering.
 #[must_use]
-pub fn load_directory_with(directory: &Path, credentials: &str) -> Vec<Result<Arc<Plugin>, Error>> {
+pub fn load_plugin_dir_with(
+    directory: &Path,
+    resources: &HostResources,
+) -> Vec<Result<Arc<Plugin>, Error>> {
     let entries = match plugin_files(directory) {
         Ok(entries) => entries,
         Err(error) => return vec![Err(error)],
@@ -346,7 +367,7 @@ pub fn load_directory_with(directory: &Path, credentials: &str) -> Vec<Result<Ar
         .into_iter()
         .map(|entry| match entry {
             ListedEntry::File(path) => {
-                let plugin = load_library(&path, credentials)?;
+                let plugin = load_library(&path, resources)?;
                 if !names.insert(plugin.name().to_owned()) {
                     let mut repeat = make_load_error(
                         "duplicate",
@@ -377,28 +398,29 @@ pub fn load_directory_with(directory: &Path, credentials: &str) -> Vec<Result<Ar
 /// Returns `PluginLoadFailed` with the library path if the library cannot
 /// be opened, lacks `runvil_plugin`, or its Plugin fails to load.
 pub fn load_plugin_file(path: &Path) -> Result<Arc<Plugin>, Error> {
-    load_file_with(path, "{}")
+    load_plugin_file_with(path, &HostResources::new())
 }
 
-/// Load a trusted library with the immutable application credentials.
+/// Loads a trusted library with `resources` read before invoking `RV_PLUGIN_LOAD`.
+///
 /// # Errors
 /// As for [`load_plugin_file`].
-pub fn load_file_with(path: &Path, credentials: &str) -> Result<Arc<Plugin>, Error> {
+pub fn load_plugin_file_with(path: &Path, resources: &HostResources) -> Result<Arc<Plugin>, Error> {
     let absolute = std::path::absolute(path).map_err(|cause| {
         let failure = make_load_error("open", "the library could not be opened").with_cause(&cause);
         with_path(failure, path)
     })?;
-    load_library(&absolute, credentials)
+    load_library(&absolute, resources)
 }
 
 /// Both callers resolve the path before opening a library, as Windows requires.
-fn load_library(path: &Path, credentials: &str) -> Result<Arc<Plugin>, Error> {
+fn load_library(path: &Path, resources: &HostResources) -> Result<Arc<Plugin>, Error> {
     open_entry(path)
         .and_then(|(library, entry)| {
             let source = PluginSource::Library(path.to_owned());
             // SAFETY: both public loading functions require a trusted entry
             // following the contract, and `library` owns that entry.
-            unsafe { load(source, entry, Some(library), credentials) }
+            unsafe { load(source, entry, Some(library), resources) }
         })
         .map_err(|error| with_path(error, path))
 }
@@ -410,38 +432,43 @@ fn load_library(path: &Path, credentials: &str) -> Result<Arc<Plugin>, Error> {
 /// Returns `PluginLoadFailed` if the Plugin refuses, misuses a callback,
 /// returns an error status or fails to describe itself.
 pub fn load_plugin(entry: PluginEntry) -> Result<Arc<Plugin>, Error> {
-    load_with(entry, "{}")
+    load_plugin_with(entry, &HostResources::new())
 }
 
-/// Load a trusted linked entry with the immutable application credentials.
+/// Loads a trusted linked entry with `resources` read before invoking `RV_PLUGIN_LOAD`.
+///
 /// # Errors
 /// As for [`load_plugin`].
-pub fn load_with(entry: PluginEntry, credentials: &str) -> Result<Arc<Plugin>, Error> {
+pub fn load_plugin_with(
+    entry: PluginEntry,
+    resources: &HostResources,
+) -> Result<Arc<Plugin>, Error> {
     // SAFETY: the Host supplies a trusted linked entry as for load_plugin.
-    unsafe { load(PluginSource::Linked, entry, None, credentials) }
+    unsafe { load(PluginSource::Linked, entry, None, resources) }
 }
 
-/// Loads trusted libraries as [`load_plugin_dir`] does and registers each
-/// accepted Pack with a standalone factory. Each factory invocation owns
-/// its own attachment and run, using `resources` for its tool calls.
+/// Loads trusted libraries as [`load_plugin_dir`] does (passing `resources`
+/// at load) and registers each accepted Pack with a standalone factory. Each
+/// factory invocation owns its own attachment and run, using `resources` from
+/// load through tool calls.
 #[must_use = "the report lists load and registration failures"]
 pub fn insert_plugin_dir(
     packs: &mut PackRegistry,
     directory: &Path,
     resources: &HostResources,
 ) -> PluginReport {
-    register(packs, load_plugin_dir(directory), resources)
+    register(packs, load_plugin_dir_with(directory, resources), resources)
 }
 
-/// Loads a trusted library as [`load_plugin_file`] does and registers
-/// its Packs as [`insert_plugin_dir`] does.
+/// Loads a trusted library as [`load_plugin_file`] does (passing `resources`
+/// at load) and registers its Packs as [`insert_plugin_dir`] does.
 #[must_use = "the report lists load and registration failures"]
 pub fn insert_plugin_file(
     packs: &mut PackRegistry,
     path: &Path,
     resources: &HostResources,
 ) -> PluginReport {
-    register(packs, [load_plugin_file(path)], resources)
+    register(packs, [load_plugin_file_with(path, resources)], resources)
 }
 
 /// `error` with the library's `path` as its `Path` fact.
@@ -465,9 +492,13 @@ unsafe fn load(
     source: PluginSource,
     entry: PluginEntry,
     library: Option<libloading::Library>,
-    credentials: &str,
+    resources: &HostResources,
 ) -> Result<Arc<Plugin>, Error> {
-    let mut call = new_call(RV_PLUGIN_LOAD, ptr::null_mut());
+    let resource_text = read_resources(resources)?;
+    let mut call = RvCall {
+        resources: session::rv_str(&resource_text),
+        ..new_call(RV_PLUGIN_LOAD, ptr::null_mut())
+    };
     let mut session = Box::new(Session::new(RV_PLUGIN_LOAD));
     let status = session::open_in(&mut session, |ctx| {
         let args = RvLoadArgs {
@@ -477,7 +508,7 @@ unsafe fn load(
             refuse: session::refuse::<RV_PLUGIN_LOAD>,
             describe_plugin,
             insert_pack,
-            credentials: session::rv_str(credentials),
+            reserved_credentials: zero_str(),
         };
         call.args = (&raw const args).cast();
         // SAFETY: the caller guarantees `entry` follows the contract, and
@@ -486,7 +517,7 @@ unsafe fn load(
         unsafe { entry(&raw mut call) }
     });
     if let Some(reason) = session.refusal.take() {
-        let reason = if credentials == "{}" {
+        let reason = if resource_text == "{}" {
             reason
         } else {
             "startup configuration declined".to_owned()
@@ -549,7 +580,7 @@ pub fn insert_plugin(
     entry: PluginEntry,
     resources: &HostResources,
 ) -> PluginReport {
-    register(packs, [load_plugin(entry)], resources)
+    register(packs, [load_plugin_with(entry, resources)], resources)
 }
 
 /// The report of a step that loads no Plugin of the C contract, such as a

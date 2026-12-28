@@ -31,7 +31,7 @@
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
 //! - The entry point checks the call size and the `RvHost` table's exact
-//!   version 0.14 before reading `args` or the new scope fields.
+//!   version 0.15 before reading `args` or the new scope fields.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
 //!   at `0.1.0`, inserts its Packs, and sets the instance pointer only
 //!   when all succeed. A failing load frees what it made, and so does a
@@ -147,7 +147,7 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 14;
+const RV_API_MINOR: u32 = 15;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
@@ -583,9 +583,8 @@ struct RvToolCallArgs {
     /// The contract's `file_write`, `file_append`, `file_mkdir`,
     /// `file_remove`, `file_rename`, and `file_copy`.
     changes: RvFileChanges,
-    /// The Host's resources as they were when the call started: the JSON
-    /// text of an object. Every step of one call is lent the same text.
-    resources: RvStr,
+    /// Reserved slot formerly used for per-call resources.
+    reserved_resources: RvStr,
     /// The waker of this call, the same one at every step.
     waker: RvWaker,
     /// The name of the section that made the call.
@@ -618,6 +617,8 @@ struct RvCall {
     tool_call: *mut c_void,
     plugin_host: *mut c_void,
     plugin_run: *mut c_void,
+    /// The Host's resources for this operation as UTF-8 JSON object text.
+    resources: RvStr,
 }
 
 /// What `RV_PLUGIN_LOAD` makes and `RV_PLUGIN_UNLOAD` frees. It is not
@@ -909,7 +910,7 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     Ok(unsafe { &*args })
 }
 
-/// The fixture's Plugin entry point, speaking contract 0.14.
+/// The fixture's Plugin entry point, speaking contract 0.15.
 ///
 /// # Safety
 /// `call` must point to a valid `RvCall` made as the C contract requires:
@@ -1488,8 +1489,13 @@ unsafe fn tool_call(call: *mut RvCall) -> RvStatus {
     };
     STEPPED.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the loader keeps the three strings valid for the step.
-    let (tool, arguments, resources) =
-        unsafe { (text(args.tool), text(args.arguments), text(args.resources)) };
+    let (tool, arguments, resources) = unsafe {
+        (
+            text(args.tool),
+            text(args.arguments),
+            text((*call).resources),
+        )
+    };
     let mut state = state.unwrap_or_else(|| Box::new(CallState::new()));
     state.steps = state.steps.saturating_add(1);
     // The result the call ends with in this step, or `None` for a call

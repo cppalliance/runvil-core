@@ -26,11 +26,11 @@ impl sdk::Plugin for SearchPlugin {
     const PACKS: &'static [sdk::PackInfo] =
         &[sdk::PackInfo::new("acme/search").description("Standalone Host search fixture")];
 
-    fn load() -> Result<Self, sdk::Refusal> {
+    fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
         Ok(Self)
     }
 
-    fn new_pack(&self, _pack: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+    fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
         Ok(Box::new(SearchPack))
     }
 

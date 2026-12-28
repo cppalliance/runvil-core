@@ -41,11 +41,11 @@ impl Plugin for Lexical {
         )
         .help(include_str!("../../../docs/plugin-lexical.md"))];
 
-    fn load() -> Result<Lexical, Refusal> {
+    fn load(_resources: &str) -> Result<Lexical, Refusal> {
         Ok(Lexical)
     }
 
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+    fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
         if pack != "runvil/lexical" {
             return Err(Refusal::new(format!(
                 "the Plugin lexical makes no instance of the Pack {pack}"

@@ -188,8 +188,13 @@ pub(crate) fn open_prelude(
     env: LuaValue,
     pack_id: &PackId,
 ) -> Result<(), String> {
+    let resource_text =
+        crate::plugin::read_resources(&handle.run.resources).map_err(|err| err.to_string())?;
     let id_text = pack_id.to_string();
-    let mut call = handle.new_call(RV_PACK_OPEN);
+    let mut call = runvil_plugin_sys::RvCall {
+        resources: rv_str(&resource_text),
+        ..handle.new_call(RV_PACK_OPEN)
+    };
     let (status, mut session) = with_frame(host, handle.run.plugin(), |lua_cx| {
         session::open(RV_PACK_OPEN, |ctx| {
             let args = RvPackOpenArgs {

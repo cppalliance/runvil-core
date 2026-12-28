@@ -80,13 +80,16 @@ impl<const EMPTY: bool> sdk::Plugin for Fixture<EMPTY> {
         ]
     };
 
-    fn load() -> Result<Self, sdk::Refusal> {
+    fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
         let trace = NEXT.with_borrow(Arc::clone);
         trace.lock().unwrap().loads += 1;
         Ok(Self(trace))
     }
 
-    fn attach_host(&self) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
+    fn attach_host(
+        &self,
+        _resources: &str,
+    ) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
         let mut counts = self.0.lock().unwrap();
         counts.attaches += 1;
         if counts.refuse == "attach" {
@@ -114,7 +117,7 @@ impl<const EMPTY: bool> sdk::Plugin for Fixture<EMPTY> {
 }
 
 impl sdk::PluginHost for Attached {
-    fn begin_run(&self) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
+    fn begin_run(&self, _resources: &str) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
         let mut counts = self.0.lock().unwrap();
         counts.begins += 1;
         if counts.refuse == "begin" {
@@ -128,7 +131,7 @@ impl sdk::PluginHost for Attached {
 }
 
 impl sdk::PluginRun for Execution {
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+    fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
         let mut counts = self.0.lock().unwrap();
         if counts.refuse == pack {
             return Err(sdk::Refusal::new("Pack denied"));
@@ -526,9 +529,11 @@ async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override()
         })
         .build();
     assert!(h.plugin_reports().iter().all(|r| r.failures().is_empty()));
+    let before_run = reads.load(Ordering::Relaxed);
+    assert_eq!(before_run, 2);
     let prompt = h.parse("check.md").unwrap();
     let result = execute(&h, &prompt, setup().resources(HostResources::new())).await;
-    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    assert_eq!(reads.load(Ordering::Relaxed), before_run);
     let error = result.unwrap_err();
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
     assert_eq!(

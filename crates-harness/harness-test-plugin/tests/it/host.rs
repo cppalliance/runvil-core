@@ -142,6 +142,10 @@ fn the_library_checks_version_and_call_size_before_reading_load_arguments() {
             tool_call: std::ptr::null_mut(),
             plugin_host: std::ptr::null_mut(),
             plugin_run: std::ptr::null_mut(),
+            resources: runvil_plugin_sys::RvStr {
+                ptr: std::ptr::null(),
+                len: 0,
+            },
         };
         // SAFETY: the table and call live through this invocation. Null args
         // would return misuse if the entry read them before checking the ABI.

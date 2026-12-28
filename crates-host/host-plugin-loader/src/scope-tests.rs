@@ -93,7 +93,8 @@ extern "C" fn entry(call: *mut RvCall) -> RvStatus {
                 unsafe { (args.set_help)(args.ctx, rv_str(help)) }
             }
             RV_TOOL_CALL if text(step_args(call).arguments) == "null" => RV_PENDING,
-            RV_TOOL_CALL => finish(call, RV_RESULT_TRUSTED, &text(step_args(call).resources)),
+            // SAFETY: `call` is a live `RvCall` for this step.
+            RV_TOOL_CALL => finish(call, RV_RESULT_TRUSTED, &text(unsafe { (*call).resources })),
             RV_PACK_RENDER => {
                 let mut tool = offered_tools(call).remove(0);
                 tool.description = "Short".to_owned();

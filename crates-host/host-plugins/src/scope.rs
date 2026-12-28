@@ -1,14 +1,13 @@
 //! Host attachments (`AttachedPlugins`) and lazy per-Plugin execution scopes (`PluginRun`).
 
 use std::any::Any;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
 
-use host_plugin_loader::{Attachment, Plugin, RunHandle};
+use host_plugin_loader::{Attachment, RunHandle};
 use host_resources::HostResources;
 use runvil_plugin::{Pack, PackDescriptor};
 use runvil_types::{Error, ErrorCode};
@@ -41,28 +40,22 @@ impl fmt::Debug for AttachedPlugins {
 }
 
 impl PluginSet {
-    /// Attaches every loaded Plugin with default empty settings (`"{}"`).
+    /// Attaches every loaded Plugin using the installation's `HostResources`.
     /// Individual Plugin refusals are isolated to that Plugin's Packs.
     #[must_use]
     pub fn attach(self: &Arc<Self>) -> AttachedPlugins {
-        self.attach_with(|_| None)
+        self.attach_with(&self.resources)
     }
 
-    /// Attaches every loaded Plugin, passing `settings(plugin)` when `Some`
-    /// and `"{}"` when `None`. Individual Plugin refusals are isolated to that
+    /// Attaches every loaded Plugin, supplying `resources` to each
+    /// `RV_HOST_ATTACH`. Individual Plugin refusals are isolated to that
     /// Plugin's Packs.
     #[must_use]
-    pub fn attach_with(
-        self: &Arc<Self>,
-        settings: impl Fn(&Plugin) -> Option<Value>,
-    ) -> AttachedPlugins {
+    pub fn attach_with(self: &Arc<Self>, resources: &HostResources) -> AttachedPlugins {
         let entries: Vec<_> = self
             .plugins
             .iter()
-            .map(|plugin| match settings(plugin) {
-                Some(value) => plugin.attach_with(&value.to_string()),
-                None => plugin.attach(),
-            })
+            .map(|plugin| plugin.attach_with(resources))
             .collect();
         AttachedPlugins {
             set: Arc::clone(self),
@@ -70,27 +63,27 @@ impl PluginSet {
         }
     }
 
-    /// Validates `settings` against the loaded Plugins and attaches only the
-    /// named Plugins as an atomic unit.
+    /// Validates `plugins` against the loaded Plugins and attaches only the
+    /// named Plugins as an atomic unit using `resources`.
     ///
-    /// Every key in `settings` must match a single loaded Plugin by name and
-    /// carry a JSON object value. If validation or any selected attachment
-    /// fails, any earlier attachments opened during this call are dropped
-    /// immediately and the error is returned.
+    /// Every name in `plugins` must match a single loaded Plugin by name. If
+    /// validation or any selected attachment fails, any earlier attachments
+    /// opened during this call are dropped immediately and the error is
+    /// returned.
     ///
     /// # Errors
     /// Returns a setup or attachment [`Error`] when a Plugin name is unknown
-    /// or ambiguous, a settings value is not an object, or a selected Plugin
-    /// refuses `RV_HOST_ATTACH`.
+    /// or ambiguous, or a selected Plugin refuses `RV_HOST_ATTACH`.
     pub fn attach_selected(
         self: &Arc<Self>,
-        settings: &BTreeMap<String, Value>,
+        plugins: &[String],
+        resources: &HostResources,
     ) -> Result<AttachedPlugins, Error> {
-        let selected_set = self.selected_view(settings)?;
+        let selected_set = self.selected_view(plugins)?;
         let mut entries = Vec::with_capacity(selected_set.plugins.len());
         for plugin in &selected_set.plugins {
-            if let Some(value) = settings.get(plugin.name()) {
-                entries.push(Ok(plugin.attach_with(&value.to_string())?));
+            if plugins.iter().any(|name| name == plugin.name()) {
+                entries.push(Ok(plugin.attach_with(resources)?));
             } else {
                 entries.push(Err(Error::setup(
                     "plugins",
@@ -171,8 +164,9 @@ impl fmt::Debug for PluginRun {
 }
 
 impl PluginRun {
-    /// Opens `pack` (`vendor/name` or bare Pack id) for this run and awaits
-    /// [`Pack::ready`], returning the ready [`Pack`] instance.
+    /// Opens `pack` (`vendor/name` or bare Pack id) for this run using this
+    /// run's `HostResources` and awaits [`Pack::ready`], returning the ready
+    /// [`Pack`] instance.
     ///
     /// # Errors
     /// Returns `NotFound` when `pack` is not installed, the attachment or run
@@ -180,6 +174,22 @@ impl PluginRun {
     /// `RV_RUN_BEGIN`, or `ToolOther` when the factory or `ready` fails or panics.
     pub async fn pack(&mut self, pack: &str) -> Result<Arc<dyn Pack>, Error> {
         let instance = self.open_pack(pack, true)?;
+        await_ready(&instance).await?;
+        Ok(instance)
+    }
+
+    /// Opens `pack` (`vendor/name` or bare Pack id) with `resources` captured
+    /// once for Pack creation and preparation, without replacing the run's
+    /// default `HostResources`, and awaits [`Pack::ready`].
+    ///
+    /// # Errors
+    /// As for [`Self::pack`].
+    pub async fn pack_with(
+        &mut self,
+        pack: &str,
+        resources: &HostResources,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let instance = self.open_pack_with(pack, true, resources)?;
         await_ready(&instance).await?;
         Ok(instance)
     }
@@ -195,7 +205,24 @@ impl PluginRun {
         let Some(installed) = self.attached.set.packs.lookup(pack).cloned() else {
             return Err(not_found_pack_error(pack));
         };
-        self.create_installed(&installed, CreateMode::Live { required })
+        self.create_installed(&installed, CreateMode::Live { required }, None)
+    }
+
+    /// Instantiates `pack` synchronously with `resources` captured once for
+    /// Pack creation and preparation.
+    ///
+    /// # Errors
+    /// As for [`Self::open_pack`].
+    pub fn open_pack_with(
+        &mut self,
+        pack: &str,
+        required: bool,
+        resources: &HostResources,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let Some(installed) = self.attached.set.packs.lookup(pack).cloned() else {
+            return Err(not_found_pack_error(pack));
+        };
+        self.create_installed(&installed, CreateMode::Live { required }, Some(resources))
     }
 
     /// Restores `pack` (`vendor/name` or bare Pack id) from `recorded_tools`
@@ -219,6 +246,7 @@ impl PluginRun {
                 recorded_tools,
                 metadata,
             },
+            None,
         )
     }
 
@@ -237,6 +265,7 @@ impl PluginRun {
         &mut self,
         installed: &Installed,
         mode: CreateMode<'_>,
+        override_resources: Option<&HostResources>,
     ) -> Result<Arc<dyn Pack>, Error> {
         match &installed.binding {
             Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
@@ -256,13 +285,26 @@ impl PluginRun {
             }
             Ok(PackBinding::Plugin(slot)) => {
                 let run = Arc::clone(self.run_for_slot(*slot)?);
-                match mode {
-                    CreateMode::Live { required: true } => run.new_pack(&installed.info.fqn),
-                    CreateMode::Live { required: false } => run.extra_pack(&installed.info.fqn),
-                    CreateMode::Restore {
-                        recorded_tools,
-                        metadata,
-                    } => run.restore_pack(&installed.info.fqn, recorded_tools, metadata),
+                match (mode, override_resources) {
+                    (CreateMode::Live { required: true }, Some(res)) => {
+                        run.new_pack_with(&installed.info.fqn, res)
+                    }
+                    (CreateMode::Live { required: true }, None) => {
+                        run.new_pack(&installed.info.fqn)
+                    }
+                    (CreateMode::Live { required: false }, Some(res)) => {
+                        run.extra_pack_with(&installed.info.fqn, res)
+                    }
+                    (CreateMode::Live { required: false }, None) => {
+                        run.extra_pack(&installed.info.fqn)
+                    }
+                    (
+                        CreateMode::Restore {
+                            recorded_tools,
+                            metadata,
+                        },
+                        _,
+                    ) => run.restore_pack(&installed.info.fqn, recorded_tools, metadata),
                 }
             }
         }

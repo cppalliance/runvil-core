@@ -377,7 +377,7 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
         const NAME: &'static str = "alpha";
         const VERSION: &'static str = "1.0.0";
         const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/alpha")];
-        fn load() -> Result<Self, sdk::Refusal> {
+        fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
             Ok(Self)
         }
     }
@@ -387,7 +387,7 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
         const NAME: &'static str = "beta";
         const VERSION: &'static str = "1.0.0";
         const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/beta")];
-        fn load() -> Result<Self, sdk::Refusal> {
+        fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
             Ok(Self)
         }
     }
@@ -405,8 +405,7 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
     assert!(full_index.contains("`rust/extra`"));
 
     // Selected Host shows only `acme/alpha` plus the two built-in Packs.
-    let mut selected = BTreeMap::new();
-    selected.insert("alpha".to_owned(), serde_json::json!({}));
+    let selected = ["alpha".to_owned()];
     let host = builder()
         .with_plugins(set)
         .build_selected(&selected)

@@ -301,25 +301,26 @@ async fn each_call_of_a_library_tool_is_lent_the_hosts_resources_as_they_were_wh
     let library = already_loaded(&file).expect("the loader holds the library open");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        0,
-        "loading the library reads no resource"
+        1,
+        "loading the shared set reads nothing; attaching the Host reads once"
     );
 
     let report = run_woken(harness(&host)).await;
     // The tool answers in its second step, with what that step is lent.
-    // Each call saw one reading, the one made as the call started.
+    // Attach, run start, Pack creation, native prelude open, and each call
+    // read once (never per step).
     assert_eq!(
         report.result,
         Ok([
-            r#"{"acme/fixed":{"url":"http://127.0.0.1:9/"},"fixture/reading":1}"#,
-            r#"{"acme/fixed":{"url":"http://127.0.0.1:9/"},"fixture/reading":2}"#,
+            r#"{"acme/fixed":{"url":"http://127.0.0.1:9/"},"fixture/reading":5}"#,
+            r#"{"acme/fixed":{"url":"http://127.0.0.1:9/"},"fixture/reading":6}"#,
         ]
         .join("|"))
     );
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        2,
-        "the Host's function was asked once for each call, and not for each step"
+        6,
+        "the Host's function was asked once per lifecycle operation, and not per step"
     );
     assert_eq!(
         (counter(&library, "packs"), counter(&library, "calls")),

@@ -24,7 +24,7 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use crate::call::Steps;
-use crate::plugin::{HostResources, Plugin, is_segment, new_call};
+use crate::plugin::{HostResources, Plugin, is_segment, new_call, read_resources};
 use crate::scope::RunHandle;
 use crate::session::{self, Field, RESERVED, Shape, answer, field, rv_str, shape, size_field};
 use runvil_plugin_sys::{RV_PACK_PREPARE, RV_PENDING};
@@ -63,7 +63,7 @@ impl EntryPackFactory {
 impl PackFactory for EntryPackFactory {
     fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
         self.plugin
-            .attach()?
+            .attach_with(&self.resources)?
             .begin_run(self.resources.clone())?
             .new_pack(&self.fqn)
     }
@@ -80,13 +80,29 @@ impl PackFactory for EntryPackFactory {
 }
 
 impl RunHandle {
-    /// Creates a required Pack. Await [`Pack::ready`] before reading tools or calling the Pack.
+    /// Creates a required Pack using this run's resources. Await
+    /// [`Pack::ready`] before reading tools or calling the Pack.
     ///
     /// # Errors
-    /// Returns an error for an unknown Pack, a refusal, callback misuse,
-    /// failing status, or a tool that cannot be named under the offered Pack id.
+    /// Returns an error for an unknown Pack, reader failure, refusal,
+    /// callback misuse, failing status, or a tool that cannot be named
+    /// under the offered Pack id.
     pub fn new_pack(self: &Arc<Self>, fqn: &str) -> Result<Arc<dyn Pack>, Error> {
-        self.make_pack(fqn, "\"required\"")
+        self.new_pack_with(fqn, &self.resources)
+    }
+
+    /// Creates a required Pack with `resources` captured once at `RV_PACK_NEW`
+    /// and reused across every `RV_PACK_PREPARE` poll.
+    ///
+    /// # Errors
+    /// As for [`Self::new_pack`].
+    pub fn new_pack_with(
+        self: &Arc<Self>,
+        fqn: &str,
+        resources: &HostResources,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let resource_text = read_resources(resources)?;
+        self.make_pack(fqn, "\"required\"", resource_text)
     }
 
     /// Create an undeclared Pack. Its catalog may omit servers still starting.
@@ -95,12 +111,27 @@ impl RunHandle {
     /// # Errors
     /// Returns the same creation errors as [`Self::new_pack`].
     pub fn extra_pack(self: &Arc<Self>, fqn: &str) -> Result<Arc<dyn Pack>, Error> {
-        self.make_pack(fqn, "\"extra\"")
+        self.extra_pack_with(fqn, &self.resources)
+    }
+
+    /// Creates an undeclared Pack with `resources` captured once at
+    /// `RV_PACK_NEW` and reused across every `RV_PACK_PREPARE` poll.
+    ///
+    /// # Errors
+    /// As for [`Self::new_pack`].
+    pub fn extra_pack_with(
+        self: &Arc<Self>,
+        fqn: &str,
+        resources: &HostResources,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let resource_text = read_resources(resources)?;
+        self.make_pack(fqn, "\"extra\"", resource_text)
     }
 
     /// Restore one Pack using its recorded tools and public metadata. The caller
     /// passes the complete recorded tool list, including other Packs. Await
     /// [`Pack::ready`] and compare the resulting manifest before playback.
+    /// Live `HostResources` readers are never called.
     ///
     /// # Errors
     /// In addition to [`Self::new_pack`] failures, rejects an oversized catalog.
@@ -126,12 +157,17 @@ impl RunHandle {
         if input.len() > 16 * 1024 * 1024 {
             return Err(invalid_catalog("recorded catalog exceeds 16 MiB"));
         }
-        self.make_pack(fqn, &input)
+        self.make_pack(fqn, &input, "{}".to_owned())
     }
 
-    fn make_pack(self: &Arc<Self>, fqn: &str, mode: &str) -> Result<Arc<dyn Pack>, Error> {
+    fn make_pack(
+        self: &Arc<Self>,
+        fqn: &str,
+        mode: &str,
+        resource_text: String,
+    ) -> Result<Arc<dyn Pack>, Error> {
         let id = self.plugin().offered_id(fqn)?;
-        let (instance, added, pending) = send_pack_new(self, fqn, mode)?;
+        let (instance, added, pending) = send_pack_new(self, fqn, mode, &resource_text)?;
         let handle = Arc::new(PackHandle {
             run: Arc::clone(self),
             instance,
@@ -148,11 +184,13 @@ impl RunHandle {
                 "pending Pack creation requires an instance and no tools",
             ));
         }
+        let prep_resources = std::sync::Mutex::new(pending.then_some(resource_text));
         Ok(Arc::new(EntryPack {
             handle,
             catalog,
             id,
             preparing: AtomicBool::new(false),
+            prep_resources,
         }))
     }
 }
@@ -161,12 +199,22 @@ fn invalid_catalog(reason: impl Into<String>) -> Error {
     Error::from_text(ErrorCode::ToolOther, reason.into())
 }
 
-/// Return the waker slot on normal completion and cancellation alike.
-struct PreparationSlot<'a>(&'a RunHandle, Arc<crate::call::Parked>, &'a AtomicBool);
+/// Return the waker slot and free the preparation resource snapshot on
+/// normal completion and cancellation alike.
+struct PreparationSlot<'a>(
+    &'a RunHandle,
+    Arc<crate::call::Parked>,
+    &'a AtomicBool,
+    &'a std::sync::Mutex<Option<String>>,
+);
 impl Drop for PreparationSlot<'_> {
     fn drop(&mut self) {
         self.0.plugin().slots.give_back(&self.1);
         self.2.store(false, Ordering::Release);
+        *self
+            .3
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -176,8 +224,12 @@ impl EntryPack {
     fn poll_catalog(
         &self,
         waker: runvil_plugin_sys::RvWaker,
+        resources: &str,
     ) -> Result<Option<(Vec<ToolDescriptor>, Value)>, Error> {
-        let mut call = self.handle.new_call(RV_PACK_PREPARE);
+        let mut call = RvCall {
+            resources: rv_str(resources),
+            ..self.handle.new_call(RV_PACK_PREPARE)
+        };
         let (status, mut state) = session::open(RV_PACK_PREPARE, |ctx| {
             let args = RvPackNewArgs {
                 size: size_field::<RvPackNewArgs>(),
@@ -236,13 +288,20 @@ impl EntryPack {
             &self.handle.run,
             self.handle.run.plugin().slots.take(),
             &self.preparing,
+            &self.prep_resources,
         );
         if let Some(result) = self.catalog.get() {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
         }
+        let resource_text = self
+            .prep_resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| "{}".to_owned());
         let result = std::future::poll_fn(|cx| {
             slot.1.clear();
-            match self.poll_catalog(slot.1.waker()) {
+            match self.poll_catalog(slot.1.waker(), &resource_text) {
                 Ok(None) => {
                     if slot.1.park(cx.waker()) {
                         cx.waker().wake_by_ref();
@@ -334,6 +393,7 @@ struct EntryPack {
     id: PackId,
     catalog: OnceLock<Catalog>,
     preparing: AtomicBool,
+    prep_resources: std::sync::Mutex<Option<String>>,
 }
 
 impl Pack for EntryPack {
@@ -446,7 +506,10 @@ impl Pack for EntryPack {
         cx: ToolContext<'a>,
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(Steps::new(&self.handle, &cx, &args))
+        match Steps::new(&self.handle, &cx, &args) {
+            Ok(steps) => Box::pin(steps),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
     }
 
     /// Sends RV_PACK_RENDER with the offered tools and the model as JSON
@@ -530,7 +593,14 @@ impl EntryPack {
                 json: rv_str(json),
             })
             .collect();
-        let mut call = self.handle.new_call(RV_PACK_RENDER);
+        let resource_text = match cx.resources() {
+            Some(text) => text.to_owned(),
+            None => read_resources(&self.handle.run.resources)?,
+        };
+        let mut call = RvCall {
+            resources: rv_str(&resource_text),
+            ..self.handle.new_call(RV_PACK_RENDER)
+        };
         let (status, mut session) = session::open(RV_PACK_RENDER, |ctx| {
             let args = RvPackRenderArgs {
                 size: size_field::<RvPackRenderArgs>(),
@@ -697,10 +767,14 @@ fn send_pack_new(
     run: &RunHandle,
     pack: &str,
     mode: &str,
+    resource_text: &str,
 ) -> Result<(*mut c_void, Vec<ToolDescriptor>, bool), Error> {
     extern "C" fn unused(_: *mut c_void) {}
     let plugin = run.plugin();
-    let mut call = run.new_call(RV_PACK_NEW);
+    let mut call = RvCall {
+        resources: rv_str(resource_text),
+        ..run.new_call(RV_PACK_NEW)
+    };
     let (status, mut session) = session::open(RV_PACK_NEW, |ctx| {
         let args = RvPackNewArgs {
             size: size_field::<RvPackNewArgs>(),

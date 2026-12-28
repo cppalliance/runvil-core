@@ -4,9 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use host_plugins::{
-    AttachedPlugins, HostResources, Plugin, PluginReport, PluginSet, PluginSetBuilder,
-};
+use host_plugins::{AttachedPlugins, HostResources, PluginReport, PluginSet, PluginSetBuilder};
 use runvil_engine::{Prompt, PromptFinder};
 use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
@@ -31,7 +29,7 @@ impl Host {
     pub fn builder(prompts: Arc<dyn PromptFinder>) -> HostBuilder {
         HostBuilder {
             prompts,
-            resources: HostResources::new(),
+            resources: None,
             plugins: Selection::Private(PluginSet::builder()),
         }
     }
@@ -150,8 +148,9 @@ impl Selection {
 /// directly to build a private set. Switching modes replaces the selection.
 pub struct HostBuilder {
     prompts: Arc<dyn PromptFinder>,
-    /// What the Host offers each Plugin of the C contract.
-    resources: HostResources,
+    /// What the Host offers each Plugin of the C contract. `None` inherits
+    /// the shared set's resources; `Some` (including empty) replaces them.
+    resources: Option<HostResources>,
     plugins: Selection,
 }
 
@@ -163,11 +162,13 @@ impl HostBuilder {
         self
     }
 
-    /// Sets the defaults for tool calls unless [`crate::RunSetup::resources`]
-    /// supplies a replacement for an individual execution.
+    /// Sets the defaults for load (private sets), attachment, and tool calls
+    /// unless [`crate::RunSetup::resources`] supplies a replacement for an
+    /// individual execution. Passing an empty `HostResources` explicitly
+    /// replaces a shared set's defaults.
     #[must_use]
     pub fn with_resources(mut self, resources: HostResources) -> HostBuilder {
-        self.resources = resources;
+        self.resources = Some(resources);
         self
     }
 
@@ -230,26 +231,25 @@ impl HostBuilder {
     }
 
     /// Bind the built-ins and exactly the named native Plugins to this Host.
-    /// Settings are per Plugin. An empty map grants just the built-ins.
+    /// An empty slice grants just the built-ins.
+    ///
     /// # Errors
-    /// Unknown or ambiguous Plugins, invalid settings, or refused attachments
-    /// fail the whole operation before the Host is published.
-    pub fn build_selected(
-        self,
-        settings: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<Arc<Host>, Error> {
+    /// Unknown or ambiguous Plugins, or refused attachments, fail the whole
+    /// operation before the Host is published.
+    pub fn build_selected(self, plugins: &[String]) -> Result<Arc<Host>, Error> {
         let Selection::Shared(set) = self.plugins else {
             return Err(Error::setup(
                 "plugins",
                 "build_selected requires with_plugins",
             ));
         };
-        let attached = set.attach_selected(settings)?;
+        let resources = self.resources.unwrap_or_else(|| set.resources().clone());
+        let attached = set.attach_selected(plugins, &resources)?;
         let packs = PackSet::from_set(attached.plugin_set());
         Ok(Arc::new(Host {
             attached,
             packs,
-            resources: self.resources,
+            resources,
             prompts: self.prompts,
             reports: Vec::new(),
         }))
@@ -267,33 +267,29 @@ impl HostBuilder {
     /// must not unwind.
     #[must_use]
     pub fn build(self) -> Arc<Host> {
-        self.build_with_settings(|_| None)
-    }
-
-    /// Attaches every installed Plugin, choosing public settings per load.
-    /// Return `None` to use a Plugin's normal attachment. Matching a specific
-    /// load preserves the registration order even when names are shadowed.
-    /// As with [`Self::build`], a refusal makes only that Plugin unavailable.
-    #[must_use]
-    pub fn build_with_settings(
-        self,
-        settings: impl Fn(&Plugin) -> Option<serde_json::Value>,
-    ) -> Arc<Host> {
         let HostBuilder {
             prompts,
             resources,
             plugins,
         } = self;
-        let (plugins, reports) = match plugins {
-            Selection::Shared(set) => (set, Vec::new()),
-            Selection::Private(builder) => builder.build(),
+        let (plugins, reports, effective) = match plugins {
+            Selection::Shared(set) => {
+                let effective = resources.unwrap_or_else(|| set.resources().clone());
+                (set, Vec::new(), effective)
+            }
+            Selection::Private(mut builder) => {
+                let effective = resources.unwrap_or_default();
+                builder = builder.with_resources(effective.clone());
+                let (set, reports) = builder.build();
+                (set, reports, effective)
+            }
         };
-        let attached = plugins.attach_with(settings);
+        let attached = plugins.attach_with(&effective);
         let packs = PackSet::from_set(attached.plugin_set());
         Arc::new(Host {
             attached,
             packs,
-            resources,
+            resources: effective,
             prompts,
             reports,
         })

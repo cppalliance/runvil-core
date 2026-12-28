@@ -27,12 +27,12 @@ pub mod plugins {
     pub use host_plugin_loader::insert_plugin;
     pub use host_plugin_loader::insert_plugin_dir;
     pub use host_plugin_loader::insert_plugin_file;
-    pub use host_plugin_loader::load_directory_with;
-    pub use host_plugin_loader::load_file_with;
     pub use host_plugin_loader::load_plugin;
     pub use host_plugin_loader::load_plugin_dir;
+    pub use host_plugin_loader::load_plugin_dir_with;
     pub use host_plugin_loader::load_plugin_file;
-    pub use host_plugin_loader::load_with;
+    pub use host_plugin_loader::load_plugin_file_with;
+    pub use host_plugin_loader::load_plugin_with;
     pub use host_plugins::await_ready;
 }
 

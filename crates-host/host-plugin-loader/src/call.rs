@@ -313,11 +313,18 @@ impl<'a> Steps<'a> {
     /// A call on `pack` with `cx` and `arguments`. The call starts here:
     /// the Host's resources are read once, as they are now, and the call
     /// takes a slot for its waker. Nothing is sent until the first poll.
-    pub(crate) fn new(pack: &'a PackHandle, cx: &ToolContext<'a>, arguments: &Value) -> Steps<'a> {
+    pub(crate) fn new(
+        pack: &'a PackHandle,
+        cx: &ToolContext<'a>,
+        arguments: &Value,
+    ) -> Result<Steps<'a>, Error> {
         // The text is built before the slot is taken. Reading a resource
         // runs the Host's code, which may panic, and a call that never
         // comes to be gives no slot back.
-        let resources = host_resources::resource_text(&pack.run.resources);
+        let resources = match cx.resources() {
+            Some(text) => text.to_owned(),
+            None => crate::plugin::read_resources(&pack.run.resources)?,
+        };
         let origin = cx.origin();
         let (caller, model) = match origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
@@ -326,7 +333,7 @@ impl<'a> Steps<'a> {
                 cx.model().map(model_text).unwrap_or_default(),
             ),
         };
-        Steps {
+        Ok(Steps {
             pack,
             files: cx.files(),
             caller,
@@ -342,7 +349,7 @@ impl<'a> Steps<'a> {
                 pending: false,
                 answer: None,
             },
-        }
+        })
     }
 
     /// Ends the call, the first time it is called: sends RV_TOOL_CANCEL
@@ -402,6 +409,7 @@ impl Future for Steps<'_> {
 
         let mut call = RvCall {
             tool_call: this.state,
+            resources: rv_str(&this.resources),
             ..this.pack.new_call(RV_TOOL_CALL)
         };
         let lent = answer.as_ref().map(Answer::raw);
@@ -429,7 +437,7 @@ impl Future for Steps<'_> {
                 file_remove: file_flag::<true>,
                 file_rename: file_pair::<false>,
                 file_copy: file_pair::<true>,
-                resources: rv_str(&this.resources),
+                reserved_resources: crate::plugin::zero_str(),
                 waker: this.parked.waker(),
                 section: rv_str(this.section),
                 entry: rv_str(this.entry),

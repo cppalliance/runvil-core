@@ -71,6 +71,7 @@ pub struct ToolContext<'a> {
     origin: &'a ToolCallOrigin,
     model: Option<&'a ModelDescriptor>,
     files: &'a dyn ToolFiles,
+    resources: Option<&'a str>,
 }
 
 impl fmt::Debug for ToolContext<'_> {
@@ -94,7 +95,27 @@ impl<'a> ToolContext<'a> {
             origin,
             model: None,
             files,
+            resources: None,
         }
+    }
+
+    /// Overrides the run's `HostResources` with one pre-serialized JSON
+    /// object for this call alone, without changing concurrent calls on
+    /// the same run.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] without quoting `resources` when
+    /// it is not a JSON object.
+    pub fn with_resources(mut self, resources: &'a str) -> Result<Self, Error> {
+        validate_resources_object(resources)?;
+        self.resources = Some(resources);
+        Ok(self)
+    }
+
+    /// Returns the explicit operation-local JSON object override, when set.
+    #[must_use]
+    pub fn resources(&self) -> Option<&'a str> {
+        self.resources
     }
 
     /// Supplies the requesting round's model, even for an unnamed model origin.
@@ -158,13 +179,22 @@ impl<'a> ToolContext<'a> {
 /// a fanout arm, a task, and a child started with `call` are each their
 /// own entry. The Harness passes these facts as plain data to a C
 /// Plugin through `RV_PACK_RENDER`.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct RenderContext<'a> {
     /// The section entry, the value Lua reads as `sys.id`.
     pub entry: &'a str,
     /// The model of the section's first round.
     pub model: &'a ModelDescriptor,
+    resources: Option<&'a str>,
+}
+
+impl fmt::Debug for RenderContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderContext")
+            .field("entry", &self.entry)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> RenderContext<'a> {
@@ -172,7 +202,40 @@ impl<'a> RenderContext<'a> {
     /// first round, `model`. The Harness builds one per render.
     #[must_use]
     pub fn new(entry: &'a str, model: &'a ModelDescriptor) -> Self {
-        Self { entry, model }
+        Self {
+            entry,
+            model,
+            resources: None,
+        }
+    }
+
+    /// Overrides the run's `HostResources` with one pre-serialized JSON
+    /// object for this render alone, without changing concurrent calls on
+    /// the same run.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] without quoting `resources` when
+    /// it is not a JSON object.
+    pub fn with_resources(mut self, resources: &'a str) -> Result<Self, Error> {
+        validate_resources_object(resources)?;
+        self.resources = Some(resources);
+        Ok(self)
+    }
+
+    /// Returns the explicit operation-local JSON object override, when set.
+    #[must_use]
+    pub fn resources(&self) -> Option<&'a str> {
+        self.resources
+    }
+}
+
+fn validate_resources_object(resources: &str) -> Result<(), Error> {
+    match serde_json::from_str::<serde_json::Value>(resources) {
+        Ok(serde_json::Value::Object(_)) => Ok(()),
+        _ => Err(Error::from_text(
+            ErrorCode::InvalidValue,
+            "operation resources must be a JSON object",
+        )),
     }
 }
 
