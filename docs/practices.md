@@ -19,6 +19,12 @@ Give each stage an explicit result. A top-level `return` ends the chain, so save
 - Use `call("Review")` for a child section that returns to its caller. Use `jump("../Retry")` to branch within the current chain.
 - Use `execute("worker.md", input)` for a separate prompt with its own input schema, empty `var` and fresh `store`. List the file in `prompts:`. Encode structured results with `json.encode` before returning.
 
+## Keep prose in Markdown
+
+Write model instructions, templates, and prompts in Markdown directly above each `lua` block and read them through `prose`, using `{{...}}` placeholders for values such as `{{var.topic}}` or `{{item}}`. Avoid building prompts or multi-line instructions in Lua string literals.
+
+Keep Lua blocks focused on control flow, data shaping, validation, and model or tool calls. Tool schema descriptions stay in Lua inside `tools.adhoc`. See `engine/prose` for placeholder rules, thematic breaks, and when placeholders evaluate.
+
 ## Spend model calls on judgment
 
 Use Lua for filtering, ordering and formatting. For independent summaries, call `models.infer` once per document and collect results in input order. Save this example as `digest.md`.
@@ -50,8 +56,12 @@ end
 
 ### Worker
 
+Summarize this document in one sentence.
+
+{{item}}
+
 ```lua
-return models.infer("Summarize this document in one sentence.\n" .. untrusted(item))
+return models.infer(prose)
 ```
 
 ## Format

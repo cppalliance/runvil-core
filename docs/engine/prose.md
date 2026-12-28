@@ -1,6 +1,6 @@
 # `prose`
 
-Each Lua block gets the trimmed Markdown immediately above it as the read-only global `prose` (`""` if empty). A thematic break (`---`, `***` or `___`) clears earlier text. Text after the last Lua block in a section is commentary.
+Each Lua block gets the trimmed Markdown immediately above it as the read-only global `prose` (`""` if empty). A thematic break (`---`, `***` or `___`) clears earlier text. Text after the last Lua block in a section is commentary. Put model instructions and templates here rather than in Lua strings; tool schema descriptions stay in Lua.
 
 ## When placeholders are filled
 
