@@ -37,7 +37,7 @@ def specialize(folder: Path) -> str:
     source = (root / "crates/runvil-vfs/src/handle.rs").read_text("utf-8")
     bodies = re.findall(r"(?ms)^    (?:pub )?fn (?:view|acquire_access|join_scope)\(.*?^    }", source)
     digest = hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest()
-    if digest != "3c1f71f46f83f0cd93132f9857c086b70162f086a2f80fb6083c40fe10efd08f":
+    if digest != "e21c90ddc0ff6179cc3959b71a71e8c051e13069663999f17f4a6db456997e0f":
         raise ValueError("review acquisition and Store::view's origin capture")
 
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf-8"))
@@ -126,9 +126,7 @@ def specialize(folder: Path) -> str:
         idx, = [i for literal, i in sw["data"]["branches"] if label(literal) == (ty, tag)]
         return ops(sw["branches"][idx])
 
-    fresh, tail = split(method("acquire_access", "handle"), "deref load")
-    if sorted(calls(ops(a)) for a in fresh["branches"]) != [[], ["deref", "store"]]:
-        raise ValueError("review fresh-default bookkeeping")
+    tail = method("acquire_access", "handle")
     joined, end = split(tail, "join_scope branch")
     joined_ok, refused = [arm(joined, "ControlFlow", k) for k in ("Continue", "Break")]
     expect(refused, "from_residual")

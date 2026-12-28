@@ -12,6 +12,14 @@ use std::{
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+fn io_err(
+    op: &str,
+    target: impl std::fmt::Display,
+    err: std::io::Error,
+) -> Box<dyn std::error::Error> {
+    format!("{op} {target}: {err}").into()
+}
+
 struct Store(PathBuf);
 impl Store {
     fn new(name: &str) -> Test<Self> {
@@ -21,7 +29,7 @@ impl Store {
             process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&dir)?;
+        fs::create_dir(&dir).map_err(|err| io_err("create dir", dir.display(), err))?;
         Ok(Self(dir.join("turns.db")))
     }
 }
@@ -92,12 +100,18 @@ impl Plugin {
             stop_at("decision", stage);
             self.released += 1;
         }
+        let resource_path = file.with_extension("resource");
         let mut resource = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(file.with_extension("resource"))?;
-        resource.write_all(b"x")?;
-        resource.sync_all()?;
+            .open(&resource_path)
+            .map_err(|err| io_err("open", resource_path.display(), err))?;
+        resource
+            .write_all(b"x")
+            .map_err(|err| io_err("write", resource_path.display(), err))?;
+        resource
+            .sync_all()
+            .map_err(|err| io_err("sync", resource_path.display(), err))?;
         stop_at("effect", stage);
         writer
             .commit(Batch::new("result".parse()?, "A confirmed"))
@@ -142,7 +156,8 @@ async fn child() -> Test {
 }
 
 fn worker(file: &Path, stage: &str) -> Test<Command> {
-    let mut cmd = Command::new(env::current_exe()?);
+    let exe = env::current_exe().map_err(|err| io_err("locate", "current test binary", err))?;
+    let mut cmd = Command::new(exe);
     cmd.args(["--exact", "child", "--nocapture"])
         .env("JOURNAL_FIXTURE", file)
         .env("JOURNAL_STOP", stage);
@@ -150,16 +165,28 @@ fn worker(file: &Path, stage: &str) -> Test<Command> {
 }
 
 fn kill_at(file: &Path, stage: &str) -> Test {
-    let mut process = worker(file, stage)?.stdout(Stdio::piped()).spawn()?;
+    let mut process = worker(file, stage)?
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|err| io_err("spawn child for", stage, err))?;
     let stdout = process.stdout.take().ok_or("child pipe")?;
     for line in BufReader::new(stdout).lines() {
-        if line?.contains("READY") {
-            process.kill()?;
-            assert!(!process.wait()?.success());
+        let line = line.map_err(|err| io_err("read child output for", stage, err))?;
+        if line.contains("READY") {
+            process
+                .kill()
+                .map_err(|err| io_err("kill child for", stage, err))?;
+            let status = process
+                .wait()
+                .map_err(|err| io_err("wait for child", stage, err))?;
+            assert!(!status.success());
             return Ok(());
         }
     }
-    Err(format!("child stopped before {stage}: {}", process.wait()?).into())
+    let status = process
+        .wait()
+        .map_err(|err| io_err("wait for child", stage, err))?;
+    Err(format!("child stopped before {stage}: {status}").into())
 }
 
 #[tokio::test]
@@ -167,7 +194,10 @@ async fn competing_process_and_independent_chat() -> Test {
     let file = Store::new("race")?;
     let j = Journal::open_or_create(&file.0).await?;
     let mut writer = admit(&j, "first").await?;
-    assert!(worker(&file.0, "compete")?.status()?.success());
+    let status = worker(&file.0, "compete")?
+        .status()
+        .map_err(|err| io_err("run child for", "compete", err))?;
+    assert!(status.success());
     writer
         .commit(Batch::new("intent".parse()?, "owned"))
         .await?;
@@ -251,7 +281,9 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
         let resource = file.0.with_extension("resource");
         assert_eq!(resource.exists(), changed);
         if changed {
-            assert_eq!(fs::read(resource)?, b"x");
+            let bytes =
+                fs::read(&resource).map_err(|err| io_err("read", resource.display(), err))?;
+            assert_eq!(bytes, b"x");
         }
         if stage == "effect" {
             let journal = Journal::open_existing(&file.0).await?;
@@ -493,7 +525,8 @@ fn resolved_consumer_dependencies_are_independent() -> Test {
             "--prefix",
             "none",
         ])
-        .output()?;
+        .output()
+        .map_err(|err| io_err("run", "cargo tree", err))?;
     assert!(
         tree.status.success(),
         "{}",
