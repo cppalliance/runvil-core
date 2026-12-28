@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-Through the earlier ready turns proof, `cargo xtask verify --full` passed with 325 matching Rust extractions, 4,894 passing tests, 52 skipped, 1,944 registered claims, 27 traces and fresh replay. Opening a deferred request in a status query or finishing chain zero instead of the running chain broke extraction in temporary Rust copies.
+Through the [resumption queue fix](lean/Findings.md), `cargo xtask verify --full` passed with 325 matching Rust extractions, 4,895 passing tests, 52 skipped, 1,948 registered claims, 27 traces and fresh replay. Temporary changes to the planner failed the compiled checks even after accepting the changed source fingerprints.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[Waiting](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Waiting.lean) covers earlier ready turns, including failure cleanup, given the modeled writes and a restored slot at dispatch. Check that the slot stays held across those turns. First address the second queue of blocked resumptions in [admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs). Preserve validation before mutation and the order of both admitted and waiting chains. Check scratch space on stalled and partially successful passes.
+[Waiting](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Waiting.lean) covers earlier ready turns, including failure cleanup, given the modeled writes and a restored slot at dispatch. Check that the slot stays held across those turns. Trace the five admission operations reachable from running and failing workers. Separate the call ID from its slot holder. Then check the per-chain counter allocation in [admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs), including passes with many retired chains.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

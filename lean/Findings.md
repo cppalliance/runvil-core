@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — admission copied blocked resumptions
+
+[Admission](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) pushed every blocked pair into a second queue even when no task could run. A Lean check on two blocked pairs required zero scratch writes and found two. The [Rust regression](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) caught a changed buffer address when only the middle task resumed. After both queues validate, the planner removes selected pairs in place. It releases the buffer on a complete drain and can retain spare capacity on a partial drain.
+
+[ResumeDelay](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/ResumeDelay.lean) proves one scratch pair per accepted resumption and unchanged FIFO order for the rest. This excludes movement inside the deque, allocation overhead, per-chain counters and spawn ranking. Even after accepting changed source fingerprints in temporary copies, the [adapter](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_resume_delay.py) caught removing a blocked ticket, writing it to scratch and resuming the holder instead of its caller. Duplicating a scratch write or swapping the emitted pair in Lean broke the proofs.
+
+The helper reduced Charon's loop count in the planner from nine to seven but added a closure with three captures. Four interleaved runs per version gave median extraction times of 1.42 s before and 1.49 s after. Checking the original delay claims with the old and new scan took 2.09 s and 1.87 s respectively, excluding the new retention proofs. The ranges overlap. The reason to keep the change is the eliminated queue copy.
+
 ## Fixed — the scheduler copied the section name on creation and entry
 
 [Chain setup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) used to allocate the starting name and copy every successful entry's name into that string. The frame and callbacks already shared the same text. Both pointer comparisons failed independently before the fix. The chain now borrows the starting name, takes one Arc handle per successful entry and keeps the previous name across failures. The regression checks one surviving owner after the frame exits and none after cleanup. [FrameEntry](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FrameEntry.lean) rejects a private copy and a write on failed entry. JSON and published events have separate owners.

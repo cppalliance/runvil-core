@@ -760,6 +760,8 @@ run_cmd do
       ``RealRename.once, ``RealRename.stages, ``RealRename.prepared_once,
       ``RealRename.rooted, ``RealRename.ready_iff, ``RealRename.replacement_iff,
       ``RealRename.self, ``RealRename.below_iff, ``RealRename.cycle, ``RealRename.failure,
+      ``Admission.ResumeDelay.ordered_commit, ``Admission.ResumeDelay.scratch_only_selected,
+      ``Admission.ResumeDelay.stalled, ``Admission.ResumeDelay.scratch_bound,
       ``Admission.ResumeDelay.plan_prefix, ``Admission.ResumeDelay.eligible,
       ``Admission.ResumeDelay.missed, ``Admission.ResumeDelay.delay,
       ``Admission.ResumeDelay.enough_room, ``Admission.ResumeDelay.must_resume,

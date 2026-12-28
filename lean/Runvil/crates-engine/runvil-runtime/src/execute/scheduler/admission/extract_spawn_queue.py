@@ -25,7 +25,7 @@ def check_planner():
     src = root / "crates-engine/runvil-runtime/src/execute/scheduler/admission.rs"
     code = src.read_text(encoding="utf-8")
     for signature, stop, digest in (
-        ("    fn plan(", "    /// Parks ", "c63958591368a2147da768577a384d3ff23d3aaef3697e168c8bf3504dc9d3db"),
+        ("    fn plan(", "    /// Parks ", "95306865bcbb5f2746a8c4e493154d6e7f2fdddf987cf906edbdad384a68da25"),
         ("    fn count_slot(", "\n}\n", "eb958e48928be8300d8cf57700ee4d0c8f6156df012c95626d01a87ed584ffac"),
     ):
         start = code.index(signature)

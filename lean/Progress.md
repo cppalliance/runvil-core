@@ -7,10 +7,10 @@ The [file synopsis](Synopsis.md) distinguishes extraction, models and tests. See
 
 | Area | Checked examples | Open work |
 | --- | --- | --- |
-| Engine and runtime | Stamp exhaustion, replay keys, FIFO, admission, permissions, task isolation, chat lookup, section lookup, label and reply costs, settlement, release, lineage, spawn reference counts, fresh IDs, index delivery, deferred requests across notifications, cancellation and earlier ready turns | Resumption scratch and slot preservation |
+| Engine and runtime | Stamp exhaustion, replay keys, FIFO, in-place resumption admission, permissions, task isolation, chat lookup, section lookup, label and reply costs, settlement, release, lineage, spawn reference counts, fresh IDs, index delivery, deferred requests across notifications, cancellation and earlier ready turns | Slot preservation during earlier turns and slot counter storage |
 | Engine types | Waiter release, shared catalogs, borrowed replay keys, provenance copies, terminal event round trips, metrics, tool origins and decoder positions | Remaining nested codecs |
 | Prompt and Markdown | Source ranges, YAML positions and body copy bounds, Unicode, placeholders, address round trips, ordered lookup, line report costs, linked failures and FIFO bounds | Traversal costs |
 | Lua and Plugin | Prelude identity, timed waits, result slots, join and fanout reuse, sorting, hidden views, tool snapshots, nested JSON, numeric sizes, Lua publication and label sharing across callbacks, frames and the scheduler | Conversion accounting |
 | VFS | In-memory operations, virtual directory listings, mount session isolation, descendant permissions, staging, rollback, publication, I/O errors and shared text edits | External changes |
 
-Earlier ready turns. 1,944 claims built and 27 traces passed. Both the wrong-chain and early payload access mutations failed extraction. See [the handoff](../LEAN.md) for scope.
+Resumption scratch. 1,948 claims built, 27 traces and 4,895 Rust tests passed. The partial-pass regression failed before the fix. See [the handoff](../LEAN.md) for scope.

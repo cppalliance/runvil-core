@@ -134,10 +134,8 @@ impl Admission {
             tree.count_slot(&mut used, holder);
         }
         let mut resumed: Vec<(ChainIndex, ChainIndex)> = Vec::new();
-        let mut kept_resuming = VecDeque::new();
         for &(id, holder) in &self.resuming {
             if !tree.can_admit(&used, holder) {
-                kept_resuming.push_back((id, holder));
                 continue;
             }
             if !matches!(tree.kind(holder), ChainKind::Task) || self.is_queued(holder) {
@@ -173,11 +171,7 @@ impl Admission {
             return Ok(Vec::new());
         }
         let mut admitted = Vec::with_capacity(resumed.len() + started_order.len());
-        for (id, holder) in resumed {
-            self.holding.insert(holder);
-            admitted.push(Admit::Resumed(id));
-        }
-        self.resuming = kept_resuming;
+        self.commit_resumptions(resumed, &mut admitted);
         for &queue_index in &started_order {
             let (id, record) = &mut self.spawned[queue_index];
             let record = SpawnRecord {
@@ -192,6 +186,30 @@ impl Admission {
             self.spawned.remove(queue_index);
         }
         Ok(admitted)
+    }
+
+    /// After both queues validate, remove the selected pairs in scan
+    /// order. A blocked pair cannot become eligible later in this pass.
+    fn commit_resumptions(
+        &mut self,
+        resumed: Vec<(ChainIndex, ChainIndex)>,
+        admitted: &mut Vec<Admit>,
+    ) {
+        if resumed.is_empty() {
+            return;
+        }
+        let mut selected = resumed.into_iter().peekable();
+        self.resuming.retain(|ticket| {
+            let Some((id, holder)) = selected.next_if_eq(ticket) else {
+                return true;
+            };
+            self.holding.insert(holder);
+            admitted.push(Admit::Resumed(id));
+            false
+        });
+        if self.resuming.is_empty() {
+            self.resuming = VecDeque::new();
+        }
     }
 
     /// Parks `id` on a task wait or an inbox wait.

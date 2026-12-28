@@ -10,7 +10,8 @@ CHARON_ONLY = True
 S = "runvil_runtime::execute::scheduler"
 A = S + "::admission"
 ARGS = (f"--start-from {A}::Admission::plan --opaque runvil_runtime"
-        f" --include {A}::_::plan --include {A}::_::count_slot --include {A}::_::can_admit"
+        f" --include {A}::_::plan --include {A}::_::commit_resumptions"
+        f" --include {A}::_::count_slot --include {A}::_::can_admit"
         f" --include {A}::Admission --include {A}::Admit --include {A}::SpawnRecord"
         f" --include {A}::ChainTree --include {S}::chain::ChainKind")
 
@@ -28,6 +29,84 @@ def values(node, key):
             yield node[key]
         for x in node.values():
             yield from values(x, key)
+
+
+def boolean(data, result, expected):
+    if "Value" in result:
+        return result["Value"][1][0] == {"Bool": expected}
+    return any(isinstance(v, list) and len(v) == 2 and v[0] == result["Deduplicated"]
+               and isinstance(v[1], list) and v[1][0] == {"Bool": expected}
+               for v in values(data, "Value"))
+
+
+def check_commit(plan, helper, callback, fs, data):
+    """Link the sole resume scratch Vec to retain, its captures and the two results."""
+    def operands(b):
+        for c in values(b, "Call"):
+            op = name(fs[c["call"]["func"]["Regular"]["kind"]["Fun"]])
+            yield op, list(values(c["call"]["args"], "Local")), c["dest"]["kind"]["Local"]
+
+    def sources(b):
+        bindings = {d["kind"]["Local"]: r for d, r in values(b, "Assign") if "Local" in d["kind"]}
+
+        def source(i):
+            fields = []
+            while i in bindings and bindings[i].keys() & {"Ref", "Use"}:
+                rhs = bindings[i]
+                fields = [f[1] for f in values(rhs, "Field")] + fields
+                i, = values(rhs, "Local")
+            return i, fields
+
+        return bindings, source
+
+    def require(ok):
+        if not ok:
+            raise ValueError("review in-place resumption selection, retention and emitted tickets")
+
+    ops = list(operands(plan))
+    _, origin = sources(plan)
+    commits = [args for op, args, _ in ops if op[-1] == "commit_resumptions"]
+    scratch = ops[9][2]
+    out, = {dest for op, _, dest in ops if op[-1] == "with_capacity"}
+    require(ops[9][0] == ("alloc", "vec", None, "new") and ops[10][0][-1] == "into_iter")
+    require(origin(ops[10][1][0]) == (1, [0]) and origin(ops[-1][1][0]) == (scratch, []))
+    require(len(commits) == 2 and all(list(map(origin, args)) == [
+        (1, []), (scratch, []), (out, [])] for args in commits))
+
+    bound, outer = sources(helper)
+    empty, take, peek, keep, drained, reset = operands(helper)
+    require([op[-1] for op, _, _ in operands(helper)] == [
+        "is_empty", "into_iter", "peekable", "retain", "is_empty", "new"])
+    require(outer(empty[1][0]) == outer(take[1][0]) == (2, []) and peek[1] == [take[2]])
+    require(keep[0] == ("alloc", "collections", "vec_deque", None, "retain"))
+    require(outer(keep[1][0]) == outer(drained[1][0]) == (1, [0]))
+    captures = values(bound[keep[1][1]]["Aggregate"][1], "Local")
+    require(list(map(outer, captures)) == [(peek[2], []), (1, [2]), (3, [])])
+
+    bindings, inner = sources(callback)
+    select, hold, emit = operands(callback)
+    require(select[0][-1] == "next_if_eq" and list(map(inner, select[1])) == [(1, [0]), (2, [0])])
+    require(hold[0][-1] == "insert" and list(map(inner, hold[1])) == [(1, [1]), (select[2], [0, 1])])
+    require(emit[0][-1] == "push" and inner(emit[1][0]) == (1, [2]))
+    adt, members = bindings[emit[1][1]]["Aggregate"]
+    ty, tag, _ = adt["Adt"]
+    require(data["translated"]["type_decls"][ty["id"]]["kind"]["Enum"][tag]["name"] == "Resumed")
+    require(list(map(inner, values(members, "Local"))) == [(select[2], [0, 0])])
+    choice, = values(callback, "Switch")
+    require(choice["data"]["scrutinee"]["Discriminant"]["kind"] == {"Local": select[2]})
+    some, missed = choice["branches"]
+    pattern, arm = choice["data"]["branches"][0]
+    opt, variant = pattern["Value"][1][0]["Discriminant"]
+    require(data["translated"]["type_decls"][opt["id"]]["kind"]["Enum"][variant]["name"] == "Some")
+    require(arm == 0 and choice["data"]["fallback"] == 1 and not some["statements"])
+    require(missed["statements"][-1]["kind"] == "Return" and not list(operands(missed)))
+    steps = callback["statements"]
+    after = steps[1 + next(i for i, step in enumerate(steps) if step["kind"] == {"Switch": choice}):]
+    require(list(operands(after)) == [hold, emit])
+    for branch, retain in [(after, False), (missed, True)]:
+        result, = [r["Use"][0]["Const"] for d, r in values(branch, "Assign")
+                   if d["kind"] == {"Local": 0}]
+        require(boolean(data, result, retain))
 
 
 def specialize(folder: Path) -> str:
@@ -48,42 +127,39 @@ def specialize(folder: Path) -> str:
         return [name(fs[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1]
                 for c in values(b, "Call")]
 
-    plan = body(("plan",), "a31eeda7419257d9158b44e7a854718fbc74d5a64934a8fb5342cebc3f801e60")
+    plan = body(("plan",), "2d118022391798922865caea9af7553568741c432e9af76101a677919b05b4b2")
+    helper = body(("commit_resumptions",), "d535c8538650bce38462d727be921da88c209b8d26561a5c14a275b1f7170431")
+    check_commit(plan, helper, body(("commit_resumptions", None, "call_mut")), fs, data)
     count = body(("count_slot",), "d48733ad2220d0b087f6bc2d14db8ffcf7c6b2f73e81d349cd1c56b186f7533d")
     fit = body(("can_admit",), "e42d99988a0d804621d1b30f6706f4a3319110ac7aad56dbb054be19ef9cc5d8")
     predicate = body(("can_admit", None, "call_mut"))
-    holders, loop, starts, resumed, fresh, prune, again, fresh2, prune2 = values(plan, "Loop")
+    holders, loop, starts, fresh, prune, fresh2, prune2 = values(plan, "Loop")
     if (calls(holders) != ["next", "deref_mut", "count_slot"]
             or calls(fit) != ["ancestors", "all"] or calls(predicate) != ["index", "index", "limit", "get"]
             or [op for op, _, _ in values(predicate, "BinaryOp")] != ["Lt"]
             or [op for op, _, _ in values(count, "BinaryOp")] != [{"Add": "Panic"}]
-            or calls(resumed) != calls(again) or calls(resumed) != ["next", "insert", "push"]
             or calls(fresh) != calls(fresh2) or calls(fresh) != ["next", "index_mut", "take", "insert", "push"]
             or calls(prune) != calls(prune2) or "can_admit" not in calls(starts)):
         raise ValueError("review holder accounting and plan output")
 
-    # Exhaustion flows into spawn ranking. A false test appends the
-    # original pair to kept_resuming and continues the same loop.
+    # Exhaustion flows into spawn ranking. A false test continues
+    # without pushing anything into scratch.
     exhausted, _ = next(values(loop, "Switch"))["branches"]
     tests = list(values(loop, "Switch"))
     decision = tests[-4]
     false, arm = decision["data"]["branches"][0]
-    if ("Value" in false and false["Value"][1][0] != {"Bool": False}) or (
-            "Deduplicated" in false and not any(
-                isinstance(v, list) and len(v) == 2 and v[0] == false["Deduplicated"]
-                and isinstance(v[1], list) and v[1][0] == {"Bool": False}
-                for v in values(data, "Value"))):
+    if not boolean(data, false, False):
         raise ValueError("review admission condition")
     if (calls(exhausted)[:8] != ["new", "is_empty", "iter", "enumerate",
                                   "map", "collect", "deref_mut", "sort_unstable"]
-            or calls(decision["branches"][arm]) != ["push_back"]
+            or calls(decision["branches"][arm])
             or list(values(decision["branches"][arm], "Continue")) != [0]
-            or calls(loop)[-10:] != ["deref", "can_admit", "push_back", "kind", "make_internal_error",
+            or calls(loop)[-9:] != ["deref", "can_admit", "kind", "make_internal_error",
                                      "is_queued", "make_internal_error", "deref_mut", "count_slot", "push"]):
         raise ValueError("review blocked and resumed branches")
 
-    # Follow tuple projections into both queue appends and slot checks.
-    args = list(values(loop, "Call"))[-10:]
+    # Follow tuple projections into the scratch append and slot checks.
+    args = list(values(loop, "Call"))[-9:]
     local = {d["kind"]["Local"]: r for d, r in values(loop, "Assign") if "Local" in d["kind"]}
 
     def operand(call, i):
@@ -98,16 +174,30 @@ def specialize(folder: Path) -> str:
         fields = [field(local[i]) for i in values(operand(call, 1)["Aggregate"][1], "Local")]
         return ", ".join(("id", "owner")[i] for i in fields)
 
-    if (field(operand(1, 2)) != 1 or field(operand(8, 2)) != 1
+    if (field(operand(1, 2)) != 1 or field(operand(7, 2)) != 1
             or args[1]["dest"]["kind"] != decision["data"]["scrutinee"]["Value"]["Move"]["kind"]):
         raise ValueError("review holder operand")
     return f"""def prefixPass (t : Tree) (held : List Nat) : List Resume → Pass
-  | [] => ⟨held, [], []⟩
+  | [] => ⟨held, [], [], []⟩
   | (id, owner) :: rest =>
     if fits t held (.resume id owner) then
       let more := prefixPass t (owner :: held) rest
-      {{more with admitted := ({pair(9)}) :: more.admitted}}
+      {{more with admitted := ({pair(8)}) :: more.admitted, writes := ({pair(8)}) :: more.writes}}
     else
       let more := prefixPass t held rest
-      {{more with kept := ({pair(2)}) :: more.kept}}
+      {{more with kept := (id, owner) :: more.kept}}
+
+/-- Ordered retain visits each ticket once. A match consumes the next
+    selected pair and emits a resumption for its chain under its holder.
+    The second component describes tickets left in place. It is not a
+    second queue allocated by the planner. -/
+def commit : List Resume → List Resume → List Resume × List Resume
+  | [], _ => ([], [])
+  | p :: rest, chosen =>
+    if chosen.head? = some p then
+      let next := commit rest chosen.tail
+      (p :: next.1, next.2)
+    else
+      let next := commit rest chosen
+      (next.1, p :: next.2)
 """

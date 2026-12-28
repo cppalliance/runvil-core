@@ -127,6 +127,34 @@ fn resumed_chains_are_admitted_before_fresh_spawns() {
 }
 
 #[test]
+fn a_partial_pass_keeps_blocked_resumptions_in_the_original_queue() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(2);
+    let parent = tree.task(root, 1);
+    let first = tree.task(parent, 1);
+    let middle = tree.task(root, 1);
+    let last = tree.task(parent, 1);
+    let blocker = spawn(&mut admission, &mut tree, parent);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(blocker)]);
+    for id in [first, middle, last] {
+        assert!(admission.wake(id, &tree.view()));
+    }
+
+    let front = admission.resuming.as_slices().0.as_ptr();
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(middle)]);
+    assert_eq!(admission.resuming, [(first, first), (last, last)]);
+    assert_eq!(admission.resuming.as_slices().0.as_ptr(), front);
+    assert!(plan(&mut admission, &tree).is_empty());
+
+    admission.release(blocker);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(first)]);
+    admission.release(first);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(last)]);
+    assert_eq!(admission.resuming.capacity(), 0);
+}
+
+#[test]
 fn one_pass_counts_each_admission_against_the_next() {
     let mut tree = Tree::new();
     let mut admission = Admission::default();
