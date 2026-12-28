@@ -961,7 +961,7 @@ const END_BEFORE_START: &str = "end must not be before start";
 
 /// Returns the exact static reason for a recorded line range failure.
 #[must_use]
-pub fn canonical_range_reason(value: &str) -> Option<&'static str> {
+pub(crate) fn canonical_range_reason(value: &str) -> Option<&'static str> {
     [START_REQUIRED, START_TOO_LOW, END_BEFORE_START]
         .into_iter()
         .find(|reason| *reason == value)

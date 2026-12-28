@@ -205,9 +205,9 @@ derives runvil_host::providers::SseSplitter: Debug, Default
 derives runvil_host::vfs::Access: Debug
 derives runvil_host::vfs::AcquireContext: Clone, Debug
 derives runvil_host::vfs::AllowAll: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
-derives runvil_host::vfs::Entry: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::Entry: Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_host::vfs::ExecId: Clone, Copy, Debug, Eq, Hash, PartialEq
-derives runvil_host::vfs::FileType: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::FileType: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_host::vfs::MemoryBackend: Clone, Debug, Default
 derives runvil_host::vfs::Mode: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::vfs::ModeHandle: Clone, Debug
@@ -215,14 +215,14 @@ derives runvil_host::vfs::ModePolicy: Debug
 derives runvil_host::vfs::Op: Clone, Copy, Debug, Eq, Hash, PartialEq
 derives runvil_host::vfs::OpEvent: Debug
 derives runvil_host::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
-derives runvil_host::vfs::PathReason: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_host::vfs::PathReason: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::vfs::RealBackend: Clone, Debug
 derives runvil_host::vfs::ScopeHandle: Clone, Debug
-derives runvil_host::vfs::Stat: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::Stat: Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_host::vfs::Verdict: Clone, Debug, Eq, PartialEq
-derives runvil_host::vfs::VfsError: Clone, Debug, Eq, PartialEq
-derives runvil_host::vfs::VfsOp: Clone, Debug, Eq, PartialEq
-derives runvil_host::vfs::VfsOutcome: Clone, Debug, Eq, PartialEq
+derives runvil_host::vfs::VfsError: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::vfs::VfsOp: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::vfs::VfsOutcome: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::vfs::VfsPath: Clone, Debug, Eq, Hash, PartialEq
 derives runvil_host::vfs::VfsPathBuf: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_host::vfs::VfsRef: Clone, Debug, Default
@@ -681,7 +681,6 @@ pub fn runvil_host::vfs::VfsRefBuilder::build(self) -> runvil_host::vfs::VfsRef
 pub fn runvil_host::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_host::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::VfsRefBuilder::policy(self, policy: impl runvil_host::vfs::Policy + 'static) -> runvil_host::vfs::VfsRefBuilder
-pub fn runvil_host::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
 pub fn runvil_host::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
 pub mod runvil_host::client
 pub mod runvil_host::keys

@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 /// The single error type returned by every virtual filesystem operation.
 ///
 /// Each variant is one kind of failure and carries its details in public
@@ -13,7 +15,8 @@ use std::fmt;
 /// The enum is `#[non_exhaustive]` so that downstream crates keep
 /// compiling when new variants are added. A `match` on it outside this
 /// crate needs a wildcard arm.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "tag", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum VfsError {
     /// The path is absent from the backend that serves it.
@@ -64,6 +67,7 @@ pub enum VfsError {
         /// The path the read targeted.
         path: String,
         /// A short human-readable reason the range was rejected.
+        #[serde(serialize_with = "range_reason::serialize")]
         reason: &'static str,
     },
     /// A `str_replace` edit failed because its anchor text was empty, absent
@@ -131,6 +135,7 @@ pub enum VfsError {
         /// The canonical path the operation targeted.
         path: String,
         /// The kind of the I/O failure.
+        #[serde(serialize_with = "io_kind::serialize")]
         kind: std::io::ErrorKind,
         /// The operating system's error code, when it reported one.
         raw_os_error: Option<i32>,
@@ -302,7 +307,8 @@ impl std::error::Error for VfsError {}
 /// [`PathReason::Wildcard`] for a glob pattern whose wildcard grammar is
 /// invalid, and [`PathReason::IntoDescendant`] for a rename into the
 /// source's own descendant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PathReason {
     /// The path was empty or contained only separators.
@@ -375,6 +381,232 @@ impl fmt::Display for PathReason {
             }
         };
         formatter.write_str(text)
+    }
+}
+
+impl<'de> Deserialize<'de> for VfsError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "tag", rename_all = "snake_case", deny_unknown_fields)]
+        enum VfsErrorWire {
+            NotFound {
+                path: String,
+            },
+            AlreadyExists {
+                path: String,
+            },
+            NotADirectory {
+                path: String,
+            },
+            IsADirectory {
+                path: String,
+            },
+            DirectoryNotEmpty {
+                path: String,
+            },
+            NotUtf8 {
+                path: String,
+                valid_up_to: usize,
+            },
+            InvalidPath {
+                path: String,
+                reason: PathReason,
+            },
+            InvalidRange {
+                path: String,
+                reason: String,
+            },
+            Anchor {
+                path: String,
+                anchor: String,
+                count: usize,
+            },
+            PermissionDenied {
+                path: String,
+                reason: String,
+            },
+            ApprovalRequired {
+                path: String,
+                reason: String,
+            },
+            ScopeEnded {
+                path: String,
+            },
+            ReadOnly {
+                path: String,
+            },
+            OutsideRoot {
+                path: String,
+                detail: String,
+            },
+            RootProtected {
+                path: String,
+            },
+            CrossMount {
+                path: String,
+                detail: String,
+            },
+            Io {
+                path: String,
+                #[serde(deserialize_with = "io_kind::deserialize")]
+                kind: std::io::ErrorKind,
+                raw_os_error: Option<i32>,
+                message: String,
+            },
+            Unsupported {
+                path: String,
+                detail: String,
+            },
+            Conflict {
+                path: String,
+                detail: String,
+            },
+            Backend {
+                message: String,
+            },
+        }
+
+        Ok(match VfsErrorWire::deserialize(deserializer)? {
+            VfsErrorWire::NotFound { path } => Self::NotFound { path },
+            VfsErrorWire::AlreadyExists { path } => Self::AlreadyExists { path },
+            VfsErrorWire::NotADirectory { path } => Self::NotADirectory { path },
+            VfsErrorWire::IsADirectory { path } => Self::IsADirectory { path },
+            VfsErrorWire::DirectoryNotEmpty { path } => Self::DirectoryNotEmpty { path },
+            VfsErrorWire::NotUtf8 { path, valid_up_to } => Self::NotUtf8 { path, valid_up_to },
+            VfsErrorWire::InvalidPath { path, reason } => Self::InvalidPath { path, reason },
+            VfsErrorWire::InvalidRange { path, reason } => Self::InvalidRange {
+                path,
+                reason: crate::handle::canonical_range_reason(&reason)
+                    .ok_or_else(|| serde::de::Error::custom("unknown VFS range rule"))?,
+            },
+            VfsErrorWire::Anchor {
+                path,
+                anchor,
+                count,
+            } => Self::Anchor {
+                path,
+                anchor,
+                count,
+            },
+            VfsErrorWire::PermissionDenied { path, reason } => {
+                Self::PermissionDenied { path, reason }
+            }
+            VfsErrorWire::ApprovalRequired { path, reason } => {
+                Self::ApprovalRequired { path, reason }
+            }
+            VfsErrorWire::ScopeEnded { path } => Self::ScopeEnded { path },
+            VfsErrorWire::ReadOnly { path } => Self::ReadOnly { path },
+            VfsErrorWire::OutsideRoot { path, detail } => Self::OutsideRoot { path, detail },
+            VfsErrorWire::RootProtected { path } => Self::RootProtected { path },
+            VfsErrorWire::CrossMount { path, detail } => Self::CrossMount { path, detail },
+            VfsErrorWire::Io {
+                path,
+                kind,
+                raw_os_error,
+                message,
+            } => Self::Io {
+                path,
+                kind,
+                raw_os_error,
+                message,
+            },
+            VfsErrorWire::Unsupported { path, detail } => Self::Unsupported { path, detail },
+            VfsErrorWire::Conflict { path, detail } => Self::Conflict { path, detail },
+            VfsErrorWire::Backend { message } => Self::Backend { message },
+        })
+    }
+}
+
+/// Maps `VfsError::InvalidRange::reason` only to the line reader's canonical
+/// static messages so deserialization never leaks strings or accepts unknown
+/// reasons.
+mod range_reason {
+    use serde::{Serializer, ser};
+
+    use crate::handle::canonical_range_reason;
+
+    pub(super) fn serialize<S: Serializer>(
+        reason: &&'static str,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let canonical = canonical_range_reason(reason)
+            .ok_or_else(|| ser::Error::custom("unknown VFS range rule"))?;
+        serializer.serialize_str(canonical)
+    }
+}
+
+/// Encodes `std::io::ErrorKind` by stable name independently of OS error codes.
+mod io_kind {
+    use std::io::ErrorKind;
+
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    const IO_KINDS: &[(&str, ErrorKind)] = &[
+        ("not_found", ErrorKind::NotFound),
+        ("permission_denied", ErrorKind::PermissionDenied),
+        ("connection_refused", ErrorKind::ConnectionRefused),
+        ("connection_reset", ErrorKind::ConnectionReset),
+        ("host_unreachable", ErrorKind::HostUnreachable),
+        ("network_unreachable", ErrorKind::NetworkUnreachable),
+        ("connection_aborted", ErrorKind::ConnectionAborted),
+        ("not_connected", ErrorKind::NotConnected),
+        ("addr_in_use", ErrorKind::AddrInUse),
+        ("addr_not_available", ErrorKind::AddrNotAvailable),
+        ("network_down", ErrorKind::NetworkDown),
+        ("broken_pipe", ErrorKind::BrokenPipe),
+        ("already_exists", ErrorKind::AlreadyExists),
+        ("would_block", ErrorKind::WouldBlock),
+        ("not_a_directory", ErrorKind::NotADirectory),
+        ("is_a_directory", ErrorKind::IsADirectory),
+        ("directory_not_empty", ErrorKind::DirectoryNotEmpty),
+        ("read_only_filesystem", ErrorKind::ReadOnlyFilesystem),
+        (
+            "stale_network_file_handle",
+            ErrorKind::StaleNetworkFileHandle,
+        ),
+        ("invalid_input", ErrorKind::InvalidInput),
+        ("invalid_data", ErrorKind::InvalidData),
+        ("timed_out", ErrorKind::TimedOut),
+        ("write_zero", ErrorKind::WriteZero),
+        ("storage_full", ErrorKind::StorageFull),
+        ("not_seekable", ErrorKind::NotSeekable),
+        ("quota_exceeded", ErrorKind::QuotaExceeded),
+        ("file_too_large", ErrorKind::FileTooLarge),
+        ("resource_busy", ErrorKind::ResourceBusy),
+        ("executable_file_busy", ErrorKind::ExecutableFileBusy),
+        ("deadlock", ErrorKind::Deadlock),
+        ("crosses_devices", ErrorKind::CrossesDevices),
+        ("too_many_links", ErrorKind::TooManyLinks),
+        ("invalid_filename", ErrorKind::InvalidFilename),
+        ("argument_list_too_long", ErrorKind::ArgumentListTooLong),
+        ("interrupted", ErrorKind::Interrupted),
+        ("unsupported", ErrorKind::Unsupported),
+        ("unexpected_eof", ErrorKind::UnexpectedEof),
+        ("out_of_memory", ErrorKind::OutOfMemory),
+        ("other", ErrorKind::Other),
+    ];
+
+    pub(super) fn serialize<S: Serializer>(
+        kind: &ErrorKind,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let name = IO_KINDS
+            .iter()
+            .find(|(_, value)| value == kind)
+            .ok_or_else(|| ser::Error::custom("unsupported file I/O error kind"))?
+            .0;
+        serializer.serialize_str(name)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ErrorKind, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        IO_KINDS
+            .iter()
+            .find(|(name, _)| *name == code)
+            .map(|(_, kind)| *kind)
+            .ok_or_else(|| de::Error::custom("unknown file I/O error kind"))
     }
 }
 
@@ -595,5 +827,42 @@ mod tests {
         }
         let distinct: BTreeSet<&str> = reasons.iter().map(|(reason, _)| reason.tag()).collect();
         assert_eq!(distinct.len(), reasons.len(), "no two reasons share a tag");
+    }
+
+    #[test]
+    fn every_error_variant_and_reason_round_trips_and_rejects_unknown_range_reason() {
+        for (error, tag, _) in every_variant() {
+            let error = match error {
+                VfsError::InvalidRange { path, .. } => VfsError::InvalidRange {
+                    path,
+                    reason: "start must be at least 1",
+                },
+                other => other,
+            };
+            let raw = serde_json::to_value(&error).unwrap();
+            assert_eq!(raw["tag"], tag, "{error:?}");
+            assert_eq!(serde_json::from_value::<VfsError>(raw).unwrap(), error);
+        }
+        let bad = VfsError::InvalidRange {
+            path: "/x".to_owned(),
+            reason: "not canonical",
+        };
+        assert!(serde_json::to_value(&bad).is_err());
+        assert!(
+            serde_json::from_value::<VfsError>(serde_json::json!({
+                "tag": "invalid_range",
+                "path": "/x",
+                "reason": "not canonical"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VfsError>(serde_json::json!({
+                "tag": "not_found",
+                "path": "/x",
+                "extra": 1
+            }))
+            .is_err()
+        );
     }
 }

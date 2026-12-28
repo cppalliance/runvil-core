@@ -7,9 +7,14 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Zero-dependency rule: the library is std only, with no normal or build
-# dependencies, workspace or external. The manifest test enforces this.
+# Sole library dependency rule: the library depends only on std and serde
+# (keeping JSON formatting in callers). The manifest test enforces this.
 [dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+# Round-trip tests verify the JSON representation of VFS values directly.
+serde_json.workspace = true
 
 [lints]
 workspace = true

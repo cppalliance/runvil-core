@@ -10,10 +10,11 @@ use runvil_harness::ids::Provenance;
 use runvil_harness::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_harness::{Prompt, RunControl, RunSetup};
 use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, ModelDecisions, Timestamp};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::Shared;
-use crate::{history_codec, vfs};
+use crate::history_codec;
 
 impl RunHistory for Shared {
     fn start(
@@ -102,8 +103,8 @@ impl RunHistory for Shared {
         let mut files = Vec::new();
         if let Some(children) = state.files.get(&key) {
             for &turn in children {
-                let op = vfs::op(&state.old[turn].record.payload["Vfs"]["op"])
-                    .ok_or_else(|| make_recorder_error("invalid nested file operation"))?;
+                let op = VfsOp::deserialize(&state.old[turn].record.payload["Vfs"]["op"])
+                    .map_err(|_| make_recorder_error("invalid nested file operation"))?;
                 files.push((turn, op));
             }
         }

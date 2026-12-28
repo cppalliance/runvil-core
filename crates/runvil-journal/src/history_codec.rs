@@ -17,8 +17,6 @@ use serde_json::Value;
 use crate::answer;
 use crate::inspect::StoredRecord;
 
-mod failure;
-mod file;
 mod models;
 mod projection;
 #[cfg(test)]
@@ -168,7 +166,7 @@ pub(crate) fn answer(
                     "file result disagrees with its receipt",
                 ));
             }
-            file::encode(observed)?
+            serde_json::to_value(observed).map_err(make_recorder_error)?
         }
         (EffectAnswer::VfsReceipt(_), None) => {
             return Err(make_recorder_error("missing observed tool file result"));
@@ -230,7 +228,8 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
     } else if let Some(raw) = payload.get("Render") {
         render(raw)?
     } else if payload.get("VfsReceipt").is_some() {
-        let file = file::decode(detail()?.as_ref())?;
+        let file = Result::<VfsOutcome, VfsError>::deserialize(detail()?.as_ref())
+            .map_err(make_recorder_error)?;
         let receipt = receipt(&file);
         observed = Some(file);
         EffectAnswer::VfsReceipt(receipt)

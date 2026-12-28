@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use runvil_harness::event::Event;
 use runvil_harness::harness::{Record, RecordKind, RunId, RunMeta, StopAt};
+use runvil_harness::vfs::VfsOp;
 use runvil_types::Error;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::vfs;
@@ -86,7 +88,7 @@ impl SafePause {
                 _ => return Err("invalid file owner"),
             };
             let op = file.get("op").ok_or("missing file operation")?;
-            if vfs::op(op).is_none() {
+            if VfsOp::deserialize(op).is_err() {
                 return Err("unrecognized file operation");
             }
             PendingKind::File {

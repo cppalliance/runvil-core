@@ -108,7 +108,7 @@ The rule is the owner's, quoted in the entry "A store call is one `Access` call 
 
 `RealBackend::rooted(dir)` maps the virtual root to one real directory and refuses a path that resolves outside it with `OutsideRoot`. `RealBackend::identity()` maps each virtual path to the same real path. `remove`, `exists`, `stat`, `mkdir`, and `rename` act on a link itself, and the content operations follow a link whose target is inside the root. `with_writability` makes a backend read-only. A failed write leaves the file as it was, because the backend writes a temporary sibling file and renames it.
 
-Those operations act on the link itself because a `remove` that followed the link would delete the link's target. `RealBackend` is part of `runvil-vfs` itself: the file system calls it uses belong to the standard library, so the backend fits the crate's zero-dependency rule.
+Those operations act on the link itself because a `remove` that followed the link would delete the link's target. `RealBackend` is part of `runvil-vfs` itself: the file system calls it uses belong to the standard library. The library depends only on `std` and `serde`, keeping format crates such as `serde_json` in callers so `runvil-vfs` owns the serialized form of its operations, outcomes, and errors without duplicating codecs downstream.
 
 Sessions acquired from the same real backend, including its clones, can read concurrently. A mutation has exclusive access until it finishes, including publication and cleanup. This keeps another session from seeing a temporary file or replacing it with its own data. Independently created backends and programs that access the directory directly do not share this protection.
 

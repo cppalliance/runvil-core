@@ -6,9 +6,8 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
@@ -18,7 +17,7 @@ use runvil_types::{
     ModelDescriptor, PackId, SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId,
     ToolOutput, chat_has_tools,
 };
-use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
+use runvil_vfs::{Access, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -447,133 +446,13 @@ fn wire_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
-
-fn write_body(path: &str, contents: &[u8]) -> Value {
-    if let Ok(text) = std::str::from_utf8(contents) {
-        json!({ "path": path, "contents": text })
-    } else {
-        json!({ "path": path, "contents_hex": hex_encode(contents) })
-    }
-}
-
-fn bytes_record(bytes: &[u8]) -> Value {
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        json!({ "contents": text })
-    } else {
-        json!({ "contents_hex": hex_encode(bytes) })
-    }
-}
-
-pub(crate) fn vfs_op_record(op: &VfsOp) -> Value {
-    match op {
-        VfsOp::Write { path, contents } => json!({ "Write": write_body(path, contents) }),
-        VfsOp::Append { path, contents } => json!({ "Append": write_body(path, contents) }),
-        VfsOp::Read { path, start, end } => {
-            json!({ "Read": { "path": path, "start": start, "end": end } })
-        }
-        VfsOp::ReadNumbered { path, start, end } => {
-            json!({ "ReadNumbered": { "path": path, "start": start, "end": end } })
-        }
-        VfsOp::StrReplace { path, old, new } => {
-            json!({ "StrReplace": { "path": path, "old": old, "new": new } })
-        }
-        VfsOp::Delete { path } => json!({ "Delete": { "path": path } }),
-        VfsOp::Glob { pattern } => json!({ "Glob": { "pattern": pattern } }),
-        VfsOp::Exists { path } => json!({ "Exists": { "path": path } }),
-        VfsOp::Stat { path } => json!({ "Stat": { "path": path } }),
-        VfsOp::List { path } => json!({ "List": { "path": path } }),
-        VfsOp::ReadRange { path, offset, len } => {
-            json!({ "ReadRange": { "path": path, "offset": offset, "len": len } })
-        }
-        VfsOp::Mkdir { path, recursive } => {
-            json!({ "Mkdir": { "path": path, "recursive": recursive } })
-        }
-        VfsOp::Remove { path, recursive } => {
-            json!({ "Remove": { "path": path, "recursive": recursive } })
-        }
-        VfsOp::Rename { from, to } => json!({ "Rename": { "from": from, "to": to } }),
-        VfsOp::Copy { from, to } => json!({ "Copy": { "from": from, "to": to } }),
-    }
-}
-
-fn time_record(time: SystemTime) -> Value {
-    const NANOS_PER_SECOND: u32 = 1_000_000_000;
-    let whole = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
-    let (secs, nanos) = match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => (whole(after.as_secs()), after.subsec_nanos()),
-        Err(before) => {
-            let before = before.duration();
-            let secs = -whole(before.as_secs());
-            match before.subsec_nanos() {
-                0 => (secs, 0),
-                nanos => (secs.saturating_sub(1), NANOS_PER_SECOND - nanos),
-            }
-        }
-    };
-    json!({ "secs": secs, "nanos": nanos })
-}
-
-fn file_type_record(file_type: FileType) -> &'static str {
-    match file_type {
-        FileType::File => "file",
-        FileType::Directory => "directory",
-        FileType::Symlink => "symlink",
-        FileType::Fifo => "fifo",
-        FileType::Socket => "socket",
-        FileType::CharDevice => "char_device",
-        FileType::BlockDevice => "block_device",
-        _ => "other",
-    }
-}
-
-fn stat_record(stat: &Stat) -> Value {
-    json!({
-        "file_type": file_type_record(stat.file_type),
-        "size": stat.size,
-        "mode": stat.mode,
-        "modified": stat.modified.map(time_record),
-        "created": stat.created.map(time_record),
-    })
-}
-
-pub(crate) fn vfs_outcome_record(outcome: &VfsOutcome) -> Value {
-    match outcome {
-        VfsOutcome::Unit => Value::from("Unit"),
-        VfsOutcome::Text(text) => json!({ "Text": text }),
-        VfsOutcome::Paths(paths) => json!({ "Paths": paths }),
-        VfsOutcome::Bool(flag) => json!({ "Bool": flag }),
-        VfsOutcome::Stat(stat) => json!({ "Stat": stat_record(stat) }),
-        VfsOutcome::Entries(entries) => {
-            let entries: Vec<Value> = entries
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "name": entry.name,
-                        "stat": stat_record(&entry.stat),
-                        "description": entry.description,
-                    })
-                })
-                .collect();
-            json!({ "Entries": entries })
-        }
-        VfsOutcome::Bytes(bytes) => json!({ "Bytes": bytes_record(bytes) }),
-    }
-}
-
 fn vfs_receipt_record(receipt: &VfsReceipt) -> Value {
     match receipt {
         VfsReceipt::Done => Value::from("Done"),
         VfsReceipt::Bytes(count) => json!({ "Bytes": count }),
         VfsReceipt::Count(count) => json!({ "Count": count }),
         VfsReceipt::Bool(flag) => json!({ "Bool": flag }),
-        VfsReceipt::Stat(stat) => json!({ "Stat": stat_record(stat) }),
+        VfsReceipt::Stat(stat) => json!({ "Stat": wire_value(stat) }),
     }
 }
 
@@ -677,13 +556,13 @@ impl Effect {
                 VfsAsker::Lua { store } => json!({
                     "Vfs": {
                         "store": store.to_string(),
-                        "op": vfs_op_record(op),
+                        "op": wire_value(op),
                     }
                 }),
                 VfsAsker::Tool { call } => json!({
                     "Vfs": {
                         "call": call.get(),
-                        "op": vfs_op_record(op),
+                        "op": wire_value(op),
                     }
                 }),
             },
@@ -858,7 +737,7 @@ impl EffectAnswer {
                 }
             }),
             EffectAnswer::Vfs(Ok(outcome)) => json!({
-                "Vfs": { "Ok": vfs_outcome_record(outcome) }
+                "Vfs": { "Ok": wire_value(outcome) }
             }),
             EffectAnswer::Vfs(Err(error)) => json!({
                 "Vfs": {
@@ -973,13 +852,13 @@ impl EffectRecord {
                 VfsAsker::Lua { store } => json!({
                     "Vfs": {
                         "store": store.to_string(),
-                        "op": vfs_op_record(op),
+                        "op": wire_value(op),
                     }
                 }),
                 VfsAsker::Tool { call } => json!({
                     "Vfs": {
                         "call": call.get(),
-                        "op": vfs_op_record(op),
+                        "op": wire_value(op),
                     }
                 }),
             },
@@ -1024,7 +903,7 @@ impl AnswerRecord {
             }),
             AnswerRecord::ToolCall(Err(err)) => json!({ "ToolCall": { "Err": err_val(err) } }),
             AnswerRecord::Vfs(Ok(outcome)) => {
-                json!({ "Vfs": { "Ok": vfs_outcome_record(outcome) } })
+                json!({ "Vfs": { "Ok": wire_value(outcome) } })
             }
             AnswerRecord::Vfs(Err(err)) => json!({ "Vfs": { "Err": err_val(err) } }),
             AnswerRecord::VfsReceipt(Ok(receipt)) => {

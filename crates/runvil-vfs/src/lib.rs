@@ -12,11 +12,11 @@
 //! logical-path rules are the store's caller contract, not runvil policy.
 //!
 //! This crate is the permanent bottom of the dependency stack: the library
-//! is std only, with no normal or build dependencies.
+//! depends only on `std` and `serde`, keeping JSON conversion in callers.
 //!
 //! ## Invariants
 //!
-//! - May depend on: nothing. The library is std only, with no normal or
+//! - May depend on: `serde` only. The library has no other normal or
 //!   build dependency, which the manifest test enforces.
 //!   `cargo test -p build-xtask` enforces the product and container
 //!   boundaries.
@@ -39,7 +39,7 @@ mod vfs_op;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use error::{PathReason, VfsError};
-pub use handle::{Access, ScopeHandle, Store, VfsRef, canonical_range_reason, validate_store_path};
+pub use handle::{Access, ScopeHandle, Store, VfsRef, validate_store_path};
 pub use memory::MemoryBackend;
 pub use observe::{OpEvent, Origin};
 pub use path::{VfsPath, VfsPathBuf};
@@ -218,20 +218,20 @@ mod tests {
         declared
     }
 
-    /// The zero-dependency rule is load-bearing: the library compiles alone
-    /// and never rebuilds for a dependency rev, so the manifest must never
-    /// declare a normal or build dependency. Dev-dependencies serve only the
-    /// tests. This test reads the crate's own Cargo.toml and fails if a
-    /// normal or build dependency table has an entry.
+    /// `serde` is the sole permitted normal dependency, keeping format crates
+    /// such as `serde_json` in callers. Dev-dependencies serve only the tests.
+    /// This test reads the crate's own Cargo.toml and fails if any other
+    /// normal or build dependency is declared.
     #[test]
-    fn the_manifest_declares_no_normal_or_build_dependencies() -> Result<(), std::io::Error> {
+    fn the_manifest_declares_only_serde_as_library_dependency() -> Result<(), std::io::Error> {
         let manifest = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         )?;
         let declared = dependency_declarations(&manifest);
-        assert!(
-            declared.is_empty(),
-            "zero-dependency rule violated: {declared:?}"
+        assert_eq!(
+            declared,
+            ["[dependencies] declares `serde.workspace = true`"],
+            "sole-serde dependency rule violated: {declared:?}"
         );
         Ok(())
     }

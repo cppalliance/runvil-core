@@ -1,9 +1,9 @@
 //! Compare complete recursive removes on MemoryBackend before and after a change.
 //! Build from the repository root with the same Rust version for both runs.
-//! rustc --edition 2024 -O --crate-name runvil_vfs --crate-type rlib \
-//!   crates/runvil-vfs/src/lib.rs -o target/librunvil_vfs.rlib
+//! cargo build --locked --release -p runvil-vfs
 //! rustc --edition 2024 -O lean/Runvil/crates/runvil-vfs/src/handle/descendant_alloc.rs \
-//!   --extern runvil_vfs=target/librunvil_vfs.rlib -o target/descendant_alloc
+//!   -L dependency=target/release/deps --extern runvil_vfs=target/release/librunvil_vfs.rlib \
+//!   -o target/descendant_alloc
 //! target/descendant_alloc
 //!
 //! Excludes fixture creation. Includes backend, claims and policy work. Bytes

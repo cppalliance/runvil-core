@@ -14,6 +14,7 @@ use runvil_types::{
     SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage,
     ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId, ToolOutput, ToolReply,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{answer, matches_detail, matches_payload, request, restore, semantic_detail};
@@ -727,7 +728,7 @@ fn nested_outcomes_include_contents_entries_and_pre_epoch_times() {
         let result = EffectAnswer::VfsReceipt(Ok(receipt.clone()));
         let row = stored(&result, Some(&file));
         assert_eq!(
-            super::file::decode(row.answer.as_ref().unwrap()).unwrap(),
+            Result::<VfsOutcome, VfsError>::deserialize(row.answer.as_ref().unwrap()).unwrap(),
             file
         );
         assert!(
@@ -769,10 +770,10 @@ fn range_failures_round_trip_only_the_line_readers_reasons() {
             })
             .unwrap_err();
         assert!(matches!(failure, VfsError::InvalidRange { .. }));
-        let mut raw = super::failure::encode(&failure).unwrap();
-        assert_eq!(super::failure::decode(&raw).unwrap(), failure);
+        let mut raw = serde_json::to_value(&failure).unwrap();
+        assert_eq!(serde_json::from_value::<VfsError>(raw.clone()).unwrap(), failure);
         raw["reason"] = json!("unknown backend rule");
-        assert!(super::failure::decode(&raw).is_err());
+        assert!(serde_json::from_value::<VfsError>(raw).is_err());
     }
 }
 

@@ -3,7 +3,8 @@
 //! Build from the repository root with a platform-appropriate output path.
 //! cargo build --locked -p runvil-vfs
 //! rustc --edition=2024 lean/Runvil/crates/runvil-vfs/src/handle/claim_key_alloc.rs \
-//!   --extern runvil_vfs=target/debug/librunvil_vfs.rlib -o target/claim_key_alloc
+//!   -L dependency=target/debug/deps --extern runvil_vfs=target/debug/librunvil_vfs.rlib \
+//!   -o target/claim_key_alloc
 //! target/claim_key_alloc
 
 use runvil_vfs::{MemoryBackend, Origin, RealBackend, VfsError, VfsRef};

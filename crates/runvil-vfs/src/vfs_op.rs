@@ -1,6 +1,8 @@
 //! The file operations as values: [`VfsOp`], one operation with its
 //! arguments, and [`VfsOutcome`], what a performed operation returns.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::stat::{Entry, Stat};
 #[cfg(doc)]
 use crate::{Access, Op, VfsError};
@@ -158,7 +160,7 @@ pub enum VfsOp {
 /// Closed on purpose, like [`VfsOp`]: a new outcome breaks the build at
 /// each `match` that names every outcome, rather than reaching code that
 /// has no record form for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VfsOutcome {
     /// The operation succeeded and returns nothing: a write, an append, a
     /// replacement, a delete, a directory creation, a removal, a rename,
@@ -176,5 +178,394 @@ pub enum VfsOutcome {
     /// The entries of the directory of a `List`.
     Entries(Vec<Entry>),
     /// The bytes of a `ReadRange`.
+    #[serde(with = "bytes_obj")]
     Bytes(Vec<u8>),
+}
+
+/// Encodes `Write`/`Append` and `Bytes` payloads as UTF-8 `contents` when
+/// valid UTF-8, or lowercase hexadecimal `contents_hex` otherwise.
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn hex_decode<E: serde::de::Error>(hex: &str) -> Result<Vec<u8>, E> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return Err(E::custom("invalid hex file contents"));
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).map_err(E::custom))
+        .collect()
+}
+
+struct WriteBodyRef<'a> {
+    path: &'a str,
+    contents: &'a [u8],
+}
+
+impl Serialize for WriteBodyRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+
+        let mut body = serializer.serialize_struct("WriteBody", 2)?;
+        body.serialize_field("path", self.path)?;
+        if let Ok(text) = std::str::from_utf8(self.contents) {
+            body.serialize_field("contents", text)?;
+        } else {
+            body.serialize_field("contents_hex", &hex_encode(self.contents))?;
+        }
+        body.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWriteBody {
+    path: String,
+    contents: Option<String>,
+    contents_hex: Option<String>,
+}
+
+impl RawWriteBody {
+    fn into_parts<E: serde::de::Error>(self) -> Result<(String, Vec<u8>), E> {
+        let bytes = match (self.contents, self.contents_hex) {
+            (Some(text), None) => text.into_bytes(),
+            (None, Some(hex)) => hex_decode(&hex)?,
+            _ => return Err(E::custom("expected exactly one of contents or contents_hex")),
+        };
+        Ok((self.path, bytes))
+    }
+}
+
+impl Serialize for VfsOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        enum VfsOpRef<'a> {
+            Write(WriteBodyRef<'a>),
+            Append(WriteBodyRef<'a>),
+            Read {
+                path: &'a str,
+                start: Option<i64>,
+                end: Option<i64>,
+            },
+            ReadNumbered {
+                path: &'a str,
+                start: Option<i64>,
+                end: Option<i64>,
+            },
+            StrReplace {
+                path: &'a str,
+                old: &'a str,
+                new: &'a str,
+            },
+            Delete {
+                path: &'a str,
+            },
+            Glob {
+                pattern: &'a str,
+            },
+            Exists {
+                path: &'a str,
+            },
+            Stat {
+                path: &'a str,
+            },
+            List {
+                path: &'a str,
+            },
+            ReadRange {
+                path: &'a str,
+                offset: u64,
+                len: u64,
+            },
+            Mkdir {
+                path: &'a str,
+                recursive: bool,
+            },
+            Remove {
+                path: &'a str,
+                recursive: bool,
+            },
+            Rename {
+                from: &'a str,
+                to: &'a str,
+            },
+            Copy {
+                from: &'a str,
+                to: &'a str,
+            },
+        }
+
+        let wire = match self {
+            Self::Write { path, contents } => VfsOpRef::Write(WriteBodyRef { path, contents }),
+            Self::Append { path, contents } => VfsOpRef::Append(WriteBodyRef { path, contents }),
+            Self::Read { path, start, end } => VfsOpRef::Read {
+                path,
+                start: *start,
+                end: *end,
+            },
+            Self::ReadNumbered { path, start, end } => VfsOpRef::ReadNumbered {
+                path,
+                start: *start,
+                end: *end,
+            },
+            Self::StrReplace { path, old, new } => VfsOpRef::StrReplace { path, old, new },
+            Self::Delete { path } => VfsOpRef::Delete { path },
+            Self::Glob { pattern } => VfsOpRef::Glob { pattern },
+            Self::Exists { path } => VfsOpRef::Exists { path },
+            Self::Stat { path } => VfsOpRef::Stat { path },
+            Self::List { path } => VfsOpRef::List { path },
+            Self::ReadRange { path, offset, len } => VfsOpRef::ReadRange {
+                path,
+                offset: *offset,
+                len: *len,
+            },
+            Self::Mkdir { path, recursive } => VfsOpRef::Mkdir {
+                path,
+                recursive: *recursive,
+            },
+            Self::Remove { path, recursive } => VfsOpRef::Remove {
+                path,
+                recursive: *recursive,
+            },
+            Self::Rename { from, to } => VfsOpRef::Rename { from, to },
+            Self::Copy { from, to } => VfsOpRef::Copy { from, to },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for VfsOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        enum VfsOpWire {
+            Write(RawWriteBody),
+            Append(RawWriteBody),
+            Read {
+                path: String,
+                start: Option<i64>,
+                end: Option<i64>,
+            },
+            ReadNumbered {
+                path: String,
+                start: Option<i64>,
+                end: Option<i64>,
+            },
+            StrReplace {
+                path: String,
+                old: String,
+                new: String,
+            },
+            Delete {
+                path: String,
+            },
+            Glob {
+                pattern: String,
+            },
+            Exists {
+                path: String,
+            },
+            Stat {
+                path: String,
+            },
+            List {
+                path: String,
+            },
+            ReadRange {
+                path: String,
+                offset: u64,
+                len: u64,
+            },
+            Mkdir {
+                path: String,
+                recursive: bool,
+            },
+            Remove {
+                path: String,
+                recursive: bool,
+            },
+            Rename {
+                from: String,
+                to: String,
+            },
+            Copy {
+                from: String,
+                to: String,
+            },
+        }
+
+        Ok(match VfsOpWire::deserialize(deserializer)? {
+            VfsOpWire::Write(body) => {
+                let (path, contents) = body.into_parts()?;
+                Self::Write { path, contents }
+            }
+            VfsOpWire::Append(body) => {
+                let (path, contents) = body.into_parts()?;
+                Self::Append { path, contents }
+            }
+            VfsOpWire::Read { path, start, end } => Self::Read { path, start, end },
+            VfsOpWire::ReadNumbered { path, start, end } => {
+                Self::ReadNumbered { path, start, end }
+            }
+            VfsOpWire::StrReplace { path, old, new } => Self::StrReplace { path, old, new },
+            VfsOpWire::Delete { path } => Self::Delete { path },
+            VfsOpWire::Glob { pattern } => Self::Glob { pattern },
+            VfsOpWire::Exists { path } => Self::Exists { path },
+            VfsOpWire::Stat { path } => Self::Stat { path },
+            VfsOpWire::List { path } => Self::List { path },
+            VfsOpWire::ReadRange { path, offset, len } => Self::ReadRange { path, offset, len },
+            VfsOpWire::Mkdir { path, recursive } => Self::Mkdir { path, recursive },
+            VfsOpWire::Remove { path, recursive } => Self::Remove { path, recursive },
+            VfsOpWire::Rename { from, to } => Self::Rename { from, to },
+            VfsOpWire::Copy { from, to } => Self::Copy { from, to },
+        })
+    }
+}
+
+mod bytes_obj {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{hex_decode, hex_encode};
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum BytesRef<'a> {
+        Text { contents: &'a str },
+        Hex { contents_hex: String },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum BytesWire {
+        Text { contents: String },
+        Hex { contents_hex: String },
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        bytes: &[u8],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let wire = if let Ok(text) = std::str::from_utf8(bytes) {
+            BytesRef::Text { contents: text }
+        } else {
+            BytesRef::Hex {
+                contents_hex: hex_encode(bytes),
+            }
+        };
+        wire.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        match BytesWire::deserialize(deserializer)? {
+            BytesWire::Text { contents } => Ok(contents.into_bytes()),
+            BytesWire::Hex { contents_hex } => hex_decode(&contents_hex),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{VfsOp, VfsOutcome};
+    use crate::stat::{Entry, FileType, Stat};
+
+    #[test]
+    fn vfs_op_and_outcome_round_trip_text_binary_and_reject_bad_bytes() {
+        let ops = [
+            VfsOp::Write {
+                path: "a.txt".to_owned(),
+                contents: b"hello".to_vec(),
+            },
+            VfsOp::Append {
+                path: "b.bin".to_owned(),
+                contents: vec![0xff, 0x00, 0x0a],
+            },
+            VfsOp::Read {
+                path: "a.txt".to_owned(),
+                start: Some(2),
+                end: None,
+            },
+            VfsOp::ReadNumbered {
+                path: "a.txt".to_owned(),
+                start: None,
+                end: None,
+            },
+            VfsOp::StrReplace {
+                path: "a.txt".to_owned(),
+                old: "old".to_owned(),
+                new: "new".to_owned(),
+            },
+            VfsOp::Delete {
+                path: "a.txt".to_owned(),
+            },
+            VfsOp::Glob {
+                pattern: "*.md".to_owned(),
+            },
+            VfsOp::Exists {
+                path: "a.txt".to_owned(),
+            },
+            VfsOp::Stat {
+                path: "a.txt".to_owned(),
+            },
+            VfsOp::List {
+                path: "/".to_owned(),
+            },
+            VfsOp::ReadRange {
+                path: "a.txt".to_owned(),
+                offset: 4,
+                len: 8,
+            },
+            VfsOp::Mkdir {
+                path: "dir".to_owned(),
+                recursive: true,
+            },
+            VfsOp::Remove {
+                path: "dir".to_owned(),
+                recursive: false,
+            },
+            VfsOp::Rename {
+                from: "a.txt".to_owned(),
+                to: "b.txt".to_owned(),
+            },
+            VfsOp::Copy {
+                from: "b.txt".to_owned(),
+                to: "c.txt".to_owned(),
+            },
+        ];
+        for op in ops {
+            let raw = serde_json::to_value(&op).unwrap();
+            assert_eq!(serde_json::from_value::<VfsOp>(raw).unwrap(), op);
+        }
+        assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a", "contents": "x", "contents_hex": "78"}})).is_err());
+        assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a"}})).is_err());
+        assert!(serde_json::from_value::<VfsOp>(json!({"Write": {"path": "a", "contents_hex": "+a"}})).is_err());
+        assert!(serde_json::from_value::<VfsOp>(json!({"Exists": {"path": "a", "extra": true}})).is_err());
+
+        let outcomes = [
+            VfsOutcome::Unit,
+            VfsOutcome::Text("hi".to_owned()),
+            VfsOutcome::Paths(vec!["/a".to_owned()]),
+            VfsOutcome::Bool(true),
+            VfsOutcome::Stat(Stat::new(FileType::File, 4)),
+            VfsOutcome::Entries(vec![Entry::new("a", Stat::new(FileType::File, 4))]),
+            VfsOutcome::Bytes(b"utf8".to_vec()),
+            VfsOutcome::Bytes(vec![0xff, 0x01]),
+        ];
+        for outcome in outcomes {
+            let raw = serde_json::to_value(&outcome).unwrap();
+            assert_eq!(serde_json::from_value::<VfsOutcome>(raw).unwrap(), outcome);
+        }
+        assert!(serde_json::from_value::<VfsOutcome>(json!({"Bytes": {"contents": "a", "contents_hex": "61"}})).is_err());
+        assert!(serde_json::from_value::<VfsOutcome>(json!({"Bytes": {"contents_hex": "f"}})).is_err());
+    }
 }

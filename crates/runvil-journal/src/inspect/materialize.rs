@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 
 use runvil_harness::harness::{Record, RecordKind};
 use runvil_harness::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::MaterializedFiles;
@@ -45,7 +46,7 @@ impl Materializer {
                 let op = file.get("op").ok_or_else(invalid)?;
                 let request = Request {
                     store,
-                    op: vfs::op(op).ok_or_else(invalid)?,
+                    op: VfsOp::deserialize(op).map_err(|_| invalid())?,
                     read: vfs::is_read(op),
                 };
                 if self.pending.insert(key(), request).is_some() {

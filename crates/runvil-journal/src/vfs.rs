@@ -1,5 +1,4 @@
-use runvil_harness::vfs::VfsOp;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 const READS: [&str; 7] = [
     "Read",
@@ -18,104 +17,11 @@ pub(crate) fn is_read(record: &Value) -> bool {
         .is_some_and(|kind| READS.contains(&kind.as_str()))
 }
 
-pub(crate) fn op(record: &Value) -> Option<VfsOp> {
-    let mut entries = record.as_object()?.iter();
-    let (name, fields) = entries.next()?;
-    if entries.next().is_some() {
-        return None;
-    }
-    let fields = fields.as_object()?;
-    let text = |field: &str| fields.get(field)?.as_str().map(str::to_owned);
-    let line = |field: &str| match fields.get(field)? {
-        Value::Null => Some(None),
-        value => value.as_i64().map(Some),
-    };
-    let size = |field: &str| fields.get(field)?.as_u64();
-    let flag = |field: &str| fields.get(field)?.as_bool();
-    Some(match name.as_str() {
-        "Write" => VfsOp::Write {
-            path: text("path")?,
-            contents: contents(fields)?,
-        },
-        "Append" => VfsOp::Append {
-            path: text("path")?,
-            contents: contents(fields)?,
-        },
-        "Read" => VfsOp::Read {
-            path: text("path")?,
-            start: line("start")?,
-            end: line("end")?,
-        },
-        "ReadNumbered" => VfsOp::ReadNumbered {
-            path: text("path")?,
-            start: line("start")?,
-            end: line("end")?,
-        },
-        "StrReplace" => VfsOp::StrReplace {
-            path: text("path")?,
-            old: text("old")?,
-            new: text("new")?,
-        },
-        "Delete" => VfsOp::Delete {
-            path: text("path")?,
-        },
-        "Glob" => VfsOp::Glob {
-            pattern: text("pattern")?,
-        },
-        "Exists" => VfsOp::Exists {
-            path: text("path")?,
-        },
-        "Stat" => VfsOp::Stat {
-            path: text("path")?,
-        },
-        "List" => VfsOp::List {
-            path: text("path")?,
-        },
-        "ReadRange" => VfsOp::ReadRange {
-            path: text("path")?,
-            offset: size("offset")?,
-            len: size("len")?,
-        },
-        "Mkdir" => VfsOp::Mkdir {
-            path: text("path")?,
-            recursive: flag("recursive")?,
-        },
-        "Remove" => VfsOp::Remove {
-            path: text("path")?,
-            recursive: flag("recursive")?,
-        },
-        "Rename" => VfsOp::Rename {
-            from: text("from")?,
-            to: text("to")?,
-        },
-        "Copy" => VfsOp::Copy {
-            from: text("from")?,
-            to: text("to")?,
-        },
-        _ => return None,
-    })
-}
-
-fn contents(fields: &Map<String, Value>) -> Option<Vec<u8>> {
-    if let Some(text) = fields.get("contents") {
-        return text.as_str().map(|text| Vec::from(text.as_bytes()));
-    }
-    let hex = fields.get("contents_hex")?.as_str()?;
-    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use runvil_harness::vfs::VfsOp;
+    use serde::Deserialize;
     use serde_json::json;
-
-    use super::op;
 
     #[test]
     fn every_recorded_operation_reads_back_as_the_one_the_tool_asked_for() {
@@ -228,7 +134,7 @@ mod tests {
             ),
         ];
         for (record, expected) in cases {
-            assert_eq!(op(&record), expected, "{record}");
+            assert_eq!(VfsOp::deserialize(&record).ok(), expected, "{record}");
         }
     }
 }

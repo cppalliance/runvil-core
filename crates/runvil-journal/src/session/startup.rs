@@ -13,7 +13,7 @@ use std::sync::{MutexGuard, PoisonError};
 
 use runvil_harness::effect::{EffectAnswer, VfsReceipt};
 use runvil_harness::harness::{RecordKind, RunId, make_recorder_error};
-use runvil_harness::vfs::{Origin, VfsRef};
+use runvil_harness::vfs::{Origin, VfsOp, VfsRef};
 use runvil_harness::{Prompt, RunControl, RunSetup};
 use runvil_types::{Error, Timestamp};
 use serde::Deserialize;
@@ -267,7 +267,7 @@ fn rebuild_memory(records: &[Stored]) -> Result<VfsRef, Error> {
             EffectAnswer::VfsReceipt(Ok(VfsReceipt::Done)) => {}
             _ => return Err(invalid()),
         }
-        let op = vfs::op(op).ok_or_else(invalid)?;
+        let op = VfsOp::deserialize(op).map_err(|_| invalid())?;
         access.perform(&op).map_err(|error| {
             make_recorder_error(format!("cannot rebuild private files: {}", error.tag()))
         })?;

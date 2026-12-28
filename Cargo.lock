@@ -2239,6 +2239,10 @@ dependencies = [
 [[package]]
 name = "runvil-vfs"
 version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusqlite"

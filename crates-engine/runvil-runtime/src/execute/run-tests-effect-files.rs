@@ -4,6 +4,8 @@
 //! and never the content, and a receipt is the count of an outcome's
 //! bytes, entries, or paths.
 
+use std::time::UNIX_EPOCH;
+
 use runvil_vfs::{Entry, FileType, Stat};
 
 use super::*;
@@ -239,7 +241,7 @@ fn each_operation_and_outcome_records_its_expected_wire_json() {
         ),
     ];
     for (op, expected) in op_cases {
-        assert_eq!(vfs_op_record(&op), expected);
+        assert_eq!(serde_json::to_value(&op).expect("op serializes"), expected);
     }
 
     let stat = Stat::new(FileType::Symlink, 9)
@@ -247,7 +249,7 @@ fn each_operation_and_outcome_records_its_expected_wire_json() {
         .with_modified(Some(UNIX_EPOCH + Duration::from_millis(1500)))
         .with_created(Some(UNIX_EPOCH - Duration::from_millis(1500)));
     assert_eq!(
-        vfs_outcome_record(&VfsOutcome::Stat(stat)),
+        serde_json::to_value(VfsOutcome::Stat(stat)).expect("outcome serializes"),
         json!({
             "Stat": {
                 "file_type": "symlink",
