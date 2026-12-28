@@ -110,7 +110,6 @@ auto runvil_host::vfs::OpEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwind
 auto runvil_host::vfs::Origin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::PathReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::RealBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_host::vfs::ScopeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::Stat: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::Verdict: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::VfsError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -217,7 +216,6 @@ derives runvil_host::vfs::OpEvent: Debug
 derives runvil_host::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
 derives runvil_host::vfs::PathReason: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::vfs::RealBackend: Clone, Debug
-derives runvil_host::vfs::ScopeHandle: Clone, Debug
 derives runvil_host::vfs::Stat: Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_host::vfs::Verdict: Clone, Debug, Eq, PartialEq
 derives runvil_host::vfs::VfsError: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -638,10 +636,6 @@ pub fn runvil_host::vfs::Policy::check(&self, op: runvil_host::vfs::Op, path: &r
 pub fn runvil_host::vfs::RealBackend::identity() -> runvil_host::vfs::RealBackend
 pub fn runvil_host::vfs::RealBackend::rooted(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<runvil_host::vfs::RealBackend, runvil_host::vfs::VfsError>
 pub fn runvil_host::vfs::RealBackend::with_writability(self, writability: runvil_host::vfs::Writability) -> runvil_host::vfs::RealBackend
-pub fn runvil_host::vfs::ScopeHandle::end(&self)
-pub fn runvil_host::vfs::ScopeHandle::end_access(&self, owner: core::option::Option<runvil_host::vfs::ExecId>, child: runvil_host::vfs::ExecId)
-pub fn runvil_host::vfs::ScopeHandle::join(&self, owner: runvil_host::vfs::ExecId, child: runvil_host::vfs::ExecId)
-pub fn runvil_host::vfs::ScopeHandle::spawn(&self, parent: &runvil_host::vfs::Access, origin: runvil_host::vfs::Origin) -> core::result::Result<runvil_host::vfs::Access, runvil_host::vfs::VfsError>
 pub fn runvil_host::vfs::Stat::new(file_type: runvil_host::vfs::FileType, size: u64) -> runvil_host::vfs::Stat
 pub fn runvil_host::vfs::Stat::with_created(self, created: core::option::Option<std::time::SystemTime>) -> runvil_host::vfs::Stat
 pub fn runvil_host::vfs::Stat::with_mode(self, mode: core::option::Option<u32>) -> runvil_host::vfs::Stat
@@ -672,7 +666,6 @@ pub fn runvil_host::vfs::VfsPath::as_str(&self) -> &str
 pub fn runvil_host::vfs::VfsPath::to_buf(&self) -> runvil_host::vfs::VfsPathBuf
 pub fn runvil_host::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_host::vfs::VfsRef::acquire(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<runvil_host::vfs::Access, runvil_host::vfs::VfsError>
-pub fn runvil_host::vfs::VfsRef::acquire_scope(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<(runvil_host::vfs::Access, runvil_host::vfs::ScopeHandle), runvil_host::vfs::VfsError>
 pub fn runvil_host::vfs::VfsRef::builder() -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::VfsRef::new(backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
 pub fn runvil_host::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
@@ -1168,7 +1161,6 @@ pub struct runvil_host::vfs::ExecId(/* private fields */)
 pub struct runvil_host::vfs::ModeHandle { /* private fields */ }
 pub struct runvil_host::vfs::ModePolicy { /* private fields */ }
 pub struct runvil_host::vfs::OpEvent<'a> { /* private fields */ }
-pub struct runvil_host::vfs::ScopeHandle(/* private fields */)
 pub struct runvil_host::vfs::VfsPath { /* private fields */ }
 pub struct runvil_host::vfs::VfsPathBuf(/* private fields */)
 pub struct runvil_host::vfs::VfsRef { /* private fields */ }

@@ -490,7 +490,7 @@ fn merge_into(
     }
 }
 
-/// The authority over one scope, which [`VfsRef::acquire_scope`] returns
+/// The authority over one scope, which [`crate::detail::acquire_scope`] returns
 /// beside the scope's root [`Access`].
 #[derive(Clone)]
 pub struct ScopeHandle(Weak<Scope>);

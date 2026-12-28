@@ -181,10 +181,8 @@ pub mod ids {
 }
 
 pub mod packs {
-    //! The `uses:` entries that declare Packs and the global
-    //! names a Pack's Lua prelude may define.
+    //! The `uses:` entries that declare Packs.
 
-    pub use runvil_engine::packs::GlobalName;
     pub use runvil_engine::packs::PackRef;
 }
 
@@ -225,7 +223,6 @@ pub mod vfs {
     pub use runvil_engine::vfs::PathReason;
     pub use runvil_engine::vfs::Policy;
     pub use runvil_engine::vfs::RealBackend;
-    pub use runvil_engine::vfs::ScopeHandle;
     pub use runvil_engine::vfs::Stat;
     pub use runvil_engine::vfs::Verdict;
     pub use runvil_engine::vfs::Vfs;

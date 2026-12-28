@@ -57,11 +57,11 @@ fn main() -> Result<(), VfsError> {
         control, 1,
         "the counter must detect an unchanged lowercase copy"
     );
-    let (access, scope) = VfsRef::builder()
+    let vfs = VfsRef::builder()
         .mount("/", MemoryBackend::new())
         .mount("/Real", RealBackend::rooted(".")?)
-        .build()
-        .acquire_scope(Origin::new("claim key check"))?;
+        .build();
+    let (access, scope) = runvil_vfs::detail::acquire_scope(&vfs, Origin::new("claim key check"))?;
 
     let (copy, copied) = measure(|| access.copy("/missing", &to));
     let (rename, renamed) = measure(|| access.rename("/missing", &to));

@@ -912,10 +912,7 @@ impl Scheduler {
         let blocks: &[Block] =
             runvil_prompt::detail::entry(prompt).map_or(&[], |section| section.blocks());
         let origin = prompt_origin(prompt, prompt.frontmatter().name(), blocks);
-        let (access, scope) = self
-            .ctx
-            .vfs()
-            .acquire_scope(origin)
+        let (access, scope) = runvil_vfs::detail::acquire_scope(self.ctx.vfs(), origin)
             .map_err(|cause| error::make_files_error(&cause))?;
         self.scope = Some(scope);
         let id = self.start_chain(

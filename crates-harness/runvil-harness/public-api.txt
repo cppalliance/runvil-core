@@ -66,7 +66,6 @@ auto runvil_harness::ids::ChainId: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unw
 auto runvil_harness::ids::Provenance: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::ids::TaskId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_harness::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::Approval: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -94,7 +93,6 @@ auto runvil_harness::vfs::OpEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unw
 auto runvil_harness::vfs::Origin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::PathReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::RealBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_harness::vfs::ScopeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::Stat: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::Verdict: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::VfsError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -150,7 +148,6 @@ derives runvil_harness::ids::ChainId: Clone, Debug, Deserialize, Eq, Hash, Ord, 
 derives runvil_harness::ids::Provenance: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_harness::ids::TaskId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_harness::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
-derives runvil_harness::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_harness::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_harness::plugin::Approval: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_harness::plugin::NativePrelude: Clone, Debug
@@ -178,7 +175,6 @@ derives runvil_harness::vfs::OpEvent: Debug
 derives runvil_harness::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
 derives runvil_harness::vfs::PathReason: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_harness::vfs::RealBackend: Clone, Debug
-derives runvil_harness::vfs::ScopeHandle: Clone, Debug
 derives runvil_harness::vfs::Stat: Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_harness::vfs::Verdict: Clone, Debug, Eq, PartialEq
 derives runvil_harness::vfs::VfsError: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -198,7 +194,6 @@ impl core::fmt::Display for runvil_harness::effect::EffectId
 impl core::fmt::Display for runvil_harness::harness::RunId
 impl core::fmt::Display for runvil_harness::ids::ChainId
 impl core::fmt::Display for runvil_harness::ids::TaskId
-impl core::fmt::Display for runvil_harness::packs::GlobalName
 impl core::fmt::Display for runvil_harness::vfs::PathReason
 impl core::fmt::Display for runvil_harness::vfs::VfsError
 impl core::fmt::Display for runvil_harness::vfs::VfsPath
@@ -210,8 +205,6 @@ impl core::str::traits::FromStr for runvil_harness::ids::ChainId
 impl core::str::traits::FromStr for runvil_harness::ids::ChainId { type Err = runvil_types::Error }
 impl core::str::traits::FromStr for runvil_harness::ids::TaskId
 impl core::str::traits::FromStr for runvil_harness::ids::TaskId { type Err = runvil_types::Error }
-impl core::str::traits::FromStr for runvil_harness::packs::GlobalName
-impl core::str::traits::FromStr for runvil_harness::packs::GlobalName { type Err = runvil_types::Error }
 impl runvil_harness::PromptFinder for runvil_harness::harness::FindFilePrompt
 impl runvil_harness::PromptFinder for runvil_harness::harness::FindTextPrompt
 impl runvil_harness::PromptFinder for runvil_harness::harness::PromptSet
@@ -419,7 +412,6 @@ pub fn runvil_harness::ids::Provenance::new(task: runvil_harness::ids::TaskId, s
 pub fn runvil_harness::metrics::ToolCallEvent::new(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> runvil_harness::metrics::ToolCallEvent
 pub fn runvil_harness::metrics::ToolCallEvent::with_tool(self, tool: core::option::Option<runvil_types::ToolId>) -> runvil_harness::metrics::ToolCallEvent
 pub fn runvil_harness::metrics::ToolCallEvent::with_vendor(self, vendor: core::option::Option<alloc::string::String>) -> runvil_harness::metrics::ToolCallEvent
-pub fn runvil_harness::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil_harness::packs::GlobalName, runvil_types::Error>
 pub fn runvil_harness::packs::PackRef::id(&self) -> &runvil_types::PackId
 pub fn runvil_harness::packs::PackRef::vendor(&self) -> &str
 pub fn runvil_harness::plugin::Pack::call<'a>(&'a self, cx: runvil_harness::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil_types::BoxFuture<'a, core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
@@ -505,10 +497,6 @@ pub fn runvil_harness::vfs::Policy::check(&self, op: runvil_harness::vfs::Op, pa
 pub fn runvil_harness::vfs::RealBackend::identity() -> runvil_harness::vfs::RealBackend
 pub fn runvil_harness::vfs::RealBackend::rooted(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<runvil_harness::vfs::RealBackend, runvil_harness::vfs::VfsError>
 pub fn runvil_harness::vfs::RealBackend::with_writability(self, writability: runvil_harness::vfs::Writability) -> runvil_harness::vfs::RealBackend
-pub fn runvil_harness::vfs::ScopeHandle::end(&self)
-pub fn runvil_harness::vfs::ScopeHandle::end_access(&self, owner: core::option::Option<runvil_harness::vfs::ExecId>, child: runvil_harness::vfs::ExecId)
-pub fn runvil_harness::vfs::ScopeHandle::join(&self, owner: runvil_harness::vfs::ExecId, child: runvil_harness::vfs::ExecId)
-pub fn runvil_harness::vfs::ScopeHandle::spawn(&self, parent: &runvil_harness::vfs::Access, origin: runvil_harness::vfs::Origin) -> core::result::Result<runvil_harness::vfs::Access, runvil_harness::vfs::VfsError>
 pub fn runvil_harness::vfs::Stat::new(file_type: runvil_harness::vfs::FileType, size: u64) -> runvil_harness::vfs::Stat
 pub fn runvil_harness::vfs::Stat::with_created(self, created: core::option::Option<std::time::SystemTime>) -> runvil_harness::vfs::Stat
 pub fn runvil_harness::vfs::Stat::with_mode(self, mode: core::option::Option<u32>) -> runvil_harness::vfs::Stat
@@ -539,7 +527,6 @@ pub fn runvil_harness::vfs::VfsPath::as_str(&self) -> &str
 pub fn runvil_harness::vfs::VfsPath::to_buf(&self) -> runvil_harness::vfs::VfsPathBuf
 pub fn runvil_harness::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_harness::vfs::VfsRef::acquire(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<runvil_harness::vfs::Access, runvil_harness::vfs::VfsError>
-pub fn runvil_harness::vfs::VfsRef::acquire_scope(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<(runvil_harness::vfs::Access, runvil_harness::vfs::ScopeHandle), runvil_harness::vfs::VfsError>
 pub fn runvil_harness::vfs::VfsRef::builder() -> runvil_harness::vfs::VfsRefBuilder
 pub fn runvil_harness::vfs::VfsRef::new(backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
 pub fn runvil_harness::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
@@ -1099,7 +1086,6 @@ pub struct runvil_harness::harness::RunMeta { .. }
 pub struct runvil_harness::harness::StopAt { .. }
 pub struct runvil_harness::ids::ChainId(/* private fields */)
 pub struct runvil_harness::ids::TaskId(/* private fields */)
-pub struct runvil_harness::packs::GlobalName { /* private fields */ }
 pub struct runvil_harness::packs::PackRef { /* private fields */ }
 pub struct runvil_harness::plugin::NativePrelude(/* private fields */)
 pub struct runvil_harness::plugin::PackDescriptor { .. }
@@ -1116,7 +1102,6 @@ pub struct runvil_harness::vfs::ExecId(/* private fields */)
 pub struct runvil_harness::vfs::ModeHandle { /* private fields */ }
 pub struct runvil_harness::vfs::ModePolicy { /* private fields */ }
 pub struct runvil_harness::vfs::OpEvent<'a> { /* private fields */ }
-pub struct runvil_harness::vfs::ScopeHandle(/* private fields */)
 pub struct runvil_harness::vfs::VfsPath { /* private fields */ }
 pub struct runvil_harness::vfs::VfsPathBuf(/* private fields */)
 pub struct runvil_harness::vfs::VfsRef { /* private fields */ }

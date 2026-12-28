@@ -40,7 +40,7 @@ The backslash, colon, suffix, and device-name rules refuse spellings that some b
 
 A store is built from the file system types because it keeps their claims rules. The owner's reason: "We need the claim system that the VFS has."
 
-The `vfs` module of each facade crate, `runvil-host`, `runvil-harness`, and `runvil-engine`, exports the public items of `runvil-vfs` except the store type, so a Host can build the file system that its tools work in and can add a backend of its own. `runvil-vfs` alone exports the store type, because holding a store is the whole authority over it.
+The `vfs` module of each facade crate, `runvil-host`, `runvil-harness`, and `runvil-engine`, exports the public items of `runvil-vfs` except `Store` and `ScopeHandle`, so a Host can build the file system that its tools work in and can add a backend of its own. `runvil-vfs` alone exports `Store` and `ScopeHandle`, because holding a store is the whole authority over it and only the Engine scheduler manages scopes.
 
 ### A store call is one `Access` call on a view of the calling chain's store
 
@@ -160,7 +160,7 @@ The claims code stays in `runvil-vfs` with its tests, and only that crate can ma
 
 ### Happens-before order decides whether two accesses to a store conflict
 
-Each identity has a vector clock. Fork and join are methods of `ScopeHandle`, which `VfsRef::acquire_scope` returns and whose methods are `spawn`, `join`, `end_access`, and `end`. `ScopeHandle::spawn` forks a child identity, and the fork orders everything the parent did before it ahead of the child's first operation. `ScopeHandle::join` merges a child's clock into its owner's, and the owner may then read what the child wrote to the store. The Engine forks at each task spawn and joins at each delivery of a task's result ([Tasks and fanout](tasks-and-fanout.md)).
+Each identity has a vector clock. Fork and join are methods of `ScopeHandle`, which `runvil-vfs` exposes only through its internal helper module for the Engine scheduler (`acquire_scope` and `ScopeHandle` are omitted from the three public facades, beside `Store`). `ScopeHandle::spawn` forks a child identity, and the fork orders everything the parent did before it ahead of the child's first operation. `ScopeHandle::join` merges a child's clock into its owner's, and the owner may then read what the child wrote to the store. The Engine forks at each task spawn and joins at each delivery of a task's result ([Tasks and fanout](tasks-and-fanout.md)).
 
 The ordering test is the one that the FastTrack race detector uses, and with it a verdict depends only on the structure of the program. A claim that lasted for the life of its identity would make the verdict depend on which model call returns first.
 
@@ -176,7 +176,7 @@ A `glob` or an `exists` that runs before a sibling task creates a matching file 
 
 `VfsRef::acquire` starts a scope: a new identity plus every identity later forked from it. Accesses in two live scopes are always unordered, so in one store a write in one scope conflicts with an overlapping access in the other. A backend that wraps another backend passes the `AcquireContext` of `Vfs::acquire` on as it received it, so a wrapped `VfsRef` joins the caller's scope.
 
-A run is one scope, which the Engine starts with `VfsRef::acquire_scope` on the run's handle. A store view joins the scope of the `Access` it comes from and records its claims in the store's own claims table, so the forks, joins, and ends of the scope order store operations. Each store's claims are its own, even under one identity, and every claim of a run is in a store. The Engine closes the run's scope when the run ends: each store's table then ignores the scope's claims, and an `Access` of the scope, a store view included, refuses each operation with `ScopeEnded`.
+A run is one scope, which the Engine starts through the internal `acquire_scope` helper on the run's handle. A store view joins the scope of the `Access` it comes from and records its claims in the store's own claims table, so the forks, joins, and ends of the scope order store operations. Each store's claims are its own, even under one identity, and every claim of a run is in a store. The Engine closes the run's scope when the run ends: each store's table then ignores the scope's claims, and an `Access` of the scope, a store view included, refuses each operation with `ScopeEnded`.
 
 The scope bounds what a run can do: once it is closed, every access of the run refuses to change a file of the handle or of a store. A store view joins its caller's scope so that the identities of the run's chains order its `store` calls.
 

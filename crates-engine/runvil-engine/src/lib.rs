@@ -83,10 +83,8 @@ pub mod ids {
 
 pub mod packs {
     //! The `uses:` entries that declare Packs, how each Pack
-    //! stands in a run's roster, the Lua preludes Packs add to a run, and
-    //! the global names those preludes may define.
+    //! stands in a run's roster, and the Lua preludes Packs add to a run.
 
-    pub use runvil_engine_types::names::GlobalName;
     pub use runvil_engine_types::packs::PackRef;
     pub use runvil_engine_types::packs::Prelude;
     pub use runvil_lua::RosterEntry;
@@ -111,7 +109,6 @@ pub mod vfs {
     //! executes, which sit outside that filesystem and which the caller
     //! reaches only through the view of a store effect.
 
-    pub use runvil_lua::make_store_error;
     pub use runvil_vfs::Access;
     pub use runvil_vfs::AcquireContext;
     pub use runvil_vfs::AllowAll;
@@ -128,7 +125,6 @@ pub mod vfs {
     pub use runvil_vfs::PathReason;
     pub use runvil_vfs::Policy;
     pub use runvil_vfs::RealBackend;
-    pub use runvil_vfs::ScopeHandle;
     pub use runvil_vfs::Stat;
     pub use runvil_vfs::Verdict;
     pub use runvil_vfs::Vfs;

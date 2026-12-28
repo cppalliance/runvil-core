@@ -1,7 +1,16 @@
-//! Engine-only helpers for scope clock snapshots, outside both facade crates.
+//! Engine-only helpers for scopes and clock snapshots, outside the facade crates.
 
 pub use crate::handle::ClockSnapshot;
-use crate::{ExecId, ScopeHandle};
+use crate::{Access, ExecId, Origin, ScopeHandle, VfsError, VfsRef};
+
+/// Acquires an `Access` capability for a new serial thread of execution,
+/// beside the [`ScopeHandle`] on the scope it starts.
+///
+/// # Errors
+/// Returns an error when the backend refuses to acquire the identity.
+pub fn acquire_scope(vfs: &VfsRef, origin: Origin) -> Result<(Access, ScopeHandle), VfsError> {
+    vfs.acquire_scope(origin)
+}
 
 /// Captures `id`'s vector clock at a reply point and advances `id`'s own
 /// clock so work `id` performs afterward remains unordered with its owner

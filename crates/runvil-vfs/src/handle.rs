@@ -222,7 +222,7 @@ impl VfsRef {
     ///
     /// # Errors
     /// Returns an error when the backend refuses to acquire the identity.
-    pub fn acquire_scope(&self, origin: Origin) -> Result<(Access, ScopeHandle), VfsError> {
+    pub(crate) fn acquire_scope(&self, origin: Origin) -> Result<(Access, ScopeHandle), VfsError> {
         let access = self.acquire(origin)?;
         let scope = ScopeHandle::new(&access.scope);
         Ok((access, scope))

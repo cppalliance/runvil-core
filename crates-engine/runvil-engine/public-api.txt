@@ -40,7 +40,6 @@ auto runvil_engine::ids::ChainId: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwi
 auto runvil_engine::ids::Provenance: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::ids::TaskId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::Prelude: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -62,7 +61,6 @@ auto runvil_engine::vfs::OpEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwi
 auto runvil_engine::vfs::Origin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::PathReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::RealBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::vfs::ScopeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::Stat: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::Verdict: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::VfsError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -94,7 +92,6 @@ derives runvil_engine::ids::ChainId: Clone, Debug, Deserialize, Eq, Hash, Ord, P
 derives runvil_engine::ids::Provenance: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::ids::TaskId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
-derives runvil_engine::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::packs::NativePrelude: Clone, Debug
 derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::packs::Prelude: Clone, Debug, Eq, PartialEq
@@ -116,7 +113,6 @@ derives runvil_engine::vfs::OpEvent: Debug
 derives runvil_engine::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
 derives runvil_engine::vfs::PathReason: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::vfs::RealBackend: Clone, Debug
-derives runvil_engine::vfs::ScopeHandle: Clone, Debug
 derives runvil_engine::vfs::Stat: Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_engine::vfs::Verdict: Clone, Debug, Eq, PartialEq
 derives runvil_engine::vfs::VfsError: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -134,7 +130,6 @@ impl core::fmt::Display for runvil_engine::RunSeed
 impl core::fmt::Display for runvil_engine::effect::EffectId
 impl core::fmt::Display for runvil_engine::ids::ChainId
 impl core::fmt::Display for runvil_engine::ids::TaskId
-impl core::fmt::Display for runvil_engine::packs::GlobalName
 impl core::fmt::Display for runvil_engine::vfs::PathReason
 impl core::fmt::Display for runvil_engine::vfs::VfsError
 impl core::fmt::Display for runvil_engine::vfs::VfsPath
@@ -146,8 +141,6 @@ impl core::str::traits::FromStr for runvil_engine::ids::ChainId
 impl core::str::traits::FromStr for runvil_engine::ids::ChainId { type Err = runvil_types::Error }
 impl core::str::traits::FromStr for runvil_engine::ids::TaskId
 impl core::str::traits::FromStr for runvil_engine::ids::TaskId { type Err = runvil_types::Error }
-impl core::str::traits::FromStr for runvil_engine::packs::GlobalName
-impl core::str::traits::FromStr for runvil_engine::packs::GlobalName { type Err = runvil_types::Error }
 impl runvil_engine::vfs::Policy for runvil_engine::vfs::AllowAll
 impl runvil_engine::vfs::Policy for runvil_engine::vfs::ModePolicy
 impl runvil_engine::vfs::Vfs for runvil_engine::vfs::MemoryBackend
@@ -229,7 +222,6 @@ pub fn runvil_engine::markdown::write_shifted(text: &str, delta: u8, out: &mut a
 pub fn runvil_engine::metrics::ToolCallEvent::new(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> runvil_engine::metrics::ToolCallEvent
 pub fn runvil_engine::metrics::ToolCallEvent::with_tool(self, tool: core::option::Option<runvil_types::ToolId>) -> runvil_engine::metrics::ToolCallEvent
 pub fn runvil_engine::metrics::ToolCallEvent::with_vendor(self, vendor: core::option::Option<alloc::string::String>) -> runvil_engine::metrics::ToolCallEvent
-pub fn runvil_engine::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil_engine::packs::GlobalName, runvil_types::Error>
 pub fn runvil_engine::packs::PackRef::id(&self) -> &runvil_types::PackId
 pub fn runvil_engine::packs::PackRef::vendor(&self) -> &str
 pub fn runvil_engine::packs::Prelude::new(pack: runvil_types::PackId, source: impl core::convert::Into<alloc::string::String>) -> runvil_engine::packs::Prelude
@@ -280,10 +272,6 @@ pub fn runvil_engine::vfs::Policy::check(&self, op: runvil_engine::vfs::Op, path
 pub fn runvil_engine::vfs::RealBackend::identity() -> runvil_engine::vfs::RealBackend
 pub fn runvil_engine::vfs::RealBackend::rooted(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<runvil_engine::vfs::RealBackend, runvil_engine::vfs::VfsError>
 pub fn runvil_engine::vfs::RealBackend::with_writability(self, writability: runvil_engine::vfs::Writability) -> runvil_engine::vfs::RealBackend
-pub fn runvil_engine::vfs::ScopeHandle::end(&self)
-pub fn runvil_engine::vfs::ScopeHandle::end_access(&self, owner: core::option::Option<runvil_engine::vfs::ExecId>, child: runvil_engine::vfs::ExecId)
-pub fn runvil_engine::vfs::ScopeHandle::join(&self, owner: runvil_engine::vfs::ExecId, child: runvil_engine::vfs::ExecId)
-pub fn runvil_engine::vfs::ScopeHandle::spawn(&self, parent: &runvil_engine::vfs::Access, origin: runvil_engine::vfs::Origin) -> core::result::Result<runvil_engine::vfs::Access, runvil_engine::vfs::VfsError>
 pub fn runvil_engine::vfs::Stat::new(file_type: runvil_engine::vfs::FileType, size: u64) -> runvil_engine::vfs::Stat
 pub fn runvil_engine::vfs::Stat::with_created(self, created: core::option::Option<std::time::SystemTime>) -> runvil_engine::vfs::Stat
 pub fn runvil_engine::vfs::Stat::with_mode(self, mode: core::option::Option<u32>) -> runvil_engine::vfs::Stat
@@ -314,7 +302,6 @@ pub fn runvil_engine::vfs::VfsPath::as_str(&self) -> &str
 pub fn runvil_engine::vfs::VfsPath::to_buf(&self) -> runvil_engine::vfs::VfsPathBuf
 pub fn runvil_engine::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_engine::vfs::VfsRef::acquire(&self, origin: runvil_engine::vfs::Origin) -> core::result::Result<runvil_engine::vfs::Access, runvil_engine::vfs::VfsError>
-pub fn runvil_engine::vfs::VfsRef::acquire_scope(&self, origin: runvil_engine::vfs::Origin) -> core::result::Result<(runvil_engine::vfs::Access, runvil_engine::vfs::ScopeHandle), runvil_engine::vfs::VfsError>
 pub fn runvil_engine::vfs::VfsRef::builder() -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRef::new(backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRef
 pub fn runvil_engine::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRef
@@ -322,7 +309,6 @@ pub fn runvil_engine::vfs::VfsRefBuilder::build(self) -> runvil_engine::vfs::Vfs
 pub fn runvil_engine::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_engine::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRefBuilder::policy(self, policy: impl runvil_engine::vfs::Policy + 'static) -> runvil_engine::vfs::VfsRefBuilder
-pub fn runvil_engine::vfs::make_store_error(error: &runvil_engine::vfs::VfsError) -> runvil_types::Error
 pub fn runvil_engine::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_engine::vfs::VfsError>
 pub mod runvil_engine::cancel
 pub mod runvil_engine::effect
@@ -793,7 +779,6 @@ pub struct runvil_engine::cancel::Canceled { /* private fields */ }
 pub struct runvil_engine::effect::EffectId(/* private fields */)
 pub struct runvil_engine::ids::ChainId(/* private fields */)
 pub struct runvil_engine::ids::TaskId(/* private fields */)
-pub struct runvil_engine::packs::GlobalName { /* private fields */ }
 pub struct runvil_engine::packs::NativePrelude(/* private fields */)
 pub struct runvil_engine::packs::PackRef { /* private fields */ }
 pub struct runvil_engine::packs::Prelude { /* private fields */ }
@@ -806,7 +791,6 @@ pub struct runvil_engine::vfs::ExecId(/* private fields */)
 pub struct runvil_engine::vfs::ModeHandle { /* private fields */ }
 pub struct runvil_engine::vfs::ModePolicy { /* private fields */ }
 pub struct runvil_engine::vfs::OpEvent<'a> { /* private fields */ }
-pub struct runvil_engine::vfs::ScopeHandle(/* private fields */)
 pub struct runvil_engine::vfs::VfsPath { /* private fields */ }
 pub struct runvil_engine::vfs::VfsPathBuf(/* private fields */)
 pub struct runvil_engine::vfs::VfsRef { /* private fields */ }
