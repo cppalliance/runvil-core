@@ -185,12 +185,11 @@ def posted : State E :=
 def Waits (c : Chain (Payload E) E) (task : TaskId) : Prop :=
   ∃ set, c.parked = some (.Tasks set) ∧ task ∈ set.waits
 
-/-- If the owner is not waiting on this task, no consumption takes place.
-    The replacement remains available for the next wait. -/
-theorem no_wait_cost (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) :
-    let p := posted h s (h.taskOf i) text e
-    metered h p e.owner i = ok ((ok (), p), 0) := by
-  let c := s.chains.states e.owner
+/-- The notification itself needs no publication assumption. It cannot
+    wake a chain that is not waiting on this task. -/
+theorem skip_notify (owner : ChainIndex) (absent : ¬ Waits (s.chains.states owner) (h.taskOf i)) :
+    metered h s owner i = ok ((ok (), s), 0) := by
+  let c := s.chains.states owner
   have stop : endWait c (h.taskOf i) = ok (false, c) := by
     change ¬ Waits c (h.taskOf i) at absent
     cases park : c.parked with
@@ -199,16 +198,23 @@ theorem no_wait_cost (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) 
       cases p <;> simp [endWait, park, containsTask, bind, Except.bind]
       simp [Waits, park] at absent
       simp [absent]
-  have same : s.chains.put e.owner c = s.chains := by
-    have eq : Suspended.write s.chains.states e.owner c = s.chains.states := by
+  have same : s.chains.put owner c = s.chains := by
+    have eq : Suspended.write s.chains.states owner c = s.chains.states := by
       funext j
-      by_cases hit : j = e.owner <;> simp [Suspended.write, c, hit]
+      by_cases hit : j = owner <;> simp [Suspended.write, c, hit]
     simp [Routing.Arena.put, eq]
-  change endWait (s.chains.states e.owner) (h.taskOf i) = ok (false, c) at stop
-  by_cases eq : e.owner = i
-  · simp [posted, metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind, pure, Except.pure]
-  simp [posted, metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind,
+  change endWait (s.chains.states owner) (h.taskOf i) = ok (false, c) at stop
+  by_cases eq : owner = i
+  · simp [metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind, pure, Except.pure]
+  simp [metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind,
     pure, Except.pure, stop, same]
+
+/-- If the owner is not waiting on this task, no consumption takes place.
+    The replacement remains available for the next wait. -/
+theorem no_wait_cost (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) :
+    let p := posted h s (h.taskOf i) text e
+    metered h p e.owner i = ok ((ok (), p), 0) :=
+  skip_notify h (posted h s (h.taskOf i) text e) i e.owner absent
 
 theorem no_wait (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) :
     let p := posted h s (h.taskOf i) text e

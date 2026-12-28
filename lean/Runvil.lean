@@ -362,6 +362,7 @@ import Runvil.«crates-engine».«runvil-lua».src.vm.CallbackLabels
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Seeds
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.SeedDelivery
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Redispatch
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Deferred
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -421,7 +422,7 @@ run_cmd do
       ``Suspended.Round.stream_bound, ``Suspended.Round.selected_iff,
       ``Leaf.visits, ``Leaf.latest, ``Leaf.main_message, ``Leaf.send_event,
       ``ReplayKey.decode_space, ``ReplayKey.padded_path,
-      ``DispatchReply.no_wait_cost, ``DispatchReply.owner_waits_cost,
+      ``DispatchReply.skip_notify, ``DispatchReply.no_wait_cost, ``DispatchReply.owner_waits_cost,
       ``WaitForChain.inaccessible,
       ``KeyText.specification, ``KeyText.exact, ``KeyText.bound, ``KeyText.valid,
       ``KeyDiagnostics.interrupted, ``KeyDiagnostics.complete, ``KeyDiagnostics.selected,
@@ -570,6 +571,7 @@ run_cmd do
       ``StatVisibility.registry_failure,
       ``Timers.canceled_run, ``Timers.live_timer, ``Timers.terminal,
       ``Timers.between_rounds, ``Timers.drop_waiting, ``Timers.fire_waiting,
+      ``Timers.deferred,
       ``Timers.not_resuming, ``Timers.next_round, ``Timers.unrelated_join,
       ``Help.complete, ``Help.ordered, ``Help.lookup,
       ``ReplayKey.digits_spec, ``ReplayKey.component_spec, ``ReplayKey.path_size,
@@ -1064,6 +1066,7 @@ run_cmd do
       ``Requests.routing, ``Requests.deferred, ``Requests.forward,
       ``Requests.deferred_iff, ``Requests.admission_status, ``Requests.retry_admitted,
       ``Requests.consumes, ``Admit.resume_head,
+      ``Suspended.Routing.message, ``Deferred.preserved, ``Deferred.dispatch_next,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
       ``Status.after_wake,
       ``Status.distinct_tags,
@@ -1127,6 +1130,7 @@ run_cmd do
       ``TaskPaths.ancestor_first, ``TaskPaths.sibling_order, ``TaskPaths.nested_cost,
       ``Teardown.unread_refines,
       ``Suspended.inspect_exact, ``Suspended.no_reader, ``Suspended.first_reader,
+      ``Suspended.selected_reader,
       ``Suspended.waiting_for_input,
       ``Suspended.wait_exact, ``Suspended.end_wait_once, ``Suspended.accepts_once,
       ``Suspended.reject_preserves, ``Suspended.take_exact,

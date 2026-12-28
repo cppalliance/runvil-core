@@ -102,6 +102,23 @@ theorem first_reader (task : TaskId) (id : UInt32) (c : Entry A E)
     rw [List.cons_append, next, ite_eq_right (mt (hits task entry).mp first.1)]
     exact ih first.2
 
+/-- The chosen slot belongs to a waiting reader, even when another
+    chain has the same task ID. -/
+theorem selected_reader (task : TaskId) (cs : List (UInt32 × Entry A E)) (i : UInt32)
+    (chosen : reader cs task = ok (some i)) :
+    ∃ c, (i, c) ∈ cs ∧ Reads task c := by
+  induction cs with
+  | nil => simp [reader, findMap, bind, Except.bind] at chosen
+  | cons x xs ih =>
+    obtain ⟨j, c⟩ := x
+    rw [next] at chosen
+    split at chosen
+    · rename_i hit
+      cases chosen
+      exact ⟨_, List.mem_cons_self, (hits task c).mp hit⟩
+    · obtain ⟨e, mem, waiting⟩ := ih chosen
+      exact ⟨_, List.mem_cons_of_mem _ mem, waiting⟩
+
 open Runvil.Router Runvil.Finished
 
 /-- Connect the actual reader query to the Pending flag. Any main-chain

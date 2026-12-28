@@ -10,7 +10,7 @@ Verification remains partial. Read [progress](lean/Progress.md), [per-file evide
 
 ## Next proof
 
-[Index delivery](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/SeedDelivery.lean) connects the embedded scripts and parser to the worker's lookup. [Redispatch](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Redispatch.lean) covers admission and retry at the head of the ready queue. Track requests across intervening turns and cancellation. Check whether the scheduler can share a frame's section name while preserving the previous name on failed entry and releasing it at chain end.
+The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers timers, child notifications and inbox routing through admission when selected first. Check the ready queue retain predicate on cancellation and link it to frame and ticket cleanup. Track unrelated ready turns. Check whether the scheduler can share a frame's section name while preserving the previous name on failed entry and releasing it at chain end.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

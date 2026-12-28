@@ -467,4 +467,26 @@ theorem unrelated_join (fired : Bool) (found : s.tasks.entries t = some e)
   simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
     ↓reduceIte, samePut, indexAt, parked]
 
+/-- A deferred operation and an answered join can both appear queued.
+    Only the latter may bypass admission on timeout. A live timer of
+    the deferred chain settles without consuming its place in line,
+    waking the VM, copying the task ID or touching the saved payload.
+    This includes a drop after run cancellation. -/
+theorem deferred (fired : Bool) (found : s.tasks.entries t = some e)
+    (live : e.state.is_live = ok true)
+    (p : Payload E) (parked : (s.chains.states e.owner).parked = some (.Deferred p)) :
+    resolve h s t fired = pure (ok (), settled s t e fired) := by
+  by_cases recover : fired = false → h.cancelRead = false
+  · have skip : DispatchReply.endWait (s.chains.states e.owner) t =
+        ok (false, s.chains.states e.owner) := by
+      unfold DispatchReply.endWait
+      rw [parked]
+    rw [live_timer h s t e fired found live recover]
+    simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
+      ↓reduceIte, samePut, indexAt, parked]
+  · have dropped : fired = false := by cases fired <;> simp_all
+    have canceled : h.cancelRead = true := by cases eq : h.cancelRead <;> simp_all
+    subst fired
+    exact canceled_run h s t e found live canceled
+
 end Runvil.Timers
