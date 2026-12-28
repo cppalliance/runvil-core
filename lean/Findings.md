@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — partial admission repeatedly shifted waiting records
+
+With one blocked spawn, four accepted and five more waiting, Lean computed selected positions 1 through 4. [Admission](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) removed them in reverse. Under Rust 1.99 deque semantics the front record shifted four times. The [regression](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) failed before the fix with a 160-byte displacement on Windows x64. The shifts moved record headers, leaving the owned string contents alone.
+
+The planner now drains a selected prefix directly. Otherwise it consumes sorted positions in one retain pass. [Prune](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Prune.lean) and [SpawnQueue](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnQueue.lean) prove survivor order and at most one relocation per surviving record under the reviewed deque implementation. A single scattered removal may move more records than removing from the nearer end. The bound excludes discarded placeholders and sort work.
+
+An isolated Rust probe using the actual helper and the [allocation meter](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/idle_alloc.py) checked all subsets and starting offsets through 12 records with reversed selection order. All 90,115 cases, including 81,924 wrapped layouts, preserved survivor order and string addresses with zero allocation requests during removal. The compiled checks rejected a nonzero starting index, double increment, wrong drain range, inverted keep decision and cloned index vector.
+
 ## Fixed — ranking spawns when every slot was blocked
 
 With two tasks and one root slot, [the planner](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) admitted the first. Lean reduced the next pass to zero starts but one ranking pair. The planner now tests for any eligible task after charging resumptions. [SpawnAdmission](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnAdmission.lean) proves that skipping the sort preserves all choices and builds no ranking entries exactly when no spawn could start. The [Rust test](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) checks zero capacity and retry after release. Compiled checks alone rejected an inverted branch, different counters, eager reservation and requiring every candidate to fit.

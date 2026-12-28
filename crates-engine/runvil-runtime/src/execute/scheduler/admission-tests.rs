@@ -174,6 +174,34 @@ fn a_partial_pass_keeps_blocked_resumptions_in_the_original_queue() {
 }
 
 #[test]
+fn a_partial_pass_leaves_the_blocked_spawn_prefix_in_place() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(5);
+    let busy = tree.task(root, 1);
+    let free = tree.task(root, 4);
+    let blocker = spawn(&mut admission, &mut tree, busy);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(blocker)]);
+
+    let front = spawn(&mut admission, &mut tree, busy);
+    let selected: [_; 4] = std::array::from_fn(|_| spawn(&mut admission, &mut tree, free));
+    let tail: [_; 5] = std::array::from_fn(|_| spawn(&mut admission, &mut tree, free));
+    let address = admission.spawned.as_slices().0.as_ptr();
+    let section = admission.spawned[0].1.section.as_ptr();
+
+    assert_eq!(plan(&mut admission, &tree), selected.map(Admitted::Started));
+    assert_eq!(admission.spawned.as_slices().0.as_ptr(), address);
+    assert_eq!(admission.spawned[0].1.section.as_ptr(), section);
+    let waiting: Vec<_> = admission.spawned.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        waiting,
+        [front, tail[0], tail[1], tail[2], tail[3], tail[4]]
+    );
+    admission.release(blocker);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(front)]);
+}
+
+#[test]
 fn one_pass_counts_each_admission_against_the_next() {
     let mut tree = Tree::new();
     let mut admission = Admission::default();

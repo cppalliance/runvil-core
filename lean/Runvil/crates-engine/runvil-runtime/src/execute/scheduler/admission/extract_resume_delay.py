@@ -12,6 +12,7 @@ A = S + "::admission"
 ARGS = (f"--start-from {A}::Admission::plan --opaque runvil_runtime"
         f" --include {A}::_::plan --include {A}::_::commit_resumptions"
         f" --include {A}::_::rank_spawns"
+        f" --include {A}::_::remove_started"
         f" --include {A}::_::count_slot --include {A}::_::can_admit --include {A}::SlotCounts"
         f" --include {A}::_::charge --include {A}::_::count_at --include {A}::_::default"
         f" --include {A}::Admission --include {A}::Admit --include {A}::SpawnRecord"
@@ -136,7 +137,7 @@ def specialize(folder: Path) -> str:
         return [name(fs[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1]
                 for c in values(b, "Call")]
 
-    plan = body(("plan",), "150c810c37d17ce1f64b81692a9307579ef6f55c005823a516b6ee773adc9743")
+    plan = body(("plan",), "8868c2363ad7dae77528c63a6c3c719f0cede5e729e68f3fab839b82f8db995e")
     helper = body(("commit_resumptions",), "d535c8538650bce38462d727be921da88c209b8d26561a5c14a275b1f7170431")
     check_commit(plan, helper, body(("commit_resumptions", None, "call_mut")), fs, data)
     count = body(("count_slot",), "2def47c1e7e948aef3a10327e7eb6566beb2311e941e499edf87a038fd572cfc")
@@ -151,13 +152,13 @@ def specialize(folder: Path) -> str:
             or [f["name"] for f in ty["kind"]["Struct"]] != ["root", "others"]
             or list(values(members, "Local")) != [c["dest"]["kind"]["Local"] for c in values(init, "Call")]):
         raise ValueError("review empty slot counter fields")
-    holders, loop, starts, fresh, prune = values(plan, "Loop")
+    holders, loop, starts, fresh = values(plan, "Loop")
     if (calls(holders) != ["next", "count_slot"]
             or calls(fit) != ["ancestors", "all"] or calls(predicate) != ["count_at", "limit", "get"]
             or [op for op, _, _ in values(predicate, "BinaryOp")] != ["Lt"]
             or calls(count) != ["ancestors", "into_iter", "next", "charge"]
             or calls(fresh) != ["next", "index_mut", "take", "insert", "push"]
-            or calls(prune) != ["next", "remove"] or "can_admit" not in calls(starts)):
+            or calls(plan).count("remove_started") != 1 or "can_admit" not in calls(starts)):
         raise ValueError("review holder accounting and plan output")
 
     # Exhaustion flows into spawn ranking. A false test continues

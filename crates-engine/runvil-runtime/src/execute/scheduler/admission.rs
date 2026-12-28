@@ -216,11 +216,25 @@ impl Admission {
             self.holding.insert(*id);
             admitted.push(Admit::Started(*id, record));
         }
-        started_order.sort_unstable();
-        for queue_index in started_order.into_iter().rev() {
-            self.spawned.remove(queue_index);
-        }
+        self.remove_started(started_order);
         Ok(admitted)
+    }
+
+    /// Drop a started prefix directly. Scattered removals use the original
+    /// indices in one pass so the same waiting record never shifts twice.
+    fn remove_started(&mut self, mut started: Vec<usize>) {
+        started.sort_unstable();
+        if started.iter().copied().eq(0..started.len()) {
+            self.spawned.drain(..started.len());
+            return;
+        }
+        let mut selected = started.into_iter().peekable();
+        let mut index = 0;
+        self.spawned.retain(|_| {
+            let keep = selected.next_if_eq(&index).is_none();
+            index += 1;
+            keep
+        });
     }
 
     /// After both queues validate, remove the selected pairs in scan

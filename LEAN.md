@@ -4,15 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-Through the [blocked spawn fix](lean/Findings.md), `cargo xtask verify --full` passed with 326 matching Rust extractions, 4,897 passing tests, 52 skipped, 1,970 registered claims, 27 traces and fresh replay. Changing the capacity guard or allocating on the blocked path failed compiled checks. The sparse counter map can cost more for dense nested workloads.
-
-Through [tool receipts](lean/Runvil/crates-engine/runvil-runtime/src/execute/run/ReceiptReply.lean) there are 1,977 registered claims. The build, 27 traces, four affected comparisons and fresh replay of Waiting and its dependencies passed. Cloning a byte buffer failed extraction. Treating bytes as item counts broke the proof. [Drift examples](lean/README.md#can-a-rust-change-leave-a-proof-out-of-date) cover platform limits.
+Through the [queue removal fix](lean/Findings.md), `cargo xtask verify --full` passed with 328 matching Rust extractions, 4,898 passing tests, 52 skipped, 1,980 registered claims, 27 traces and fresh replay. The movement bound assumes the reviewed Rust 1.99 deque implementation. A scattered removal may shift more survivors than removing from the nearer end. [Drift examples](lean/README.md#can-a-rust-change-leave-a-proof-out-of-date) cover platform limits.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-Check [partial admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs). With one blocked front task, four accepted and five behind them, removing indices 4 through 1 moves the front record four times. Verify [in-place pruning](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnQueue.lean) and preserve the fast path for starting a prefix. Then check receipt serialization.
+After the rebase, rerun full verification and review changed helpers. [Receipt construction](lean/Runvil/crates-engine/runvil-runtime/src/execute/run/Receipt.lean) and [tool replies](lean/Runvil/crates-engine/runvil-runtime/src/execute/run/ReceiptReply.lean) are checked. Continue with receipt serialization in [run.rs](crates-engine/runvil-runtime/src/execute/run.rs) including failure records and copy costs.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Prune
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
 
 namespace Runvil.Admission
@@ -77,72 +78,12 @@ theorem enqueue_exact (search : Search) (s : State) (i : UInt32) (record : Spawn
   rw [queued_iff _ _ _ (h.append fresh record), queued_iff _ _ _ h]
   simp only [List.mem_append, List.mem_singleton, Prod.mk.injEq, exists_or, exists_eq_right, or_comm]
 
-/-! Source-checked model of the final phase of Admission::plan. Started
-    indices are collected in priority order and removed in descending
-    numeric order. A left-to-right removal can silently skip a task. -/
+/-! Section ownership is transferred in priority order. The final
+    drain or retention pass consumes indices in ascending queue order. -/
 namespace SpawnQueue
 
 def prune (q : List X) (increasing : List Nat) :=
-  increasing.foldr (fun i xs => xs.eraseIdx i) q
-
-def keep (is : List Nat) (p : X × Nat) : Option X :=
-  if p.2 ∈ is then none else some p.1
-
-private theorem shift (x : X) (q : List X) (js : List Nat) :
-    prune (x :: q) (js.map Nat.succ) = x :: prune q js := by
-  induction js with
-  | nil => rfl
-  | cons j js ih =>
-    simp only [prune, List.map_cons, List.foldr_cons] at ih ⊢
-    rw [ih, List.eraseIdx_cons_succ]
-
-private theorem positive (js : List Nat) (pos : ∀ j ∈ js, 0 < j) :
-    ∃ ks : List Nat, js = ks.map Nat.succ := by
-  refine ⟨js.map Nat.pred, ?_⟩
-  rw [List.map_map]
-  exact (List.map_congr_left (g := id) (fun j hj => Nat.succ_pred_eq_of_pos (pos j hj))).trans
-    (List.map_id _ ) |>.symm
-
-private theorem sorted_prune (q : List X) (js : List Nat)
-    (ordered : js.Pairwise (· < ·)) :
-    prune q js = q.zipIdx.filterMap (keep js) := by
-  induction q generalizing js with
-  | nil =>
-    simp only [List.zipIdx_nil, List.filterMap_nil]
-    induction js with
-    | nil => rfl
-    | cons i is ih =>
-      have rest := ih (List.pairwise_cons.mp ordered).2
-      simp only [prune, List.foldr_cons] at rest ⊢
-      rw [rest, List.eraseIdx_nil]
-  | cons a q ih =>
-    rw [List.zipIdx_cons', List.filterMap_cons, List.filterMap_map]
-    by_cases zero : 0 ∈ js
-    · obtain ⟨j, rest, rfl⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem zero)
-      obtain ⟨all, sorted⟩ := List.pairwise_cons.mp ordered
-      have eq : j = 0 := by
-        rcases List.mem_cons.mp zero with h | h
-        · exact h.symm
-        · exact (Nat.not_lt_zero _ (all 0 h)).elim
-      subst j
-      obtain ⟨ks, rfl⟩ := positive rest all
-      have small : ks.Pairwise (· < ·) := by simpa only [List.pairwise_map,
-        Nat.succ_lt_succ_iff] using sorted
-      change (prune (a :: q) (ks.map Nat.succ)).eraseIdx 0 = _
-      rw [shift, List.eraseIdx_cons_zero, ih ks small]
-      have tail : (keep (0 :: ks.map Nat.succ) ∘ Prod.map (id : X → X) Nat.succ) =
-          keep ks := by funext p; simp [Function.comp, keep]
-      rw [tail]
-      simp [keep]
-    · obtain ⟨ks, rfl⟩ := positive js (fun j mem => Nat.pos_of_ne_zero (by
-        intro eq; subst j; exact zero mem))
-      have small : ks.Pairwise (· < ·) := by simpa only [List.pairwise_map,
-        Nat.succ_lt_succ_iff] using ordered
-      rw [shift, ih ks small]
-      have tail : (keep (ks.map Nat.succ) ∘ Prod.map (id : X → X) Nat.succ) =
-          keep ks := by funext p; simp [Function.comp, keep]
-      rw [tail]
-      simp [keep]
+  (commit q increasing).kept
 
 def startIndex : Candidate → Option Nat
   | .resume .. => none
@@ -173,17 +114,21 @@ theorem indices (s : State) (t : Tree) :
 
 def ascending (js : List Nat) := js.mergeSort fun a b => decide (a ≤ b)
 
-theorem survivors (q : List X) (js : List Nat) (unique : js.Nodup) :
-    prune q (ascending js) = q.zipIdx.filterMap (keep js) := by
+private theorem ordered_indices (js : List Nat) (unique : js.Nodup) :
+    (ascending js).Pairwise (· < ·) := by
   have perm : (ascending js).Perm js := List.mergeSort_perm _ _
   have weak : (ascending js).Pairwise (· ≤ ·) := by
     have h := List.pairwise_mergeSort (le := fun a b : Nat => decide (a ≤ b))
       (by simp; omega) (by simp; omega) js
     simpa only [ascending, decide_eq_true_eq] using h
   have ne : (ascending js).Pairwise (· ≠ ·) := perm.symm.nodup unique
-  have strict : (ascending js).Pairwise (· < ·) :=
+  exact
     (weak.and ne).imp fun {_ _} h => Nat.lt_of_le_of_ne h.1 h.2
-  rw [sorted_prune _ _ strict]
+
+theorem survivors (q : List X) (js : List Nat) (unique : js.Nodup) :
+    prune q (ascending js) = q.zipIdx.filterMap (keep js) := by
+  have perm : (ascending js).Perm js := List.mergeSort_perm _ _
+  rw [prune, sorted_prune _ _ (ordered_indices _ unique)]
   congr 1
   funext p
   simp only [keep, perm.mem_iff]
@@ -217,9 +162,9 @@ private theorem transfer (q : List Record) (indices all : List Nat)
     (valid : ∀ i ∈ indices, i < q.length)
     (unique : indices.Nodup) (subset : indices ⊆ all) :
     ∃ left, moveOut q indices = some (indices.filterMap (fun i => q[i]?), left) ∧
-      left.zipIdx.filterMap (keep all) = q.zipIdx.filterMap (keep all) := by
+      left.length = q.length ∧ left.zipIdx.filterMap (keep all) = q.zipIdx.filterMap (keep all) := by
   induction indices generalizing q with
-  | nil => exact ⟨q, rfl, rfl⟩
+  | nil => exact ⟨q, rfl, rfl, rfl⟩
   | cons i js ih =>
     have bound := valid i (by simp)
     obtain ⟨id, args, title, hit⟩ : ∃ id args title, q[i]? = some (id, args, title) := by
@@ -230,7 +175,7 @@ private theorem transfer (q : List Record) (indices all : List Nat)
       intro j hj
       simpa [next] using valid j (by simp [hj])
     obtain ⟨fresh, rest⟩ := List.nodup_cons.mp unique
-    obtain ⟨left, moved, kept⟩ := ih next valid' rest (fun j hj => subset (List.mem_cons_of_mem i hj))
+    obtain ⟨left, moved, len, kept⟩ := ih next valid' rest (fun j hj => subset (List.mem_cons_of_mem i hj))
     have reads : js.filterMap (fun j => next[j]?) = js.filterMap (fun j => q[j]?) := by
       clear moved kept rest valid' subset valid ih unique
       induction js with
@@ -239,7 +184,7 @@ private theorem transfer (q : List Record) (indices all : List Nat)
         simp only [List.mem_cons, not_or] at fresh
         simp only [List.filterMap_cons, ih fresh.2]
         rw [show next[j]? = q[j]? from List.getElem?_set_ne fresh.1]
-    refine ⟨left, ?_, kept.trans (unchanged q i 0 _ all (by
+    refine ⟨left, ?_, by simpa [next] using len, kept.trans (unchanged q i 0 _ all (by
       simpa using subset (List.mem_cons_self (a := i) (l := js))))⟩
     rw [reads] at moved
     simp only [moveOut, hit, bind, Option.bind, List.filterMap_cons]
@@ -254,8 +199,28 @@ theorem apply_starts (s : State) (t : Tree) :
     ∃ left, moveOut s.spawned js = some (js.filterMap (fun i => s.spawned[i]?), left) ∧
       prune left (ascending js) = s.spawned.zipIdx.filterMap (keep js) := by
   obtain ⟨unique, valid⟩ := indices s t
-  obtain ⟨left, moved, kept⟩ := transfer s.spawned _ _ valid unique (List.Subset.refl _)
+  obtain ⟨left, moved, _, kept⟩ := transfer s.spawned _ _ valid unique (List.Subset.refl _)
   exact ⟨left, moved, (survivors _ _ unique).trans kept⟩
+
+/-- The bound concerns original positions, independent of section text
+    and admission priority. Even a blocked task before all starts stays put. -/
+theorem waiting_moves (s : State) (t : Tree) (left issued : List Record)
+    (sent : moveOut s.spawned (starts s t) = some (issued, left)) :
+    let js := starts s t
+    let r := commit left (ascending js)
+    r.moves.Nodup ∧ r.moves.length ≤ r.kept.length ∧
+      (∀ i ∈ r.moves, i < s.spawned.length ∧ i ∉ js ∧ ∃ j ∈ js, j < i) ∧
+      (ascending js = List.range js.length → r.moves = []) := by
+  obtain ⟨unique, valid⟩ := indices s t
+  obtain ⟨rest, moved, len, _⟩ := transfer s.spawned _ _ valid unique (List.Subset.refl _)
+  rw [moved] at sent
+  cases sent
+  have perm : (ascending (starts s t)).Perm (starts s t) := List.mergeSort_perm _ _
+  obtain ⟨bound, once, safe, fast⟩ := move_bound left _ (ordered_indices _ unique)
+  refine ⟨once, bound, ?_, ?_⟩
+  · intro i mem
+    simpa only [len, perm.mem_iff] using safe i mem
+  · simpa only [perm.length_eq] using fast
 
 end SpawnQueue
 
