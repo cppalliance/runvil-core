@@ -1,7 +1,7 @@
 //! Small shared run-support primitives for the Runvil runtime.
 //!
-//! [`untrusted`] wraps untrusted external data in a nonce-guarded envelope
-//! and [`cancel`] is the polled `AtomicBool` cancellation tree the Engine
+//! [`untrusted`] currently passes external text through unchanged.
+//! [`cancel`] is the polled `AtomicBool` cancellation tree the Engine
 //! observes. [`event`] is the value form of a run's reports, the
 //! [`Event`](event::Event) enum a run returns from `step` and from
 //! `deliver`, with the
@@ -26,9 +26,10 @@
 //!
 //! - May depend on: `runvil-types`. `cargo test -p build-xtask`
 //!   enforces the product and container boundaries.
-//! - [`untrusted`] neutralizes chat-template control delimiters in
-//!   untrusted tool and Lua text, and is never applied to assistant
-//!   replay or tool-call wire payloads.
+//! - Events report outcomes. Engine execution never branches on them.
+//! - Guard wrapping is disabled. Keep assistant replay and tool-call wire
+//!   payloads outside it. Extend delimiter tables with a family rationale
+//!   rather than broadening matchers. Fullwidth names are the open class.
 //! - [`place`](runvil_types::place) is the only code that gives a location its
 //!   prompt file or turns a known line into a prompt location, and
 //!   [`coordinates`](runvil_types::coordinates) is the only code that formats a

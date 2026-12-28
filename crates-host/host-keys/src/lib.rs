@@ -16,6 +16,12 @@
 //! ## Invariants
 //!
 //! - Keys live in separate accounts from compressed endpoint and role settings.
+//!   Prefer resetting damaged settings while preserving secrets.
+//! - Validate before writing, replace the vault file atomically and keep
+//!   secrets out of diagnostics.
+//! - Withhold saved Hub and MCP secrets when their destination changes.
+//!   For model and search keys, the Host must obtain explicit approval
+//!   before sending a retained key elsewhere, including after a reset.
 //! - Clones of one [`KeyStore`] serialize writes across lookup, validation,
 //!   saving, and cleanup.
 //! - [`CredentialStatus`] is for display. [`ResolvedSecrets`] is for the Host.

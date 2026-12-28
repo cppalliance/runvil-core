@@ -3,6 +3,18 @@
 //! [`WhisperLibrary`] opens the packaged shared library and resolves the C
 //! symbols. Contexts and states keep that library loaded through reference
 //! counting, and all raw pointers stay behind the safe wrapper.
+//!
+//! ## Invariants
+//!
+//! - Confine unsafe code to FFI. Never duplicate pointer ownership. Only
+//!   `ContextInner`, `WhisperState` and `VadContext` free their native
+//!   resources, each in its own `Drop` implementation.
+//! - When changing the library pin, update symbol bindings and ABI layout
+//!   tests together. Check each `whisper_full_params` field's offset before
+//!   writing it and recheck the VAD log prefixes in `log.rs`.
+//! - Callers verify the model against the `speech-assets` pin before loading.
+//!   Keep VAD on one CPU thread because requesting GPU can abort CUDA builds
+//!   (<https://github.com/ggml-org/whisper.cpp/issues/3508>).
 
 #[expect(
     unsafe_code,

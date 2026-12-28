@@ -3,6 +3,16 @@
 //! Backends implement [`ModelFactory`] and [`Decoder`], while callers retain
 //! session, prompt input, transcript, and publication state.
 //! [`SpeechDetector`] classifies streaming audio as speech chunk by chunk.
+//!
+//! ## Invariants
+//!
+//! - Decode workers retain no request state between jobs. Streaming detectors
+//!   may retain state across chunks.
+//! - Blocking decoders stay on their owning threads. Callers submit owned
+//!   buffers and await replies without blocking the async executor.
+//! - A startup timeout reports a missed deadline, not cancellation of
+//!   construction. Explicit shutdown joins every worker and reports join
+//!   panics. Dropping [`SttEngine`] signals workers and detaches them.
 mod decoder;
 mod detector;
 mod engine;

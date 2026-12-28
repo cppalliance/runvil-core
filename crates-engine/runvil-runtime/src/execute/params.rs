@@ -215,8 +215,8 @@ impl RunParams {
     /// install.
     ///
     /// A prelude contributes Lua source, a native opener
-    /// ([`Prelude::native`](crate::Prelude::native)), or both
-    /// ([`Prelude::with_native`](crate::Prelude::with_native)). When both are
+    /// ([`Prelude::native`]), or both
+    /// ([`Prelude::with_native`]). When both are
     /// present, the native opener runs first. A section VM
     /// installs the preludes of the Packs its own prompt declares, in the
     /// order that prompt declares them, and no other: the run's prompt and

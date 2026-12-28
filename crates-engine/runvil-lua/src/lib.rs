@@ -70,12 +70,17 @@
 //! executor, which drives the VM and the coroutine protocol; the facade
 //! re-exports the store failure's constructor ([`make_store_error`]) and
 //! the roster entry ([`RosterEntry`]);
-//! `crates/runvil-engine/public-api.txt` holds the full surface. The
+//! `crates-engine/runvil-engine/public-api.txt` holds the full surface. The
 //! `test_support` module, built for this crate's tests and under the
 //! `test-support` feature, holds what tests reach beyond that surface.
 //!
 //! ## Invariants
 //!
+//! - `runvil-prompt` depends on this crate. Keep Lua helpers here and
+//!   accept callbacks for prompt data to avoid a dependency cycle.
+//! - The executor issues catalog tool calls as effects. Apply answers via
+//!   `prepare_dispatch` for scripts or `prepare_model_dispatch` for models.
+//!   The coroutine runs adhoc Lua handlers after scheduler routing.
 //! - May depend on: `runvil-types`, `runvil-prelude`, `runvil-engine-types`,
 //!   `runvil-markdown`, and `runvil-vfs`. `cargo test -p build-xtask`
 //!   enforces the product and container boundaries.

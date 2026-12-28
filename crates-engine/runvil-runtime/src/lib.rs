@@ -15,6 +15,10 @@
 //!
 //! ## Invariants
 //!
+//! - Only the executor creates stores (one at run start and one per `execute`)
+//!   and derives views at `Vfs` dispatch under the calling chain's access.
+//!   The caller uses only the supplied view for that operation and must
+//!   neither widen nor retain its scope.
 //! - May depend on: `runvil-types`, `runvil-engine-types`, `runvil-lua`,
 //!   `runvil-prompt`, `runvil-markdown`, and `runvil-vfs`.
 //!   `cargo test -p build-xtask` enforces the

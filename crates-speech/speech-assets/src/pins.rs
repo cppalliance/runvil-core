@@ -24,6 +24,7 @@ pub(crate) const MODELS: [Pin<'static>; 3] = [
         sha256: "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
         size: None,
     },
+    // Silero VAD (MIT), distributed in GGML format by ggml-org.
     Pin {
         url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
         sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",

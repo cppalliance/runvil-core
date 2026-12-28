@@ -5,8 +5,7 @@
 //! file operations as values: a [`VfsOp`] is one operation with its
 //! arguments, and [`Access::perform`] runs it. The
 //! crate root holds runvil policy: [`ModePolicy`], the editor mode
-//! gate. The machinery modules hold no runvil policy (no run
-//! concepts). A [`Store`] is generic machinery: an empty set of files in
+//! gate. Keep run policy out of the machinery. A [`Store`] is generic machinery: an empty set of files in
 //! memory, under a claims ledger of its own, that any access's identity
 //! can view. It sits outside every [`VfsRef`], and a store view's strict
 //! logical-path rules are the store's caller contract, not runvil policy.
@@ -16,6 +15,11 @@
 //!
 //! ## Invariants
 //!
+//! - Keep backends and [`Access`] synchronous. Keep [`Store`] with the handle.
+//! - [`Store`] checks claims. Public handle constructors skip them by default.
+//!   Claims tests must opt in with the crate-private `checking_claims` builder.
+//! - Label origins as specifically as possible: prompt for the root walk,
+//!   section for a spawned worker, tool id for a tool, fixture for a test.
 //! - May depend on: `serde` only. The library has no other normal or
 //!   build dependency, which the manifest test enforces.
 //!   `cargo test -p build-xtask` enforces the product and container
