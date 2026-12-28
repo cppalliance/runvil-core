@@ -323,7 +323,6 @@ impl<'a> Steps<'a> {
         // comes to be gives no slot back.
         let resources = match cx.resources() {
             Some(text) => text.to_owned(),
-            None if pack.restored => "{}".to_owned(),
             None => crate::plugin::read_resources(&pack.run.resources)?,
         };
         let origin = cx.origin();

@@ -275,8 +275,11 @@ impl PluginRun {
         let attachment = self.attached.attachments[index]
             .as_ref()
             .map_err(Clone::clone)?;
+        let resources = &self.resources;
         self.restore_runs[index]
-            .get_or_insert_with(|| attachment.begin_run(HostResources::new()))
+            .get_or_insert_with(|| {
+                host_plugin_loader::begin_restore_run(attachment, resources.clone())
+            })
             .as_ref()
             .map_err(Clone::clone)
     }

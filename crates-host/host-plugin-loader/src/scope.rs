@@ -132,29 +132,50 @@ impl Attachment {
     /// Returns a reader failure, refusal, callback misuse or failing status.
     pub fn begin_run(self: &Arc<Self>, resources: HostResources) -> Result<Arc<RunHandle>, Error> {
         let resource_text = read_resources(&resources)?;
-        let mut call = RvCall {
-            resources: session::rv_str(&resource_text),
-            ..self.new_call(RV_RUN_BEGIN)
-        };
-        let (status, session) = session::open(RV_RUN_BEGIN, |ctx| {
-            let args = RvRunBeginArgs {
-                size: size_field::<RvRunBeginArgs>(),
-                reserved: 0,
-                ctx,
-                refuse: session::refuse::<RV_RUN_BEGIN>,
-            };
-            call.args = (&raw const args).cast();
-            // SAFETY: self keeps the successful attachment and loaded
-            // Plugin alive. The call and arguments live through the entry.
-            unsafe { (self.plugin.instance.entry)(&raw mut call) }
-        });
-        check_scope(&self.plugin, "RV_RUN_BEGIN", status, session)?;
-        Ok(Arc::new(RunHandle {
-            host: Arc::clone(self),
-            plugin_run: call.plugin_run,
-            resources,
-        }))
+        begin_run_with_snapshot(self, resources, &resource_text)
     }
+}
+
+/// Begins a restore/replay execution sending `"{}"` on `RV_RUN_BEGIN` without
+/// calling live readers, while retaining `resources` for any live continuation
+/// tool calls executed after recorded playback ends.
+///
+/// # Errors
+/// Returns a refusal, callback misuse or failing status.
+pub fn begin_restore_run(
+    attachment: &Arc<Attachment>,
+    resources: HostResources,
+) -> Result<Arc<RunHandle>, Error> {
+    begin_run_with_snapshot(attachment, resources, "{}")
+}
+
+fn begin_run_with_snapshot(
+    attachment: &Arc<Attachment>,
+    resources: HostResources,
+    resource_text: &str,
+) -> Result<Arc<RunHandle>, Error> {
+    let mut call = RvCall {
+        resources: session::rv_str(resource_text),
+        ..attachment.new_call(RV_RUN_BEGIN)
+    };
+    let (status, session) = session::open(RV_RUN_BEGIN, |ctx| {
+        let args = RvRunBeginArgs {
+            size: size_field::<RvRunBeginArgs>(),
+            reserved: 0,
+            ctx,
+            refuse: session::refuse::<RV_RUN_BEGIN>,
+        };
+        call.args = (&raw const args).cast();
+        // SAFETY: attachment keeps the successful attachment and loaded
+        // Plugin alive. The call and arguments live through the entry.
+        unsafe { (attachment.plugin.instance.entry)(&raw mut call) }
+    });
+    check_scope(&attachment.plugin, "RV_RUN_BEGIN", status, session)?;
+    Ok(Arc::new(RunHandle {
+        host: Arc::clone(attachment),
+        plugin_run: call.plugin_run,
+        resources,
+    }))
 }
 
 fn check_scope(
