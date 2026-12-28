@@ -38,8 +38,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The dependency tables the guard scans, directly and under `[target]`.
-const CHECKED_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
+use crate::harness_bans::CHECKED_KINDS;
 
 /// The feature that gates test drivers and fixtures, which no non-dev
 /// table may enable on a guarded crate.

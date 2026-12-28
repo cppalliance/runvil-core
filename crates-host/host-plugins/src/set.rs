@@ -252,10 +252,13 @@ impl PluginSet {
         if let Some(declared) = installed.info.help.as_deref().filter(|s| !s.is_empty()) {
             return Ok(Some(declared.to_owned()));
         }
-        Ok(self
-            .pack_catalog(&installed.info.fqn)
-            .ok()
-            .and_then(|catalog| catalog.notes))
+        match self.pack_catalog(&installed.info.fqn) {
+            Ok(catalog) => Ok(catalog.notes),
+            Err(error) => {
+                tracing::debug!(pack = %installed.info.fqn, %error, "pack catalog help query failed");
+                Ok(None)
+            }
+        }
     }
 
     /// Queries optional Markdown authoring notes for `tool` inside `pack`

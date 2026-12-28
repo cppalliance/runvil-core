@@ -56,7 +56,7 @@ const FORBIDDEN_PROMPT_DEPS: &[&str] = &[
 ];
 
 /// The dependency tables the ban scans, directly and under `[target]`.
-const CHECKED_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
+pub(crate) const CHECKED_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
 
 /// Checks every Harness crate's manifest under `harness_dir` for a banned
 /// normal or build dependency.

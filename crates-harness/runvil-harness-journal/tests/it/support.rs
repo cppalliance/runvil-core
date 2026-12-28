@@ -744,7 +744,9 @@ impl sdk::Pack for Desk {
                     self.script.scanning.send_replace(true);
                 }
                 if args["write"] == true {
-                    let _ = cx.write("/note.md", b"Saved.".to_vec()).await;
+                    if let Err(err) = cx.write("/note.md", b"Saved.".to_vec()).await {
+                        eprintln!("script write failed during scanning: {err}");
+                    }
                 } else {
                     let _ = cx.stat("/note.md").await;
                 }

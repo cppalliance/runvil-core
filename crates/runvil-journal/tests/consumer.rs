@@ -27,8 +27,10 @@ impl Store {
 }
 impl Drop for Store {
     fn drop(&mut self) {
-        if let Some(dir) = self.0.parent() {
-            let _ = fs::remove_dir_all(dir);
+        if let Some(dir) = self.0.parent()
+            && let Err(err) = fs::remove_dir_all(dir)
+        {
+            eprintln!("cleanup {}: {err}", dir.display());
         }
     }
 }
@@ -114,6 +116,7 @@ impl Plugin {
 #[tokio::test]
 async fn child() -> Test {
     let Some(file) = env::var_os("JOURNAL_FIXTURE") else {
+        // lint-allow(test-cannot-fail): subprocess entry point invoked with JOURNAL_FIXTURE set
         return Ok(());
     };
     let path = Path::new(&file);
@@ -191,6 +194,7 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
                 .ok_or("missing submission")?;
             let run = status.run;
             let recovery = journal.recover(run).await?;
+            assert_eq!(recovery.submission, "turn".parse()?);
             assert_eq!(recovery.input, "private input");
             let page = journal
                 .read("first".parse()?, None, NonZeroU32::MAX)

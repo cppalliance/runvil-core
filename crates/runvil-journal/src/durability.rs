@@ -29,6 +29,10 @@ fn sync_error() -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR_FSYNC), None)
 }
 
+fn remove(file: &std::path::Path) -> Result<()> {
+    fs::remove_file(file).map_err(|err| crate::database::io_context("remove", file, &err).into())
+}
+
 #[tokio::test]
 async fn full_sync_failure_never_acknowledges_terminal_commit() -> Result<()> {
     let (journal, mut writer, file) = setup("journal-sync").await?;
@@ -61,7 +65,7 @@ async fn full_sync_failure_never_acknowledges_terminal_commit() -> Result<()> {
     assert_eq!(committed, recovery.status.terminal.is_some());
     assert_eq!(committed, recovery.private.is_some());
     drop(reopened);
-    fs::remove_file(file)?;
+    remove(&file)?;
     Ok(())
 }
 
@@ -102,7 +106,7 @@ async fn ambiguous_sync_retry_recovers_position_without_rewinding() -> Result<()
         .await?;
     assert_eq!(page.facts.len(), 3);
     drop((writer, journal));
-    fs::remove_file(file)?;
+    remove(&file)?;
     Ok(())
 }
 
@@ -137,7 +141,7 @@ async fn disk_full_rolls_back_and_permits_identical_retry() -> Result<()> {
         .await?;
     writer.commit(batch).await?;
     drop((writer, journal));
-    fs::remove_file(file)?;
+    remove(&file)?;
     Ok(())
 }
 
@@ -158,7 +162,10 @@ async fn cancelled_commit_retains_lease_and_orders_lookup() -> Result<()> {
     ));
     drop(pending);
     drop(writer);
-    let mut lock = file.canonicalize()?.into_os_string();
+    let mut lock = file
+        .canonicalize()
+        .map_err(|err| crate::database::io_context("canonicalize", &file, &err))?
+        .into_os_string();
     lock.push("-1.lck");
     assert!(matches!(
         journal_storage::claim(std::path::Path::new(&lock)),
@@ -180,7 +187,7 @@ async fn cancelled_commit_retains_lease_and_orders_lookup() -> Result<()> {
     assert!(lookup.await?.is_some());
     drop(journal.resume(run).await?);
     drop((journal, reader, blocker));
-    fs::remove_file(file)?;
+    remove(&file)?;
     Ok(())
 }
 
@@ -220,6 +227,6 @@ async fn reject_invalid_page_bounds_and_deleted_cursor_anchor() -> Result<()> {
         Err(Error::Corrupt(_))
     ));
     drop((writer, journal));
-    fs::remove_file(file)?;
+    remove(&file)?;
     Ok(())
 }

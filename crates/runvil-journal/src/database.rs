@@ -140,6 +140,10 @@ fn schema(db: &Connection, create: bool) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn io_context(op: &str, path: &Path, error: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{op} {}: {error}", path.display()))
+}
+
 fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
     let (mut db, file) = if let Some(path) = path {
         if path.as_os_str().is_empty() || path == Path::new(":memory:") {
@@ -148,9 +152,9 @@ fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
         let path = match path.canonicalize() {
             Ok(resolved) => resolved,
             Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
-                std::path::absolute(path)?
+                std::path::absolute(&path).map_err(|err| io_context("resolve", &path, &err))?
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(io_context("canonicalize", &path, &e).into()),
         };
         // SQLite derives WAL names from paths. Hard links would split both
         // the WAL and the ownership sidecar for the same database.
@@ -170,7 +174,10 @@ fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        (db, Some(path.canonicalize()?))
+        let canonical = path
+            .canonicalize()
+            .map_err(|err| io_context("canonicalize", &path, &err))?;
+        (db, Some(canonical))
     } else {
         (Connection::open_in_memory()?, None)
     };

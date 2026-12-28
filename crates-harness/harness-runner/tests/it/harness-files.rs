@@ -49,11 +49,10 @@ pub(super) fn files_host(on_pair: impl Fn() + Send + Sync + 'static) -> Arc<Host
 }
 
 async fn read_text(files: &sdk::ToolCall<'_>, path: String) -> Result<String, ToolOutput> {
-    files
-        .read(&path)
-        .await
-        .map(|bytes| String::from_utf8(bytes).unwrap())
-        .map_err(|error| ToolOutput::trusted(format!("failed: {error}")))
+    match files.read(&path).await {
+        Ok(bytes) => Ok(String::from_utf8(bytes).unwrap()),
+        Err(error) => Err(ToolOutput::trusted(format!("failed: {error}"))),
+    }
 }
 
 async fn write_text(files: &sdk::ToolCall<'_>, path: &str, text: String) -> ToolOutput {
