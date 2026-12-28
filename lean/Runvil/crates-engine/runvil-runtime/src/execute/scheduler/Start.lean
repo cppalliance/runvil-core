@@ -106,8 +106,8 @@ theorem accepts_iff (s : Scheduler) :
   | ok u =>
     have allOk := (checkList_ok_iff _).mp h
     cases s.ctx.refusal
-    · exact ⟨fun _ => ⟨allOk, rfl⟩, fun _ => rfl⟩
-    · exact ⟨fun bad => by cases bad, fun ⟨_, hr⟩ => by cases hr⟩
+    · exact ⟨(fun _ => ⟨allOk, rfl⟩), (fun _ => rfl)⟩
+    · exact ⟨(fun bad => nomatch bad), (fun ⟨_, hr⟩ => nomatch hr)⟩
 
 /-- The first bad declaration wins even if the context already has a refusal.
     Its file, prompt name and, for an unsupported number, key location are used. -/
