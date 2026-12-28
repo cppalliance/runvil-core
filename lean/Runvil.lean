@@ -1072,7 +1072,7 @@ run_cmd do
       ``Requests.deferred_iff, ``Requests.admission_status, ``Requests.retry_admitted,
       ``Requests.consumes, ``Admit.resume_head,
       ``Admit.Waiting.survives, ``Admit.Waiting.service, ``Admit.Waiting.unopened,
-      ``Admit.Waiting.dispatched,
+      ``Admit.Waiting.Slots.protected_slot, ``Admit.Waiting.dispatched,
       ``Suspended.Routing.message, ``Deferred.preserved, ``Deferred.dispatch_next,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
       ``Status.after_wake,

@@ -1,4 +1,4 @@
-"""Project who may write parked slots during step_chain and failure cleanup.
+"""Project writes to admission and parked slots during step_chain and failure cleanup.
 
 Follow compiled direct calls, including the spawn closure. Review all direct
 parked stores and mutable borrows, not only those in the dispatch arms.
@@ -67,6 +67,8 @@ def inspect(tr):
               and "Structured" in f["body"]}
     names = {i: path(f).removeprefix(S + "::") for i, f in enumerate(fs) if f}
     structs = {path(t): t for t in tr["type_decls"] if t and "Struct" in t["kind"]}
+    scheduler = structs[S + "::Scheduler"]
+    admission = [f["name"] for f in scheduler["kind"]["Struct"]].index("admission")
     chain = structs[S + "::chain::Chain"]
     pause, = [t for t in tr["type_decls"] if t and path(t) == S + "::chain::Parked"]
     deferred = [v["name"] for v in pause["kind"]["Enum"]].index("Deferred")
@@ -82,6 +84,13 @@ def inspect(tr):
             return False
         base, part = p["kind"]["Projection"]
         return is_chain(base) and part["Field"][1] == parked
+
+    def admission_field(p):
+        if "Projection" not in p["kind"]:
+            return False
+        base, part = p["kind"]["Projection"]
+        return (adts.get(ty(base["ty"])) == scheduler["def_id"]
+                and part == {"Field": [None, admission]})
 
     def payloads(st):
         for x in walk(st):
@@ -142,7 +151,36 @@ def inspect(tr):
 
         def expect(value, wanted):
             if value != wanted:
-                raise ValueError(f"review parked mutation in {n}: {value} != {wanted}")
+                raise ValueError(f"review scheduler mutation in {n}: {value} != {wanted}")
+
+        # Audit every mutable borrow of Scheduler.admission. Slots and
+        # SpawnQueue separately extract the operations on Admission.
+        changes = []
+        for st in code:
+            if "call" in st and admission_field(st["dest"]):
+                raise ValueError(f"direct admission write in {n}")
+            if "Assign" not in st:
+                continue
+            dst, rhs = st["Assign"]
+            expect(admission_field(dst), False)
+            ref = rhs.get("Ref")
+            if not ref or not admission_field(ref["place"]) or ref["kind"] == "Shared":
+                continue
+            expect(local(ref["place"]), 1)
+            receiver = local(dst)
+            call, = [c["call"] for c in calls if c["call"]["args"] and
+                     "Move" in c["call"]["args"][0] and local(c["call"]["args"][0]["Move"]) == receiver]
+            op = names[target(call)]
+            kind = {"admission::park": "park", "admission::wake": "wake",
+                    "admission::release": "finish", "admission::drop_aborted": "abort",
+                    "admission::enqueue_spawn": "spawn"}.get(op)
+            if kind is None:
+                raise ValueError(f"review admission call {op} in {n}")
+            if kind in ("park", "finish", "abort"):
+                expect(n in {"park": {"tasks::dispatch_join_any", "inbox::park_on_inbox"},
+                             "finish": {"chain::finish"}, "abort": {"chain::abort_subtree"}}[kind], True)
+                expect(follow(local(call["args"][1]["Move"])), 2)
+            changes.append(kind)
 
         ops = []
         for st in calls:
@@ -203,7 +241,7 @@ def inspect(tr):
                 expect(seen, [("store", 1 if n == "chain::clear_ended" else 2)])
             else:
                 raise ValueError(f"unreviewed parked mutation in {n}: {seen}")
-        return edges & bodies.keys(), ops, len(opens)
+        return edges & bodies.keys(), ops, len(opens), changes
 
     local_calls = set.union(*HEAD.values(), {"step_chain"})
     for n, digest in PINS.items():
@@ -216,15 +254,17 @@ def inspect(tr):
         root = workers["ROOTS"][key]
         start, = [i for i in bodies if names[i] == root and "Ident" in fs[i]["item_meta"]["name"][-1]]
         todo, visited, edits = {start}, set(), set()
+        slots = set()
         count = 0
         while todo:
             i = todo.pop()
             visited.add(i)
-            edges, ops, opened = check(i)
+            edges, ops, opened, changes = check(i)
+            slots.update(changes)
             count += opened
             todo |= edges - visited
             edits.update(ops)
-        yield key, sorted(edits), count
+        yield key, sorted(edits), count, sorted(slots)
 
 
 def specialize(folder: Path) -> str:
@@ -233,7 +273,9 @@ def specialize(folder: Path) -> str:
         raise ValueError("incomplete worker extraction")
     lines = ["def allowed : Part → List Edit"]
     accesses = ["def openings (head : UInt32) : Part → List UInt32"]
-    for key, ops, count in inspect(data["translated"]):
+    slots = ["def operations : Part → List Operation"]
+    for key, ops, count, changes in inspect(data["translated"]):
+        slots.append(f"  | .{key} => [" + ", ".join("." + op for op in changes) + "]")
         accesses.append(f"  | .{key} => [" + ", ".join(["head"] * count) + "]")
         lines.append(f"  | .{key} => [" + ", ".join("." + op for op in ops) + "]")
-    return "\n".join(lines + [""] + accesses) + "\n"
+    return "\n".join(lines + [""] + accesses + [""] + slots) + "\n"
