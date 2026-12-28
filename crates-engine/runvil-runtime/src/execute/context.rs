@@ -826,10 +826,14 @@ impl Requirements {
         }
         notice.push_str(&self.models);
         let mut error = Error::from_text(ErrorCode::RequirementsUnmet, notice);
-        if (unbound || !self.models.is_empty())
-            && self.missing.is_empty()
-            && self.unavailable.is_empty()
-        {
+        if !self.reported.is_empty() {
+            let reason = if self.reported.iter().all(|id| id.as_str() == "user") {
+                "user_required"
+            } else {
+                "packs_unavailable"
+            };
+            error.facts.insert(ErrorFact::Reason, reason.into());
+        } else if unbound || !self.models.is_empty() {
             error
                 .facts
                 .insert(ErrorFact::Reason, "model_requirements".into());

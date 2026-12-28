@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{Pack, PackRegistry, ToolContext, ToolFiles, VfsError, VfsOp, VfsOutcome};
+use runvil_plugin::{Pack, ToolContext, ToolFiles, VfsError, VfsOp, VfsOutcome};
 pub(crate) use runvil_plugin_sys::{
     PluginEntry, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED,
     RV_ERR_UNSUPPORTED, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
@@ -36,7 +36,7 @@ use runvil_types::{BoxFuture, Error, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::Value;
 pub(crate) use serde_json::json;
 
-use crate::plugin::{self, HOST, HostResources, Plugin, PluginInfo, insert_plugin, load_plugin};
+use crate::plugin::{self, HOST, HostResources, Plugin, load_plugin};
 
 /// A status no verb returns, for a fake that fails with its own code.
 pub(crate) const ODD_STATUS: RvStatus = 77;
@@ -366,23 +366,6 @@ macro_rules! render_arm {
 }
 pub(crate) use render_arm;
 
-/// Inserts the linked Plugin `entry` into `packs` with `resources`.
-pub(crate) fn insert_into(
-    packs: &mut PackRegistry,
-    entry: PluginEntry,
-    resources: &HostResources,
-) -> Result<PluginInfo, Error> {
-    let report = insert_plugin(packs, entry, resources);
-    match report.failures().first() {
-        Some(failure) => Err(failure.clone()),
-        None => Ok(report
-            .plugins()
-            .first()
-            .expect("successful load metadata")
-            .clone()),
-    }
-}
-
 /// Loads `entry`, which must succeed.
 pub(crate) fn loaded(entry: PluginEntry) -> Arc<Plugin> {
     load_plugin(entry).expect("the Plugin loads")
@@ -401,16 +384,12 @@ pub(crate) fn reason(failure: &Error) -> Option<&str> {
         .as_str()
 }
 
-/// Discards the load metadata, then asks the standalone factory of
-/// [`FAKE_PACK`] for one run's instance.
+/// Opens a fresh execution and retains only the Pack instance.
 pub(crate) fn new_pack(entry: PluginEntry) -> Result<Arc<dyn Pack>, Error> {
-    let mut packs = PackRegistry::new();
-    drop(insert_into(&mut packs, entry, &HostResources::new()).expect("the Plugin loads"));
-    let (_info, id, factory) = packs
-        .into_entries()
-        .find(|(info, _, _)| info.fqn.as_ref() == FAKE_PACK)
-        .expect("the Plugin inserted its Pack");
-    factory.expect("the Pack is usable").new_pack(&id)
+    load_plugin(entry)?
+        .attach()?
+        .begin_run(HostResources::new())?
+        .new_pack(FAKE_PACK)
 }
 
 /// One run's instance of the Pack `entry` inserts, which must be made.

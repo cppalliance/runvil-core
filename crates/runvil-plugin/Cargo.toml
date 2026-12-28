@@ -6,8 +6,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Rust Plugins use this crate for the Plugin contract and runvil-types
-# for the shared arguments and return values.
+# Shared arguments and return values for Pack execution.
 [dependencies]
 runvil-types.workspace = true
 runvil-prelude.workspace = true

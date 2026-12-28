@@ -8,8 +8,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use harness_runner::RunControl;
 use harness_runner::recorder::{MemoryRecorder, RecordKind};
-use harness_runner::{RunControl, RunSetup};
 use serde_json::json;
 
 use super::{
@@ -80,14 +80,11 @@ async fn a_stop_drops_a_timed_join_any_and_its_pcall_resumes_while_the_joined_ta
     let timer = Arc::new(Held::default());
     let broker = ScriptedBroker::replying();
     let recorder = Arc::new(MemoryRecorder::new());
-    let harness = launch(
-        bare_host(),
-        STOPS_TIMED_JOIN,
-        RunSetup {
-            timer: Arc::new(HeldTimer(Arc::clone(&timer))),
-            ..setup(recorder.clone(), broker)
-        },
-    );
+    let harness = launch(bare_host(), STOPS_TIMED_JOIN, {
+        let mut setup = setup(recorder.clone(), broker);
+        setup.timer = Arc::new(HeldTimer(Arc::clone(&timer)));
+        setup
+    });
     let (watched, waits) = (Arc::clone(&timer), Arc::clone(&recorder));
 
     let report = run_beside(harness, |control| async move {

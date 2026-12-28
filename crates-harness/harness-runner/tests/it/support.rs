@@ -1,11 +1,11 @@
 //! Fixtures shared by the runner's suites: prompt frontmatter builders,
 //! record query helpers, fake performers and Packs that answer by script,
-//! a Pack registry holding a suite's Packs, and shared `RunRecorder` wrappers.
+//! linked SDK Plugins, and shared `RunRecorder` wrappers.
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::task::Poll;
+
 use std::time::Duration;
 
 use harness_runner::performers::Timer;
@@ -13,11 +13,11 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
 };
 use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
-use runvil_engine::{Prompt, PromptFinder, RunSeed};
-use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_engine::{Prompt, RunSeed};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
-    ModelCatalog, OfflineBroker, PackId, StreamEventSink, ToolDescriptor, ToolId, ToolOutput,
+    ModelCatalog, OfflineBroker, StreamEventSink,
 };
 use serde_json::{Value, json};
 
@@ -133,28 +133,39 @@ pub(crate) fn is_store_write(record: &Record) -> bool {
     record.kind == RecordKind::Effect && record.payload["Vfs"]["op"].get("Write").is_some()
 }
 
-pub(crate) type Make = fn(&PackId) -> Result<Arc<dyn Pack>, Error>;
-
-pub(crate) fn registry(packs: &[(PackInfo, Make)]) -> PackRegistry {
-    let mut registry = PackRegistry::new();
-    for (info, make) in packs {
-        registry.insert(*info, *make).unwrap();
-    }
-    registry
+// The linked entry has no user argument. Move fixture state into the
+// synchronous load on this thread, before any asynchronous work starts.
+// Each expansion declares its own Plugin and its static Pack metadata.
+macro_rules! linked {
+    ($ty:ty, $state:expr, $name:literal) => {{
+        use runvil_plugin_sdk as sdk;
+        std::thread_local! {
+            static NEXT: std::cell::Cell<Option<$ty>> = const { std::cell::Cell::new(None) };
+        }
+        struct Fixture($ty);
+        impl sdk::Plugin for Fixture {
+            const NAME: &'static str = "fixture";
+            const VERSION: &'static str = "1";
+            const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new($name)];
+            fn load(_: &str) -> Result<Self, sdk::Refusal> {
+                NEXT.take()
+                    .map(Self)
+                    .ok_or_else(|| sdk::Refusal::new("missing fixture state"))
+            }
+            fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+                sdk::Pack::tools(&self.0)
+            }
+            fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+                Ok(Box::new(self.0.clone()))
+            }
+        }
+        NEXT.set(Some($state));
+        harness_runner::Host::builder(std::sync::Arc::new(harness_runner::PromptSet::new()))
+            .with_plugin(sdk::entry::<Fixture>)
+            .build()
+    }};
 }
-
-pub(crate) fn host_finding(packs: PackRegistry, prompts: Arc<dyn PromptFinder>) -> Arc<Host> {
-    Host::builder(prompts)
-        .with_rust_plugin(move |registry| {
-            *registry = packs;
-            Ok(())
-        })
-        .build()
-}
-
-pub(crate) fn host_over(packs: PackRegistry) -> Arc<Host> {
-    host_finding(packs, Arc::new(PromptSet::new()))
-}
+pub(crate) use linked;
 
 pub(crate) fn bare_host() -> Arc<Host> {
     Host::builder(Arc::new(PromptSet::new())).build()
@@ -190,39 +201,41 @@ pub(crate) fn lua_prompt(lua: &str) -> String {
 
 pub(crate) const WAITS: &str = "return tools.call('runner/wait')";
 
-pub(crate) fn wait_tool() -> ToolDescriptor {
-    ToolId::parse("runner/wait")
-        .expect("the wait tool id is valid")
-        .into_tool_info(
-            "Wait until the test's tool performer answers.",
-            json!({ "type": "object", "properties": {} }),
-        )
+pub(crate) fn wait_tool() -> ToolInfo {
+    ToolInfo::new(
+        "wait",
+        "Wait until the test's tool performer answers.",
+        json!({"type":"object","properties":{}}),
+    )
 }
 
-pub(crate) fn host_with_tool(tool: impl Pack + 'static) -> Arc<Host> {
-    let tool: Arc<dyn Pack> = Arc::new(tool);
-    Host::builder(Arc::new(PromptSet::new()))
-        .with_rust_plugin(move |packs| {
-            let tool = Arc::clone(&tool);
-            packs.insert(PackInfo::new("tests/runner"), move |_: &PackId| {
-                Ok(Arc::clone(&tool))
-            })
-        })
-        .build()
+#[derive(Clone)]
+struct Runner(Arc<dyn Pack>);
+
+impl Pack for Runner {
+    fn tools(&self) -> Vec<ToolInfo> {
+        self.0.tools()
+    }
+    fn call<'a>(
+        &'a self,
+        call: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
+        self.0.call(call)
+    }
 }
 
-pub(crate) fn harness_with(
-    prompt: Arc<Prompt>,
-    setup: RunSetup,
-    tool: impl Pack + 'static,
-) -> Harness {
+fn host_with_tool(tool: impl Pack) -> Arc<Host> {
+    linked!(Runner, Runner(Arc::new(tool)), "tests/runner")
+}
+
+pub(crate) fn harness_with(prompt: Arc<Prompt>, setup: RunSetup, tool: impl Pack) -> Harness {
     Harness::new(host_with_tool(tool), prompt, setup)
 }
 
 pub(crate) async fn drive_prompt(
     prompt: Arc<Prompt>,
     setup: RunSetup,
-    tool: impl Pack + 'static,
+    tool: impl Pack,
 ) -> Result<String, Error> {
     harness_with(prompt, setup, tool)
         .run()
@@ -234,7 +247,7 @@ pub(crate) async fn drive_prompt(
 pub(crate) async fn cancel_when(
     prompt: Arc<Prompt>,
     setup: RunSetup,
-    tool: impl Pack + 'static,
+    tool: impl Pack,
     ready: impl Fn() -> bool,
 ) -> Result<String, Error> {
     let harness = harness_with(prompt, setup, tool);
@@ -259,7 +272,7 @@ pub(crate) async fn cancel_when(
 pub(crate) async fn drive_canceling(
     prompt: Arc<Prompt>,
     setup: RunSetup,
-    tool: impl Pack + 'static,
+    tool: impl Pack,
     delay: Duration,
 ) -> Result<String, Error> {
     let harness = harness_with(prompt, setup, tool);
@@ -313,15 +326,14 @@ impl InferenceBroker for Unused {
 }
 
 impl Pack for Unused {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         unreachable!("this test issues no ToolCall effect")
     }
 }
@@ -337,24 +349,24 @@ pub(crate) fn loop_setup(recorder: Arc<dyn RunRecorder>) -> RunSetup {
 }
 
 pub(crate) fn timed_loop_setup(recorder: Arc<dyn RunRecorder>, timer: Arc<dyn Timer>) -> RunSetup {
-    RunSetup {
-        timer,
-        ..loop_setup(recorder)
+    {
+        let mut setup = loop_setup(recorder);
+        setup.timer = timer;
+        setup
     }
 }
 
 pub(crate) struct TextTool(pub(crate) &'static str);
 
 impl Pack for TextTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         let text = self.0;
         Box::pin(async move { Ok(ToolOutput::trusted(text)) })
     }
@@ -363,36 +375,15 @@ impl Pack for TextTool {
 pub(crate) struct PendingTool;
 
 impl Pack for PendingTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(std::future::pending())
-    }
-}
-
-pub(crate) struct PanickingTool;
-
-impl Pack for PanickingTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![wait_tool()]
-    }
-
-    fn call<'a>(
-        &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(std::future::poll_fn(
-            |_cx| -> Poll<Result<ToolOutput, Error>> {
-                panic!("the tool performer panics instead of answering")
-            },
-        ))
     }
 }
 
@@ -402,15 +393,14 @@ pub(crate) struct ClosingTool {
 }
 
 impl Pack for ClosingTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         let recorder = Arc::clone(&self.recorder);
         let run_id = self.run_id;
         Box::pin(async move {
@@ -617,15 +607,14 @@ pub(crate) struct GatedTool {
 }
 
 impl Pack for GatedTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         let gate = Arc::clone(&self.gate);
         Box::pin(async move {
             gate.acquire()

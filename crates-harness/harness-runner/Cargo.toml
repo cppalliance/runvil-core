@@ -16,9 +16,7 @@ futures-util.workspace = true
 runvil-types.workspace = true
 # Shared loads, Host attachments, run handles and installation reports.
 host-plugins.workspace = true
-# The Plugin contract: the registry a Host's Plugins fill, the `PackInfo`
-# values it holds, the Pack objects they build, and the context each call
-# is lent.
+# Runtime Pack instances, metadata and per-call contexts.
 runvil-plugin.workspace = true
 # The Engine's public API: the Run this crate drives, the effects and
 # answers it correlates, and the run's VFS handle.

@@ -162,7 +162,6 @@ const PLUGIN_DOC_DIRS = [
   "crates-host",
   "crates/runvil-plugin",
   "crates/runvil-prelude",
-  "crates/plugin-mcp",
   "crates/plugin-lexical",
 ];
 

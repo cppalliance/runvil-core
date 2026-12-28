@@ -26,7 +26,7 @@ const SPEAKS: &str = "---\nname: speaks\ndescription: d\nrunvil: 0\n\
 
 /// The fixture Pack `speaker`: the echo tool and a prelude that calls
 /// it.
-const SPEAKER: (PackInfo, Make) = echo_pack("tests/speaker", Some(SPEAKER_PRELUDE));
+const SPEAKER: sdk::PackInfo = sdk::PackInfo::new("tests/speaker").lua_prelude(SPEAKER_PRELUDE);
 
 /// The logged record of the speaker's echo called with `value` from the
 /// entry `entry` of `section` by the section's script.
@@ -45,7 +45,7 @@ fn script_call(value: &str, section: &str, entry: &str) -> serde_json::Value {
 async fn a_preludes_tool_calls_are_recorded_as_script_calls_from_the_section_that_made_each() {
     let recorder = recorder();
     let (run_id, result) =
-        prepare_and_drive(SPEAKS, building(SPEAKER), setup_over(&recorder)).await;
+        prepare_and_drive(SPEAKS, echo_host!(SPEAKER), setup_over(&recorder)).await;
     assert_eq!(
         completed(result),
         "two|true",
@@ -69,9 +69,11 @@ async fn a_preludes_tool_calls_are_recorded_as_script_calls_from_the_section_tha
 }
 
 #[tokio::test]
-async fn preludes_run_in_the_prompts_declaration_order_not_the_registry_order() {
-    let packs = ["tests/first", "tests/second"].map(|fqn| echo_pack(fqn, Some("shared = 1\n")));
-    let host = host_over(registry(&packs));
+async fn preludes_run_in_the_prompts_declaration_order_not_the_installation_order() {
+    let host = echo_host!(
+        sdk::PackInfo::new("tests/first").lua_prelude("shared = 1\n"),
+        sdk::PackInfo::new("tests/second").lua_prelude("shared = 1\n")
+    );
     let declares_second_first = "---\nname: order\ndescription: d\nrunvil: 0\n\
         uses:\n  - tests/second\n  - tests/first\n---\n\n## Only\n\n```lua\nreturn 'ran'\n```\n";
     let error = drive_over(declares_second_first, host)

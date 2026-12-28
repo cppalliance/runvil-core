@@ -28,7 +28,7 @@ Inspect the tools actually sent in a model request. A source scan can find a dec
 
 Whole prompt fixtures catch interactions between constructs that isolated examples miss. Parsing every valid fixture also catches documents silently omitted by hand-written test lists.
 
-The `test-support` feature of `runvil-plugin` exports a helper for one test call, which owns a tool id, a fresh in-memory file system, and an origin, and lends a `ToolContext`. The files of that context perform each request on that file system themselves and answer it at once, and they are a test's one way to it. The Rust Plugin `plugin-mcp` uses it. It exists because the dependency rules refuse a `plugin-*` crate that names the facade or the file-system crate.
+Use linked SDK entries for installation tests so fixtures exercise the same catalog, refusal and teardown rules as deployed Plugins. Test Rust panic handling inside the runtime because unwinding through the C ABI is unsafe.
 
 Exercise both linked and dynamic entry points. Count loads, attachments, executions and Pack instances separately: a shared load can hide duplicate starts or a missing cleanup. Retaining a report must not keep the library loaded.
 

@@ -1,7 +1,7 @@
 //! harness-runner - the per-run Harness and the effect loop it drives.
 //! [`PluginSetBuilder::build`] returns shared Plugin loads and disposable
 //! reports. [`help()`] documents the Engine and installed Packs before a Host
-//! attaches. [`HostBuilder::with_plugins`] shares the set across Hosts, each
+//! attaches. [`Host::from_plugins`] shares the set across Hosts, each
 //! with its own attachments, prompt finder and resource defaults.
 //! [`Host::parse`] or [`Host::parse_with`] finds a prompt
 //! by its name, parses it and every prompt it links, checks the `uses:`
@@ -30,8 +30,9 @@
 //! the final text or the error that ended it, all inside the one future
 //! [`Harness::run`] returns. A cancel is
 //! the error whose code is `canceled`. A recorder or history refusal
-//! or a mismatch with the setup's stop notes returns `RecorderFailed`,
-//! the only error [`Harness::run`] returns. History can refuse startup
+//! or a mismatch with the setup's stop notes returns `RecorderFailed`.
+//! [`Harness::run`] returns raw prompt version errors before history starts.
+//! History can refuse startup
 //! before recording begins or interrupt an open recording.
 //! A prompt that fails to parse is its caller's
 //! error and leaves no run record.
@@ -77,9 +78,9 @@
 //!   from the run's own word (`Step` and the effects it withdraws), the
 //!   cancel flag, the Host's stop, the messages the Host sends, and the
 //!   stops of [`RunSetup::stops`].
-//! - A [`PluginSet`] freezes the accepted bindings from its `PackRegistry`
-//!   and adds the built-in Packs `runvil/subagents` and `runvil/user`.
-//!   The registry refuses a duplicate FQN, a
+//! - A [`PluginSet`] binds each accepted Pack to its owning load. The Harness
+//!   adds the built-in Packs `runvil/subagents` and `runvil/user`.
+//!   The set refuses a duplicate FQN, a
 //!   Pack id it holds already, and the Pack id of a built-in, so a Host
 //!   has one Pack per Pack id and no other Pack can take `subagents` or
 //!   `user`. A run whose [`RunSetup`] has no user holds `runvil/user`
@@ -96,9 +97,7 @@
 //!   Packs. A run begins each Plugin at its first eligible Pack, sharing
 //!   the result across that Plugin's Packs for this execution only.
 //!   [`RunSetup::resources`] replaces the Host defaults for that execution.
-//! - A factory that refuses or panics leaves its Pack unavailable to that
-//!   run alone: a refusal is logged at debug and a panic at error, and the
-//!   next run calls the factory again.
+//! - A Pack creation refusal affects only the current run.
 //! - A stock finder reads a file only inside a find, and the Harness calls
 //!   a finder only from [`Host::parse_with`], before the run exists, which
 //!   finds every prompt the run holds. So no file read happens inside a
@@ -118,10 +117,12 @@ pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink};
+pub use harness::{
+    BrokerSource, FileSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink,
+};
 pub use help::{HelpScope, help};
 pub use history::{LiveServices, Replay, RunHistory, RunModels};
-pub use host::{Host, HostBuilder};
+pub use host::{Host, HostBuilder, SharedHostBuilder};
 pub use host_plugins::{
     AttachedPlugins, HostResources, PackCatalog, Plugin, PluginInfo, PluginReport, PluginRun,
     PluginSet, PluginSetBuilder, PluginSource,

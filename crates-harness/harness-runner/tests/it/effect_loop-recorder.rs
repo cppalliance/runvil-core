@@ -8,7 +8,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
+use harness_runner::recorder::{
+    MemoryRecorder, Record, RecordKind, RecordObserver, RunId, RunMeta, RunRecorder,
+};
 use runvil_engine::Prompt;
 use runvil_engine::event::Event;
 use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact};
@@ -26,6 +28,51 @@ fn store_round_trip() -> Arc<Prompt> {
     prompt_of("store.write('a.md', '1')\nreturn store.read('a.md')")
 }
 
+#[derive(Default)]
+struct Accepted {
+    records: Mutex<Vec<(RunId, u64, Record, bool)>>,
+    ended: Mutex<Vec<RunId>>,
+}
+
+impl RecordObserver for Accepted {
+    fn on_record(
+        &self,
+        run: RunId,
+        seq: u64,
+        record: &Record,
+        event: Option<&Event>,
+        replayed: bool,
+    ) {
+        self.records
+            .lock()
+            .unwrap()
+            .push((run, seq, record.clone(), event.is_some() && !replayed));
+    }
+
+    fn on_run_end(&self, run: RunId, _: &Result<String, Error>) {
+        self.ended.lock().unwrap().push(run);
+    }
+}
+
+#[tokio::test]
+async fn observer_loss_cannot_refuse_committed_records() {
+    struct Lost;
+    impl RecordObserver for Lost {
+        fn on_record(&self, _: RunId, _: u64, _: &Record, _: Option<&Event>, _: bool) {
+            panic!("observer disconnected");
+        }
+    }
+    let recorder = Arc::new(MemoryRecorder::new());
+    drive_prompt(
+        store_round_trip(),
+        loop_setup(recorder.clone()).observe(Arc::new(Lost)),
+        Unused,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorder.result(FIRST_RUN), Some(Ok("1".into())));
+}
+
 #[tokio::test]
 async fn a_recorder_that_refuses_its_nth_call_ends_the_drive_with_a_recorder_error() {
     // The run's whole call count, from a recorder that refuses nothing.
@@ -41,10 +88,27 @@ async fn a_recorder_that_refuses_its_nth_call_ends_the_drive_with_a_recorder_err
 
     for call in 2..=total {
         let recorder = Arc::new(FailingRecorder::failing_on(call));
-        let error = drive_prompt(store_round_trip(), loop_setup(recorder.clone()), Unused)
-            .await
-            .expect_err("a refused call ends the drive");
+        let observer = Arc::new(Accepted::default());
+        let error = drive_prompt(
+            store_round_trip(),
+            loop_setup(recorder.clone()).observe(observer.clone()),
+            Unused,
+        )
+        .await
+        .expect_err("a refused call ends the drive");
 
+        let expected: Vec<_> = recorder
+            .inner()
+            .records(FIRST_RUN)
+            .into_iter()
+            .enumerate()
+            .map(|(seq, record)| {
+                let event = record.kind == RecordKind::Event;
+                (FIRST_RUN, u64::try_from(seq).unwrap(), record, event)
+            })
+            .collect();
+        assert_eq!(*observer.records.lock().unwrap(), expected);
+        assert!(observer.ended.lock().unwrap().is_empty());
         assert_eq!(
             error.code,
             ErrorCode::RecorderFailed,
@@ -212,6 +276,28 @@ impl RunRecorder for CallLog {
         self.inner.append(run, record)
     }
 
+    fn append_detailed<'a>(
+        &'a self,
+        run: RunId,
+        record: Record,
+        detail: harness_runner::recorder::RecordDetail<'a>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        use harness_runner::recorder::RecordDetail;
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            let (id, payload) = match detail {
+                RecordDetail::Effect { id, effect } => (id, effect.record()),
+                RecordDetail::Answer { id, answer, .. } => (id, answer.record()),
+                RecordDetail::Inbox { event, .. } => {
+                    return self.append_event(run, record, event).await;
+                }
+            };
+            assert_eq!(record.effect_id, Some(id.get()));
+            assert_eq!(record.payload, payload);
+            self.append(run, record).await
+        })
+    }
+
     fn append_event<'a>(
         &'a self,
         run: RunId,
@@ -235,6 +321,39 @@ impl RunRecorder for CallLog {
     ) -> BoxFuture<'_, Result<(), Error>> {
         self.log(Call::End);
         self.inner.end_run(run, result)
+    }
+}
+
+#[tokio::test]
+async fn overlapping_runs_keep_details_with_their_own_records() {
+    let recorder = CallLog::new(false);
+    let observer = Arc::new(Accepted::default());
+    let run = |text: &str| {
+        let prompt = prompt_of(&format!(
+            "store.write('a', '{text}')\nreturn store.read('a')"
+        ));
+        drive_prompt(
+            prompt,
+            loop_setup(recorder.clone()).observe(observer.clone()),
+            Unused,
+        )
+    };
+    let (left, right) = tokio::join!(run("left"), run("right"));
+    assert_eq!(left.unwrap(), "left");
+    assert_eq!(right.unwrap(), "right");
+    let ended = observer.ended.lock().unwrap();
+    assert_eq!(ended.len(), 2);
+    assert_ne!(ended[0], ended[1]);
+    let seen = observer.records.lock().unwrap();
+    for &id in ended.iter() {
+        let records = recorder.inner.records(id);
+        let actual: Vec<_> = seen
+            .iter()
+            .filter(|row| row.0 == id)
+            .map(|row| row.2.clone())
+            .collect();
+        assert_eq!(actual, records);
+        assert!(records.iter().any(|row| row.kind == RecordKind::Answer));
     }
 }
 

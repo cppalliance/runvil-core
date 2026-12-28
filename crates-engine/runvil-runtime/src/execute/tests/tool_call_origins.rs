@@ -12,7 +12,7 @@ use super::models_loop::{loop_model_name, loop_models, loop_scenario};
 use super::*;
 use crate::test_support::drive;
 use crate::test_support::rig::{Rig, RigTrace};
-use crate::test_support::scenario::{chat_answer, text_of};
+use crate::test_support::scenario::text_of;
 /// Runs `source` over the loop models with `echo` in the catalog, its
 /// model rounds answered by `replies` in order.
 #[track_caller]
@@ -262,7 +262,13 @@ fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carr
     let mut seen_models = Vec::new();
     let (result, _) = drive(run, |_, effect| match effect {
         Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
-        Effect::Chat { .. } => chat_answer(&replies.next().expect("a reply for each round")),
+        Effect::Chat { binding, .. } => EffectAnswer::Chat(
+            replies
+                .next()
+                .expect("a reply for each round")
+                .answer()
+                .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
+        ),
         Effect::ToolCall { model, args, .. } => {
             seen_models.push(model.clone());
             let value = args["value"].as_str().unwrap_or_default();

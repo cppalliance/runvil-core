@@ -1,5 +1,5 @@
 //! End-to-end tests for the loader against the fixture's real dynamic
-//! library: `insert_plugin_dir` opens it, loads its Plugin, inserts its
+//! library: `PluginSet::builder` opens it, loads its Plugin, inserts its
 //! Pack, and closes it again, the builder of a Host loads it from a
 //! directory, from its file, and through its entry point, and a prompt
 //! calls its tools through the Harness.

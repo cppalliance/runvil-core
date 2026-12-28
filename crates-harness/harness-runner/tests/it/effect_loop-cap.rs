@@ -10,12 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
-use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
+use harness_runner::{Harness, RunControl, RunSetup};
 use runvil_engine::Prompt;
-use runvil_plugin::{Pack, PackInfo, ToolContext};
-use runvil_types::{
-    BoxFuture, Error, InferenceResponse, PackId, ToolCall, ToolDescriptor, ToolId, ToolOutput,
-};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error, InferenceResponse, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -71,6 +69,7 @@ fn prompt_of(sections: &str) -> Arc<Prompt> {
 /// Parks every call until the test adds a permit to `gate`, then answers
 /// it. Logs each call's `name` argument as the call starts, on its first
 /// poll, and counts each started call torn down before it answered.
+#[derive(Clone)]
 struct ParkingTool {
     gate: Arc<Semaphore>,
     started: Kept<String>,
@@ -102,23 +101,22 @@ impl ParkingTool {
 }
 
 impl Pack for ParkingTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![
-            ToolId::parse(TOOL)
-                .expect("the tool id is valid")
-                .into_tool_info(
-                    "Park until the test opens the gate.",
-                    json!({ "type": "object", "properties": { "name": { "type": "string" } } }),
-                )
-                .with_wire_name(WIRE),
+            ToolInfo::new(
+                "park",
+                "Park until the test opens the gate.",
+                json!({ "type": "object", "properties": { "name": { "type": "string" } } }),
+            )
+            .with_wire_name(WIRE),
         ]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
+        let args: Value = serde_json::from_str(cx.arguments()).unwrap();
         let name = args["name"].as_str().unwrap_or_default().to_owned();
         let gate = Arc::clone(&self.gate);
         let started = Arc::clone(&self.started);
@@ -205,15 +203,7 @@ impl Rig {
     where
         F: Future<Output = ()>,
     {
-        let tool: Arc<dyn Pack> = Arc::clone(&self.tool) as _;
-        let host = Host::builder(Arc::new(PromptSet::new()))
-            .with_rust_plugin(move |packs| {
-                let tool = Arc::clone(&tool);
-                packs.insert(PackInfo::new("tests/cap"), move |_: &PackId| {
-                    Ok(Arc::clone(&tool))
-                })
-            })
-            .build();
+        let host = crate::support::linked!(ParkingTool, (*self.tool).clone(), "tests/cap");
         let setup = RunSetup::new(self.recorder.clone(), Arc::new(broker), Arc::new(Unused))
             .max_tool_calls_in_flight(self.cap);
         let harness = Harness::new(host, prompt_of(sections), setup);

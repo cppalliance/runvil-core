@@ -78,9 +78,9 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 
 If `fast` changes models, replay still returns the saved replies offline. It also repeats the outcome of each recorded choice in task order. If `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay raises the same error and keeps the previous selection, even if the current model accepts `high`. Changing the role or requested options breaks the match.
 
-Explicit reads use current local information. `models.available()` returns an empty list when the catalog is unavailable, so an assertion about a previous list can fail. A replayed role can still have a name and requested settings such as `effort = "highest"` while `model_id`, `provider`, `description` and `context` read as `nil`.
+Replay restores recorded `models.available()` lists, model handle properties and `sys.model` observations in task order. New reads after each task's cutoff use current local information. For example, a recorded list of two models still has two entries during offline replay, even if a new query returns an empty list.
 
-After the recorded work and stops match, the next live `fast` request uses today's assignment, even for a request left unanswered at the cutoff. A catalog handle keeps the exact model you selected from today's list. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending.
+After the recorded work and stops match, the next live `fast` request uses today's assignment, even for a request left unanswered at the cutoff. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending.
 
 ## Inference and conversation
 

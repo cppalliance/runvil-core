@@ -1,18 +1,17 @@
 //! The context a tool call lends its Pack: the Pack writes the files of
-//! the setup's filesystem through `cx.files()`, where the Host reads
+//! the setup's filesystem through the SDK, where the Host reads
 //! them after the run, those files and the run's store share no file,
-//! and `cx.origin()` names the section's script as the caller.
+//! and `cx.caller()` names the section's script as the caller.
 
 use std::sync::Arc;
 
 use harness_runner::recorder::MemoryRecorder;
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_plugin::{Pack, PackInfo, ToolContext, VfsError, VfsOp, VfsOutcome};
-use runvil_types::{BoxFuture, Error, ErrorCode, PackId, ToolDescriptor, ToolId, ToolOutput};
-use serde_json::{Value, json};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::BoxFuture;
+use serde_json::json;
 
-use crate::prepare::{building, report_of, setup_over};
-use crate::support::Make;
+use crate::prepare::{report_of, setup_over};
 
 /// What the fixture tool writes to `/from-tool.md`.
 const WRITTEN: &str = "written through the context";
@@ -31,58 +30,36 @@ const CALLS_RECORD: &str = "---\nname: calls-record\ndescription: d\nrunvil: 0\n
 /// [`WRITTEN`] to `/from-tool.md` through the files its call lends it
 /// and answers with the caller its origin names beside whether those
 /// files hold `/from-store.md`.
-const CONTEXT: (PackInfo, Make) = (PackInfo::new("tests/context"), new_record);
-
-struct Record {
-    tools: Vec<ToolDescriptor>,
-}
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the PackFactory signature fixes the return type"
-)]
-fn new_record(name: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    let record = ToolId::parse(&format!("{name}/record"))
-        .unwrap()
-        .into_tool_info(
-            "Write a file through the call's files and name the caller.",
-            json!({ "type": "object", "properties": {} }),
-        )
-        .with_changes_files(true);
-    Ok(Arc::new(Record {
-        tools: vec![record],
-    }))
-}
-
+#[derive(Clone)]
+struct Record;
 impl Pack for Record {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+    fn tools(&self) -> Vec<ToolInfo> {
+        vec![
+            ToolInfo::new(
+                "record",
+                "Write a file through the call's files and name the caller.",
+                json!({"type":"object","properties":{}}),
+            )
+            .with_changes_files(true),
+        ]
     }
-
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
-            let refused = |error: VfsError| {
-                Error::from_text(ErrorCode::ToolOther, format!("record: {error}"))
+            let refused = |error: sdk::FileError| {
+                sdk::ToolError::new(sdk::ToolErrorKind::Other, format!("record: {error}"))
             };
-            let files = cx.files();
-            let write = VfsOp::Write {
-                path: "/from-tool.md".to_owned(),
-                contents: WRITTEN.as_bytes().to_vec(),
+            cx.write("/from-tool.md", WRITTEN.as_bytes())
+                .await
+                .map_err(refused)?;
+            let stored = match cx.stat("/from-store.md").await {
+                Ok(_) => true,
+                Err(e) if e.kind() == sdk::FileErrorKind::NotFound => false,
+                Err(e) => return Err(refused(e)),
             };
-            files.request(write).await.map_err(refused)?;
-            let exists = VfsOp::Exists {
-                path: "/from-store.md".to_owned(),
-            };
-            let stored = files.request(exists).await.map_err(refused)?;
-            Ok(ToolOutput::trusted(format!(
-                "{:?}|{}",
-                cx.origin().caller(),
-                stored == VfsOutcome::Bool(true)
-            )))
+            Ok(ToolOutput::trusted(format!("{:?}|{}", cx.caller(), stored)))
         })
     }
 }
@@ -92,7 +69,12 @@ async fn a_tool_writes_the_setups_filesystem_through_its_context_and_shares_no_f
 {
     let vfs = VfsRef::default();
     let setup = setup_over(&Arc::new(MemoryRecorder::new())).vfs(vfs.clone());
-    let report = report_of(CALLS_RECORD, building(CONTEXT), setup).await;
+    let report = report_of(
+        CALLS_RECORD,
+        crate::support::linked!(Record, Record, "tests/context"),
+        setup,
+    )
+    .await;
     assert_eq!(
         report.result,
         Ok("Script|false|false".to_owned()),

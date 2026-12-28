@@ -167,6 +167,7 @@ pub const fn runvil_engine::effect::EffectId::get(self) -> u64
 pub const fn runvil_engine::engine_global_docs() -> &'static [(&'static str, &'static str)]
 pub const fn runvil_engine::engine_help() -> &'static str
 pub const fn runvil_engine::vfs::Access::id(&self) -> runvil_engine::vfs::ExecId
+pub const fn runvil_engine::vfs::Op::is_read_only(self) -> bool
 pub enum runvil_engine::Step
 pub enum runvil_engine::effect::Effect
 pub enum runvil_engine::effect::EffectAnswer
@@ -174,6 +175,7 @@ pub enum runvil_engine::effect::VfsAsker
 pub enum runvil_engine::packs::RosterEntry
 pub enum runvil_engine::vfs::VfsOp
 pub enum runvil_engine::vfs::VfsOutcome
+pub fn runvil_engine::Prompt::check_version(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_engine::Prompt::file(&self) -> &str
 pub fn runvil_engine::Prompt::frontmatter(&self) -> &runvil_engine::prompt::Frontmatter
 pub fn runvil_engine::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil_engine::Prompt>>
@@ -365,6 +367,8 @@ pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::b
 pub runvil_engine::effect::EffectAnswer::Dropped
 pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
+pub runvil_engine::effect::EffectAnswer::RenderFailed(..)
+pub runvil_engine::effect::EffectAnswer::RenderFailed::0: runvil_types::Error
 pub runvil_engine::effect::EffectAnswer::Timer
 pub runvil_engine::effect::EffectAnswer::ToolCall(..)
 pub runvil_engine::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>

@@ -20,13 +20,10 @@ pub use host_plugins::PluginSetBuilder;
 pub use host_resources::HostResources;
 
 pub mod plugins {
-    //! Low-level Plugin handles and standalone registry helpers.
+    //! Low-level Plugin handles and standalone loaders.
 
     pub use host_plugin_loader::Attachment;
     pub use host_plugin_loader::RunHandle;
-    pub use host_plugin_loader::insert_plugin;
-    pub use host_plugin_loader::insert_plugin_dir;
-    pub use host_plugin_loader::insert_plugin_file;
     pub use host_plugin_loader::load_plugin;
     pub use host_plugin_loader::load_plugin_dir;
     pub use host_plugin_loader::load_plugin_dir_with;
@@ -37,15 +34,12 @@ pub mod plugins {
 }
 
 pub mod plugin {
-    //! The Rust Plugin contract: Packs, factories, registries, and per-call contexts.
+    //! Runtime Pack instances, descriptors and per-call contexts.
 
     pub use runvil_plugin::Approval;
     pub use runvil_plugin::NativePrelude;
     pub use runvil_plugin::Pack;
     pub use runvil_plugin::PackDescriptor;
-    pub use runvil_plugin::PackFactory;
-    pub use runvil_plugin::PackInfo;
-    pub use runvil_plugin::PackRegistry;
     pub use runvil_plugin::PermissionRequest;
     pub use runvil_plugin::RenderContext;
     pub use runvil_plugin::ReplayCall;

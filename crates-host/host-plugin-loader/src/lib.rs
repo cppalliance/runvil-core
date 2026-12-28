@@ -1,7 +1,6 @@
 //! `host-plugin-loader` loads linked and library Plugins for sharing
 //! across Hosts. A [`Plugin`] owns the load, an [`Attachment`] belongs
-//! to one Host and a [`RunHandle`] to one execution. Standalone registry
-//! inserts use the same operations with a private run per Pack.
+//! to one Host and a [`RunHandle`] to one execution.
 //!
 //! ## Invariants
 //!
@@ -22,11 +21,11 @@
 //!   receives its own attachment and run pointers.
 //! - Dropping a `Plugin` sends `RV_PLUGIN_UNLOAD` once, with the instance
 //!   pointer its `RV_PLUGIN_LOAD` set, then closes its library, if it has
-//!   one. Attachments, standalone factories and native Lua callbacks
+//!   one. Attachments and native Lua callbacks
 //!   keep the `Plugin` alive, so unloading follows their teardown.
 //! - An entry point whose `RV_PLUGIN_LOAD` fails gets no
 //!   `RV_PLUGIN_UNLOAD`, and its library is closed at once; a failing load
-//!   must leave nothing running. None of its Packs go into the registry.
+//!   must stop all its workers before returning.
 //! - Dropping a Pack instance sends `RV_PACK_DELETE` once. A tool call
 //!   borrows its instance, so the delete comes after every call of the
 //!   instance has ended. An `RV_PACK_NEW` that fails gets no
@@ -139,9 +138,8 @@ mod scope;
 mod session;
 
 pub use plugin::{
-    HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
-    insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_dir_with,
-    load_plugin_file, load_plugin_file_with, load_plugin_with, make_report, pack_failure,
+    HostResources, Plugin, PluginInfo, PluginReport, PluginSource, load_plugin, load_plugin_dir,
+    load_plugin_dir_with, load_plugin_file, load_plugin_file_with, load_plugin_with, pack_failure,
     read_resources,
 };
 pub use scope::{Attachment, RunHandle, attach_snapshot, begin_restore_run};

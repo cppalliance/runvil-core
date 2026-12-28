@@ -1,20 +1,19 @@
 //! Optional per-execution history. The driver retains control of dispatch,
 //! ordering and cancellation. A history supplies inputs, never performers.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use runvil_engine::Prompt;
-use runvil_engine::effect::{Effect, EffectAnswer};
+use runvil_engine::effect::{EffectAnswer, EffectId};
 use runvil_engine::ids::Provenance;
-use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
+use runvil_engine::vfs::VfsOp;
 use runvil_types::{
     BoxFuture, Error, InferenceBroker, InferenceRoundId, ModelBinding, ModelCatalog,
-    ModelDecisions, ModelDescriptor, ModelRole, PackId, Timestamp, ToolId,
+    ModelDecisions, ModelSelection, PackId, Timestamp, ToolId,
 };
 use serde_json::Value;
 
-use crate::recorder::{RunId, StopAt};
+use crate::recorder::{CancelAt, RunId};
 use crate::{RunControl, RunSetup};
 
 /// The next action for an effect, identified before performer dispatch.
@@ -33,8 +32,8 @@ pub enum Replay {
     Stopped,
 }
 
-/// Current role assignments and the catalog in provider order.
-pub type RunModels = (BTreeMap<ModelRole, ModelDescriptor>, ModelCatalog);
+/// Unresolved model choices and a possibly partial local catalog in provider order.
+pub type RunModels = (ModelSelection, ModelCatalog);
 
 /// Supplies local model information for replay and prepares live services
 /// when the driver needs a model or tool.
@@ -72,6 +71,11 @@ pub trait LiveServices: Send + Sync {
 
 /// A history paired with the run's recorder. Record callbacks are serialized
 /// by the driver. Only performer futures wait for a later history position.
+/// Startup and deferred readiness precede opening the recorder. Pack preparation
+/// precedes requests. Each accepted request precedes replay selection, each
+/// accepted answer precedes Pack observation and Engine resume, and unread
+/// messages precede terminal commit. Refusal interrupts recording. Dropping
+/// the run future can leave an open recording.
 pub trait RunHistory: Send + Sync {
     /// Capture the program and bind its control before the recorder begins.
     /// Return the original logical start for a replay.
@@ -104,25 +108,16 @@ pub trait RunHistory: Send + Sync {
 
     /// Identify the actual target immediately before a live inference call.
     /// A dispatch marks an attempt. The answer determines its outcome.
-    fn dispatched(&self, _round: InferenceRoundId, _binding: &ModelBinding) {}
+    fn dispatched(&self, _id: EffectId, _round: InferenceRoundId, _binding: &ModelBinding) {}
 
-    /// Capture request details for the immediately following effect append.
-    ///
-    /// # Errors
-    /// Returns a recording error for a request that cannot be preserved.
-    fn effect(&self, effect: &Effect) -> Result<(), Error>;
-
-    /// Capture the full answer and any tool file result before the answer append.
-    ///
-    /// # Errors
-    /// Returns a recording error if serialization fails.
-    fn answer(
-        &self,
-        answer: &EffectAnswer,
-        file: Option<&Result<VfsOutcome, VfsError>>,
-    ) -> Result<(), Error>;
+    /// Length of the compared prefix for post-acceptance notifications.
+    fn replayed_prefix_len(&self) -> u64 {
+        0
+    }
 
     /// Decide the disposition of a recorded effect and any nested file operations.
+    /// Child positions identify request records in strictly increasing order,
+    /// counting from zero across events, requests and answers together.
     ///
     /// # Errors
     /// Returns a recording error for malformed or incompatible history.
@@ -132,15 +127,9 @@ pub trait RunHistory: Send + Sync {
     /// Divergence must never release a pending live action.
     fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()>;
 
-    /// The immediately following inbox event came from a Host batch
-    /// accepted after `after` records, before draining ready answers.
-    /// Every message in the same batch has the same release position.
-    fn inbox(&self, _after: u64) {}
-
-    /// Record the first observed cancellation or request its replay here.
-    /// `point.check` counts stop checks already made at this position
-    /// (possibly zero). `point.reached` is unused. Return true to cancel.
-    fn cancel_at(&self, _point: StopAt, canceled: bool) -> bool {
+    /// Request replay of a cancellation at this exact check. Live cancellation
+    /// always wins. The recorder persists the first observation independently.
+    fn cancel_at(&self, _point: CancelAt, canceled: bool) -> bool {
         canceled
     }
 

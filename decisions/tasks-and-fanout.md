@@ -88,7 +88,7 @@ For a fresh run the Harness draws a seed and reads the clock. Replay restores th
 
 The [Harness](harness-and-host.md) matches requests by task and sequence number. Two tasks can issue the same request and receive different answers. Replay delivers each answer to its own task in recorded order, even when the second request finished first. If the cutoff includes only one answer, only the unanswered arm needs a live model.
 
-Each task also replays its model choices, refusals and compaction checks before issuing the corresponding requests. An explicit `models.available()` read is a current input. If a changed catalog leads the task to issue a different request, replay stops before live work.
+Each task also replays its model choices, refusals and compaction checks before issuing the corresponding requests. The task reuses recorded `models.available()` results so catalog changes cannot redirect its recorded work. New queries after that task's cutoff use the current local catalog.
 
 Because of this rule, replay is a job for the Harness: the Engine is deterministic, so the Harness can match a recorded run exactly. The rule covers Lua's table walks too. The Engine's `pairs` and `next` walk a table in sorted order, and refuse a table with a key that only its memory address could place, where the order of stock Lua's walk depends on a hash seed and on such addresses.
 The length of a table with a gap in its list is outside the rule: `#t` of such a table can differ between two such runs, and so can what `table.insert`, `table.remove`, `table.concat`, `table.unpack`, and `table.sort` do with it ([The prompt language](prompt-language.md)).

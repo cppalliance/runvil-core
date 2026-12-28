@@ -9,7 +9,6 @@ use std::sync::Arc;
 use host_plugins::{PackCatalog, PluginSet};
 use runvil_engine::markdown::write_shifted;
 use runvil_engine::{engine_global_docs, engine_help};
-use runvil_plugin::detail::pack_id;
 use runvil_types::{Error, ErrorCode, ErrorFact, ToolDescriptor};
 use serde_json::Value;
 
@@ -64,7 +63,7 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
     let mut entries: BTreeMap<Arc<str>, Installed> = packs
         .packs()
         .filter_map(|info| {
-            let id = pack_id(&info.fqn)?;
+            let id = info.pack_id()?;
             Some((
                 Arc::clone(&info.fqn),
                 Installed {
@@ -729,64 +728,64 @@ fn unknown_topic_error(pages: &[Page<'_>], topic: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
     use std::sync::Arc;
 
     use runvil_engine::{engine_global_docs, engine_help};
-    use runvil_plugin::{Pack, PackFactory, PackInfo};
+    use runvil_plugin_sdk as sdk;
     use runvil_plugin_sys::RV_MAX_HELP;
-    use runvil_types::{Error, ErrorCode, PackId, ToolDescriptor};
+    use runvil_types::ErrorCode;
     use serde_json::json;
 
     use super::{HelpScope, help};
     use crate::{Host, PluginSet, PromptSet};
 
-    struct DemoFactory;
-
-    impl PackFactory for DemoFactory {
-        fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-            panic!("help must work even when the execution factory panics")
-        }
-
-        fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-            Ok(Some(Cow::Borrowed(
-                "# Demo Prelude\n\n```lua\n# comment inside fence\ndemo.run()\n```\n",
-            )))
-        }
-
-        fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
-            if tool == "echo" {
-                Ok(Some(Cow::Borrowed("Returns the exact input string.")))
+    thread_local! {static CREATED: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+    struct Demo<const NOTES: bool>;
+    impl<const NOTES: bool> sdk::Plugin for Demo<NOTES> {
+        const NAME: &'static str = "demo";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/demo")
+            .description("Demo tools and prelude")
+            .help(if NOTES {
+                "# Demo Prelude\n\n```lua\n# comment inside fence\ndemo.run()\n```\n"
             } else {
-                Ok(None)
+                ""
+            })];
+        fn load(_: &str) -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+        fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+            CREATED.set(CREATED.get() + 1);
+            Err(sdk::Refusal::new("execution unavailable"))
+        }
+        fn tool_help(&self, _: &str, tool: &str) -> &'static str {
+            if tool == "echo" {
+                "Returns the exact input string."
+            } else {
+                ""
             }
         }
-        fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
-            Ok((
-                vec![
-                    ToolDescriptor::new(
-                        "echo",
-                        "Echo text back.",
-                        json!({
-                            "type": "object",
-                            "properties": { "text": { "type": "string" } },
-                            "required": ["text"]
-                        }),
-                    )
-                    .with_wire_name("Echo")
-                    .with_read_only_hint(Some(true)),
-                    ToolDescriptor::new("ask", "Ask a question.", json!({}))
-                        .with_model_only_call(true),
-                ],
-                None,
-            ))
+        fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+            vec![
+                sdk::ToolInfo::new(
+                    "echo",
+                    "Echo text back.",
+                    json!({
+                        "type": "object",
+                        "properties": { "text": { "type": "string" } },
+                        "required": ["text"]
+                    }),
+                )
+                .with_wire_name("Echo")
+                .with_read_only_hint(Some(true)),
+                sdk::ToolInfo::new("ask", "Ask a question.", json!({})).with_model_only_call(true),
+            ]
         }
     }
 
     fn host_with_demo() -> Arc<PluginSet> {
-        let info = PackInfo::new("acme/demo").description("Demo tools and prelude");
         PluginSet::builder()
-            .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
+            .with_plugin(sdk::entry::<Demo<true>>)
             .build()
             .0
     }
@@ -800,17 +799,17 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_help_overrides_factory_pack_notes_only_when_nonempty() {
-        for notes in ["# Declared notes", ""] {
-            let info = PackInfo::new("acme/demo").help(notes);
-            let (set, _) = PluginSet::builder()
-                .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
-                .build();
+    fn cold_tool_notes_are_available_with_or_without_pack_notes() {
+        CREATED.set(0);
+        let (plain, _) = PluginSet::builder()
+            .with_plugin(sdk::entry::<Demo<false>>)
+            .build();
+        for (set, notes) in [(plain, false), (host_with_demo(), true)] {
             let text = help(&set, &[HelpScope::from("demo")]).unwrap();
-            assert_eq!(text.contains("Declared notes"), !notes.is_empty());
-            assert_eq!(text.contains("Demo Prelude"), notes.is_empty());
+            assert_eq!(text.contains("Demo Prelude"), notes);
             assert!(text.contains("Returns the exact input string."));
         }
+        assert_eq!(CREATED.get(), 0);
     }
 
     #[test]
@@ -1045,24 +1044,30 @@ mod tests {
 
     #[test]
     fn tool_topic_on_unavailable_pack_propagates_unavailability_reason() {
-        let info = PackInfo::new("acme/down").description("Unavailable Pack");
+        struct Down;
+        impl sdk::Plugin for Down {
+            const NAME: &'static str = "down";
+            const VERSION: &'static str = "1";
+            const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/down")];
+            fn load(_: &str) -> Result<Self, sdk::Refusal> {
+                Ok(Self)
+            }
+            fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+                vec![sdk::ToolInfo::new(
+                    "invalid name",
+                    "Invalid tool.",
+                    json!({}),
+                )]
+            }
+        }
         let host = Host::builder(Arc::new(PromptSet::new()))
-            .with_rust_plugin(move |packs| {
-                packs.insert_unavailable(
-                    info,
-                    Error::new(
-                        ErrorCode::ToolOther,
-                        "missing API token",
-                        "missing API token",
-                    ),
-                )
-            })
+            .with_plugin(sdk::entry::<Down>)
             .build();
         let err = host
             .help(&[HelpScope::from("down/ping")])
             .expect_err("unavailable pack tool fails");
         assert_eq!(err.code, ErrorCode::ToolOther);
-        assert!(err.prose.contains("missing API token"));
+        assert!(err.prose.contains("unavailable"));
         assert!(err.prose.contains("acme/down"));
     }
 }

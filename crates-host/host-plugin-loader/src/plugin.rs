@@ -1,5 +1,4 @@
-//! Loading linked and library Plugins, their descriptors, and standalone
-//! registration. A loaded [`Plugin`] can serve several Hosts.
+//! Loading linked and library Plugins and copying their descriptors.
 
 use std::collections::BTreeSet;
 use std::env::consts::DLL_EXTENSION;
@@ -9,7 +8,7 @@ use std::sync::Arc;
 use std::{fmt, io, mem, ptr};
 
 pub use host_resources::HostResources;
-use runvil_plugin::{PackDescriptor, PackRegistry};
+use runvil_plugin::PackDescriptor;
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RvCall, RvHost, RvLoadArgs, RvPackInfo, RvPluginInfo,
@@ -299,7 +298,7 @@ pub(crate) fn open_entry(path: &Path) -> Result<(libloading::Library, PluginEntr
 }
 
 /// Why one Plugin did not load, or one of its Packs did not go into the
-/// registry: a `PluginLoadFailed` error with `message` and the `Reason`
+/// Plugin set: a `PluginLoadFailed` error with `message` and the `Reason`
 /// fact `reason`, one of `open`, `missing_entry`, `refused`, `misuse`,
 /// `status`, `undescribed`, `duplicate`, or `pack`.
 pub(crate) fn make_load_error(reason: &str, message: impl Into<String>) -> Error {
@@ -452,30 +451,6 @@ pub fn load_plugin_with(
     unsafe { load(PluginSource::Linked, entry, None, resources) }
 }
 
-/// Loads trusted libraries as [`load_plugin_dir`] does (passing `resources`
-/// at load) and registers each accepted Pack with a standalone factory. Each
-/// factory invocation owns its own attachment and run, using `resources` from
-/// load through tool calls.
-#[must_use = "the report lists load and registration failures"]
-pub fn insert_plugin_dir(
-    packs: &mut PackRegistry,
-    directory: &Path,
-    resources: &HostResources,
-) -> PluginReport {
-    register(packs, load_plugin_dir_with(directory, resources), resources)
-}
-
-/// Loads a trusted library as [`load_plugin_file`] does (passing `resources`
-/// at load) and registers its Packs as [`insert_plugin_dir`] does.
-#[must_use = "the report lists load and registration failures"]
-pub fn insert_plugin_file(
-    packs: &mut PackRegistry,
-    path: &Path,
-    resources: &HostResources,
-) -> PluginReport {
-    register(packs, [load_plugin_file_with(path, resources)], resources)
-}
-
 /// `error` with the library's `path` as its `Path` fact.
 fn with_path(mut error: Error, path: &Path) -> Error {
     error
@@ -576,29 +551,6 @@ unsafe fn load(
     }))
 }
 
-/// Loads a trusted linked entry as [`load_plugin`] does and registers its
-/// Packs as [`insert_plugin_dir`] does. Only accepted factories retain the
-/// Plugin. Use [`load_plugin`] directly to retain a zero-Pack Plugin.
-#[must_use = "the report lists load and registration failures"]
-pub fn insert_plugin(
-    packs: &mut PackRegistry,
-    entry: PluginEntry,
-    resources: &HostResources,
-) -> PluginReport {
-    register(packs, [load_plugin_with(entry, resources)], resources)
-}
-
-/// The report of a step that loads no Plugin of the C contract, such as a
-/// Rust Plugin's `install`: it holds no Plugin, and it holds the failure
-/// of `outcome` when there is one.
-#[must_use]
-pub fn make_report(outcome: Result<(), Error>) -> PluginReport {
-    PluginReport {
-        plugins: Vec::new(),
-        failures: outcome.err().into_iter().collect(),
-    }
-}
-
 /// Owned diagnostics for one installation step, independent of the
 /// lifetime of any loaded Plugin or library.
 #[derive(Debug)]
@@ -624,19 +576,18 @@ impl PluginReport {
     /// a directory. Each successful load contributes its Pack refusals
     /// in declaration order at that position, even though loading the
     /// directory finishes before registration starts. A failed load and a Pack
-    /// the registry refused are each a `PluginLoadFailed` error whose
+    /// the set refused are each a `PluginLoadFailed` error whose
     /// message says why, with the failure's kind as its `Reason` fact,
     /// the library's path as its `Path` fact when the Plugin came from a
     /// library, and, for a repeated Plugin name or a refused Pack, that
-    /// name as its `Name` fact. The report of a step that loads no
-    /// Plugin of the C contract holds the failure of that step as it is.
+    /// name as its `Name` fact.
     #[must_use]
     pub fn failures(&self) -> &[Error] {
         &self.failures
     }
 }
 
-/// Reports a registry refusal for either a scoped or a standalone Pack.
+/// Reports a Pack registration refusal with its Plugin source.
 #[must_use]
 pub fn pack_failure(plugin: &Plugin, fqn: &str, refusal: &Error) -> Error {
     let mut error = make_load_error(
@@ -652,37 +603,6 @@ pub fn pack_failure(plugin: &Plugin, fqn: &str, refusal: &Error) -> Error {
         PluginSource::Library(path) => with_path(error, path),
         PluginSource::Linked => error,
     }
-}
-
-fn register(
-    packs: &mut PackRegistry,
-    loaded: impl IntoIterator<Item = Result<Arc<Plugin>, Error>>,
-    resources: &HostResources,
-) -> PluginReport {
-    let mut report = make_report(Ok(()));
-    for result in loaded {
-        let plugin = match result {
-            Ok(plugin) => plugin,
-            Err(error) => {
-                report.failures.push(error);
-                continue;
-            }
-        };
-        report.plugins.push(plugin.info());
-        for info in plugin.packs() {
-            let factory = crate::pack::EntryPackFactory::new(
-                Arc::clone(&plugin),
-                Arc::clone(&info.fqn),
-                resources.clone(),
-            );
-            if let Err(refusal) = packs.insert(info.clone(), factory) {
-                report
-                    .failures
-                    .push(pack_failure(&plugin, &info.fqn, &refusal));
-            }
-        }
-    }
-    report
 }
 
 /// Where a Plugin's entry point came from.
@@ -726,8 +646,7 @@ impl PluginInfo {
 }
 
 /// One Plugin that loaded and named itself, shared through `Arc`. It owns
-/// its instance and, for a library Plugin, its library. Each Pack it
-/// inserted and each Pack instance made from one holds an `Arc` of it.
+/// its instance and library. Attachments keep the Plugin alive.
 /// When the last `Arc` drops, it sends RV_PLUGIN_UNLOAD, then closes the
 /// library, and only then frees what the wakers of its tool calls point
 /// at.

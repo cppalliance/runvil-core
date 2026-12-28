@@ -4,20 +4,22 @@
 //! pick cannot resolve is on the roster with its reason or, with none,
 //! left off it, and keeps the Pack another vendor installed under its
 //! Pack id out of the run; the Host refuses at parse only a declared Pack
-//! not installed or inserted unavailable; and the ready wait covers every
+//! not installed or refusing attachment; and the ready wait covers every
 //! Pack the run holds, keying each failure by FQN.
 
 use super::*;
 use crate::packs::wait_ready;
 
 fn vendors(poop_ready: &str) -> TestHost {
-    host(&[
-        (info("runvil/web"), offering(&["web/fetch"])),
-        (
-            info("acme/poop"),
-            json!({ "tools": [tool("poop/scoop")], "ready": poop_ready }),
-        ),
-    ])
+    listed_plugin!(Ready,"runvil/web":&["fetch"];"acme/poop":&["scoop"]);
+    listed_plugin!(Fails,"runvil/web":&["fetch"];"acme/poop":&["scoop"], ready = "fails");
+    listed_plugin!(Pends,"runvil/web":&["fetch"];"acme/poop":&["scoop"], ready = "pends");
+    match poop_ready {
+        "ready" => host::<Ready>(),
+        "fails" => host::<Fails>(),
+        "pends" => host::<Pends>(),
+        _ => unreachable!(),
+    }
 }
 
 #[test]
@@ -100,11 +102,9 @@ fn unresolved_uses_entries_update_roster_exclude_conflicting_pack_ids_and_report
         assert_eq!(refusal(&run, &decl), expected_refusal, "{uses:?}");
     }
 
-    // Absent pack stays off roster while factory-refused pack is on roster with its reason
-    let mixed = host_with(vec![
-        (PackInfo::new("acme/broken"), backed(None)),
-        (info("acme/fine"), listed(Value::Null)),
-    ]);
+    // Absent pack stays off roster while creation-refused pack is on roster with its reason
+    listed_plugin!(Mixed,"acme/broken":&[];"acme/fine":&[]);
+    let mixed = super::host::<Mixed>();
     let decl = prompt("uses:\n  - absent\n  - acme/fine\n  - acme/broken\n");
     let run = begin(&mixed, BTreeMap::new(), &decl);
     assert_eq!(run.roster.get(&name("absent")), None);
@@ -118,22 +118,9 @@ fn unresolved_uses_entries_update_roster_exclude_conflicting_pack_ids_and_report
 }
 
 #[test]
-fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
-    let mut registry = PackRegistry::new();
-    for (fqn, factory) in [
-        ("runvil/web", listed(Value::Null)),
-        ("acme/poop", listed(Value::Null)),
-        ("acme/broken", backed(None)),
-    ] {
-        registry.insert(info(fqn), factory).unwrap();
-    }
-    registry
-        .insert_unavailable(
-            info("acme/offline"),
-            Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
-        )
-        .unwrap();
-    let host = TestHost::from_registry(registry);
+fn check_declared_reports_uninstalled_and_attachment_refused_packs_only() {
+    listed_plugin!(Mixed,"runvil/web":&[];"acme/poop":&[];"acme/broken":&[]);
+    let host = with_offline::<Mixed>();
     let declares = prompt(
         "uses:\n  - web\n  - nope\n  - acme/gone\n  - poop\n  - acme/broken\n  - acme/offline\n",
     );

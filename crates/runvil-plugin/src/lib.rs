@@ -1,30 +1,26 @@
-//! `runvil-plugin` - the contract a Rust Plugin implements.
+//! `runvil-plugin` - runtime interfaces for Packs and tool calls.
 //!
 //! A Pack has a fully qualified name (FQN) such as `runvil/web`. Its
 //! first segment is the vendor, and its Pack id is the second segment,
 //! `web`, which prefixes its tools (`web/fetch`). A Plugin is an entry
-//! point which installs zero or more Packs. A Rust Plugin is the
-//! `install` function of a Plugin crate (a `plugin-*` crate), which
-//! inserts its Packs into the Host's [`PackRegistry`]. Its signature is
-//! its own: it takes the registry and whatever else its Host hands it,
-//! as plain arguments, such as a configuration or the handle of the
-//! Host's async runtime. A Plugin that takes one configuration value is:
+//! point which installs zero or more Packs. Rust authors can use
+//! `runvil_plugin_sdk` (here `sdk`) to declare a Pack and its cold catalog
+//! in `sdk::Plugin`. Reuse the same tool declarations in `sdk::Pack::tools`
+//! when the live catalog matches:
 //!
 //! ```text
-//! pub fn install(packs: &mut PackRegistry, config: &Value) -> Result<(), Error>
+//! const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/web")];
+//!
+//! fn tools(&self, _pack: &str) -> Vec<sdk::ToolInfo> {
+//!     vec![sdk::ToolInfo::new("fetch", "Fetch a page", serde_json::json!({"type":"object"}))]
+//! }
 //! ```
 //!
-//! For each Pack it offers, it calls [`PackRegistry::insert`] with a
-//! [`PackFactory`] holding what the Pack's instances share, or
-//! [`PackRegistry::insert_unavailable`] with the reason its setup failed,
-//! and returns the first registration error. [`PackRegistry::insert_with`]
-//! defers setup until the registry accepts the Pack's name and id.
-//! A Plugin can also be a C entry
-//! point that follows the C contract in the `runvil-plugin-sys` crate: a
-//! dynamic library exports it as `runvil_plugin`, or a Plugin crate links
-//! it in under a name of its own.
-//! The Harness runs queued Rust installers and loads queued C entry
-//! points when it builds the Plugin set. Each live C tool call reads
+//! Help queries the loaded Plugin without creating a Pack. Link
+//! `sdk::entry::<Example>` or export `runvil_plugin` from a dynamic library.
+//! Both follow the C contract in `runvil-plugin-sys`. On final release,
+//! the Plugin must stop its workers before returning from unload.
+//! Each live tool call reads
 //! the execution's resources at its start and keeps that JSON for all
 //! its steps.
 //! Every Host has two built-in Packs, which the Harness makes itself:
@@ -32,17 +28,10 @@
 //! tools, and `runvil/user`, which a prompt that needs a human declares
 //! and which the Harness makes unavailable to a run with no user.
 //!
-//! The Plugin set builder owns the [`PackRegistry`] and lends it to installers.
-//! The registry starts empty and holds one Pack per Pack id, so it
-//! refuses a Pack whose Pack id another Pack holds, whatever the vendor
-//! of either, and a Pack that takes the Pack id of a built-in.
-//!
-//! A Rust Plugin declares a Pack with [`PackInfo::new`]. The registry
-//! converts the declaration into a [`PackDescriptor`] that shares the
-//! Pack's name, description, Lua source and help text. Its [`PackFactory`]
-//! makes each run's [`Pack`] instance: the Harness calls
-//! [`PackFactory::new_pack`] for each Pack a run holds, and the instance
-//! drops when the run ends. [`Pack::call`] performs one tool call with the
+//! The Plugin set accepts the first descriptor for each Pack id and reserves
+//! the built-in ids. Each [`PackDescriptor`] shares the name, description,
+//! Lua source and help text independently of the load. Each execution opens
+//! its own [`Pack`] instance. [`Pack::call`] performs one tool call with the
 //! [`ToolContext`] the Harness lends it, and asks for each file operation
 //! through the context's [`ToolFiles`], as a [`VfsOp`] that resolves with
 //! its [`VfsOutcome`].
@@ -67,19 +56,9 @@
 //!   enforces the product and container boundaries.
 //! - Only `[dev-dependencies]` enable `test-support`, which the
 //!   `test-support` leak guard enforces.
-//! - Each run makes its own instance of each Pack it holds, through the
-//!   Pack's [`PackFactory`], and of no other Pack. The instance drops
-//!   when the run ends, so cleanup goes in its `Drop`; there is no
-//!   shutdown hook.
-//! - A Rust Plugin takes what its Packs need from the Host as the
-//!   arguments of its `install`. A factory keeps what its instances need
-//!   of them, and a call gets only facts about itself, through its
-//!   [`ToolContext`].
-//! - [`PackFactory::new_pack`] runs inside the run's future, so it must
-//!   not block, do I/O, or panic. A refusal or a panic makes the Pack
-//!   unavailable to that run alone.
-//! - Every tool a Pack offers sits under the Pack id
-//!   [`PackFactory::new_pack`] receives, as `web/fetch` sits under `web`.
+//! - Each run opens its Packs through their owning Plugins. A creation
+//!   refusal makes a Pack unavailable to that run alone.
+//! - Every tool sits under its Pack id, as `web/fetch` sits under `web`.
 //!   A tool that does not is dropped from every run's catalog.
 //! - [`Pack::ready`] resolves `Ok` once [`Pack::tools`] is complete,
 //!   or `Err` with a reason a model can read when the Pack can't serve
@@ -111,8 +90,8 @@
 //!   snapshot, the panic is logged, and the Pack is unavailable to that
 //!   run rather than the panic unwinding through the run's setup.
 //! - [`Pack::call`] must not panic. A panicking call's effect is
-//!   answered with an `Internal` error naming the panic, and the panic
-//!   is logged.
+//!   answered with a fixed `Internal` error. Only the log receives the
+//!   panic payload. A Plugin must never unwind across the C contract.
 //! - [`Pack::call`] chooses trust per caller. [`runvil_types::ToolOutput::untrusted`]
 //!   opts into wrapping attacker-influenced text. A script reads a
 //!   `describes_tools` listing verbatim even when marked untrusted.
@@ -124,20 +103,19 @@
 //! - [`Pack::render`] takes and returns plain data. The C contract
 //!   passes the section entry, model and offered tools to `RV_PACK_RENDER`.
 
+mod builtin;
 mod context;
 mod pack;
-mod registry;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
 pub use context::{Approval, PermissionRequest, RenderContext, ToolContext, ToolFiles};
-pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo, ReplayCall};
-pub use registry::PackRegistry;
+pub use pack::{Pack, PackDescriptor, ReplayCall};
 
 pub use runvil_prelude::NativePrelude;
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 
 /// Pack identities reserved for the Harness.
 pub mod detail {
-    pub use crate::registry::{BuiltinPack, pack_id};
+    pub use crate::builtin::BuiltinPack;
 }

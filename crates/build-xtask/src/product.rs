@@ -8,11 +8,15 @@
 //! - Engine crates (`crates-engine/*`) may depend only on `crates-engine/*`,
 //!   `runvil-types`, `runvil-vfs`, and `runvil-prelude`; outside crates may
 //!   depend on `crates-engine/*` only through `runvil-engine`.
-//! - Harness crates (`crates-harness/*`) may depend on `crates-harness/*`,
+//! - Harness runtime crates may depend on each other,
 //!   `host-plugins`, `runvil-engine`, `runvil-plugin`, `runvil-prelude`,
 //!   `runvil-types`, `runvil-vfs`, and (in `[dev-dependencies]` only)
-//!   `runvil-host`; outside crates may depend on
-//!   `crates-harness/*` only through `runvil-harness`.
+//!   `runvil-host`. Outside callers use `runvil-harness` or its separate
+//!   `runvil-harness-journal` adapter. The adapter consumes the public Harness
+//!   facade, shared types and storage, plus the Host facade for tests.
+//!   Runtime crates cannot import the adapter, even in tests.
+//! - Only `runvil-journal` and the adapter may use `journal-storage`, a leaf
+//!   and the independent journal's only permitted workspace dependency.
 //! - Host crates (`crates-host/*`) may depend on `crates-host/*`,
 //!   `runvil-plugin`, `runvil-prelude`, `runvil-vfs`, and `runvil-types`, and
 //!   must never depend on Engine or Harness crates; outside crates other than
@@ -50,6 +54,7 @@ const DEV_DEP_KINDS: [&str; 1] = ["dev-dependencies"];
 enum Family {
     Engine,
     Harness,
+    JournalAdapter,
     Host,
     Speech,
     Shared,
@@ -68,6 +73,7 @@ fn family(dir: &Path, package: &str) -> Family {
         .and_then(|component| component.as_os_str().to_str());
     match top {
         Some("crates-engine") => Family::Engine,
+        Some("crates-harness") if is_journal_adapter(dir, package) => Family::JournalAdapter,
         Some("crates-harness") => Family::Harness,
         Some("crates-host") => Family::Host,
         Some("crates-speech") => Family::Speech,
@@ -143,11 +149,19 @@ pub(crate) fn product_boundary_violations(root: &Path) -> Vec<String> {
 const PUBLIC_ENGINE: [&str; 1] = ["runvil-engine"];
 /// The Harness family's public facade.
 const HARNESS_FACADE: &str = "runvil-harness";
+pub(crate) const JOURNAL_ADAPTER: &str = "runvil-harness-journal";
+const JOURNAL: &str = "runvil-journal";
+const STORAGE: &str = "journal-storage";
 /// The Host family's public facade, plus the internal Plugin bridge the Harness consumes.
 const HOST_FACADE: &str = "runvil-host";
 const HOST_HARNESS_BRIDGE: &str = "host-plugins";
 /// The Plugin contract crates Plugin implementations may name.
 const PLUGIN_CONTRACTS: [&str; 2] = ["runvil-plugin", "runvil-prelude"];
+
+/// Both the workspace location and the package identity must match.
+pub(crate) fn is_journal_adapter(dir: &Path, package: &str) -> bool {
+    package == JOURNAL_ADAPTER && dir == Path::new("crates-harness/runvil-harness-journal")
+}
 
 /// The reason a dependency from `package` to `dep` breaches the matrix,
 /// or `None` when the edge is legal.
@@ -157,6 +171,29 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
     }
     let from = family(&package.dir, &package.package);
     let to = family(&dep.dir, &dep.package);
+
+    if package.package == STORAGE {
+        return Some("journal-storage must remain a workspace leaf".to_owned());
+    }
+    if dep.package == STORAGE {
+        return (package.package != JOURNAL && from != Family::JournalAdapter)
+            .then(|| "journal-storage is private to the two journals".to_owned());
+    }
+    if package.package == JOURNAL {
+        return Some(
+            "runvil-journal may depend only on journal-storage in this workspace".to_owned(),
+        );
+    }
+    if from == Family::JournalAdapter {
+        let allowed = matches!(dep.package.as_str(), HARNESS_FACADE | "runvil-types")
+            || (is_dev && dep.package == HOST_FACADE);
+        return (!allowed).then(|| {
+            "the journal adapter uses only runvil-harness, runvil-types, journal-storage and dev-only runvil-host".to_owned()
+        });
+    }
+    if to == Family::JournalAdapter && !matches!(from, Family::Unaffiliated | Family::Build) {
+        return Some("the journal adapter belongs in the application".to_owned());
+    }
 
     if from == Family::Speech && to != Family::Speech {
         return Some("speech crates must be independently consumable".to_owned());
@@ -266,7 +303,8 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         && dep.package != HARNESS_FACADE
     {
         return Some(
-            "outside crates may depend on crates-harness/* only through runvil-harness".to_owned(),
+            "outside crates may depend on Harness runtime crates only through runvil-harness"
+                .to_owned(),
         );
     }
 

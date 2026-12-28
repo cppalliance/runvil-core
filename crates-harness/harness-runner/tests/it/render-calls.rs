@@ -27,7 +27,7 @@ async fn each_calls_events_name_the_vendor_of_its_tool_ids_pack_and_an_adhoc_cal
          function() return 'later' end))\n\
          messages:user('call every kind')\nmodels.loop()\nreturn 'done'",
     )]);
-    let (_, records) = run(&source, broker, &seen, Value::Null).await;
+    let (_, records) = run(&source, broker, &seen, &Value::Null).await;
     let named = |id: &str, call: &Value| {
         (
             call[id].clone(),
@@ -75,7 +75,7 @@ async fn call_dynamic_tool_runs_a_model_only_tool_the_render_put_in_the_dynamic_
         "tools.offer_dynamic('render/echo')\nmessages:user('call it dynamically')\n\
          models.loop()\nreturn sys.id .. ' ' .. messages[#messages - 1].content",
     )]);
-    let (text, records) = run(&source, broker, &seen, Value::Null).await;
+    let (text, records) = run(&source, broker, &seen, &Value::Null).await;
     let (entry, result) = text.split_once(' ').expect("the run returns its entry");
     assert_eq!(
         result, "render/secret x on m",
@@ -131,7 +131,7 @@ async fn a_stop_spares_a_held_call_only_when_its_entrys_render_marks_the_tool_to
             &recorder,
             broker,
             &seen,
-            json!({ "surviving": marked }),
+            &json!({ "surviving": marked }),
             &prompt(&HOLDS_THE_SECRET),
         );
         let watched = Arc::clone(&seen);
@@ -176,7 +176,7 @@ async fn a_stop_spares_a_held_call_only_when_its_entrys_render_marks_the_tool_to
             .collect();
         assert_eq!(
             rendered,
-            [serde_json::to_value(shown(vec![echo()], MODEL, surviving)).unwrap()],
+            [recorded_tools(surviving)],
             "the render marks the model-only tool to survive stops only for a model that \
              the Pack's configuration lists"
         );

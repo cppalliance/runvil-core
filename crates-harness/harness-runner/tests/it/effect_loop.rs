@@ -19,9 +19,9 @@ use runvil_types::{BoxFuture, Error, ErrorCode};
 use serde_json::json;
 
 use crate::support::{
-    ClosingTool, PanickingTool, PendingTimer, PendingTool, TIMED_MAIN, TextTool, Unused, WAITS,
-    assert_canceled, assert_one_answer_per_effect, cancel_when, drive_prompt, loop_setup,
-    prompt_of, prompt_with_child, timed_loop_setup,
+    ClosingTool, PendingTimer, PendingTool, TIMED_MAIN, TextTool, Unused, WAITS, assert_canceled,
+    assert_one_answer_per_effect, cancel_when, drive_prompt, loop_setup, prompt_of,
+    prompt_with_child, timed_loop_setup,
 };
 
 #[path = "effect_loop-broker.rs"]
@@ -198,6 +198,18 @@ async fn a_cancel_writes_one_dropped_answer_per_outstanding_effect() {
 
 #[tokio::test]
 async fn a_panicking_performer_fails_its_effect_instead_of_stranding_the_run() {
+    // A panic in an SDK tool is contained inside the ABI. Panic in the
+    // live tool future instead to exercise the Harness's own boundary.
+    struct PanickingTool;
+    impl harness_runner::LiveServices for PanickingTool {
+        fn prepare_tool<'a>(
+            &'a self,
+            _: &'a runvil_types::ToolId,
+        ) -> runvil_types::BoxFuture<'a, Result<(), runvil_types::Error>> {
+            Box::pin(async { panic!("private tool failure") })
+        }
+    }
+
     let recorder = Arc::new(MemoryRecorder::new());
     let run_id = FIRST_RUN;
 
@@ -207,8 +219,8 @@ async fn a_panicking_performer_fails_its_effect_instead_of_stranding_the_run() {
         Duration::from_secs(5),
         drive_prompt(
             prompt_of(WAITS),
-            loop_setup(recorder.clone()),
-            PanickingTool,
+            loop_setup(recorder.clone()).live_services(Arc::new(PanickingTool)),
+            Unused,
         ),
     )
     .await

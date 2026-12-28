@@ -46,7 +46,9 @@ Returning events alongside effects lets the caller record a step without a callb
 
 ### Every effect gets exactly one answer, and `Dropped` is an answer
 
-`EffectAnswer` has one variant for each effect kind, a second one for the `Vfs` kind, and `Dropped`. A `Vfs` effect takes `Vfs` when the prompt's Lua asked for it and `VfsReceipt` when a tool call did. A caller that abandons an effect answers it `Dropped`, and the chain that waited resumes with the canceled error. The chain that made a tool call waits on the call itself, so `Dropped` for one of the tool's file requests leaves that chain waiting, and the tool call still needs its own answer. `Run::step` returns `Step::Done` once the caller has answered every issued effect, so a file operation still in progress finishes inside the run's file scope.
+`EffectAnswer::RenderFailed` ends the run before Lua can catch the error and continue with missing private Pack state or a failed model binding. A Pack declining a render still receives `Dropped` semantics.
+
+A `Vfs` effect takes `Vfs` when the prompt's Lua asked for it and `VfsReceipt` when a tool call did. A caller that abandons an effect answers it `Dropped`, and the chain that waited resumes with the canceled error. The chain that made a tool call waits on the call itself, so `Dropped` for one of the tool's file requests leaves that chain waiting, and the tool call still needs its own answer. `Run::step` returns `Step::Done` once the caller has answered every issued effect, so a file operation still in progress finishes inside the run's file scope.
 
 These caller mistakes end the run with an `internal` error: an answer of the wrong kind, a `Vfs` answer of the other form, an answer for an unknown id, and a second answer for one effect. The Engine discards an answer for an effect whose chain stopped waiting.
 

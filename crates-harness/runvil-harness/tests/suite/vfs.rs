@@ -9,14 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use runvil_harness::RunSetup;
 use runvil_harness::harness::{MemoryRecorder, RecordKind, RunId};
-use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil_harness::vfs::{
-    MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsOp, VfsOutcome, VfsPath, VfsRef,
-};
-use runvil_types::{
-    BoxFuture, Error, ErrorCode, OfflineBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
-};
-use serde_json::{Value, json};
+use runvil_harness::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
+use runvil_plugin_sdk as sdk;
+use runvil_types::OfflineBroker;
+use serde_json::json;
 
 use crate::support::{launch, launch_with};
 
@@ -43,57 +39,48 @@ const KEEPS: &str = concat!(
 
 /// The Pack `acme/desk`, whose one tool, `desk/read`, asks for the text
 /// of `/notes.md` through the files its call is lent.
-const DESK: PackInfo = PackInfo::new("acme/desk").description("Reads the notes on the desk");
+struct Desk;
 
-/// One run's instance of [`DESK`].
-struct Desk {
-    read: ToolDescriptor,
+impl sdk::Plugin for Desk {
+    const NAME: &'static str = "desk";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] =
+        &[sdk::PackInfo::new("acme/desk").description("Reads the notes on the desk")];
+
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+
+    fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Ok(Box::new(Self))
+    }
+
+    fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+        sdk::Pack::tools(self)
+    }
 }
 
-impl Pack for Desk {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![self.read.clone()]
+impl sdk::Pack for Desk {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![sdk::ToolInfo::new(
+            "read",
+            "Reads the notes on the desk.",
+            json!({"type":"object", "properties":{}}),
+        )]
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        call: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
-            let read = VfsOp::Read {
-                path: "/notes.md".to_owned(),
-                start: None,
-                end: None,
-            };
-            let failed = |why: String| {
-                let text = format!("{} cannot read /notes.md: {why}", cx.tool());
-                Error::from_text(ErrorCode::ToolOther, text)
-            };
-            // The notes are the Host's own text, so the script reads them
-            // as trusted output, verbatim.
-            match cx.files().request(read).await {
-                Ok(VfsOutcome::Text(notes)) => Ok(ToolOutput::trusted(notes)),
-                Ok(other) => Err(failed(format!("the read answered {other:?}"))),
-                Err(error) => Err(failed(error.to_string())),
-            }
+            let notes = call
+                .read("/notes.md")
+                .await
+                .map_err(|e| sdk::ToolError::new(sdk::ToolErrorKind::Other, e.text()))?;
+            Ok(sdk::ToolOutput::trusted(String::from_utf8_lossy(&notes)))
         })
     }
-}
-
-/// Makes one run's [`Desk`], whose tool sits under the Pack id `id`.
-fn new_desk(id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    let read = ToolId::parse(&format!("{id}/read"))?.into_tool_info(
-        "Reads the notes on the desk.",
-        json!({ "type": "object", "properties": {} }),
-    );
-    Ok(Arc::new(Desk { read }))
-}
-
-/// The Rust Plugin of the desk: it inserts [`DESK`] into the registry it
-/// is lent.
-fn install_desk(packs: &mut PackRegistry) -> Result<(), Error> {
-    packs.insert(DESK, new_desk)
 }
 
 /// Each watched operation's origin label and file.
@@ -206,7 +193,7 @@ async fn a_hosts_edit_of_a_file_the_run_read_applies_while_the_run_waits_on_its_
     )
     .vfs(vfs.clone())
     .has_user(true);
-    let harness = launch_with(install_desk, REVIEW, setup);
+    let harness = launch_with::<Desk>(REVIEW, setup);
     let control = harness.control();
     // While the run waits on its inbox, the Host edits the notes the run's
     // tool call already read, then sends the approval.

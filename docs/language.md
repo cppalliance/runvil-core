@@ -16,7 +16,7 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 - `max_tool_iterations`: integer `1..=1000` (default `24`)
 - `title`, `annotations`: optional display title and MCP behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 
-Use `models:` for requirements. For example, `models: { strong: { min_context: 16384, thinking: true } }` requires a known window of at least 16384 tokens and thinking on for that role. A fresh run checks configured models before Lua runs. Replay uses recorded choices and answers, then checks the current model for new work. Explicit reads of `models.available()` use today's local catalog, empty when unavailable. Choose effort, thinking budgets and output caps in Lua with `models.get` or `models.use`. See `engine/models`.
+Use `models:` for requirements. For example, `models: { strong: { min_context: 16384, thinking: true } }` requires a known window of at least 16384 tokens and thinking on for that role. A fresh run checks configured models before Lua runs. Replay uses recorded choices and answers, then checks the current model for new work. `models.available()` replays recorded lists. New reads use today's local catalog, empty when unavailable. Choose effort, thinking budgets and output caps in Lua with `models.get` or `models.use`. See `engine/models`.
 
 ## Sections
 

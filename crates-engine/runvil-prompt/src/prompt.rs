@@ -12,7 +12,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use runvil_lua::LuaProgram;
-use runvil_types::{Error, ToolDescriptor, place};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ToolDescriptor, make_failure_error, place, with_fact,
+};
 
 use crate::frontmatter::{PROMPTS_KEY, SplitSource};
 use crate::sections::{PromptBody, SectionWalker};
@@ -286,7 +288,52 @@ pub struct Prompt {
     pub(crate) linked: BTreeMap<String, Arc<Prompt>>,
 }
 
+const SUPPORTED_MAJOR: u32 = 0;
+
 impl Prompt {
+    /// Checks the root and each linked prompt once, in filename order after the root.
+    /// [`Self::parse`] alone permits inspection of other language versions.
+    ///
+    /// # Errors
+    /// Returns `StructureInvalid` for a missing marker or `UnsupportedVersion`
+    /// at the first incompatible `runvil:` declaration.
+    pub fn check_version(&self) -> Result<(), Error> {
+        for prompt in std::iter::once(self).chain(self.linked().map(Arc::as_ref)) {
+            let file = prompt.file();
+            let failure = match prompt.frontmatter().runvil() {
+                Some(SUPPORTED_MAJOR) => continue,
+                Some(other) => place(
+                    make_failure_error(
+                        ErrorCode::UnsupportedVersion,
+                        format!(
+                            "unsupported runvil version: {other} (this build supports major {SUPPORTED_MAJOR})"
+                        ),
+                    ),
+                    file,
+                    crate::detail::key_line(prompt, "runvil"),
+                ),
+                None => {
+                    let message = "not a runvil prompt: no runvil version";
+                    let mut error = crate::detail::with_prompt_context(
+                        make_failure_error(ErrorCode::StructureInvalid, message),
+                        prompt.frontmatter().name(),
+                        file,
+                    );
+                    error.prose = format!(
+                        "{file}: {message}. Add `runvil: {SUPPORTED_MAJOR}` to the frontmatter."
+                    );
+                    return Err(with_fact(error, ErrorFact::Path, file));
+                }
+            };
+            return Err(crate::detail::with_prompt_context(
+                failure,
+                prompt.frontmatter().name(),
+                file,
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns the name the prompt was found under: the `name` given to
     /// [`parse`](Prompt::parse), or the `prompts:` entry that listed it.
     /// A failure uses it as the file of its location.

@@ -1,7 +1,4 @@
-//! The [`Pack`] trait, the [`PackFactory`] that makes a Pack's instances,
-//! and the [`PackInfo`] a Plugin crate exports.
-
-use std::borrow::Cow;
+//! Runtime Pack instances and loaded descriptors.
 use std::fmt;
 use std::sync::Arc;
 
@@ -28,8 +25,7 @@ pub struct ReplayCall<'a> {
 /// One run's instance of a Pack: the tools it offers and the calls it
 /// performs.
 ///
-/// Each run makes its own instance of each Pack it holds, through the
-/// Pack's [`PackFactory`]. The run's effects share it behind an `Arc`, so
+/// Each run makes its own instance. The run's effects share it behind an `Arc`, so
 /// an implementation is `Send + Sync`. Cleanup, such as closing what the
 /// instance opened for its run, goes in the implementation's `Drop`, which
 /// runs when the run ends. There is no shutdown hook.
@@ -44,8 +40,10 @@ pub trait Pack: Send + Sync {
     /// The Harness reads the list once, when the run takes its snapshot
     /// after it awaits [`ready`](Pack::ready), so a Pack whose tools
     /// change returns its current list, and a Pack still coming up
-    /// returns what it has so far. Each tool's id sits under the Pack id
-    /// [`new_pack`](PackFactory::new_pack) received, as in `web/fetch`.
+    /// returns what it has so far. Each tool id starts with its Pack id, as in `web/fetch`.
+    /// The Harness drops malformed ids, ids outside that Pack and repeats
+    /// of an earlier valid id. Dispatch nested tools by full identity:
+    /// `web/cache/read` and `web/page/read` share their last segment.
     /// A tool whose calls change files sets `changes_files` in its info,
     /// so the calls of one model reply run it alone, in the order the
     /// model listed them.
@@ -66,8 +64,7 @@ pub trait Pack: Send + Sync {
     /// together before the run reads [`tools`](Pack::tools). A Pack whose
     /// `ready` fails is unavailable to that run, with the error's message
     /// as the reason. The default resolves `Ok(())` at once, for a Pack
-    /// whose tools are known when [`new_pack`](PackFactory::new_pack)
-    /// returns.
+    /// whose tools are known at creation.
     ///
     /// # Invariants
     ///
@@ -107,8 +104,7 @@ pub trait Pack: Send + Sync {
     /// Performs one tool call.
     ///
     /// `cx` names the called tool and lends the call's files and its
-    /// origin. A Rust factory shares its installation arguments with the
-    /// instance. A C tool receives the resources read at the start of
+    /// origin. The Plugin receives the resources read at the start of
     /// this call. `args` is the JSON the model or the script passed.
     ///
     /// # Invariants
@@ -119,7 +115,7 @@ pub trait Pack: Send + Sync {
     ///   each operation it asks for through [`ToolContext::files`], and
     ///   the Harness performs it between two polls of the call.
     /// - `call` must not panic. If it does, the Harness answers its effect
-    ///   `Dropped` and logs the panic.
+    ///   with a fixed `Internal` error and logs the panic payload separately.
     /// - Choose trust for the caller. [`ToolOutput::untrusted`] opts
     ///   into wrapping attacker-influenced data. For example, MCP marks
     ///   server results untrusted for a model and trusted for a script.
@@ -190,172 +186,7 @@ pub trait Pack: Send + Sync {
     }
 }
 
-/// Makes each run's instance of one installed Pack.
-///
-/// A Plugin builds it at `install`, from the arguments its Host hands
-/// that function, and keeps in it what every run's instance shares, such
-/// as a connection pool.
-pub trait PackFactory: Send + Sync {
-    /// Makes this run's instance named `id`.
-    ///
-    /// It runs inside the run's future, so it must not block, do I/O, or
-    /// panic. The Harness calls it once for each run that holds the Pack,
-    /// and never for a run that does not.
-    ///
-    /// # Errors
-    /// Returns an [`Error`], whose prose is safe to show the model, when
-    /// the factory cannot make the instance. The Pack is then unavailable
-    /// to this run, with the error's message as the reason.
-    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error>;
-
-    /// Returns the model-independent catalog and any Pack notes supplied
-    /// with it before attachment. Share schema constructors with [`Pack::tools`].
-    /// A C Plugin supplies both in one `RV_PACK_HELP` response.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] when the Plugin refuses the metadata query.
-    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
-        Ok((Vec::new(), None))
-    }
-
-    /// Returns optional UTF-8 Markdown documenting the Pack's Lua or native
-    /// prelude (with headings starting at `#`), or `Ok(None)` when unset.
-    ///
-    /// The Harness requests these separate notes only when neither the
-    /// descriptor nor [`Self::catalog`] supplies Pack prose.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] when the factory refuses the notes query.
-    fn help(&self, id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-        let _ = id;
-        Ok(None)
-    }
-
-    /// Returns optional UTF-8 Markdown prompt-authoring notes for the tool
-    /// named `tool` within `id` (with headings starting at `#`), or `Ok(None)`
-    /// when unset.
-    ///
-    /// Called on the cold path when a Host builds documentation, without
-    /// instantiating a Pack run.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] when a C Plugin refuses or violates the
-    /// `RV_PACK_HELP` contract.
-    fn tool_help(&self, id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
-        let _ = (id, tool);
-        Ok(None)
-    }
-}
-
-/// A plain function or closure with `new_pack`'s parameters and return
-/// type is a factory, so a Pack that shares nothing needs no type of its
-/// own.
-impl<Func> PackFactory for Func
-where
-    Func: Fn(&PackId) -> Result<Arc<dyn Pack>, Error> + Send + Sync,
-{
-    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        self(id)
-    }
-}
-
-/// A Pack described as data, which a Plugin inserts into the Host's
-/// [`PackRegistry`](crate::PackRegistry) beside its [`PackFactory`].
-///
-/// It is fixed data the Host reads before anything is made: the Pack's
-/// FQN, an optional prelude, and a one-line description. A Plugin crate
-/// keeps it in a private constant, builds it with [`PackInfo::new`],
-/// adding a [`PackInfo::description`], and a [`PackInfo::prelude`] only
-/// where it has one, and inserts it from its `install` function, or
-/// inserts it unavailable when its setup fails. This `install` takes
-/// one plain argument from its Host, a configuration:
-///
-/// ```text
-/// const GREETER: PackInfo = PackInfo::new("acme/greeter")
-///     .description("Greet the person running the prompt")
-///     .prelude(PRELUDE);
-///
-/// pub fn install(packs: &mut PackRegistry, config: &Value) -> Result<(), Error> {
-///     match greeting(config) {
-///         Ok(greeting) => packs.insert(GREETER, Greetings { greeting }),
-///         Err(reason) => packs.insert_unavailable(GREETER, reason),
-///     }
-/// }
-/// ```
-#[derive(Clone, Copy)]
-#[non_exhaustive]
-pub struct PackInfo {
-    /// The Pack's fully qualified name (FQN): `vendor/name` with two
-    /// segments, such as `runvil/web`. The second segment is the Pack id,
-    /// which prefixes every tool the Pack offers.
-    pub fqn: &'static str,
-    /// Lua run once in each section VM of a prompt that declares the Pack.
-    /// The chunk runs after the native opener in the same environment,
-    /// with the Pack id as `...`. `None` omits the Lua chunk.
-    pub prelude: Option<&'static str>,
-    /// One line saying what the Pack offers, for a Host listing the
-    /// Packs its registry holds; empty unless the Plugin crate sets it.
-    pub description: &'static str,
-    /// Optional UTF-8 Markdown documenting the Pack's Lua or native prelude
-    /// (with headings starting at `#`); `None` when the Pack has no prelude
-    /// help or serves it through [`PackFactory::help`].
-    pub help: Option<&'static str>,
-}
-
-impl PackInfo {
-    /// Names the Pack `fqn`, with an empty description, no prelude, and no
-    /// prelude help; the builders add the rest.
-    #[must_use]
-    pub const fn new(fqn: &'static str) -> PackInfo {
-        PackInfo {
-            fqn,
-            prelude: None,
-            description: "",
-            help: None,
-        }
-    }
-
-    /// Sets the one line saying what the Pack offers.
-    #[must_use]
-    pub const fn description(self, description: &'static str) -> PackInfo {
-        PackInfo {
-            description,
-            ..self
-        }
-    }
-
-    /// Sets the Lua run once per section VM for prompts declaring the Pack.
-    #[must_use]
-    pub const fn prelude(self, prelude: &'static str) -> PackInfo {
-        PackInfo {
-            prelude: Some(prelude),
-            ..self
-        }
-    }
-
-    /// Sets the UTF-8 Markdown documenting the Pack's Lua or native prelude.
-    #[must_use]
-    pub const fn help(self, help: &'static str) -> PackInfo {
-        PackInfo {
-            help: Some(help),
-            ..self
-        }
-    }
-}
-
-impl fmt::Debug for PackInfo {
-    /// Shows the FQN, the description, and whether a prelude or help exists.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PackInfo")
-            .field("fqn", &self.fqn)
-            .field("description", &self.description)
-            .field("prelude", &self.prelude.is_some())
-            .field("help", &self.help.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-/// Pack metadata shared by a load, its registries and their readers.
+/// Pack metadata shared by a load and its readers.
 /// Cloning a descriptor keeps the text readable after the Plugin unloads.
 #[derive(Clone)]
 pub struct PackDescriptor {
@@ -365,18 +196,18 @@ pub struct PackDescriptor {
     pub prelude: Option<Arc<str>>,
     /// One line for the Pack listing.
     pub description: Arc<str>,
-    /// Nonempty Pack notes take precedence over [`PackFactory::help`].
+    /// Nonempty Pack notes take precedence over notes returned by the Plugin.
     pub help: Option<Arc<str>>,
 }
 
-impl From<PackInfo> for PackDescriptor {
-    fn from(info: PackInfo) -> Self {
-        Self {
-            fqn: info.fqn.into(),
-            prelude: info.prelude.map(Arc::from),
-            description: info.description.into(),
-            help: info.help.map(Arc::from),
-        }
+impl PackDescriptor {
+    /// Returns the Pack id when both segments of `vendor/name` are valid.
+    /// Registration separately checks reserved ids and conflicts.
+    #[must_use]
+    pub fn pack_id(&self) -> Option<PackId> {
+        let (vendor, name) = self.fqn.split_once('/')?;
+        PackId::parse(vendor).ok()?;
+        PackId::parse(name).ok()
     }
 }
 
@@ -388,5 +219,25 @@ impl fmt::Debug for PackDescriptor {
             .field("prelude", &self.prelude.is_some())
             .field("help", &self.help.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PackDescriptor;
+
+    #[test]
+    fn descriptor_checks_both_segments_independently_of_registration() {
+        let mut descriptor = PackDescriptor {
+            fqn: "acme.corp/search".into(),
+            description: "".into(),
+            prelude: None,
+            help: None,
+        };
+        assert_eq!(descriptor.pack_id().unwrap().as_str(), "search");
+        for invalid in ["search", "/search", "Bad/search", "acme/", "a/b/c"] {
+            descriptor.fqn = invalid.into();
+            assert_eq!(descriptor.pack_id(), None);
+        }
     }
 }

@@ -1,15 +1,14 @@
-//! Standalone Host consumer tests for `host-plugins`: exercises Rust and linked
+//! Standalone Host consumer tests for `host-plugins`: exercises linked
 //! C ABI Plugins (`runvil-plugin-sdk`) with zero Engine or Harness crates.
 
-use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use host_plugins::{HostResources, PluginSet};
+use runvil_plugin::Pack;
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
 use runvil_plugin_sdk as sdk;
-use runvil_types::{BoxFuture, Error, ErrorCode, PackId, ToolDescriptor, ToolId, ToolOutput};
+use runvil_types::{Error, ErrorCode, ErrorFact, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -42,6 +41,8 @@ impl Trace {
     }
 }
 
+// Each test observes the same linked entry's global lifecycle counters.
+static TRACE_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SIBLING_TRACE: std::sync::LazyLock<Trace> = std::sync::LazyLock::new(Trace::default);
 static UNUSED_RUNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -289,55 +290,105 @@ impl sdk::Plugin for RefusingAttachPlugin {
     }
 }
 
-struct RustEchoFactory;
+struct Echo;
 
-struct RustEchoPack;
-
-impl PackFactory for RustEchoFactory {
-    fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        Ok(Arc::new(RustEchoPack))
-    }
-
-    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
-        Ok((
-            vec![ToolDescriptor::new(
-                "say",
-                "Rust Pack greeting.",
-                json!({"type": "object", "properties": {}}),
-            )],
-            None,
-        ))
-    }
-
-    fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-        Ok(Some(Cow::Borrowed("# Rust Echo Help")))
-    }
-
-    fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
-        Ok((tool == "say").then_some(Cow::Borrowed("Rust tool notes.")))
+#[test]
+fn duplicate_offers_preserve_load_identity_and_release_text_with_the_set() {
+    let first = host_plugins::load_plugin(sdk::entry::<Echo>).unwrap();
+    let second = host_plugins::load_plugin(sdk::entry::<Echo>).unwrap();
+    let rejected = Arc::downgrade(&second.packs()[0].fqn);
+    let (set, reports) = PluginSet::builder()
+        .with_loaded_plugin(first.clone())
+        .with_loaded_plugin(first.clone())
+        .with_loaded_plugin(second)
+        .build();
+    assert_eq!(set.plugins().len(), 2);
+    let (slot, winner) = set.pack_plugin("echo").unwrap();
+    assert_eq!(slot, 0);
+    assert!(Arc::ptr_eq(winner, &first));
+    assert!(reports[0].failures().is_empty());
+    drop(set);
+    assert!(rejected.upgrade().is_none());
+    for report in &reports[1..] {
+        assert_eq!(report.plugins()[0].name(), "echo");
+        let [failure] = report.failures() else {
+            panic!("expected a single duplicate refusal");
+        };
+        assert_eq!(failure.code, ErrorCode::PluginLoadFailed);
+        assert_eq!(failure.facts[&ErrorFact::Reason], "pack");
+        assert_eq!(failure.facts[&ErrorFact::Name], "acme/echo");
     }
 }
 
-impl Pack for RustEchoPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![ToolDescriptor::new(
+impl sdk::Plugin for Echo {
+    const NAME: &'static str = "echo";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/echo")
+        .description("Echo Pack")
+        .help("# Echo Help")];
+
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+
+    fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Ok(Box::new(Self))
+    }
+
+    fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+        sdk::Pack::tools(self)
+    }
+
+    fn tool_help(&self, _: &str, tool: &str) -> &str {
+        if tool == "say" {
+            "Echo tool notes."
+        } else {
+            ""
+        }
+    }
+}
+
+impl sdk::Pack for Echo {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![sdk::ToolInfo::new(
             "say",
-            "Rust Pack greeting.",
-            json!({"type": "object", "properties": {}}),
+            "Echo greeting.",
+            json!({"type":"object","properties":{}}),
         )]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        let word = args
-            .get("word")
-            .and_then(Value::as_str)
-            .unwrap_or("hi")
-            .to_owned();
-        Box::pin(async move { Ok(ToolOutput::trusted(format!("rust:{word}"))) })
+        call: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async move {
+            let args: Value = serde_json::from_str(call.arguments()).map_err(|_| {
+                sdk::ToolError::new(sdk::ToolErrorKind::Other, "invalid echo arguments")
+            })?;
+            let word = args.get("word").and_then(Value::as_str).unwrap_or("hi");
+            Ok(sdk::ToolOutput::trusted(format!("echo:{word}")))
+        })
+    }
+}
+
+struct Unready;
+
+impl sdk::Plugin for Unready {
+    const NAME: &'static str = "unready";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[
+        sdk::PackInfo::new("acme/down"),
+        sdk::PackInfo::new("acme/boom"),
+    ];
+
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+
+    fn new_pack(&self, pack: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Ok(Box::new(UnreadyPack {
+            panic_in_ready: pack == "acme/boom",
+        }))
     }
 }
 
@@ -345,22 +396,28 @@ struct UnreadyPack {
     panic_in_ready: bool,
 }
 
-impl Pack for UnreadyPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+impl sdk::Pack for UnreadyPack {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
         Vec::new()
     }
 
-    fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
-        assert!(!self.panic_in_ready, "boom in ready");
-        Box::pin(async { Err(Error::from_text(ErrorCode::ToolOther, "backend offline")) })
+    fn prepare(
+        &self,
+        _: sdk::Preparation,
+        _: &str,
+    ) -> Option<sdk::BoxFuture<'static, Result<Value, sdk::Refusal>>> {
+        let panic_in_ready = self.panic_in_ready;
+        Some(Box::pin(async move {
+            assert!(!panic_in_ready, "boom in ready");
+            Err(sdk::Refusal::new("backend offline"))
+        }))
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(async { Ok(ToolOutput::trusted("unreachable")) })
+        _: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        unreachable!()
     }
 }
 
@@ -374,6 +431,7 @@ async fn invoke_tool(pack: &Arc<dyn Pack>, tool_id: &str, args: Value) -> Result
 
 #[tokio::test]
 async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_in_order() {
+    let _owner = TRACE_OWNER.lock().await;
     let _ = SIBLING_TRACE.take_events();
     UNUSED_RUNS.store(0, Ordering::SeqCst);
 
@@ -382,13 +440,12 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
         .provide("acme/tok", || Some(json!("sec-1")))
         .unwrap();
 
-    let rust_info = PackInfo::new("rust/echo").description("Rust echo Pack");
     let (set, reports) = PluginSet::builder()
         .with_resources(load_res)
         .with_plugin(sdk::entry::<SiblingPlugin>)
         .with_plugin(sdk::entry::<UnusedPlugin>)
         .with_plugin(sdk::entry::<RefusingAttachPlugin>)
-        .with_rust_plugin(move |packs| packs.insert(rust_info, RustEchoFactory))
+        .with_plugin(sdk::entry::<Echo>)
         .build();
 
     assert_eq!(reports.len(), 4);
@@ -408,17 +465,17 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
             .as_deref(),
         Some("# Ping notes")
     );
-    let rust_cat = set.pack_catalog("echo").expect("rust catalog");
-    assert_eq!(rust_cat.tools.len(), 1);
+    let echo_cat = set.pack_catalog("echo").expect("echo catalog");
+    assert_eq!(echo_cat.tools.len(), 1);
     assert_eq!(
-        set.pack_help("echo").expect("rust help").as_deref(),
-        Some("# Rust Echo Help")
+        set.pack_help("echo").expect("echo help").as_deref(),
+        Some("# Echo Help")
     );
     assert_eq!(
-        set.tool_help("rust/echo", "say")
-            .expect("rust say help")
+        set.tool_help("acme/echo", "say")
+            .expect("echo say help")
             .as_deref(),
-        Some("Rust tool notes.")
+        Some("Echo tool notes.")
     );
 
     // Ordinary `attach_with` isolates `RefusingAttachPlugin`'s refusal.
@@ -450,7 +507,7 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
         .pack("beta")
         .await
         .expect("beta opens on same Plugin run");
-    let rust1 = run1.pack("rust/echo").await.expect("rust Pack opens");
+    let echo1 = run1.pack("acme/echo").await.expect("echo Pack opens");
     assert!(run1.pack("broken/pack").await.is_err());
     assert_eq!(UNUSED_RUNS.load(Ordering::SeqCst), 0);
 
@@ -464,10 +521,10 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
         "cred=sec-1 host=ws-a run=1 call=2 res=v2"
     );
     assert_eq!(
-        invoke_tool(&rust1, "echo/say", json!({"word": "ok"}))
+        invoke_tool(&echo1, "echo/say", json!({"word": "ok"}))
             .await
             .unwrap(),
-        "rust:ok"
+        "echo:ok"
     );
 
     // Run 2 on the SAME attachment gets its own isolated Plugin run (`run=2`, `call=1`).
@@ -498,7 +555,7 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
     drop(run2);
     drop(alpha1);
     drop(beta1);
-    drop(rust1);
+    drop(echo1);
     drop(run1);
     drop(attached);
     drop(set);
@@ -521,10 +578,11 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
 
 #[tokio::test]
 async fn selected_attachment_validates_settings_and_fails_atomically_without_leaking_hosts() {
+    let _owner = TRACE_OWNER.lock().await;
     let (set, _) = PluginSet::builder()
         .with_plugin(sdk::entry::<SiblingPlugin>)
         .with_plugin(sdk::entry::<UnusedPlugin>)
-        .with_rust_plugin(|packs| packs.insert(PackInfo::new("rust/echo"), RustEchoFactory))
+        .with_plugin(sdk::entry::<Echo>)
         .build();
 
     // Unknown Plugin name is rejected.
@@ -554,7 +612,7 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
         detaches_before + 1
     );
 
-    // Selecting only `siblings` hides `other/unused` and `rust/echo`.
+    // Selecting only `siblings` hides `other/unused` and `acme/echo`.
     let only_siblings = ["siblings".to_owned()];
     let mut sel_res = HostResources::new();
     sel_res
@@ -572,7 +630,7 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
         ErrorCode::NotFound
     );
     assert_eq!(
-        run.pack("rust/echo").await.err().unwrap().code,
+        run.pack("acme/echo").await.err().unwrap().code,
         ErrorCode::NotFound
     );
     let alpha = run.pack("acme/alpha").await.expect("selected Pack opens");
@@ -582,6 +640,7 @@ async fn selected_attachment_validates_settings_and_fails_atomically_without_lea
 
 #[tokio::test]
 async fn preloaded_plugin_keeps_its_load_env_and_readiness_failures_are_isolated() {
+    let _owner = TRACE_OWNER.lock().await;
     let mut pre_res = HostResources::new();
     pre_res.provide("acme/tok", || Some(json!("orig"))).unwrap();
     let preloaded = host_plugins::load_plugin_with(sdk::entry::<SiblingPlugin>, &pre_res).unwrap();
@@ -624,18 +683,7 @@ async fn preloaded_plugin_keeps_its_load_env_and_readiness_failures_are_isolated
     drop(run);
 
     let (set, _) = PluginSet::builder()
-        .with_rust_plugin(|packs| {
-            packs.insert(PackInfo::new("acme/down"), |_: &PackId| {
-                Ok(Arc::new(UnreadyPack {
-                    panic_in_ready: false,
-                }) as Arc<dyn Pack>)
-            })?;
-            packs.insert(PackInfo::new("acme/boom"), |_: &PackId| {
-                Ok(Arc::new(UnreadyPack {
-                    panic_in_ready: true,
-                }) as Arc<dyn Pack>)
-            })
-        })
+        .with_plugin(sdk::entry::<Unready>)
         .build();
     let attached = set.attach();
     let mut run = attached.begin_run(HostResources::new());
@@ -646,12 +694,17 @@ async fn preloaded_plugin_keeps_its_load_env_and_readiness_failures_are_isolated
         .await
         .err()
         .expect("ready panic caught");
-    assert_eq!(boom_err.message, "the Pack panicked in ready");
+    assert!(
+        boom_err
+            .message
+            .contains("the Pack panicked during preparation")
+    );
+    assert!(!boom_err.message.contains("boom in ready"));
 }
 
 #[tokio::test]
 async fn attach_reads_resources_once_and_restore_never_calls_live_readers() {
-    use std::sync::atomic::AtomicUsize;
+    let _owner = TRACE_OWNER.lock().await;
 
     let (set, _) = PluginSet::builder()
         .with_plugin(runvil_plugin_sdk::entry::<SiblingPlugin>)

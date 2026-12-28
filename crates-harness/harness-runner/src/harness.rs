@@ -23,13 +23,15 @@ use runvil_types::{
 };
 use serde_json::Value;
 
+use crate::LiveServices;
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
 use crate::models::LiveModels;
 use crate::packs::RunPacks;
 use crate::performers::{Timer, panic_message};
-use crate::recorder::{RunId, RunMeta, RunRecorder, StopAt};
-use crate::{LiveServices, RunModels};
+use crate::recorder::{RecordObserver, Recording, RunId, RunMeta, RunRecorder, StopAt};
+
+type ResolvedModels = (BTreeMap<ModelRole, ModelDescriptor>, ModelCatalog);
 
 /// The tool calls a run has in flight at once unless its setup says
 /// otherwise.
@@ -69,7 +71,7 @@ pub type ToolReviewer = Arc<
 /// gets: keep them, stop taking them, or ignore them. The finished reply,
 /// which the recorder receives, is whole either way. A callback that
 /// panics ends its round as a panic in a broker does: the Harness answers
-/// the round with an `Internal` error naming the panic.
+/// the round with a fixed `Internal` error and logs the panic payload.
 pub type HostSink = Arc<dyn Fn(InferenceRound, StreamDelta) + Send + Sync>;
 
 /// How the Harness obtains a broker for a live model round.
@@ -91,34 +93,38 @@ impl fmt::Debug for BrokerSource {
     }
 }
 
+/// Who manages the tool filesystem across replay and live execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileSource {
+    /// The Harness creates an isolated volume; history can restore its contents.
+    PrivateMemory,
+    /// The caller supplies the volume. Replay must leave it untouched.
+    CallerManaged,
+}
+
 /// Everything one run gets on top of its Host. The launcher builds one
 /// per run, and the Harness reads each field once and keeps it for the
 /// run.
 pub struct RunSetup {
-    /// Where the run's history is written.
-    pub recorder: Arc<dyn RunRecorder>,
+    pub(crate) observer: Option<Arc<dyn RecordObserver>>,
+    pub(crate) recorder: Arc<dyn RunRecorder>,
     /// Optional startup and effect history paired with this run's recorder.
-    pub history: Option<Arc<dyn crate::RunHistory>>,
+    pub(crate) history: Option<Arc<dyn crate::RunHistory>>,
     /// Optional tool and render hooks overriding the broker source's defaults.
     pub live_services: Option<Arc<dyn LiveServices>>,
     /// Supplies the broker for live model rounds.
-    pub broker: BrokerSource,
+    pub(crate) broker: BrokerSource,
     /// Stamps the run's start and performs the run's `Timer` effects.
     pub timer: Arc<dyn Timer>,
-    /// The filesystem the run's tool calls work in, or `None` to let the
-    /// Harness and journal manage an empty in-memory filesystem. No store of
-    /// the run is part of it: the Engine makes each run an empty store of its
-    /// own, and one more for each prompt the run executes, which no setup
-    /// fills and no report hands back.
-    pub vfs: Option<VfsRef>,
+    vfs: VfsRef,
+    file_source: FileSource,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
     /// The default when [`Self::role_models`] omits [`ModelRole::Default`].
     /// If both are unset, the Harness uses the first catalog entry.
     pub selected_model: Option<ModelId>,
-    /// Per-role model overrides mapped onto [`ModelRole`]. Any role omitted
-    /// here inherits [`ModelRole::Default`].
-    pub role_models: BTreeMap<ModelRole, ModelId>,
+    role_models: BTreeMap<ModelRole, ModelId>,
+    replace_roles: bool,
     /// The run's arguments: the text of one JSON object, which the run's
     /// first step checks against the prompt's `args` declaration.
     pub args: String,
@@ -177,7 +183,7 @@ impl RunSetup {
         broker: Arc<dyn InferenceBroker>,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
-        Self::restored(recorder, BrokerSource::Ready(broker), timer)
+        Self::build(recorder, None, BrokerSource::Ready(broker), timer)
     }
 
     /// A setup for a run with history. A ready broker supplies the same
@@ -186,8 +192,13 @@ impl RunSetup {
     /// uses [`LiveServices::local_models`]. For live work it takes the
     /// resolved broker's choices unless the setup overrides them.
     #[must_use]
-    pub fn restored(
+    pub fn restored(recording: Recording, broker: BrokerSource, timer: Arc<dyn Timer>) -> Self {
+        Self::build(recording.recorder, Some(recording.history), broker, timer)
+    }
+
+    fn build(
         recorder: Arc<dyn RunRecorder>,
+        history: Option<Arc<dyn crate::RunHistory>>,
         broker: BrokerSource,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
@@ -197,11 +208,14 @@ impl RunSetup {
         };
         RunSetup {
             recorder,
-            history: None,
+            history,
+            observer: None,
             live_services: None,
             broker,
             timer,
-            vfs: None,
+            vfs: VfsRef::default(),
+            file_source: FileSource::PrivateMemory,
+            replace_roles: false,
             resources: None,
             selected_model: selection.selected_model,
             role_models: selection.role_models,
@@ -217,12 +231,23 @@ impl RunSetup {
         }
     }
 
-    /// Pairs this run's recorder with a history that can restore its inputs
-    /// and supply recorded answers before live work begins.
+    /// Receive best-effort notifications after successful recording or comparison.
     #[must_use]
-    pub fn history(mut self, history: Arc<dyn crate::RunHistory>) -> Self {
-        self.history = Some(history);
+    pub fn observe(mut self, observer: Arc<dyn RecordObserver>) -> Self {
+        self.observer = Some(observer);
         self
+    }
+
+    pub(crate) fn notify(&self, callback: impl FnOnce(&dyn RecordObserver)) {
+        if let Some(observer) = &self.observer {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| callback(observer.as_ref())));
+        }
+    }
+
+    /// The configured broker source, independent of tool and render overrides.
+    #[must_use]
+    pub fn broker(&self) -> &BrokerSource {
+        &self.broker
     }
 
     /// Sets live tool and render hooks independently of broker resolution.
@@ -240,30 +265,50 @@ impl RunSetup {
         })
     }
 
-    fn local_models(&self) -> RunModels {
-        match &self.broker {
+    // A ready broker supplied its snapshot at construction. Deferred sources
+    // have independent local and live selections; apply the same edits to both.
+    pub(crate) fn selection_resolver(
+        &self,
+    ) -> impl FnOnce(ModelSelection) -> ModelSelection + use<> {
+        let selected = self.selected_model.clone();
+        let roles = self.role_models.clone();
+        let replace = self.replace_roles;
+        move |mut selection| {
+            if selected.is_some() {
+                selection.selected_model = selected;
+            }
+            if replace {
+                selection.role_models = roles;
+            } else {
+                selection.role_models.extend(roles);
+            }
+            selection
+        }
+    }
+
+    fn local_models(&self) -> ResolvedModels {
+        let (base, catalog) = match &self.broker {
             BrokerSource::Deferred(services) => services.local_models(),
-            BrokerSource::Ready(broker) => {
-                let catalog = broker.local_catalog();
-                // A local catalog can cover only part of the selection. Keep
-                // every known role and leave unavailable IDs for live discovery.
-                let mut roles: BTreeMap<_, _> = self
-                    .role_models
-                    .iter()
-                    .filter_map(|(&role, id)| Some((role, catalog.get(id)?.clone())))
-                    .collect();
-                if !self.role_models.contains_key(&ModelRole::Default) {
-                    let default = match &self.selected_model {
-                        Some(id) => catalog.get(id),
-                        None => catalog.models().first(),
-                    };
-                    if let Some(info) = default {
-                        roles.insert(ModelRole::Default, info.clone());
-                    }
-                }
-                (roles, catalog)
+            BrokerSource::Ready(broker) => (ModelSelection::default(), broker.local_catalog()),
+        };
+        let selection = self.selection_resolver()(base);
+        // Choose the default before filtering: an unavailable explicit ID
+        // must not silently select another model from a partial catalog.
+        let mut roles: BTreeMap<_, _> = selection
+            .role_models
+            .iter()
+            .filter_map(|(&role, id)| Some((role, catalog.get(id)?.clone())))
+            .collect();
+        if !selection.role_models.contains_key(&ModelRole::Default) {
+            let default = match selection.selected_model {
+                Some(id) => catalog.get(&id),
+                None => catalog.models().first(),
+            };
+            if let Some(info) = default {
+                roles.insert(ModelRole::Default, info.clone());
             }
         }
+        (roles, catalog)
     }
 
     /// Replaces the Host's resources for this execution, even when empty.
@@ -274,10 +319,24 @@ impl RunSetup {
         self
     }
 
-    /// Sets the filesystem the run's tool calls work in.
+    /// The ownership choice is independent of previous access and handle count.
+    #[must_use]
+    pub fn file_source(&self) -> FileSource {
+        self.file_source
+    }
+
+    /// History can reconstruct tool mutations here before startup. Caller-managed
+    /// files and the Engine's separate prompt stores are never exposed here.
+    #[must_use]
+    pub fn private_memory(&self) -> Option<&VfsRef> {
+        (self.file_source == FileSource::PrivateMemory).then_some(&self.vfs)
+    }
+
+    /// Supply caller-managed tool files, even for a default memory volume.
     #[must_use]
     pub fn vfs(mut self, vfs: VfsRef) -> RunSetup {
-        self.vfs = Some(vfs);
+        self.vfs = vfs;
+        self.file_source = FileSource::CallerManaged;
         self
     }
 
@@ -288,19 +347,18 @@ impl RunSetup {
         self
     }
 
-    /// Replaces the entire role map, keeping the selected model. With a
-    /// ready broker, edit the existing map to change just one binding:
-    ///
-    /// ```text
-    /// let mut setup = RunSetup::new(recorder, broker, timer);
-    /// setup.role_models.insert(ModelRole::Default, id);
-    /// ```
-    ///
-    /// With a deferred broker the map starts empty. An empty map inherits
-    /// the broker's roles at live resolution. Any nonempty map, even a
-    /// single insertion, replaces all of them.
+    /// Change one role, preserving sibling bindings from the broker or replacement.
+    #[must_use]
+    pub fn role_model(mut self, role: ModelRole, id: ModelId) -> Self {
+        self.role_models.insert(role, id);
+        self
+    }
+
+    /// Replace every role, discarding earlier edits. An empty map clears all
+    /// roles. Omit this call to inherit the broker's roles.
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
+        self.replace_roles = true;
         self.role_models = role_models;
         self
     }
@@ -403,7 +461,9 @@ impl fmt::Debug for RunSetup {
         f.debug_struct("RunSetup")
             .field("history", &self.history.is_some())
             .field("broker", &self.broker)
-            .field("live_services", &self.tool_services().is_some())
+            .field("tool_render_override", &self.live_services.is_some())
+            .field("file_source", &self.file_source)
+            .field("replace_roles", &self.replace_roles)
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
             .field("selected_model", &self.selected_model)
@@ -508,9 +568,9 @@ impl Harness {
     /// every run of one parsed prompt shares that prompt, so a Host that
     /// runs a prompt again clones the handle and parses nothing.
     ///
-    /// The run is recorded through `setup.recorder`. A history can restore
+    /// The configured recorder accepts each record. A history can restore
     /// its start, decisions and answers. Live rounds obtain their broker
-    /// from `setup.broker`. The run uses `setup.timer` for time and
+    /// from the configured broker source. The run uses `setup.timer` for time and
     /// `setup.limits`. It makes its own instance of each Pack of
     /// `host` that the prompt picks, and its tool calls go to those
     /// instances, which drop when the run ends; when `setup.has_user` is
@@ -539,10 +599,11 @@ impl Harness {
         self.control.clone()
     }
 
-    /// Runs the prompt to its end and reports how it ended; the only error
-    /// is `RecorderFailed`.
+    /// Runs the prompt to its end and reports how it ended.
     ///
     /// # Errors
+    /// A raw prompt bypassing [`Host::parse`] can fail [`Prompt::check_version`]
+    /// directly, before history, recording, model discovery or Pack preparation.
     /// Returns `RecorderFailed` when the recorder or history refuses the run, or, with
     /// the `Reason` fact `stops_differ`,
     /// when a resumed run's stops differ from [`RunSetup::stops`]; a run
@@ -557,6 +618,7 @@ impl Harness {
     }
 
     async fn run_to_end(self) -> Result<RunReport, Error> {
+        self.prompt.check_version()?;
         let Harness {
             host,
             prompt,
@@ -572,6 +634,18 @@ impl Harness {
                 .map_err(before_start)?,
             None => None,
         };
+        let saved = setup
+            .history
+            .as_ref()
+            .map(|history| history.recorded_packs())
+            .transpose()
+            .map_err(before_start)?
+            .flatten();
+        if saved.is_none() && matches!(setup.broker, BrokerSource::Deferred(_)) {
+            return Err(before_start(crate::recorder::make_recorder_error(
+                "deferred setup requires recorded Packs",
+            )));
+        }
         let seed = setup
             .seed
             .unwrap_or_else(|| RunSeed::from_bytes(rand::random()));
@@ -581,6 +655,7 @@ impl Harness {
             .begin_run(RunMeta { seed, started_at })
             .await
             .map_err(before_start)?;
+        setup.notify(|o| o.on_run_start(run_id, &RunMeta { seed, started_at }));
         let params = RunParams::new(seed, started_at);
         let recorded = |refusal: DriveError| unrecorded(Some(run_id), &refusal);
         let refused = |error| recorded(DriveError::Recorder(error));
@@ -591,22 +666,42 @@ impl Harness {
                 Some(&error),
             )
             .map_err(recorded)?;
+            if control.cancel.is_canceled() && error.is_canceled() {
+                let point = crate::recorder::CancelAt {
+                    after: 0,
+                    checks_done: 0,
+                    at: crate::recorder::StopCheck::BeforeStep,
+                };
+                setup
+                    .recorder
+                    .record_cancel(run_id, point)
+                    .await
+                    .map_err(refused)?;
+            }
             let unread = control.sends.end();
             if let Some(history) = &setup.history {
                 history.unread(&unread);
             }
-            finish_run(&*setup.recorder, run_id, unread, Err(error))
+            finish_run(&setup, run_id, unread, Err(error))
                 .await
                 .map_err(refused)
         };
 
+        let initial = crate::recorder::CancelAt {
+            after: 0,
+            checks_done: 0,
+            at: crate::recorder::StopCheck::BeforeStep,
+        };
+        if setup
+            .history
+            .as_ref()
+            .is_some_and(|h| h.cancel_at(initial, control.cancel.is_canceled()))
+        {
+            control.cancel();
+        }
         if control.cancel.is_canceled() {
             return finish(Error::canceled()).await;
         }
-        let saved = match &setup.history {
-            Some(history) => history.recorded_packs().map_err(refused)?,
-            None => None,
-        };
         let ((roles, catalog), live) = if saved.is_some() {
             (
                 setup.local_models(),
@@ -614,11 +709,7 @@ impl Harness {
             )
         } else {
             let BrokerSource::Ready(broker) = &setup.broker else {
-                return finish(Error::from_text(
-                    ErrorCode::RequirementsUnmet,
-                    "model discovery requires a ready broker; deferred setup requires recorded Packs",
-                ))
-                .await;
+                unreachable!("deferred readiness was checked before opening the recording");
             };
             let resolving = pin!(resolve_run_models(
                 setup.selected_model.as_ref(),
@@ -694,7 +785,7 @@ async fn resolve_run_models(
     selected: Option<&ModelId>,
     role_models: &BTreeMap<ModelRole, ModelId>,
     broker: &dyn InferenceBroker,
-) -> Result<RunModels, Error> {
+) -> Result<ResolvedModels, Error> {
     let catalog = list_models(broker).await?;
     let resolved = resolve_roles(selected, role_models, &catalog)?;
     Ok((resolved, catalog))
@@ -787,7 +878,7 @@ async fn prepare(
     let params = params
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)
-        .with_vfs(setup.vfs.clone().unwrap_or_default())
+        .with_vfs(setup.vfs.clone())
         // Share the immutable catalog with the driver for replay subscriptions.
         .with_tools(packs.catalog.clone())
         .with_packs(std::mem::take(&mut packs.roster))
@@ -806,9 +897,8 @@ mod startup_tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    use runvil_engine::effect::{Effect, EffectAnswer};
     use runvil_engine::ids::Provenance;
-    use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
+    use runvil_engine::vfs::VfsOp;
     use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
     use serde_json::Value;
 
@@ -877,18 +967,6 @@ mod startup_tests {
             })
         }
 
-        fn effect(&self, _: &Effect) -> Result<(), Error> {
-            unreachable!()
-        }
-
-        fn answer(
-            &self,
-            _: &EffectAnswer,
-            _: Option<&Result<VfsOutcome, VfsError>>,
-        ) -> Result<(), Error> {
-            unreachable!()
-        }
-
         fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
             unreachable!()
         }
@@ -912,15 +990,12 @@ mod startup_tests {
                 prepared: OnceLock::new(),
                 reject,
             });
-            let setup = RunSetup::new(
-                startup.recorder.clone(),
-                Arc::new(OfflineBroker),
+            let setup = RunSetup::restored(
+                crate::recorder::Recording::paired(startup.recorder.clone(), startup.clone()),
+                crate::BrokerSource::Ready(Arc::new(OfflineBroker)),
                 Arc::new(NoClock),
             );
-            assert!(setup.history.is_none() && setup.live_services.is_none());
-            let setup = setup
-                .selected_model(ModelId::new("unavailable", "model").unwrap())
-                .history(startup.clone());
+            let setup = setup.selected_model(ModelId::new("unavailable", "model").unwrap());
             let result = Harness::new(host.clone(), prompt.clone(), setup)
                 .run()
                 .await;

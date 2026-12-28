@@ -12,15 +12,13 @@ use std::time::Duration;
 use harness_runner::Host;
 use harness_runner::performers::Timer;
 use runvil_engine::effect::EffectAnswer;
-use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse, Message,
-    MessageRole, ModelCatalog, ModelDescriptor, ModelId, PackId, StreamBlockPosition, StreamDelta,
-    StreamEvent, StreamEventSink, ThinkingSupport, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+    MessageRole, ModelCatalog, ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta,
+    StreamEvent, StreamEventSink, ThinkingSupport, ToolCall,
 };
 use serde_json::{Value, json};
-
-use crate::support::{host_over, registry};
 
 pub(crate) const MODEL: &str = "m";
 
@@ -253,41 +251,28 @@ pub(crate) fn held_broker(held: &Arc<Held>) -> ScriptedBroker {
     ScriptedBroker::new(move |_round, _messages| held.hold())
 }
 
-const HOLD: PackInfo = PackInfo::new("tests/harness");
-const KEEP: PackInfo = PackInfo::new("tests/keep");
-
+#[derive(Clone)]
 struct HoldPack {
     held: Arc<Held>,
-    tools: Vec<ToolDescriptor>,
-}
-
-fn holding(held: &Arc<Held>, survives_stop: bool) -> impl PackFactory + use<> {
-    let held = Arc::clone(held);
-    move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        let info = ToolId::parse(&format!("{name}/hold"))
-            .unwrap()
-            .into_tool_info(
-                "Hold until the call is dropped.",
-                json!({ "type": "object", "properties": {} }),
-            )
-            .with_survives_stop(survives_stop);
-        Ok(Arc::new(HoldPack {
-            held: Arc::clone(&held),
-            tools: vec![info],
-        }))
-    }
+    survives_stop: bool,
 }
 
 impl Pack for HoldPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+    fn tools(&self) -> Vec<ToolInfo> {
+        vec![
+            ToolInfo::new(
+                "hold",
+                "Hold until the call is dropped.",
+                json!({"type":"object","properties":{}}),
+            )
+            .with_survives_stop(self.survives_stop),
+        ]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         self.held.hold()
     }
 }
@@ -301,14 +286,43 @@ pub(crate) fn surviving_hold_host(held: &Arc<Held>) -> Arc<Host> {
 }
 
 pub(crate) fn keeping_hold_host(held: &Arc<Held>, kept: &Arc<Held>) -> Arc<Host> {
-    let mut packs = registry(&[]);
-    packs.insert(HOLD, holding(held, false)).unwrap();
-    packs.insert(KEEP, holding(kept, true)).unwrap();
-    host_over(packs)
+    thread_local! { static PAIR: std::cell::Cell<Option<Pair>> = const { std::cell::Cell::new(None) }; }
+    struct Pair(Arc<Held>, Arc<Held>);
+    impl sdk::Plugin for Pair {
+        const NAME: &'static str = "holds";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [sdk::PackInfo] = &[
+            sdk::PackInfo::new("tests/harness"),
+            sdk::PackInfo::new("tests/keep"),
+        ];
+        fn load(_: &str) -> Result<Self, sdk::Refusal> {
+            Ok(PAIR.take().unwrap())
+        }
+        fn new_pack(&self, name: &str, _: &str) -> Result<Box<dyn Pack>, sdk::Refusal> {
+            let survives_stop = name == "tests/keep";
+            Ok(Box::new(HoldPack {
+                held: if survives_stop {
+                    self.1.clone()
+                } else {
+                    self.0.clone()
+                },
+                survives_stop,
+            }))
+        }
+    }
+    PAIR.set(Some(Pair(held.clone(), kept.clone())));
+    Host::builder(Arc::new(harness_runner::PromptSet::new()))
+        .with_plugin(sdk::entry::<Pair>)
+        .build()
 }
 
 fn host_holding(held: &Arc<Held>, survives_stop: bool) -> Arc<Host> {
-    let mut packs = registry(&[]);
-    packs.insert(HOLD, holding(held, survives_stop)).unwrap();
-    host_over(packs)
+    crate::support::linked!(
+        HoldPack,
+        HoldPack {
+            held: held.clone(),
+            survives_stop
+        },
+        "tests/harness"
+    )
 }

@@ -8,12 +8,10 @@
 //! storage path. [`MemoryRecorder`] keeps runs in memory for tests and
 //! simple Hosts.
 //!
-//! An effect and an answer each reach the recorder as a [`Record`],
-//! through [`RunRecorder::append`]. An event reaches it through
-//! [`RunRecorder::append_event`], as its record and as the event itself,
-//! so a Host that shows a run's progress reads the value and parses
-//! nothing. The default of that method stores the record through
-//! `append`.
+//! A request, answer or Host inbox message reaches [`RunRecorder::append_detailed`]
+//! with its borrowed detail. Other events reach [`RunRecorder::append_event`].
+//! Defaults forward to [`RunRecorder::append`]. Use [`RecordObserver`] for
+//! best-effort display after acceptance, including replay comparisons.
 //!
 //! The Harness awaits each call before it goes on, so a step's events
 //! reach the recorder before the step's effects start. Calls within one
@@ -37,9 +35,12 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use runvil_engine::RunSeed;
+use runvil_engine::effect::{Effect, EffectAnswer, EffectId};
 use runvil_engine::event::Event;
+use runvil_engine::vfs::{VfsError, VfsOutcome};
 use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Builds the `RecorderFailed` error a recorder returns when it fails to
 /// store a write, from the error or the message that made it fail.
@@ -74,8 +75,8 @@ pub(crate) fn refused(run: RunId, mut error: Error) -> Error {
 ///
 /// History can refuse startup before the first recorder call.
 /// Otherwise the Harness calls [`begin_run`](Self::begin_run) once,
-/// then [`append`](Self::append) for the record of every effect and
-/// answer, [`append_event`](Self::append_event) for every event, and
+/// then [`append_detailed`](Self::append_detailed) for effects, answers and inbox inputs,
+/// [`append_event`](Self::append_event) for other events, and
 /// [`record_stop`](Self::record_stop) for every stop the loop acts on,
 /// then [`end_run`](Self::end_run) once on completion. A recorder or
 /// history refusal or a mismatch with `RunSetup::stops` stops further
@@ -100,6 +101,26 @@ pub trait RunRecorder: Send + Sync {
     ///
     /// Returns the recorder's own failure, built with [`make_recorder_error`].
     fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Append a compact record and its matching private evidence together.
+    /// Wrappers must forward the detail when the inner recorder needs it.
+    fn append_detailed<'a>(
+        &'a self,
+        run: RunId,
+        record: Record,
+        detail: RecordDetail<'a>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        match detail {
+            RecordDetail::Inbox { event, .. } => self.append_event(run, record, event),
+            _ => self.append(run, record),
+        }
+    }
+
+    /// Persist the first observed cancellation before cleanup, even when
+    /// the Engine emits no further events.
+    fn record_cancel(&self, _run: RunId, _point: CancelAt) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// Adds the record of one event to an open run, with the event
     /// itself.
@@ -155,6 +176,118 @@ pub trait RunRecorder: Send + Sync {
         run: RunId,
         result: Result<String, Error>,
     ) -> BoxFuture<'_, Result<(), Error>>;
+}
+
+/// A per-execution recorder and the history supplying its replay inputs.
+pub struct Recording {
+    pub(crate) recorder: Arc<dyn RunRecorder>,
+    pub(crate) history: Arc<dyn crate::RunHistory>,
+}
+
+impl fmt::Debug for Recording {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Recording").finish_non_exhaustive()
+    }
+}
+
+impl Recording {
+    /// Pair handles belonging to the same execution.
+    #[must_use]
+    pub fn paired(recorder: Arc<dyn RunRecorder>, history: Arc<dyn crate::RunHistory>) -> Self {
+        Self { recorder, history }
+    }
+}
+
+/// Position of a cancellation in the combined record stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelAt {
+    /// Number of accepted records.
+    pub after: u64,
+    /// Completed stop checks at this position, possibly zero.
+    pub checks_done: u32,
+    /// Where the driver saw cancellation.
+    pub at: StopCheck,
+}
+
+/// Evidence for a tool file receipt.
+#[derive(Debug)]
+pub enum FileObservation<'a> {
+    /// The complete live result, before projection to a receipt.
+    Live(&'a Result<VfsOutcome, VfsError>),
+    /// Zero-based answer position among all parent records.
+    Recorded(usize),
+}
+
+/// Borrowed input to one recording operation. Observers see only the compact record and event.
+#[derive(Debug)]
+pub enum RecordDetail<'a> {
+    /// An issued request.
+    Effect {
+        /// Run-local effect identity.
+        id: EffectId,
+        /// Original request.
+        effect: &'a Effect,
+    },
+    /// A settled request.
+    Answer {
+        /// Run-local effect identity.
+        id: EffectId,
+        /// Result supplied to the Engine.
+        answer: &'a EffectAnswer,
+        /// Evidence for a tool file receipt.
+        file: Option<FileObservation<'a>>,
+    },
+    /// An externally delivered message.
+    Inbox {
+        /// The accepted message.
+        event: &'a Event,
+        /// Record count at release of this whole batch.
+        after: u64,
+    },
+}
+
+/// Best-effort, synchronous notifications after acceptance. Sequence numbers
+/// start at zero. A panic cannot invalidate a committed write.
+pub trait RecordObserver: Send + Sync {
+    /// Called once when the run opens at the recorder.
+    fn on_run_start(&self, _run: RunId, _meta: &RunMeta) {}
+
+    /// Called for each record observed by the recorder, whether replayed from a
+    /// prior log (`replayed == true`) or newly produced (`replayed == false`).
+    fn on_record(
+        &self,
+        run: RunId,
+        seq: u64,
+        record: &Record,
+        event: Option<&Event>,
+        replayed: bool,
+    );
+
+    /// Called after acceptance of each live or replayed stop.
+    fn on_stop(&self, _run: RunId, _stop: StopAt) {}
+
+    /// Called once when the run finishes at the recorder.
+    fn on_run_end(&self, _run: RunId, _result: &Result<String, Error>) {}
+}
+
+/// Accept runs without retaining records. IDs are unique within this recorder.
+#[derive(Default, Debug)]
+pub struct DiscardRecorder(std::sync::atomic::AtomicI64);
+
+impl RunRecorder for DiscardRecorder {
+    fn begin_run(&self, _: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+        Box::pin(async {
+            Ok(RunId(
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            ))
+        })
+    }
+    fn append(&self, _: RunId, _: Record) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn end_run(&self, _: RunId, _: Result<String, Error>) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// The id a recorder assigns to a run.

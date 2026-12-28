@@ -7,7 +7,6 @@
 #[non_exhaustive] pub enum runvil_host::vfs::Verdict
 #[non_exhaustive] pub enum runvil_host::vfs::VfsError
 #[non_exhaustive] pub enum runvil_host::vfs::Writability
-#[non_exhaustive] pub struct runvil_host::plugin::PackInfo { .. }
 #[non_exhaustive] pub struct runvil_host::plugin::RenderContext<'a> { /* private fields */ }
 #[non_exhaustive] pub struct runvil_host::vfs::Entry { .. }
 #[non_exhaustive] pub struct runvil_host::vfs::MemoryBackend { /* private fields */ }
@@ -22,7 +21,7 @@ auto runvil_host::PluginInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSa
 auto runvil_host::PluginReport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::PluginRun: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::PluginSet: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
-auto runvil_host::PluginSetBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
+auto runvil_host::PluginSetBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::PluginSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::BaseUrl: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::Broker: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -85,8 +84,6 @@ auto runvil_host::mcp_registry::TransportChoice: Freeze, RefUnwindSafe, Send, Sy
 auto runvil_host::plugin::Approval: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_host::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_host::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::plugin::PermissionRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -191,8 +188,6 @@ derives runvil_host::mcp_registry::TransportChoice: Clone, Debug, Eq, PartialEq,
 derives runvil_host::plugin::Approval: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::plugin::NativePrelude: Clone, Debug
 derives runvil_host::plugin::PackDescriptor: Clone, Debug
-derives runvil_host::plugin::PackInfo: Clone, Copy, Debug
-derives runvil_host::plugin::PackRegistry: Debug, Default
 derives runvil_host::plugin::PermissionRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::plugin::RenderContext: Debug
 derives runvil_host::plugin::ReplayCall: Clone, Copy, Debug
@@ -233,7 +228,6 @@ impl core::convert::From<alloc::string::String> for runvil_host::client::ModelCh
 impl core::convert::From<alloc::vec::Vec<runvil_types::Message>> for runvil_host::client::InferInput<'_>
 impl core::convert::From<runvil_host::client::BaseUrl> for alloc::string::String
 impl core::convert::From<runvil_host::client::Model> for runvil_host::client::ModelChoice
-impl core::convert::From<runvil_host::plugin::PackInfo> for runvil_host::plugin::PackDescriptor
 impl core::convert::From<runvil_host::vfs::VfsPath> for runvil_host::vfs::VfsPathBuf
 impl core::convert::From<runvil_types::Error> for runvil_host::client::SearchFailure
 impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl
@@ -270,7 +264,6 @@ impl<'a> runvil_host::keys::Resolver<'a>
 impl<'a> runvil_host::plugin::RenderContext<'a>
 impl<'a> runvil_host::plugin::ToolContext<'a>
 impl<'a> runvil_host::vfs::OpEvent<'a>
-impl<Func> runvil_host::plugin::PackFactory for Func where Func: core::ops::function::Fn(&runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error> + core::marker::Send + core::marker::Sync
 pub async fn runvil_host::PluginRun::pack(&mut self, pack: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
 pub async fn runvil_host::PluginRun::pack_with(&mut self, pack: &str, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
 pub async fn runvil_host::client::Client::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
@@ -291,11 +284,8 @@ pub const fn runvil_host::keys::StorageKind::label(self) -> &'static str
 pub const fn runvil_host::mcp_registry::RegistryClient::with_limit(self, limit: u8) -> Self
 pub const fn runvil_host::mcp_registry::RegistryError::is_rate_limited(&self) -> bool
 pub const fn runvil_host::mcp_registry::RegistryError::is_retryable(&self) -> bool
-pub const fn runvil_host::plugin::PackInfo::description(self, description: &'static str) -> runvil_host::plugin::PackInfo
-pub const fn runvil_host::plugin::PackInfo::help(self, help: &'static str) -> runvil_host::plugin::PackInfo
-pub const fn runvil_host::plugin::PackInfo::new(fqn: &'static str) -> runvil_host::plugin::PackInfo
-pub const fn runvil_host::plugin::PackInfo::prelude(self, prelude: &'static str) -> runvil_host::plugin::PackInfo
 pub const fn runvil_host::vfs::Access::id(&self) -> runvil_host::vfs::ExecId
+pub const fn runvil_host::vfs::Op::is_read_only(self) -> bool
 pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
 pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
 pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
@@ -324,6 +314,8 @@ pub fn runvil_host::AttachedPlugins::packs(&self) -> impl core::iter::traits::it
 pub fn runvil_host::AttachedPlugins::plugin_set(&self) -> &alloc::sync::Arc<runvil_host::PluginSet>
 pub fn runvil_host::HostResources::new() -> runvil_host::HostResources
 pub fn runvil_host::HostResources::provide(&mut self, name: &str, read: impl core::ops::function::Fn() -> core::option::Option<serde_json::value::Value> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::HostResources::remove(&mut self, name: &str) -> bool
+pub fn runvil_host::HostResources::set(&mut self, name: &str, read: impl core::ops::function::Fn() -> core::option::Option<serde_json::value::Value> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_host::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::Attachment>, runvil_types::Error>
 pub fn runvil_host::Plugin::attach_with(self: &alloc::sync::Arc<Self>, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::Attachment>, runvil_types::Error>
 pub fn runvil_host::Plugin::catalog(&self, fqn: &str) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error>
@@ -351,17 +343,16 @@ pub fn runvil_host::PluginSet::pack_catalog(&self, pack: &str) -> core::result::
 pub fn runvil_host::PluginSet::pack_help(&self, pack: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
 pub fn runvil_host::PluginSet::pack_plugin(&self, pack: &str) -> core::option::Option<(usize, &alloc::sync::Arc<runvil_host::Plugin>)>
 pub fn runvil_host::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
+pub fn runvil_host::PluginSet::plugin_slots(&self) -> impl core::iter::traits::iterator::Iterator<Item = (usize, &alloc::sync::Arc<runvil_host::Plugin>)>
 pub fn runvil_host::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil_host::Plugin>]
 pub fn runvil_host::PluginSet::resources(&self) -> &runvil_host::HostResources
 pub fn runvil_host::PluginSet::tool_help(&self, pack: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
-pub fn runvil_host::PluginSet::unavailable_reason(&self, pack: &str) -> core::option::Option<&str>
 pub fn runvil_host::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil_host::PluginSet>, alloc::vec::Vec<runvil_host::PluginReport>)
 pub fn runvil_host::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil_host::Plugin>) -> Self
 pub fn runvil_host::PluginSetBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> Self
 pub fn runvil_host::PluginSetBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn runvil_host::PluginSetBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn runvil_host::PluginSetBuilder::with_resources(self, resources: runvil_host::HostResources) -> Self
-pub fn runvil_host::PluginSetBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil_host::plugin::PackRegistry) -> core::result::Result<(), runvil_types::Error> + core::marker::Send + 'static) -> Self
 pub fn runvil_host::client::BaseUrl::is_loopback(&self) -> bool
 pub fn runvil_host::client::BaseUrl::new(url: &str) -> core::result::Result<runvil_host::client::BaseUrl, runvil_types::Error>
 pub fn runvil_host::client::BaseUrl::url(&self) -> &str
@@ -536,17 +527,7 @@ pub fn runvil_host::plugin::Pack::observe_replay(&self, call: runvil_host::plugi
 pub fn runvil_host::plugin::Pack::ready(&self) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
 pub fn runvil_host::plugin::Pack::render<'a>(&'a self, _cx: runvil_host::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil_types::ToolDescriptor>) -> runvil_types::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil_types::ToolDescriptor>, runvil_types::Error>> { .. }
 pub fn runvil_host::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil_types::ToolDescriptor>
-pub fn runvil_host::plugin::PackFactory::catalog(&self, _id: &runvil_types::PackId) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error> { .. }
-pub fn runvil_host::plugin::PackFactory::help(&self, id: &runvil_types::PackId) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
-pub fn runvil_host::plugin::PackFactory::new_pack(&self, id: &runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
-pub fn runvil_host::plugin::PackFactory::tool_help(&self, id: &runvil_types::PackId, tool: &str) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
-pub fn runvil_host::plugin::PackRegistry::insert(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, factory: impl runvil_host::plugin::PackFactory + 'static) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_host::plugin::PackRegistry::insert_shared(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, factory: alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_host::plugin::PackRegistry::insert_unavailable(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, reason: runvil_types::Error) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_host::plugin::PackRegistry::insert_with(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, setup: impl core::ops::function::FnOnce() -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>, runvil_types::Error>) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_host::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_host::plugin::PackDescriptor, runvil_types::PackId, core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>, runvil_types::Error>)>
-pub fn runvil_host::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
-pub fn runvil_host::plugin::PackRegistry::new() -> runvil_host::plugin::PackRegistry
+pub fn runvil_host::plugin::PackDescriptor::pack_id(&self) -> core::option::Option<runvil_types::PackId>
 pub fn runvil_host::plugin::PermissionRequest::detail(self, label: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_host::plugin::PermissionRequest::new(action: impl core::convert::Into<alloc::string::String>, target: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_host::plugin::PermissionRequest::valid(&self) -> bool
@@ -574,9 +555,6 @@ pub fn runvil_host::plugins::RunHandle::extra_pack_with(self: &alloc::sync::Arc<
 pub fn runvil_host::plugins::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
 pub fn runvil_host::plugins::RunHandle::new_pack_with(self: &alloc::sync::Arc<Self>, fqn: &str, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
 pub fn runvil_host::plugins::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
-pub fn runvil_host::plugins::insert_plugin(packs: &mut runvil_host::plugin::PackRegistry, entry: runvil_plugin_sys::PluginEntry, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
-pub fn runvil_host::plugins::insert_plugin_dir(packs: &mut runvil_host::plugin::PackRegistry, directory: &std::path::Path, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
-pub fn runvil_host::plugins::insert_plugin_file(packs: &mut runvil_host::plugin::PackRegistry, path: &std::path::Path, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
 pub fn runvil_host::plugins::load_plugin(entry: runvil_plugin_sys::PluginEntry) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
 pub fn runvil_host::plugins::load_plugin_dir(directory: &std::path::Path) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>>
 pub fn runvil_host::plugins::load_plugin_dir_with(directory: &std::path::Path, resources: &runvil_host::HostResources) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>>
@@ -914,10 +892,6 @@ pub runvil_host::plugin::PackDescriptor::description: alloc::sync::Arc<str>
 pub runvil_host::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
 pub runvil_host::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
 pub runvil_host::plugin::PackDescriptor::prelude: core::option::Option<alloc::sync::Arc<str>>
-pub runvil_host::plugin::PackInfo::description: &'static str
-pub runvil_host::plugin::PackInfo::fqn: &'static str
-pub runvil_host::plugin::PackInfo::help: core::option::Option<&'static str>
-pub runvil_host::plugin::PackInfo::prelude: core::option::Option<&'static str>
 pub runvil_host::plugin::PermissionRequest::action: alloc::string::String
 pub runvil_host::plugin::PermissionRequest::details: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub runvil_host::plugin::PermissionRequest::target: alloc::string::String
@@ -1146,7 +1120,6 @@ pub struct runvil_host::mcp_registry::RegistryEntry { .. }
 pub struct runvil_host::mcp_registry::SearchPage { .. }
 pub struct runvil_host::plugin::NativePrelude(/* private fields */)
 pub struct runvil_host::plugin::PackDescriptor { .. }
-pub struct runvil_host::plugin::PackRegistry { /* private fields */ }
 pub struct runvil_host::plugin::PermissionRequest { .. }
 pub struct runvil_host::plugin::ReplayCall<'a> { .. }
 pub struct runvil_host::plugin::ToolContext<'a> { /* private fields */ }
@@ -1167,7 +1140,6 @@ pub struct runvil_host::vfs::VfsRef { /* private fields */ }
 pub struct runvil_host::vfs::VfsRefBuilder { /* private fields */ }
 pub trait runvil_host::keys::KeyBackend: core::marker::Send + core::marker::Sync
 pub trait runvil_host::plugin::Pack: core::marker::Send + core::marker::Sync
-pub trait runvil_host::plugin::PackFactory: core::marker::Send + core::marker::Sync
 pub trait runvil_host::plugin::ToolFiles: core::marker::Send + core::marker::Sync
 pub trait runvil_host::vfs::Policy: core::marker::Send + core::marker::Sync
 pub trait runvil_host::vfs::Vfs: core::marker::Send

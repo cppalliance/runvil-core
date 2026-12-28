@@ -16,8 +16,7 @@ use crate::{ToolContext, ToolFiles};
 /// answered at once: its future performs the operation at its first poll
 /// and is ready then. So a test
 /// seeds a file with a write through the files before the call, and
-/// reads what the call left with a read through them after it. A test
-/// calls the Pack's factory for the instance it calls.
+/// reads what the call left with a read through them after it.
 #[derive(Debug)]
 pub struct TestCall {
     tool: ToolId,

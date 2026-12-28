@@ -1,4 +1,4 @@
-//! A tool call's file operations under `Harness::run`: a Rust Pack reads
+//! A tool call's file operations under `Harness::run`: an SDK Pack reads
 //! and writes through its call's files, and each operation is a `Vfs`
 //! effect that names the call, recorded with its receipt between the
 //! call's effect and its answer; an operation that fails, or whose
@@ -17,13 +17,13 @@ use std::sync::Arc;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, StopAt};
 use harness_runner::{Host, RunControl};
 use runvil_engine::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsPath, VfsRef};
-use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext, ToolFiles, VfsOp, VfsOutcome};
-use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolId, ToolOutput};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error};
 use serde_json::{Value, json};
 
 use super::{PATIENCE, hooked_recorder, launch, setup};
 use crate::scripted::ScriptedBroker;
-use crate::support::{assert_canceled, host_over, registry};
+use crate::support::assert_canceled;
 
 /// The fixture Pack `files`, whose every tool works through its call's
 /// files. `files/copy` reads the file its `from` names and writes what it
@@ -31,96 +31,62 @@ use crate::support::{assert_canceled, host_over, registry};
 /// the file its `path` names. `files/put` writes its `text` to that file,
 /// and `files/append` reads the file and writes it back with its `text`
 /// added. The info of each of those two says that it changes files.
-/// `files/pair` runs the hook its factory was given and then asks for two
+/// `files/pair` runs the hook the test supplied and then asks for two
 /// writes at once.
-const FILES_PACK: PackInfo = PackInfo::new("tests/files");
-
-/// What `files/pair` runs as it starts, before it asks for anything.
-type OnPair = Arc<dyn Fn() + Send + Sync>;
-
+#[derive(Clone)]
 struct FilesPack {
-    tools: Vec<ToolDescriptor>,
-    on_pair: OnPair,
+    on_pair: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// The fixture Pack's factory, whose `files/pair` runs `on_pair` as it
-/// starts.
-fn files_pack(on_pair: impl Fn() + Send + Sync + 'static) -> impl PackFactory {
-    let on_pair: OnPair = Arc::new(on_pair);
-    move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        let tool = |tool: &str, description: &str| {
-            ToolId::parse(&format!("{name}/{tool}"))
-                .unwrap()
-                .into_tool_info(description, json!({ "type": "object", "properties": {} }))
-        };
-        Ok(Arc::new(FilesPack {
-            tools: vec![
-                tool("copy", "Copy one file to another.").with_changes_files(true),
-                tool("cat", "Read one file."),
-                tool("put", "Write one file.").with_changes_files(true),
-                tool("append", "Add text to the end of one file.").with_changes_files(true),
-                tool("pair", "Write two files at once.").with_changes_files(true),
-                tool("mutate", "Attempt mutating ops without changes_files."),
-            ],
-            on_pair: Arc::clone(&on_pair),
-        }))
-    }
-}
-
-/// A Host holding the fixture Pack, whose `files/pair` runs `on_pair` as
-/// it starts.
 pub(super) fn files_host(on_pair: impl Fn() + Send + Sync + 'static) -> Arc<Host> {
-    let mut packs = registry(&[]);
-    packs.insert(FILES_PACK, files_pack(on_pair)).unwrap();
-    host_over(packs)
+    crate::support::linked!(
+        FilesPack,
+        FilesPack {
+            on_pair: Arc::new(on_pair)
+        },
+        "tests/files"
+    )
 }
 
-/// The operation that writes `text` to `path`.
-fn write(path: &str, text: &str) -> VfsOp {
-    VfsOp::Write {
-        path: path.to_owned(),
-        contents: text.as_bytes().to_vec(),
-    }
+async fn read_text(files: &sdk::ToolCall<'_>, path: String) -> Result<String, ToolOutput> {
+    files
+        .read(&path)
+        .await
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .map_err(|error| ToolOutput::trusted(format!("failed: {error}")))
 }
 
-/// The whole text of the file at `path`, read through `files`, or what a
-/// fixture tool answers when the read fails: the failure as text.
-async fn read_text(files: &dyn ToolFiles, path: String) -> Result<String, ToolOutput> {
-    let read = VfsOp::Read {
-        path,
-        start: None,
-        end: None,
-    };
-    match files.request(read).await {
-        Ok(VfsOutcome::Text(text)) => Ok(text),
-        Ok(other) => Err(ToolOutput::trusted(format!("a read answered {other:?}"))),
-        Err(error) => Err(ToolOutput::trusted(format!("failed: {error}"))),
-    }
-}
-
-/// Writes `text` to `path` through `files` and answers with `text`, or
-/// with the failure of the write as text.
-async fn write_text(files: &dyn ToolFiles, path: &str, text: String) -> ToolOutput {
-    match files.request(write(path, &text)).await {
-        Ok(_) => ToolOutput::trusted(text),
+async fn write_text(files: &sdk::ToolCall<'_>, path: &str, text: String) -> ToolOutput {
+    match files.write(path, text.as_bytes()).await {
+        Ok(()) => ToolOutput::trusted(text),
         Err(error) => ToolOutput::trusted(format!("failed: {error}")),
     }
 }
 
 impl Pack for FilesPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+    fn tools(&self) -> Vec<ToolInfo> {
+        let tool = |name: &str, description: &str| {
+            ToolInfo::new(name, description, json!({"type":"object","properties":{}}))
+        };
+        vec![
+            tool("copy", "Copy one file to another.").with_changes_files(true),
+            tool("cat", "Read one file."),
+            tool("put", "Write one file.").with_changes_files(true),
+            tool("append", "Add text to the end of one file.").with_changes_files(true),
+            tool("pair", "Write two files at once.").with_changes_files(true),
+            tool("mutate", "Attempt mutating ops without changes_files."),
+        ]
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
-            let files = cx.files();
+            let files = &cx;
+            let args: Value = serde_json::from_str(cx.arguments()).unwrap();
             let arg = |name: &str| args[name].as_str().unwrap_or_default().to_owned();
-            let output = match cx.tool().name() {
+            let output = match cx.tool() {
                 "copy" => match read_text(files, arg("from")).await {
                     Ok(text) => write_text(files, &arg("to"), text).await,
                     Err(failed) => failed,
@@ -136,61 +102,17 @@ impl Pack for FilesPack {
                 },
                 "mutate" => {
                     let ops = [
-                        ("write", write("/a.md", "x")),
-                        (
-                            "append",
-                            VfsOp::Append {
-                                path: "/a.md".to_owned(),
-                                contents: b"x".to_vec(),
-                            },
-                        ),
-                        (
-                            "str_replace",
-                            VfsOp::StrReplace {
-                                path: "/a.md".to_owned(),
-                                old: "a".to_owned(),
-                                new: "b".to_owned(),
-                            },
-                        ),
-                        (
-                            "delete",
-                            VfsOp::Delete {
-                                path: "/a.md".to_owned(),
-                            },
-                        ),
-                        (
-                            "mkdir",
-                            VfsOp::Mkdir {
-                                path: "/dir".to_owned(),
-                                recursive: false,
-                            },
-                        ),
-                        (
-                            "remove",
-                            VfsOp::Remove {
-                                path: "/a.md".to_owned(),
-                                recursive: false,
-                            },
-                        ),
-                        (
-                            "rename",
-                            VfsOp::Rename {
-                                from: "/a.md".to_owned(),
-                                to: "/b.md".to_owned(),
-                            },
-                        ),
-                        (
-                            "copy",
-                            VfsOp::Copy {
-                                from: "/a.md".to_owned(),
-                                to: "/b.md".to_owned(),
-                            },
-                        ),
+                        ("write", files.write("/a.md", b"x")),
+                        ("append", files.append("/a.md", b"x")),
+                        ("mkdir", files.mkdir("/dir", false)),
+                        ("remove", files.remove("/a.md", false)),
+                        ("rename", files.rename("/a.md", "/b.md")),
+                        ("copy", files.copy("/a.md", "/b.md")),
                     ];
                     let mut outcomes = Vec::new();
                     for (label, op) in ops {
-                        match files.request(op).await {
-                            Err(runvil_engine::vfs::VfsError::PermissionDenied { .. }) => {
+                        match op.await {
+                            Err(error) if error.kind() == sdk::FileErrorKind::Denied => {
                                 outcomes.push(format!("{label}=denied"));
                             }
                             other => outcomes.push(format!("{label}={other:?}")),
@@ -201,8 +123,8 @@ impl Pack for FilesPack {
                 _ => {
                     (self.on_pair)();
                     let (first, second) = tokio::join!(
-                        files.request(write("/first.md", "1")),
-                        files.request(write("/second.md", "2")),
+                        files.write("/first.md", b"1"),
+                        files.write("/second.md", b"2"),
                     );
                     ToolOutput::trusted(format!("{first:?}|{second:?}"))
                 }
@@ -267,7 +189,7 @@ fn failed(kind: &str, message: &str) -> Value {
 
 /// The recorded form of the operation that reads the whole of `path`.
 fn read_op(path: &str) -> Value {
-    json!({ "Read": { "path": path, "start": null, "end": null } })
+    json!({ "ReadRange": { "path": path, "offset": 0, "len": u64::MAX } })
 }
 
 /// The recorded form of the operation that writes `text` to `path`.
@@ -325,7 +247,7 @@ async fn a_tool_reads_and_writes_through_its_files_and_each_operation_is_recorde
         Ok([
             "seeded",
             "failed: not found: /absent.md",
-            "failed: backend failure: the file operation panicked",
+            "failed: the file operation panicked",
         ]
         .join("|")),
         "each call got the outcome of each operation it asked for, a failure included, and \
@@ -398,12 +320,57 @@ async fn an_unflagged_tool_is_refused_for_mutating_file_operations() {
     let report = harness.run().await.expect("the run is reported");
     assert_eq!(
         report.result,
-        Ok("write=denied,append=denied,str_replace=denied,delete=denied,mkdir=denied,remove=denied,rename=denied,copy=denied".to_owned())
+        Ok(
+            "write=denied,append=denied,mkdir=denied,remove=denied,rename=denied,copy=denied"
+                .to_owned()
+        )
     );
     let after = vfs.acquire(Origin::new("unflagged verify")).unwrap();
     assert_eq!(after.read_string("/a.md"), Ok("alpha".to_owned()));
     assert_eq!(after.exists("/b.md"), Ok(false));
     assert_eq!(after.exists("/dir"), Ok(false));
+}
+
+// These two Engine operations have no SDK verb. Exercise the same
+// changes_files guard directly on an outstanding, unflagged tool call.
+#[test]
+fn unflagged_calls_cannot_replace_text_or_delete_files() {
+    use runvil_engine::{
+        Run, RunParams, Step, ToolCatalog,
+        vfs::{VfsError, VfsOp},
+    };
+    use runvil_types::{Timestamp, ToolId};
+    let tool = ToolId::parse("files/mutate")
+        .unwrap()
+        .into_tool_info("Read only.", json!({"type":"object"}));
+    let params = RunParams::new(crate::support::TEST_SEED, Timestamp::from_unix_millis(0))
+        .with_tools(ToolCatalog::new([tool]).unwrap());
+    let mut run = Run::new(
+        crate::support::prompt_of("return tools.call('files/mutate', {})"),
+        "{}",
+        params,
+    );
+    let Step::Pending { effects, .. } = run.step() else {
+        panic!("expected tool call")
+    };
+    let [call] = effects.as_slice() else {
+        panic!("expected one tool call")
+    };
+    for op in [
+        VfsOp::StrReplace {
+            path: "/a.md".into(),
+            old: "a".into(),
+            new: "b".into(),
+        },
+        VfsOp::Delete {
+            path: "/a.md".into(),
+        },
+    ] {
+        assert!(matches!(
+            run.request_file(call.id, op),
+            Err(VfsError::PermissionDenied { .. })
+        ));
+    }
 }
 
 /// A prompt whose two tasks each copy a file of their own with the

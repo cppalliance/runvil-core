@@ -139,25 +139,29 @@ fn lock(mode: &Mutex<Mode>) -> MutexGuard<'_, Mode> {
     mode.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether the operation mutates storage. Modes gate mutations, never
-/// reads.
-fn is_mutation(op: Op) -> bool {
-    match op {
-        Op::Write
-        | Op::Append
-        | Op::Delete
-        | Op::Rename
-        | Op::Mkdir
-        | Op::Copy
-        | Op::Symlink
-        | Op::Chmod => true,
-        Op::Read | Op::Exists | Op::Glob | Op::List | Op::Stat | Op::ReadLink => false,
+impl Op {
+    /// Whether the operation only observes storage. Copy is a mutation on both paths.
+    #[must_use]
+    pub const fn is_read_only(self) -> bool {
+        match self {
+            Self::Write
+            | Self::Append
+            | Self::Delete
+            | Self::Rename
+            | Self::Mkdir
+            | Self::Copy
+            | Self::Symlink
+            | Self::Chmod => false,
+            Self::Read | Self::Exists | Self::Glob | Self::List | Self::Stat | Self::ReadLink => {
+                true
+            }
+        }
     }
 }
 
 impl Policy for ModePolicy {
     fn check(&self, op: Op, path: &VfsPath) -> Verdict {
-        if !is_mutation(op) {
+        if op.is_read_only() {
             return Verdict::Allow;
         }
         match *lock(&self.mode) {
@@ -468,8 +472,8 @@ mod tests {
 
     #[test]
     fn exactly_the_operations_that_change_storage_are_mutations() {
-        use super::is_mutation;
         use crate::Op;
+        use crate::{Policy, Verdict, VfsPath};
         let mutations = [
             Op::Write,
             Op::Append,
@@ -488,8 +492,15 @@ mod tests {
             Op::Stat,
             Op::ReadLink,
         ];
-        assert!(mutations.into_iter().all(is_mutation));
-        assert!(!reads.into_iter().any(is_mutation));
+        let policy = ModePolicy::new(Mode::Ask);
+        let path = VfsPath::root();
+        for op in mutations.into_iter().chain(reads) {
+            assert_eq!(op.is_read_only(), reads.contains(&op));
+            assert_eq!(
+                op.is_read_only(),
+                matches!(policy.check(op, &path), Verdict::Allow)
+            );
+        }
     }
 
     #[test]

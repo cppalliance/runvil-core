@@ -9,72 +9,47 @@ use std::sync::Arc;
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext, VfsOp, VfsOutcome};
-use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolId, ToolOutput};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{PATIENCE, launch, setup};
 use crate::scripted::ScriptedBroker;
-use crate::support::{assert_canceled, host_over, registry};
+use crate::support::assert_canceled;
 
 /// The fixture Pack `reads`. Its one tool, `reads/many`, says that it
 /// has started and then reads `/in.md` as many times as its `count`
 /// says, one read after another. It answers `read <count>` when each
 /// read gave it the text [`SEEDED`], and says what the first other read
 /// gave it otherwise.
-const READS_PACK: PackInfo = PackInfo::new("tests/reads");
-
-/// The text of `/in.md`.
-const SEEDED: &str = "x";
-
+#[derive(Clone)]
 struct ReadsPack {
-    tools: Vec<ToolDescriptor>,
     started: Arc<Notify>,
 }
 
-/// The fixture Pack's factory, whose tool notifies `started` as it
-/// starts, before it asks for anything.
-fn reads_pack(started: Arc<Notify>) -> impl PackFactory {
-    move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        let many = ToolId::parse(&format!("{name}/many"))
-            .unwrap()
-            .into_tool_info(
-                "Read one file many times.",
-                json!({ "type": "object", "properties": {} }),
-            );
-        Ok(Arc::new(ReadsPack {
-            tools: vec![many],
-            started: Arc::clone(&started),
-        }))
-    }
-}
-
-/// The operation that reads the whole of `/in.md`.
-fn read_in() -> VfsOp {
-    VfsOp::Read {
-        path: "/in.md".to_owned(),
-        start: None,
-        end: None,
-    }
-}
+const SEEDED: &str = "x";
 
 impl Pack for ReadsPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+    fn tools(&self) -> Vec<ToolInfo> {
+        vec![ToolInfo::new(
+            "many",
+            "Read one file many times.",
+            json!({"type":"object","properties":{}}),
+        )]
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
             self.started.notify_one();
+            let args: Value = serde_json::from_str(cx.arguments()).unwrap();
             let count = args["count"].as_u64().unwrap_or_default();
             for _ in 0..count {
-                match cx.files().request(read_in()).await {
-                    Ok(VfsOutcome::Text(text)) if text == SEEDED => {}
+                match cx.read("/in.md").await {
+                    Ok(bytes) if bytes == SEEDED.as_bytes() => {}
                     other => return Ok(ToolOutput::trusted(format!("a read gave {other:?}"))),
                 }
             }
@@ -93,10 +68,6 @@ fn reading(count: u32, started: &Arc<Notify>) -> (Harness, Arc<MemoryRecorder>) 
         .unwrap()
         .write("/in.md", SEEDED.as_bytes())
         .unwrap();
-    let mut packs = registry(&[]);
-    packs
-        .insert(READS_PACK, reads_pack(Arc::clone(started)))
-        .unwrap();
     let source = format!(
         "---\nname: reads\ndescription: d\nrunvil: 0\n\
          uses:\n  - tests/reads\n---\n\n\
@@ -105,7 +76,13 @@ fn reading(count: u32, started: &Arc<Notify>) -> (Harness, Arc<MemoryRecorder>) 
     );
     let recorder = Arc::new(MemoryRecorder::new());
     let harness = launch(
-        host_over(packs),
+        crate::support::linked!(
+            ReadsPack,
+            ReadsPack {
+                started: started.clone()
+            },
+            "tests/reads"
+        ),
         &source,
         setup(recorder.clone(), ScriptedBroker::replying()).vfs(vfs),
     );
@@ -194,7 +171,7 @@ async fn a_call_that_asks_for_more_files_than_one_turn_allows_loses_no_request()
     let (call, inside) = inside_the_call(&recorder.records(report.run_id));
     let one_read = [
         json!({ "Vfs": { "call": call, "op": {
-            "Read": { "path": "/in.md", "start": null, "end": null }
+            "ReadRange": { "path": "/in.md", "offset": 0, "len": u64::MAX }
         } } }),
         json!({ "VfsReceipt": { "Ok": { "Bytes": 1 } } }),
     ];

@@ -1,4 +1,4 @@
-//! Tests for inserting a linked Plugin and for what owns it afterward:
+//! Tests for loading a linked Plugin and for what owns it afterward:
 //! what loads and what fails, how a failure's reason is chosen, and that
 //! RV_PLUGIN_UNLOAD is sent exactly once, when the last `Arc` drops.
 
@@ -6,12 +6,11 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::PackRegistry;
-use runvil_types::{Error, ErrorCode, ErrorFact};
+use runvil_types::{ErrorCode, ErrorFact};
 use serde_json::json;
 
 use crate::fakes::*;
-use crate::plugin::{HostResources, Plugin, PluginSource, make_report, new_call};
+use crate::plugin::{Plugin, PluginSource, new_call};
 
 /// A Plugin may cross threads and be shared.
 const _: () = {
@@ -29,11 +28,9 @@ fn discarded_and_duplicate_loads_release_descriptor_text() {
         insert_pack_info(call, &raw const info)
     });
 
-    let mut packs = PackRegistry::new();
-    let resources = HostResources::new();
-    let first = crate::insert_plugin(&mut packs, metadata::entry, &resources);
-    assert!(first.failures().is_empty());
-    let retained = packs.list().next().unwrap().clone();
+    let original = loaded(metadata::entry);
+    let first = original.info();
+    let retained = original.packs()[1].clone();
     let name = Arc::downgrade(&retained.fqn);
     let description = Arc::downgrade(&retained.description);
     let prelude = Arc::downgrade(retained.prelude.as_ref().unwrap());
@@ -47,21 +44,14 @@ fn discarded_and_duplicate_loads_release_descriptor_text() {
             Arc::downgrade(&info.description),
             Arc::downgrade(info.prelude.as_ref().unwrap()),
         ];
-        if attempt == 1 {
-            drop(plugin);
-        } else {
-            let report = super::register(&mut packs, [Ok(plugin)], &resources);
-            assert_eq!(report.failures().len(), 2);
-            assert_eq!(report.failures()[1].facts[&ErrorFact::Name], "acme/kit");
-            assert_eq!(report.plugins()[0].name(), "metadata");
-        }
+        drop(plugin);
         assert_eq!(metadata::UNLOADS.load(Ordering::SeqCst), attempt);
         assert!(text.iter().all(|weak| weak.upgrade().is_none()));
     }
 
-    drop(packs);
+    drop(original);
     assert_eq!(metadata::UNLOADS.load(Ordering::SeqCst), 5);
-    assert_eq!(first.plugins()[0].name(), "metadata");
+    assert_eq!(first.name(), "metadata");
     assert_eq!(retained.fqn.as_ref(), "acme/kit");
     assert_eq!(retained.description.as_ref(), "Kit tools");
     assert_eq!(retained.prelude.as_deref(), Some("local kit = ..."));
@@ -231,36 +221,19 @@ fn dropping_the_last_arc_on_any_thread_or_tls_destructor_unloads_once_with_insta
 }
 
 #[test]
-fn inserting_a_plugin_with_no_pack_and_make_report_behave_as_specified() {
-    let mut packs = PackRegistry::new();
-    let report = crate::insert_plugin(
-        &mut packs,
-        script_load(|call| describe(call, "acme-url", "1.0.0")),
-        &HostResources::new(),
-    );
-    assert!(report.failures().is_empty());
+fn zero_pack_metadata_outlives_the_plugin() {
+    let plugin = loaded(script_load(|call| describe(call, "acme-url", "1.0.0")));
+    assert!(plugin.packs().is_empty());
+    let info = plugin.info();
+    drop(plugin);
     assert_eq!(
         scripted_counts().0,
         1,
         "metadata outlives the zero-Pack Plugin"
     );
-    let [info] = report.plugins() else {
-        panic!("one Plugin loaded")
-    };
     assert_eq!(info.name(), "acme-url");
     assert_eq!(info.version(), "1.0.0");
     assert_eq!(info.source(), &PluginSource::Linked);
-    assert_eq!(packs.list().count(), 0);
-
-    let done = make_report(Ok(()));
-    assert!(done.plugins().is_empty() && done.failures().is_empty());
-
-    let code = ErrorCode::InvalidValue;
-    let failure = Error::new(code, "the Rust Plugin failed", code.prose());
-    let failed = make_report(Err(failure.clone()));
-    assert!(failed.plugins().is_empty());
-    assert_eq!(failed.failures(), [failure]);
-
     for unknown_verb in [0, 14, u32::MAX] {
         let mut call = new_call(unknown_verb, instance(PLUGIN_TAG));
         assert_eq!(scripted_entry(&raw mut call), RV_ERR_UNSUPPORTED);
@@ -313,7 +286,7 @@ fn nested_unload_and_nested_load_preserve_outer_session_and_multi_plugin_isolati
     assert_eq!(outer::INNER_LOADED.load(Ordering::SeqCst), 1);
     assert_eq!(inner::UNLOADS.load(Ordering::SeqCst), 1);
 
-    // Multiple concurrent Plugins in one PackRegistry keep strict pointer isolation.
+    // Concurrent Plugins keep strict pointer isolation.
     pack_fake!(
         alpha,
         {},
@@ -327,11 +300,7 @@ fn nested_unload_and_nested_load_preserve_outer_session_and_multi_plugin_isolati
             finish(call, RV_RESULT_TRUSTED, "alpha")
         }
     );
-    let mut packs = PackRegistry::new();
-    let res = HostResources::new();
-    let _p1 = insert_into(&mut packs, alpha::entry, &res).expect("alpha loads");
-    let (_, id, factory) = packs.into_entries().next().expect("alpha pack");
-    let alpha_pack = factory.expect("usable").new_pack(&id).expect("instance");
+    let alpha_pack = made(alpha::entry);
     assert_eq!(
         call_tool(&*alpha_pack, "ping", json!({}))
             .expect("ok")

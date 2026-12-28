@@ -292,8 +292,8 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
         "Plugin load failed: {reports:?}"
     );
     drop(reports);
-    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
-        .with_plugins(plugins)
+    let host = Host::from_plugins(plugins)
+        .with_prompts(FindTextPrompt::new("prompt.md", source))
         .build();
     let prompt = host.parse("prompt.md").expect("prompt parses");
     let setup = RunSetup::new(

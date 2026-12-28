@@ -684,8 +684,8 @@ impl Effect {
     }
 }
 
-/// The answer to one [`Effect`]: one variant per effect kind, a second
-/// one for a `Vfs` effect that a tool call asked for, plus
+/// The answer to one [`Effect`], including separate answers for fatal
+/// render failures and file operations requested by tools, plus
 /// [`Dropped`](EffectAnswer::Dropped) for an effect the caller gave up on.
 /// Every effect receives exactly one answer.
 ///
@@ -699,6 +699,9 @@ pub enum EffectAnswer {
     /// Each offered Pack's rendered tools for each set, in the order the
     /// render asked.
     Render(Vec<PackToolSets<ToolDescriptor>>),
+    /// Preparation or model binding failed before rendering. Ends the run
+    /// without resuming Lua. A Pack declining a render uses [`Self::Dropped`].
+    RenderFailed(runvil_types::Error),
     /// The tool's own output or its own failure, before the Engine applies
     /// its trust rule.
     ToolCall(std::result::Result<ToolOutput, runvil_types::Error>),
@@ -748,6 +751,9 @@ impl EffectAnswer {
                 }
             }),
             EffectAnswer::Render(rendered) => json!({ "Render": wire_value(rendered) }),
+            EffectAnswer::RenderFailed(error) => json!({
+                "RenderFailed": { "kind": error.code.tag(), "message": error.prose }
+            }),
             EffectAnswer::ToolCall(Ok(output)) => json!({
                 "ToolCall": {
                     "Ok": {
@@ -800,6 +806,10 @@ impl EffectAnswer {
                 Err(error) => Err(FailureRecord::new(error.code.tag(), error.prose.clone())),
             }),
             EffectAnswer::Render(rendered) => AnswerRecord::Render(rendered.clone()),
+            EffectAnswer::RenderFailed(error) => AnswerRecord::RenderFailed(FailureRecord::new(
+                error.code.tag(),
+                error.prose.clone(),
+            )),
             EffectAnswer::ToolCall(result) => AnswerRecord::ToolCall(match result {
                 Ok(output) => Ok(ToolAnswerRecord::new(output.text(), output.trust())),
                 Err(error) => Err(FailureRecord::new(error.code.tag(), error.prose.clone())),
@@ -921,6 +931,7 @@ impl AnswerRecord {
             }),
             AnswerRecord::Chat(Err(err)) => json!({ "Chat": { "Err": err_val(err) } }),
             AnswerRecord::Render(rendered) => json!({ "Render": wire_value(rendered) }),
+            AnswerRecord::RenderFailed(err) => json!({ "RenderFailed": err_val(err) }),
             AnswerRecord::ToolCall(Ok(tool)) => json!({
                 "ToolCall": {
                     "Ok": {

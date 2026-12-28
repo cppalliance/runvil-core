@@ -14,8 +14,8 @@ crate-type = ["cdylib", "rlib"]
 # No `[dependencies]` of any kind: a library Plugin needs nothing from Runvil,
 # and this fixture proves it.
 
-# Only the end-to-end tests in `tests/it` use these: the loader to insert
-# the built library, the Plugin contract crate for `PackRegistry::new`,
+# Only the end-to-end tests in `tests/it` use these: the loader to open
+# the built library, the SDK for competing linked Plugins,
 # `libloading` to open the library the loader already holds and read its
 # counters, the Harness facade with tokio to run a prompt that calls the
 # fixture's tools, `harness-client` for the stock tokio timer that each
@@ -26,6 +26,7 @@ host-plugins.workspace = true
 libloading.workspace = true
 runvil-harness.workspace = true
 runvil-plugin.workspace = true
+runvil-plugin-sdk.workspace = true
 runvil-plugin-sys.workspace = true
 runvil-types.workspace = true
 serde_json.workspace = true

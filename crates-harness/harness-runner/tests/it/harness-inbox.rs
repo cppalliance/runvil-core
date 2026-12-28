@@ -3,7 +3,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
+use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, Recording, RunId, RunRecorder};
+use harness_runner::{BrokerSource, Replay, RunControl, RunHistory, RunSetup};
+use runvil_engine::{Prompt, ids::Provenance, vfs::VfsOp};
+use runvil_plugin_sdk as sdk;
+use runvil_types::{BoxFuture, Error, ModelId, Timestamp};
 use runvil_types::{ErrorCode, InferenceResponse, Message, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -509,59 +513,83 @@ async fn a_run_that_ends_with_messages_it_never_read_reports_them_unread_oldest_
     assert_eq!(messages(&records.records(report.run_id)), ["one", "two"]);
 }
 
-struct GatedRenderPack {
-    id: runvil_types::PackId,
-    gate: Arc<Notify>,
-    entered: Arc<Notify>,
+// SDK render is synchronous. In the single-section tests the first live
+// effect is Render. Hold it at its history gate so the inbox and render
+// become ready together, before the Engine resumes with its answer.
+#[derive(Default)]
+struct RenderGate {
+    entered: Notify,
+    release: Notify,
+    opened: std::sync::atomic::AtomicBool,
 }
 
-impl runvil_plugin::Pack for GatedRenderPack {
-    fn tools(&self) -> Vec<runvil_types::ToolDescriptor> {
-        let tool_id = runvil_types::ToolId::parse(&format!("{}/ping", self.id)).unwrap();
-        vec![tool_id.into_tool_info("ping", json!({"type": "object"}))]
+impl RenderGate {
+    fn setup(self: &Arc<Self>, recorder: Arc<dyn RunRecorder>, broker: ScriptedBroker) -> RunSetup {
+        RunSetup::restored(
+            Recording::paired(recorder, self.clone()),
+            BrokerSource::Ready(Arc::new(broker)),
+            Arc::new(crate::support::PendingTimer::default()),
+        )
+        .selected_model(ModelId::new("test", MODEL).unwrap())
     }
+    async fn deliver(&self, control: RunControl) {
+        self.entered.notified().await;
+        self.release.notify_one();
+        assert!(control.send("msg".to_owned()));
+    }
+}
 
-    fn render<'a>(
-        &'a self,
-        _cx: runvil_plugin::RenderContext<'a>,
-        offered: Vec<runvil_types::ToolDescriptor>,
-    ) -> runvil_types::BoxFuture<'a, Result<Vec<runvil_types::ToolDescriptor>, runvil_types::Error>>
-    {
-        let gate = Arc::clone(&self.gate);
-        let entered = Arc::clone(&self.entered);
+impl RunHistory for RenderGate {
+    fn start(
+        &self,
+        _: RunControl,
+        _: &Prompt,
+        _: &mut RunSetup,
+    ) -> Result<Option<Timestamp>, Error> {
+        Ok(None)
+    }
+    fn prepared(&self, _: RunId, _: serde_json::Value) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
+        Ok((Replay::Live, vec![]))
+    }
+    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
+        assert!(at.is_none());
         Box::pin(async move {
-            entered.notify_one();
-            gate.notified().await;
-            Ok(offered)
+            if !self.opened.swap(true, Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
         })
     }
+    fn unread(&self, _: &[String]) {}
+}
 
+// In sibling tests release the waiting inference as the render lands.
+#[derive(Clone)]
+struct RenderPack(Arc<dyn Fn() + Send + Sync>);
+impl sdk::Pack for RenderPack {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![sdk::ToolInfo::new("ping", "ping", json!({"type":"object"}))]
+    }
+    fn render(
+        &self,
+        _: &sdk::RenderContext<'_>,
+        offered: Vec<sdk::ToolInfo>,
+    ) -> Result<Vec<sdk::ToolInfo>, sdk::Refusal> {
+        (self.0)();
+        Ok(offered)
+    }
     fn call<'a>(
         &'a self,
-        _cx: runvil_plugin::ToolContext<'a>,
-        _args: serde_json::Value,
-    ) -> runvil_types::BoxFuture<'a, Result<runvil_types::ToolOutput, runvil_types::Error>> {
-        Box::pin(async { Ok(runvil_types::ToolOutput::trusted("ok")) })
+        _: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async { Ok(sdk::ToolOutput::trusted("ok")) })
     }
 }
-
-fn gated_render_host(gate: &Arc<Notify>, entered: &Arc<Notify>) -> Arc<harness_runner::Host> {
-    let gate = Arc::clone(gate);
-    let entered = Arc::clone(entered);
-    harness_runner::Host::builder(harness_runner::FindTextPrompt::new("unused", ""))
-        .with_rust_plugin(move |packs| {
-            packs.insert(
-                runvil_plugin::PackInfo::new("tests/render"),
-                move |id: &runvil_types::PackId| {
-                    Ok(Arc::new(GatedRenderPack {
-                        id: id.clone(),
-                        gate: Arc::clone(&gate),
-                        entered: Arc::clone(&entered),
-                    }) as Arc<dyn runvil_plugin::Pack>)
-                },
-            )
-        })
-        .build()
+fn rendering(action: impl Fn() + Send + Sync + 'static) -> Arc<harness_runner::Host> {
+    crate::support::linked!(RenderPack, RenderPack(Arc::new(action)), "tests/render")
 }
 
 #[tokio::test]
@@ -661,8 +689,7 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
              return status .. '|' .. (ok and 'none' or tasks.receive())",
         )],
     );
-    let gate = Arc::new(Notify::new());
-    let entered = Arc::new(Notify::new());
+
     let broker = ScriptedBroker::replying();
     let rounds = broker.rounds();
     let records = Arc::new(MemoryRecorder::new());
@@ -671,19 +698,16 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
             control.stop_round();
         }
     });
+    let gate = Arc::new(RenderGate::default());
     let harness = launch(
-        gated_render_host(&gate, &entered),
+        rendering(|| {}),
         &deliver_prompt,
-        setup(recorder, broker),
+        gate.setup(recorder, broker),
     );
     slot.set(harness.control()).unwrap();
-    let report = run_beside(harness, |control| async move {
-        entered.notified().await;
-        gate.notify_one();
-        assert!(control.send("msg".to_owned()));
-    })
-    .await
-    .expect("the run is reported");
+    let report = run_beside(harness, |control| gate.deliver(control))
+        .await
+        .expect("the run is reported");
     assert_eq!(report.result, Ok("false:canceled|msg".to_owned()));
     assert_eq!(rounds.lock().unwrap().len(), 0);
 
@@ -707,8 +731,7 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
             ),
         ],
     );
-    let render_gate = Arc::new(Notify::new());
-    let render_entered = Arc::new(Notify::new());
+
     let ping_gate = Arc::new(Notify::new());
     let ping_entered = Arc::new(Notify::new());
     let loop_calls = Arc::new(AtomicUsize::new(0));
@@ -737,15 +760,13 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
         }
     });
     let harness = launch(
-        gated_render_host(&render_gate, &render_entered),
+        rendering(move || ping_gate.notify_one()),
         &sibling_prompt,
         setup(recorder, broker),
     );
     slot.set(harness.control()).unwrap();
     let report = run_beside(harness, |_control| async move {
-        tokio::join!(render_entered.notified(), ping_entered.notified());
-        render_gate.notify_one();
-        ping_gate.notify_one();
+        ping_entered.notified().await;
     })
     .await
     .expect("the run is reported");
@@ -764,28 +785,23 @@ async fn a_stop_raised_as_the_rendered_step_records_its_round_drops_it_after_the
         local status = ok and 'ok' or ('false:' .. err.kind)\n\
         return status .. '|' .. (ok and 'none' or tasks.receive())\n```\n";
 
-    let gate = Arc::new(Notify::new());
-    let entered = Arc::new(Notify::new());
     let records = Arc::new(MemoryRecorder::new());
     let (recorder, slot) = hooked_recorder(&records, |record, control| {
         if record.kind == RecordKind::Effect && record.payload.get("Chat").is_some() {
             control.stop_round();
         }
     });
+    let gate = Arc::new(RenderGate::default());
     let harness = launch(
-        gated_render_host(&gate, &entered),
+        rendering(|| {}),
         prompt,
-        setup(recorder, ScriptedBroker::replying()),
+        gate.setup(recorder, ScriptedBroker::replying()),
     );
     slot.set(harness.control()).unwrap();
 
-    let report = run_beside(harness, |control| async move {
-        entered.notified().await;
-        gate.notify_one();
-        assert!(control.send("msg".to_owned()));
-    })
-    .await
-    .expect("the run is reported");
+    let report = run_beside(harness, |control| gate.deliver(control))
+        .await
+        .expect("the run is reported");
     let trail = records.records(report.run_id);
     let message = trail
         .iter()
@@ -825,8 +841,6 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
         ## Holder\n\n```lua\n\
         return tostring(pcall(models.infer, 'held'))\n```\n";
 
-    let render_gate = Arc::new(Notify::new());
-    let render_entered = Arc::new(Notify::new());
     let ping_gate = Arc::new(Notify::new());
     let ping_entered = Arc::new(Notify::new());
     let loop_calls = Arc::new(AtomicUsize::new(0));
@@ -860,16 +874,14 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
         }
     });
     let harness = launch(
-        gated_render_host(&render_gate, &render_entered),
+        rendering(move || ping_gate.notify_one()),
         prompt,
         setup(recorder, broker),
     );
     slot.set(harness.control()).unwrap();
 
     let report = run_beside(harness, |_control| async move {
-        tokio::join!(render_entered.notified(), ping_entered.notified());
-        render_gate.notify_one();
-        ping_gate.notify_one();
+        ping_entered.notified().await;
     })
     .await
     .expect("the run is reported");
@@ -884,22 +896,18 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
 
 /// A Pack whose `hold` tool yields once cooperatively and then parks on
 /// `gate`.
+#[derive(Clone)]
 struct YieldingHoldPack {
-    id: runvil_types::PackId,
     gate: Arc<Notify>,
 }
-
-impl runvil_plugin::Pack for YieldingHoldPack {
-    fn tools(&self) -> Vec<runvil_types::ToolDescriptor> {
-        let tool_id = runvil_types::ToolId::parse(&format!("{}/hold", self.id)).unwrap();
-        vec![tool_id.into_tool_info("hold", json!({"type": "object"}))]
+impl sdk::Pack for YieldingHoldPack {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![sdk::ToolInfo::new("hold", "hold", json!({"type":"object"}))]
     }
-
     fn call<'a>(
         &'a self,
-        _cx: runvil_plugin::ToolContext<'a>,
-        _args: serde_json::Value,
-    ) -> runvil_types::BoxFuture<'a, Result<runvil_types::ToolOutput, runvil_types::Error>> {
+        _: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
         let gate = Arc::clone(&self.gate);
         Box::pin(async move {
             let mut yielded = false;
@@ -913,26 +921,19 @@ impl runvil_plugin::Pack for YieldingHoldPack {
             })
             .await;
             gate.notified().await;
-            Ok(runvil_types::ToolOutput::trusted("held"))
+            Ok(sdk::ToolOutput::trusted("held"))
         })
     }
 }
 
 fn yielding_hold_host(tool_gate: &Arc<Notify>) -> Arc<harness_runner::Host> {
-    let tg = Arc::clone(tool_gate);
-    harness_runner::Host::builder(harness_runner::FindTextPrompt::new("unused", ""))
-        .with_rust_plugin(move |packs| {
-            packs.insert(
-                runvil_plugin::PackInfo::new("tests/yield"),
-                move |id: &runvil_types::PackId| {
-                    Ok(Arc::new(YieldingHoldPack {
-                        id: id.clone(),
-                        gate: Arc::clone(&tg),
-                    }) as Arc<dyn runvil_plugin::Pack>)
-                },
-            )
-        })
-        .build()
+    crate::support::linked!(
+        YieldingHoldPack,
+        YieldingHoldPack {
+            gate: tool_gate.clone()
+        },
+        "tests/yield"
+    )
 }
 
 fn yielding_landed_broker(

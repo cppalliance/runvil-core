@@ -3,14 +3,12 @@
 //! RV_PACK_RENDER's `RvPackRenderArgs` carry, and the senders of
 //! RV_PACK_NEW, RV_PACK_RENDER, and RV_PACK_DELETE.
 
-use std::borrow::Cow;
 use std::ffi::c_void;
 use std::mem;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::detail::pack_id;
-use runvil_plugin::{NativePrelude, Pack, PackFactory, RenderContext, ToolContext};
+use runvil_plugin::{NativePrelude, Pack, RenderContext, ToolContext};
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_RENDER, RvCall, RvPackHelpArgs,
@@ -41,43 +39,6 @@ mod tests;
 const TOOL_INFO: Shape = shape!("add_tool", "info", "RvToolInfo");
 const TOOL_JSON: Field = field!("the tool's JSON", 262_144, RV_MAX_TOOL_JSON);
 const HELP_TEXT: Field = field!("the help text", 131_072, RV_MAX_HELP);
-
-/// A standalone registry has no execution boundary across factories.
-/// Each invocation starts a private run; help only needs the Plugin.
-pub(crate) struct EntryPackFactory {
-    plugin: Arc<Plugin>,
-    fqn: Arc<str>,
-    resources: HostResources,
-}
-
-impl EntryPackFactory {
-    pub(crate) fn new(plugin: Arc<Plugin>, fqn: Arc<str>, resources: HostResources) -> Self {
-        Self {
-            plugin,
-            fqn,
-            resources,
-        }
-    }
-}
-
-impl PackFactory for EntryPackFactory {
-    fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        self.plugin
-            .attach_with(&self.resources)?
-            .begin_run(self.resources.clone())?
-            .new_pack(&self.fqn)
-    }
-
-    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
-        self.plugin.catalog(&self.fqn)
-    }
-
-    fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
-        self.plugin
-            .help(&self.fqn, tool)
-            .map(|text| text.map(Cow::Owned))
-    }
-}
 
 impl RunHandle {
     /// Creates a required Pack using this run's resources. Await
@@ -837,7 +798,7 @@ impl Plugin {
         self.packs()
             .iter()
             .find(|info| info.fqn.as_ref() == fqn)
-            .and_then(|info| pack_id(&info.fqn))
+            .and_then(runvil_plugin::PackDescriptor::pack_id)
             .ok_or_else(|| {
                 Error::from_text(
                     ErrorCode::ToolOther,

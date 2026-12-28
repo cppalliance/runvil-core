@@ -9,25 +9,10 @@
 use super::*;
 
 /// A Host holding `runvil/web`, `runvil/kit`, and `acme/poop`, each
-/// offering one tool, beside `acme/offline`, inserted unavailable.
+/// offering one tool, beside `acme/offline`, refusing attachment.
 fn vendors() -> TestHost {
-    let mut registry = PackRegistry::new();
-    for (fqn, tools) in [
-        ("runvil/web", ["web/fetch"]),
-        ("runvil/kit", ["kit/use"]),
-        ("acme/poop", ["poop/scoop"]),
-    ] {
-        registry
-            .insert(info(fqn), listed(offering(&tools)))
-            .unwrap();
-    }
-    registry
-        .insert_unavailable(
-            info("acme/offline"),
-            Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
-        )
-        .unwrap();
-    TestHost::from_registry(registry)
+    listed_plugin!(Vendors,"runvil/web":&["fetch"];"runvil/kit":&["use"];"acme/poop":&["scoop"]);
+    with_offline::<Vendors>()
 }
 
 #[test]
@@ -206,14 +191,13 @@ fn refusals_name_the_linked_prompt_that_declares_a_pack_and_read_a_shared_entry_
 
 #[test]
 fn the_preludes_are_one_for_each_usable_pack_that_any_of_the_prompts_declares() {
-    let with_prelude = |fqn: &'static str| (info(fqn).prelude("local pack = ...\n"), Value::Null);
-    let host = host(&[
-        with_prelude("runvil/first"),
-        with_prelude("acme/second"),
-        with_prelude("runvil/third"),
-        with_prelude("runvil/fourth"),
-        (info("runvil/plain"), Value::Null),
-    ]);
+    listed_plugin!(Preludes,
+        "runvil/first"=>"local pack = ...":&[];
+        "acme/second"=>"local pack = ...":&[];
+        "runvil/third"=>"local pack = ...":&[];
+        "runvil/fourth"=>"local pack = ...":&[];
+        "runvil/plain":&[]);
+    let host = host::<Preludes>();
     let prompt = linking(
         "uses:\n  - third\n",
         &[
@@ -229,9 +213,9 @@ fn the_preludes_are_one_for_each_usable_pack_that_any_of_the_prompts_declares() 
         .collect();
     assert_eq!(
         order,
-        ["third", "first", "second"],
+        ["third", "first", "second", "plain"],
         "the prompt's, then each linked prompt's in the order of the prompts' names: a Pack \
          two prompts declare once, and none for `fourth`, which no prompt declares, for \
-         `plain`, which has no prelude, or for `gone`, which the Host lacks"
+         `gone`, which the Host lacks; `plain` has only a native opener"
     );
 }

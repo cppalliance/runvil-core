@@ -6,8 +6,8 @@
 //! - Depends only on `runvil-types` and `serde_json` among workspace and
 //!   external crates, with no async runtime, HTTP client, or Engine crate.
 //! - Resource names follow the two-segment `vendor/name` grammar with at most
-//!   64 bytes per segment. Duplicate or malformed names leave `HostResources`
-//!   unchanged.
+//!   64 bytes per segment. Invalid names and duplicate `provide` calls
+//!   leave the map unchanged.
 //! - `Debug` formats only the registered resource names and never reads or
 //!   prints any resource value.
 
@@ -30,9 +30,15 @@ type Read = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 /// `runvil/web-search`. What a resource holds is between the Host and the
 /// Plugins that read it.
 ///
-/// Every tool call is lent the resources as they are when the call starts.
-/// A clone shares the functions. Its `Debug` lists the names and never a
-/// value, because a value can hold a key.
+/// Keys identify values, not access rights. Each Plugin sees the whole
+/// snapshot. A clone owns its map but shares its reader functions. `Debug`
+/// lists names only, because a value can hold a key.
+///
+/// Live load, attachment, run start, Pack creation, native prelude open,
+/// render and invocation take snapshots. Each snapshot calls each reader
+/// once. A batch of attachments shares one snapshot. Preparation reuses
+/// creation's snapshot and later tool steps reuse the invocation's.
+/// Restore, replay, help and teardown use an empty object.
 #[derive(Clone, Default)]
 pub struct HostResources {
     /// The function that reads each resource, by the resource's name.
@@ -46,11 +52,8 @@ impl HostResources {
         HostResources::default()
     }
 
-    /// Offers what `read` returns under `name`. The loader calls `read`
-    /// each time a tool call starts, on the run's own task, so it
-    /// returns at once. `None` leaves the resource out of that call. A
-    /// `read` that panics ends that one tool call, as a panic in the
-    /// call does.
+    /// Offers what `read` returns under `name`. Readers must return promptly.
+    /// `None` omits a value and a panic fails the operation.
     ///
     /// # Errors
     /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error that
@@ -63,16 +66,6 @@ impl HostResources {
         name: &str,
         read: impl Fn() -> Option<Value> + Send + Sync + 'static,
     ) -> Result<(), Error> {
-        let two_segments = name
-            .split_once('/')
-            .is_some_and(|(vendor, resource)| is_segment(vendor) && is_segment(resource));
-        if !two_segments {
-            return Err(make_refusal_error(
-                "invalid_name",
-                format!("resource name `{name}` is not a vendor/name pair"),
-                name,
-            ));
-        }
         if self.readers.contains_key(name) {
             return Err(make_refusal_error(
                 "duplicate_name",
@@ -80,8 +73,36 @@ impl HostResources {
                 name,
             ));
         }
+        self.set(name, read)
+    }
+
+    /// Inserts or replaces the reader for `name` in this map.
+    ///
+    /// # Errors
+    /// Returns `InvalidValue` with reason `invalid_name` without changing
+    /// the map if `name` fails the same checks as [`Self::provide`].
+    pub fn set(
+        &mut self,
+        name: &str,
+        read: impl Fn() -> Option<Value> + Send + Sync + 'static,
+    ) -> Result<(), Error> {
+        if !name
+            .split_once('/')
+            .is_some_and(|(vendor, resource)| is_segment(vendor) && is_segment(resource))
+        {
+            return Err(make_refusal_error(
+                "invalid_name",
+                format!("resource name `{name}` is not a vendor/name pair"),
+                name,
+            ));
+        }
         self.readers.insert(name.to_owned(), Arc::new(read));
         Ok(())
+    }
+
+    /// Removes the reader from this map and returns whether it was present.
+    pub fn remove(&mut self, name: &str) -> bool {
+        self.readers.remove(name).is_some()
     }
 
     fn text(&self) -> String {

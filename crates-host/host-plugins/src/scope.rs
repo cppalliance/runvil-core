@@ -13,9 +13,7 @@ use runvil_plugin::{Pack, PackDescriptor};
 use runvil_types::{Error, ErrorCode};
 use serde_json::Value;
 
-use crate::set::{
-    FACTORY_PANICKED, Installed, PackBinding, PluginSet, PluginSlot, not_found_pack_error,
-};
+use crate::set::{PluginSet, PluginSlot, not_found_pack_error};
 
 /// Reason reported when a Pack's `ready` future panics.
 const READY_PANICKED: &str = "the Pack panicked in ready";
@@ -86,14 +84,7 @@ impl PluginSet {
         let snapshot = host_plugin_loader::read_resources(resources)?;
         let mut entries = Vec::with_capacity(selected_set.plugins.len());
         for plugin in &selected_set.plugins {
-            if plugins.iter().any(|name| name == plugin.name()) {
-                entries.push(Ok(host_plugin_loader::attach_snapshot(plugin, &snapshot)?));
-            } else {
-                entries.push(Err(Error::setup(
-                    "plugins",
-                    "Plugin disabled for this Host",
-                )));
-            }
+            entries.push(Ok(host_plugin_loader::attach_snapshot(plugin, &snapshot)?));
         }
         Ok(AttachedPlugins {
             set: selected_set,
@@ -117,19 +108,16 @@ impl AttachedPlugins {
 
     /// Checks whether `pack` (`vendor/name` or bare Pack id) is available on
     /// this attachment: `None` when absent, `Some(Ok(descriptor))` when
-    /// installed with a usable factory/attachment, or `Some(Err(reason))` when
-    /// inserted unavailable or refused at attachment.
+    /// attached successfully or `Some(Err(reason))` when attachment failed.
     #[must_use]
     pub fn pack_state(&self, pack: &str) -> Option<Result<&PackDescriptor, String>> {
         let installed = self.set.packs.lookup(pack)?;
-        match &installed.binding {
-            Err(reason) => Some(Err(reason.clone())),
-            Ok(PackBinding::Rust(_)) => Some(Ok(&installed.info)),
-            Ok(PackBinding::Plugin(PluginSlot(slot))) => match &self.attachments[*slot] {
-                Ok(_) => Some(Ok(&installed.info)),
-                Err(error) => Some(Err(error.to_string())),
-            },
-        }
+        Some(
+            self.attachments[installed.slot.0]
+                .as_ref()
+                .map(|_| &installed.info)
+                .map_err(ToString::to_string),
+        )
     }
 
     /// Starts a new execution scope over these attachments with `resources`.
@@ -178,7 +166,7 @@ impl PluginRun {
     /// # Errors
     /// Returns `NotFound` when `pack` is not installed, the attachment or run
     /// error when the owning C Plugin refused `RV_HOST_ATTACH` or
-    /// `RV_RUN_BEGIN`, or `ToolOther` when the factory or `ready` fails or panics.
+    /// `RV_RUN_BEGIN`, or an error from Pack creation or readiness.
     pub async fn pack(&mut self, pack: &str) -> Result<Arc<dyn Pack>, Error> {
         let instance = self.open_pack(pack, true)?;
         await_ready(&instance).await?;
@@ -206,13 +194,9 @@ impl PluginRun {
     /// is `true` and `"extra"` when `false` to C Plugins.
     ///
     /// # Errors
-    /// Returns `NotFound` when `pack` is not in the set, or the registration,
-    /// attachment, run-begin, or factory error.
+    /// Returns `NotFound` for an unknown Pack, or an attachment, run or creation error.
     pub fn open_pack(&mut self, pack: &str, required: bool) -> Result<Arc<dyn Pack>, Error> {
-        let Some(installed) = self.attached.set.packs.lookup(pack).cloned() else {
-            return Err(not_found_pack_error(pack));
-        };
-        self.create_installed(&installed, CreateMode::Live { required }, None)
+        self.create(pack, required, None)
     }
 
     /// Instantiates `pack` synchronously with `resources` captured once for
@@ -226,35 +210,33 @@ impl PluginRun {
         required: bool,
         resources: &HostResources,
     ) -> Result<Arc<dyn Pack>, Error> {
-        let Some(installed) = self.attached.set.packs.lookup(pack).cloned() else {
-            return Err(not_found_pack_error(pack));
-        };
-        self.create_installed(&installed, CreateMode::Live { required }, Some(resources))
+        self.create(pack, required, Some(resources))
     }
 
     /// Restores `pack` (`vendor/name` or bare Pack id) from `recorded_tools`
     /// and `metadata` without awaiting [`Pack::ready`].
     ///
     /// # Errors
-    /// Returns `NotFound` when `pack` is not in the set, or the registration,
-    /// attachment, run-begin, or restoration error.
+    /// Returns `NotFound` for an unknown Pack, or an attachment, run or restoration error.
     pub fn restore_pack(
         &mut self,
         pack: &str,
         recorded_tools: &[Value],
         metadata: &Value,
     ) -> Result<Arc<dyn Pack>, Error> {
-        let Some(installed) = self.attached.set.packs.lookup(pack).cloned() else {
-            return Err(not_found_pack_error(pack));
-        };
-        self.create_installed(
-            &installed,
-            CreateMode::Restore {
-                recorded_tools,
-                metadata,
-            },
-            None,
-        )
+        let (slot, fqn) = self.resolve(pack)?;
+        self.restore_run_for_slot(slot)?
+            .restore_pack(&fqn, recorded_tools, metadata)
+    }
+
+    fn resolve(&self, pack: &str) -> Result<(PluginSlot, Arc<str>), Error> {
+        let installed = self
+            .attached
+            .set
+            .packs
+            .lookup(pack)
+            .ok_or_else(|| not_found_pack_error(pack))?;
+        Ok((installed.slot, Arc::clone(&installed.info.fqn)))
     }
 
     fn run_for_slot(&mut self, PluginSlot(index): PluginSlot) -> Result<&Arc<RunHandle>, Error> {
@@ -284,67 +266,21 @@ impl PluginRun {
             .map_err(Clone::clone)
     }
 
-    fn create_installed(
+    fn create(
         &mut self,
-        installed: &Installed,
-        mode: CreateMode<'_>,
-        override_resources: Option<&HostResources>,
+        pack: &str,
+        required: bool,
+        resources: Option<&HostResources>,
     ) -> Result<Arc<dyn Pack>, Error> {
-        match &installed.binding {
-            Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
-            Ok(PackBinding::Rust(factory)) => {
-                match catch_unwind(AssertUnwindSafe(|| factory.new_pack(&installed.id))) {
-                    Ok(result) => result,
-                    Err(panic) => {
-                        tracing::error!(
-                            pack = %installed.id,
-                            fqn = installed.info.fqn.as_ref(),
-                            panic = panic_message(&*panic),
-                            "Pack factory panicked"
-                        );
-                        Err(Error::from_text(ErrorCode::ToolOther, FACTORY_PANICKED))
-                    }
-                }
-            }
-            Ok(PackBinding::Plugin(slot)) => {
-                if let CreateMode::Restore {
-                    recorded_tools,
-                    metadata,
-                } = mode
-                {
-                    let run = Arc::clone(self.restore_run_for_slot(*slot)?);
-                    return run.restore_pack(&installed.info.fqn, recorded_tools, metadata);
-                }
-                let run = Arc::clone(self.run_for_slot(*slot)?);
-                match (mode, override_resources) {
-                    (CreateMode::Live { required: true }, Some(res)) => {
-                        run.new_pack_with(&installed.info.fqn, res)
-                    }
-                    (CreateMode::Live { required: true }, None) => {
-                        run.new_pack(&installed.info.fqn)
-                    }
-                    (CreateMode::Live { required: false }, Some(res)) => {
-                        run.extra_pack_with(&installed.info.fqn, res)
-                    }
-                    (CreateMode::Live { required: false }, None) => {
-                        run.extra_pack(&installed.info.fqn)
-                    }
-                    (CreateMode::Restore { .. }, _) => unreachable!(),
-                }
-            }
+        let (slot, fqn) = self.resolve(pack)?;
+        let run = self.run_for_slot(slot)?;
+        match (required, resources) {
+            (true, Some(res)) => run.new_pack_with(&fqn, res),
+            (true, None) => run.new_pack(&fqn),
+            (false, Some(res)) => run.extra_pack_with(&fqn, res),
+            (false, None) => run.extra_pack(&fqn),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum CreateMode<'a> {
-    Live {
-        required: bool,
-    },
-    Restore {
-        recorded_tools: &'a [Value],
-        metadata: &'a Value,
-    },
 }
 
 /// Awaits `pack.ready()`, catching panics during both future construction and

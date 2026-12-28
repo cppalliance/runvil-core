@@ -1,0 +1,169 @@
+//! Match each effect using the provenance supplied by the Harness. The
+//! journal never needs to infer identity from tool arguments or durations.
+
+use std::future::pending;
+use std::sync::{Arc, PoisonError};
+
+use runvil_harness::effect::{EffectAnswer, EffectId};
+use runvil_harness::harness::{
+    CancelAt, FileObservation, Record, RecordDetail, RecordKind, Replay, RunHistory, RunId,
+    make_recorder_error,
+};
+use runvil_harness::ids::Provenance;
+use runvil_harness::vfs::VfsOp;
+use runvil_harness::{Prompt, RunControl, RunSetup};
+use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, ModelDecisions, Timestamp};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::Shared;
+use crate::history_codec;
+
+impl RunHistory for Shared {
+    fn start(
+        &self,
+        control: RunControl,
+        prompt: &Prompt,
+        setup: &mut RunSetup,
+    ) -> Result<Option<Timestamp>, Error> {
+        self.start_program(control, prompt, setup)
+    }
+
+    fn recorded_packs(&self) -> Result<Option<serde_json::Value>, Error> {
+        self.saved_packs()
+    }
+
+    fn model_decisions(self: Arc<Self>) -> Option<Arc<dyn ModelDecisions>> {
+        Some(self)
+    }
+
+    fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.prepare_program(run, packs))
+    }
+
+    fn dispatched(&self, id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
+        self.state().rounds.dispatched(id.get(), round, binding);
+    }
+
+    fn replayed_prefix_len(&self) -> u64 {
+        Shared::replayed_prefix_len(self)
+    }
+
+    fn replay(&self, provenance: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
+        let state = self.state();
+        let key = (provenance.task.to_string(), provenance.seq);
+        let Some(&at) = state.answers.get(&key) else {
+            return Ok((Replay::Live, Vec::new()));
+        };
+        let row = &state.old[at];
+        if row.record.payload.get("Vfs").is_some() {
+            // Lua stores are private and start empty. Recompute inline and
+            // compare the whole answer at the normal recorder boundary.
+            return Ok((Replay::Live, Vec::new()));
+        }
+        let replay = if state.stopped.contains(&at) {
+            Replay::Stopped
+        } else {
+            Replay::Recorded {
+                at,
+                answer: history_codec::restore(row)?,
+            }
+        };
+        let mut files = Vec::new();
+        if let Some(children) = state.files.get(&key) {
+            for &turn in children {
+                let op = VfsOp::deserialize(&state.old[turn].record.payload["Vfs"]["op"])
+                    .map_err(|_| make_recorder_error("invalid nested file operation"))?;
+                files.push((turn, op));
+            }
+        }
+        Ok((replay, files))
+    }
+
+    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let allowed = if let Some(turn) = at {
+                self.turn(turn).await;
+                !self.diverged()
+            } else {
+                self.replayed().await
+            };
+            if !allowed {
+                // The driver cancels outstanding futures on divergence.
+                pending::<()>().await;
+            }
+        })
+    }
+
+    fn cancel_at(&self, point: CancelAt, canceled: bool) -> bool {
+        canceled || self.cancel == Some(point)
+    }
+
+    fn unread(&self, texts: &[String]) {
+        *self.unread.lock().unwrap_or_else(PoisonError::into_inner) = texts.to_vec();
+    }
+}
+
+impl Shared {
+    /// Resolve private evidence while the typed value is still borrowed.
+    pub(crate) fn encode(
+        &self,
+        record: &Record,
+        detail: RecordDetail<'_>,
+    ) -> Result<Option<Value>, Error> {
+        match detail {
+            RecordDetail::Effect { id, effect }
+                if record.kind == RecordKind::Effect && record.effect_id == Some(id.get()) =>
+            {
+                let value = history_codec::request(effect)?;
+                if let runvil_harness::effect::Effect::Chat { round, .. } = effect {
+                    self.state().rounds.requested(id.get(), round.id);
+                }
+                Ok(Some(value))
+            }
+            RecordDetail::Answer { id, answer, file }
+                if record.kind == RecordKind::Answer && record.effect_id == Some(id.get()) =>
+            {
+                let observed = match file {
+                    Some(FileObservation::Live(file)) => Some(file),
+                    Some(FileObservation::Recorded(at)) => {
+                        let state = self.state();
+                        let saved = state
+                            .old
+                            .get(at)
+                            .filter(|row| {
+                                matches!(answer, EffectAnswer::VfsReceipt(_))
+                                    && row.record.kind == RecordKind::Answer
+                                    && row.record.payload == record.payload
+                                    && row.record.task_id == record.task_id
+                                    && row.record.task_seq == record.task_seq
+                            })
+                            .and_then(|row| row.answer.clone())
+                            .ok_or_else(|| {
+                                make_recorder_error("mismatched recorded file receipt")
+                            })?;
+                        return Ok(Some(saved));
+                    }
+                    None => None,
+                };
+                let mut detail = history_codec::answer(answer, observed)?;
+                if let EffectAnswer::Chat(Ok((reply, _))) = answer
+                    && let Some(reported) = reply
+                        .reported_model
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                    && let Some(fields) = &mut detail
+                {
+                    fields["attribution"] = serde_json::json!({"reported_model":reported});
+                }
+                Ok(detail)
+            }
+            RecordDetail::Inbox { after, .. }
+                if record.kind == RecordKind::Event && record.effect_id.is_none() =>
+            {
+                Ok(Some(serde_json::json!({"send_after":after})))
+            }
+            _ => Err(make_recorder_error("record and typed detail disagree")),
+        }
+    }
+}

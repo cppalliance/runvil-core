@@ -1,13 +1,13 @@
 //! Tests for the Host's Packs and each run's snapshot: `new` makes no
 //! Pack, and each snapshot makes its own instance of each Pack the run
-//! holds and of no other, a factory's refusal or panic leaving that Pack
+//! holds and of no other, a creation or readiness failure leaving that Pack
 //! unavailable to that run alone and never waited on, and a run with no
 //! user holding `runvil/user` unavailable; and the snapshot's roster,
 //! catalog, preludes, and calls.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
@@ -15,7 +15,8 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::packs::RosterEntry;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
-use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext, ToolFiles};
+use runvil_plugin::{Pack, ToolContext, ToolFiles};
+use runvil_plugin_sdk as sdk;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, PackId, Timestamp, ToolCallOrigin, ToolCaller,
     ToolDescriptor, ToolId, ToolOutput,
@@ -26,6 +27,114 @@ use super::{
     AttachedPlugins, Builtin, BuiltinPack, HostResources, Made, PackSet, PluginSet, RunPacks,
 };
 
+// Creation is synchronous on the test thread. Each load owns its own attempt count.
+thread_local! {static BUILT: RefCell<Vec<String>> = const {RefCell::new(Vec::new())};}
+struct Listed {
+    id: String,
+    tools: &'static [&'static str],
+    ready: &'static str,
+}
+impl sdk::Pack for Listed {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        self.tools
+            .iter()
+            .map(|&name| {
+                sdk::ToolInfo::new(
+                    name,
+                    "A listed tool.",
+                    json!({"type":"object","properties":{}}),
+                )
+            })
+            .collect()
+    }
+    fn prepare(
+        &self,
+        _: sdk::Preparation,
+        _: &str,
+    ) -> Option<BoxFuture<'static, Result<Value, sdk::Refusal>>> {
+        match self.ready {
+            "fails" => {
+                let reason = format!("{} will not be ready", self.id);
+                Some(Box::pin(async move { Err(sdk::Refusal::new(reason)) }))
+            }
+            "pends" => Some(Box::pin(std::future::pending())),
+            _ => None,
+        }
+    }
+    fn call<'a>(
+        &'a self,
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async move {
+            if cx.tool() == "probe" {
+                let outcome = cx.read_range("/probe", 0, 1).await;
+                return Ok(sdk::ToolOutput::trusted(format!("{outcome:?}")));
+            }
+            Ok(sdk::ToolOutput::trusted(format!(
+                "{0}:{0}/{1}",
+                self.id,
+                cx.tool()
+            )))
+        })
+    }
+}
+
+struct Offline;
+impl sdk::Plugin for Offline {
+    const NAME: &'static str = "offline";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/offline")];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+    fn attach_host(&self, _: &str) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
+        Err(sdk::Refusal::new("offline takes no configuration"))
+    }
+}
+
+// Each invocation declares the exact static SDK catalog for one scenario.
+macro_rules! listed_plugin {
+    ($plugin:ident, $($fqn:literal $(=> $lua:literal)? : $tools:expr $(, ready = $ready:literal)?);+ $(;)?) => {
+        struct $plugin(std::sync::atomic::AtomicUsize);
+        impl sdk::Plugin for $plugin {
+            const NAME: &'static str = "listed";
+            const VERSION: &'static str = "1";
+            const PACKS: &'static [sdk::PackInfo] = &[
+                $(sdk::PackInfo::new($fqn)$(.lua_prelude($lua))?),+
+            ];
+            fn load(_: &str) -> Result<Self, sdk::Refusal> {
+                Ok(Self(std::sync::atomic::AtomicUsize::new(0)))
+            }
+            fn new_pack(&self, pack: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+                let attempt = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match pack {
+                    $($fqn => listed(pack, $tools, concat!($($ready)?), attempt),)+
+                    _ => Err(sdk::Refusal::new("unknown pack")),
+                }
+            }
+        }
+    };
+}
+
+fn listed(
+    pack: &str,
+    tools: &'static [&'static str],
+    ready: &'static str,
+    attempt: usize,
+) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+    let id = pack.split_once('/').unwrap().1.to_owned();
+    BUILT.with_borrow_mut(|built| built.push(id.clone()));
+    match id.as_str() {
+        "broken" => Err(sdk::Refusal::new(
+            "backed needs a backend, and it was handed none",
+        )),
+        "flaky" | "pending" if attempt == 0 => {
+            Err(sdk::Refusal::new(format!("{id} is down for its first run")))
+        }
+        _ => Ok(Box::new(Listed { id, tools, ready })),
+    }
+}
+
 #[path = "packs-tests-linked.rs"]
 mod linked;
 #[path = "packs-tests-pick.rs"]
@@ -33,117 +142,11 @@ mod pick;
 #[path = "packs-tests-render.rs"]
 mod render;
 
-/// Configurable test Pack supporting tool lists, ready behavior (`"fails"`,
-/// `"pends"`, `"panic"`, `"panic-polled"`), `tools` panic (`"panic-tools"`),
-/// and file-probing calls (`"probe"`).
-struct Listed {
-    name: PackId,
-    tools: Vec<ToolDescriptor>,
-    mode: Option<String>,
-}
-
-impl Pack for Listed {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        assert_ne!(
-            self.mode.as_deref(),
-            Some("panic-tools"),
-            "the tools method breaks"
-        );
-        self.tools.clone()
-    }
-
-    fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
-        match self.mode.as_deref() {
-            Some("fails") => {
-                let reason = format!("{} will not be ready", self.name);
-                Box::pin(async move { Err(Error::from_text(ErrorCode::ToolOther, reason)) })
-            }
-            Some("pends") => Box::pin(std::future::pending()),
-            Some("panic-polled") => Box::pin(async { panic!("the ready future breaks") }),
-            Some("panic") => panic!("the ready method breaks"),
-            _ => Box::pin(async { Ok(()) }),
-        }
-    }
-
-    fn call<'a>(
-        &'a self,
-        cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        let probe = self.mode.as_deref() == Some("probe");
-        Box::pin(async move {
-            if probe {
-                let op = VfsOp::Exists {
-                    path: "/probe".to_owned(),
-                };
-                let outcome = cx.files().request(op).await;
-                return Ok(ToolOutput::trusted(format!("{outcome:?}")));
-            }
-            Ok(ToolOutput::trusted(format!("{}:{}", self.name, cx.tool())))
-        })
-    }
-}
-
-type Factory = Box<dyn Fn(&PackId) -> Result<Arc<dyn Pack>, Error> + Send + Sync>;
-
-fn new_listed(name: &PackId, config: &Value) -> Arc<dyn Pack> {
-    let tools = config["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|entry| listed_tool(entry["id"].as_str().unwrap()))
-        .collect();
-    Arc::new(Listed {
-        name: name.clone(),
-        tools,
-        mode: config["ready"].as_str().map(str::to_owned),
-    })
-}
-
-fn listed(config: Value) -> Factory {
-    Box::new(move |name: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(new_listed(name, &config)) })
-}
-
-fn recorded(config: Value, built: Arc<Mutex<Vec<String>>>) -> Factory {
-    Box::new(move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        built.lock().unwrap().push(name.to_string());
-        Ok(new_listed(name, &config))
-    })
-}
-
 fn listed_tool(id: &str) -> ToolDescriptor {
     ToolId::parse(id).unwrap().into_tool_info(
         "A listed tool.",
         json!({ "type": "object", "properties": {} }),
     )
-}
-
-fn backed(backend: Option<&'static str>) -> Factory {
-    Box::new(move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        if backend.is_none() {
-            return Err(Error::from_text(
-                ErrorCode::ToolOther,
-                "backed needs a backend, and it was handed none",
-            ));
-        }
-        Ok(new_listed(
-            name,
-            &json!({ "tools": [tool(&format!("{name}/use"))] }),
-        ))
-    })
-}
-
-const fn info(fqn: &'static str) -> PackInfo {
-    PackInfo::new(fqn)
-}
-
-fn tool(id: &str) -> Value {
-    json!({ "id": id })
-}
-
-fn offering(ids: &[&str]) -> Value {
-    let tools: Vec<Value> = ids.iter().map(|id| tool(id)).collect();
-    json!({ "tools": tools })
 }
 
 fn name(text: &str) -> PackId {
@@ -162,14 +165,8 @@ impl fmt::Debug for TestHost {
 }
 
 impl TestHost {
-    fn from_registry(registry: PackRegistry) -> Self {
-        let (set, _) = PluginSet::builder()
-            .with_rust_plugin(move |r| {
-                *r = registry;
-                Ok(())
-            })
-            .build();
-        let packs = PackSet::from_set(&set);
+    fn from_set(set: &Arc<PluginSet>) -> Self {
+        let packs = PackSet::from_set(set);
         let attached = set.attach();
         Self { packs, attached }
     }
@@ -183,21 +180,18 @@ impl TestHost {
     }
 }
 
-fn host(packs: &[(PackInfo, Value)]) -> TestHost {
-    host_with(
-        packs
-            .iter()
-            .map(|(info, config)| (*info, listed(config.clone())))
-            .collect(),
-    )
+fn host<P: sdk::Plugin>() -> TestHost {
+    TestHost::from_set(&PluginSet::builder().with_plugin(sdk::entry::<P>).build().0)
 }
 
-fn host_with(packs: Vec<(PackInfo, Factory)>) -> TestHost {
-    let mut registry = PackRegistry::new();
-    for (info, factory) in packs {
-        registry.insert(info, factory).unwrap();
-    }
-    TestHost::from_registry(registry)
+fn with_offline<P: sdk::Plugin>() -> TestHost {
+    TestHost::from_set(
+        &PluginSet::builder()
+            .with_plugin(sdk::entry::<P>)
+            .with_plugin(sdk::entry::<Offline>)
+            .build()
+            .0,
+    )
 }
 
 fn source(frontmatter: &str) -> String {
@@ -231,8 +225,7 @@ fn make<'a>(
     has_user: bool,
 ) -> (Vec<Made<'a>>, BTreeMap<PackId, Option<String>>) {
     let mut run = host.attached.begin_run(HostResources::new());
-    host.packs
-        .make(prompt, has_user, host.attached.plugin_set(), &mut run, None)
+    host.packs.make(prompt, has_user, &mut run, None)
 }
 
 fn begin(host: &TestHost, mut failures: BTreeMap<&str, String>, prompt: &Prompt) -> RunPacks {
@@ -305,7 +298,7 @@ fn refusal(run: &RunPacks, prompt: &Prompt) -> String {
 
 #[test]
 fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_ids() {
-    let empty_host = host(&[]);
+    let empty_host = TestHost::from_set(&PluginSet::builder().build().0);
     assert_eq!(
         empty_host
             .list()
@@ -314,25 +307,19 @@ fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_i
         BuiltinPack::ALL.map(BuiltinPack::fqn)
     );
     for info in empty_host.list() {
-        let (_, id_str) = info.fqn.split_once('/').unwrap();
         assert!(info.prelude.is_none(), "{} has a prelude", info.fqn);
         assert!(!info.description.is_empty(), "{}", info.fqn);
         assert!(Builtin.tools().is_empty());
-
-        for fqn in [info.fqn.clone(), format!("acme/{id_str}").into()] {
-            let mut offered = info.clone();
-            offered.fqn = fqn;
-            let err = PackRegistry::new()
-                .insert(offered, |_: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                    Ok(Arc::new(Builtin))
-                })
-                .expect_err("the registry refuses a built-in's name and its Pack id");
-            assert_eq!(
-                err.facts.get(&ErrorFact::Reason),
-                Some(&json!("pack_id_taken"))
-            );
-        }
     }
+    listed_plugin!(Reserved,"runvil/subagents":&[];"runvil/user":&[];"acme/subagents":&[];"acme/user":&[]);
+    let (set, reports) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Reserved>)
+        .build();
+    assert_eq!(reports[0].failures().len(), 4);
+    for error in reports[0].failures() {
+        assert_eq!(error.facts[&ErrorFact::Reason], "pack");
+    }
+    assert!(set.pack("user").is_none() && set.pack("subagents").is_none());
 
     assert_eq!(usable(&empty_host, &prompt("")), ["subagents"]);
     assert!(catalog_ids(&empty_host, &prompt("")).is_empty());
@@ -347,23 +334,15 @@ fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_i
 
 #[test]
 fn snapshot_roster_instance_isolation_and_user_pack_gate_hold() {
-    let built = Arc::new(Mutex::new(Vec::new()));
-    let host = host_with(vec![
-        (
-            info("acme/kit"),
-            recorded(offering(&["kit/a"]), Arc::clone(&built)),
-        ),
-        (
-            info("runvil/web"),
-            recorded(offering(&["web/fetch"]), Arc::clone(&built)),
-        ),
-    ]);
-    assert!(built.lock().unwrap().is_empty());
+    listed_plugin!(Pair,"acme/kit":&["a"];"runvil/web":&["fetch"]);
+    BUILT.take();
+    let host = host::<Pair>();
+    assert!(BUILT.take().is_empty());
     let plain = prompt("");
     let first = snapshot(&host, &plain).unwrap();
-    assert_eq!(*built.lock().unwrap(), ["kit", "web"]);
+    assert_eq!(BUILT.with_borrow(Clone::clone), ["kit", "web"]);
     let second = snapshot(&host, &plain).unwrap();
-    assert_eq!(*built.lock().unwrap(), ["kit", "web", "kit", "web"]);
+    assert_eq!(BUILT.take(), ["kit", "web", "kit", "web"]);
     for id in ["kit", "web"] {
         assert!(!Arc::ptr_eq(
             first.usable.get(&name(id)).unwrap(),
@@ -395,19 +374,11 @@ fn snapshot_roster_instance_isolation_and_user_pack_gate_hold() {
 
 #[test]
 fn a_pack_whose_id_an_unresolved_entry_names_is_never_made() {
-    let built = Arc::new(Mutex::new(Vec::new()));
-    let host = host_with(vec![
-        (
-            info("runvil/kit"),
-            recorded(offering(&["kit/a"]), Arc::clone(&built)),
-        ),
-        (
-            info("acme/poop"),
-            recorded(offering(&["poop/b"]), Arc::clone(&built)),
-        ),
-    ]);
+    listed_plugin!(Pair,"runvil/kit":&["a"];"acme/poop":&["b"]);
+    BUILT.take();
+    let host = host::<Pair>();
     let run = snapshot(&host, &prompt("uses:\n  - acme/kit\n")).unwrap();
-    assert_eq!(*built.lock().unwrap(), ["poop"]);
+    assert_eq!(BUILT.take(), ["poop"]);
     assert_eq!(
         run.roster.get(&name("kit")),
         Some(&unavailable_for("acme/kit is not installed"))
@@ -416,30 +387,10 @@ fn a_pack_whose_id_an_unresolved_entry_names_is_never_made() {
 }
 
 #[test]
-fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without_unwinding() {
-    // 1. Flaky factory refuses run 1 (skipping ready), then succeeds on run 2
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    let mut registry = PackRegistry::new();
-    registry
-        .insert(
-            info("acme/flaky"),
-            move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return Err(Error::from_text(
-                        ErrorCode::ToolOther,
-                        "flaky is down for its first run",
-                    ));
-                }
-                Ok(Arc::new(Listed {
-                    name: id.clone(),
-                    tools: vec![listed_tool("flaky/use")],
-                    mode: None,
-                }))
-            },
-        )
-        .unwrap();
-    let flaky_host = TestHost::from_registry(registry);
+fn creation_refusal_is_local_to_one_run_and_skips_readiness() {
+    listed_plugin!(Flaky,"acme/flaky":&["use"]);
+    BUILT.take();
+    let flaky_host = host::<Flaky>();
     let declares = prompt("uses:\n  - acme/flaky\n");
     assert!(flaky_host.check_declared(&declares).is_ok());
     let first = snapshot(&flaky_host, &declares).unwrap();
@@ -458,77 +409,77 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
         Some(&usable_from("acme"))
     );
     assert_eq!(snapshot_ids(&second), ["flaky/use"]);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-    // 2. Refused factory never has its `ready` polled
-    let p_calls = AtomicUsize::new(0);
-    let mut reg2 = PackRegistry::new();
-    reg2.insert(
-        info("acme/pending"),
-        move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
-            if p_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(Error::from_text(ErrorCode::ToolOther, "down"));
-            }
-            Ok(Arc::new(Listed {
-                name: id.clone(),
-                tools: Vec::new(),
-                mode: Some("pends".to_owned()),
-            }))
-        },
-    )
-    .unwrap();
-    let p_host = TestHost::from_registry(reg2);
+    assert_eq!(BUILT.take(), ["flaky", "flaky"]);
+    listed_plugin!(Pending,"acme/pending":&[], ready = "pends");
+    let p_host = host::<Pending>();
     let p_decl = prompt("uses:\n  - acme/pending\n");
     assert!(snapshot(&p_host, &p_decl).is_some());
     assert!(snapshot(&p_host, &p_decl).is_none());
+}
 
-    // 3. Panics in factory, `tools()`, `ready()`, and `ready()` future are caught and isolated
-    for (mode, expected_reason) in [
-        ("panic-factory", "the Pack's factory panicked"),
-        ("panic-tools", "the Pack panicked in tools"),
-        ("panic", "the Pack panicked in ready"),
-        ("panic-polled", "the Pack panicked in ready"),
+#[test]
+fn tools_and_readiness_panics_stay_local_to_the_pack() {
+    struct Brittle(&'static str);
+    impl Pack for Brittle {
+        fn tools(&self) -> Vec<ToolDescriptor> {
+            assert_ne!(self.0, "tools");
+            Vec::new()
+        }
+        fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
+            assert_ne!(self.0, "ready");
+            Box::pin(async {
+                assert_ne!(self.0, "poll");
+                Ok(())
+            })
+        }
+        fn call<'a>(
+            &'a self,
+            _: ToolContext<'a>,
+            _: Value,
+        ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+            unreachable!()
+        }
+    }
+    listed_plugin!(Pair,"acme/brittle":&[];"acme/good":&["echo"]);
+    let h = host::<Pair>();
+    let p = prompt("");
+    for (mode, reason) in [
+        ("tools", "the Pack panicked in tools"),
+        ("ready", "the Pack panicked in ready"),
+        ("poll", "the Pack panicked in ready"),
     ] {
-        let mut reg = PackRegistry::new();
-        reg.insert(
-            info("acme/brittle"),
-            move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                assert_ne!(mode, "panic-factory", "the brittle factory breaks");
-                Ok(Arc::new(Listed {
-                    name: id.clone(),
-                    tools: Vec::new(),
-                    mode: Some(mode.to_owned()),
-                }))
-            },
-        )
-        .unwrap();
-        let h = TestHost::from_registry(reg);
-        let decl = prompt("uses:\n  - acme/brittle\n");
-        let run = snapshot(&h, &decl).expect("snapshot catches panic");
+        let (mut made, unresolved) = make(&h, &p, false);
+        made.iter_mut()
+            .find(|m| m.id.as_str() == "brittle")
+            .unwrap()
+            .pack = Ok(Arc::new(Brittle(mode)));
+        assert!(
+            super::wait_ready(&mut made, &CancelHandle::new())
+                .now_or_never()
+                .unwrap()
+        );
+        let run = RunPacks::snapshot(&p, made, unresolved, None);
         assert_eq!(
             run.roster.get(&name("brittle")),
-            Some(&unavailable_for(expected_reason)),
-            "{mode}"
+            Some(&unavailable_for(reason))
         );
+        assert_eq!(snapshot_ids(&run), ["good/echo"]);
     }
 }
 
 #[test]
 fn tool_validation_and_prelude_ordering_follow_declared_packs() {
-    let h = host(&[(
-        info("runvil/kit"),
-        offering(&["kit/good", "other/escape", "kit/good"]),
-    )]);
-    assert_eq!(catalog_ids(&h, &prompt("")), ["kit/good"]);
-
-    let declared = info("runvil/declared").prelude("declared = {}\n");
-    let extra = info("runvil/extra").prelude("extra = {}\n");
-    let other = info("acme/other").prelude("other = {}\n");
-    let h = host(&[
-        (declared, offering(&["declared/a"])),
-        (extra, offering(&["extra/b"])),
-        (other, offering(&["other/c"])),
-    ]);
+    let tools = ["kit/good", "other/escape", "kit/good"].map(listed_tool);
+    assert_eq!(
+        super::validated(
+            &name("kit"),
+            tools.to_vec(),
+            &mut std::collections::BTreeSet::new()
+        ),
+        [listed_tool("kit/good")]
+    );
+    listed_plugin!(Preludes,"runvil/declared"=>"declared = {}":&["a"];"runvil/extra"=>"extra = {}":&["b"];"acme/other"=>"other = {}":&["c"]);
+    let h = host::<Preludes>();
     let p = prompt("uses:\n  - acme/other\n  - declared\n");
     assert_eq!(catalog_ids(&h, &p), ["declared/a", "extra/b", "other/c"]);
     let run = begin(&h, BTreeMap::new(), &p);
@@ -556,7 +507,7 @@ struct NotedFiles {
 impl ToolFiles for NotedFiles {
     fn request(&self, op: VfsOp) -> BoxFuture<'_, Result<VfsOutcome, VfsError>> {
         self.asked.lock().unwrap().push(op);
-        Box::pin(async { Ok(VfsOutcome::Bool(true)) })
+        Box::pin(async { Ok(VfsOutcome::Bytes(vec![1])) })
     }
 }
 
@@ -585,24 +536,20 @@ async fn call_with(
 
 #[tokio::test]
 async fn calls_route_by_pack_id_lend_caller_files_and_fail_for_unusable_packs() {
-    let h = host(&[
-        (
-            info("runvil/asks"),
-            json!({ "tools": [tool("asks/probe")], "ready": "probe" }),
-        ),
-        (info("runvil/one"), offering(&["one/echo"])),
-        (info("runvil/two"), offering(&["two/echo"])),
-    ]);
+    listed_plugin!(Calls,"runvil/asks":&["probe"];"runvil/one":&["echo"];"runvil/two":&["echo"]);
+    let h = host::<Calls>();
     let run = begin(&h, BTreeMap::new(), &prompt(""));
     let files = Arc::new(NotedFiles::default());
 
     let output = call_with(&run, "asks/probe", Arc::clone(&files) as _)
         .await
         .expect("the call answers");
-    assert_eq!(output.text(), "Ok(Bool(true))");
+    assert_eq!(output.text(), "Ok([1])");
     assert_eq!(
         *files.asked.lock().unwrap(),
-        [VfsOp::Exists {
+        [VfsOp::ReadRange {
+            offset: 0,
+            len: 1,
             path: "/probe".to_owned()
         }]
     );

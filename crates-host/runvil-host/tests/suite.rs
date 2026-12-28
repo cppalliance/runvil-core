@@ -6,15 +6,12 @@
 use runvil_host::client::{BaseUrl, Dialect, Endpoint, Model, WebSearchResource, provider_by_name};
 use runvil_host::keys::KeyStore;
 use runvil_host::mcp_registry::RegistryClient;
-use runvil_host::plugin::{Pack, PackInfo, ToolContext};
+use runvil_host::plugin::ToolContext;
 use runvil_host::vfs::{MemoryBackend, VfsOp, VfsOutcome, VfsRef};
 use runvil_host::{HostResources, PluginSet, provide_web_search};
 use runvil_plugin_sdk as sdk;
-use runvil_types::{
-    BoxFuture, Error, PackId, SecretString, ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId,
-    ToolOutput,
-};
-use serde_json::{Value, json};
+use runvil_types::{BoxFuture, SecretString, ToolCallOrigin, ToolCaller, ToolId};
+use serde_json::json;
 
 struct SearchPlugin;
 
@@ -81,17 +78,38 @@ impl runvil_host::plugin::ToolFiles for VfsFiles {
 
 struct LocalPack;
 
-impl Pack for LocalPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![ToolDescriptor::new("echo", "Echo.", json!({}))]
+impl sdk::Plugin for LocalPack {
+    const NAME: &'static str = "local";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/local")];
+
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+
+    fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Ok(Box::new(Self))
+    }
+
+    fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+        sdk::Pack::tools(self)
+    }
+}
+
+impl sdk::Pack for LocalPack {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![sdk::ToolInfo::new(
+            "echo",
+            "Echo.",
+            json!({"type":"object"}),
+        )]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(async { Ok(ToolOutput::trusted("local-ok")) })
+        _: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async { Ok(sdk::ToolOutput::trusted("local-ok")) })
     }
 }
 
@@ -99,11 +117,7 @@ impl Pack for LocalPack {
 async fn host_facade_composes_plugins_vfs_resources_keys_client_and_registry() {
     let (set, reports) = PluginSet::builder()
         .with_plugin(sdk::entry::<SearchPlugin>)
-        .with_rust_plugin(|packs| {
-            packs.insert(PackInfo::new("acme/local"), |_: &PackId| {
-                Ok(std::sync::Arc::new(LocalPack) as std::sync::Arc<dyn Pack>)
-            })
-        })
+        .with_plugin(sdk::entry::<LocalPack>)
         .build();
     assert!(reports.iter().all(|r| r.failures().is_empty()));
 
@@ -124,7 +138,7 @@ async fn host_facade_composes_plugins_vfs_resources_keys_client_and_registry() {
     let attached = set.attach();
     let mut run = attached.begin_run(resources);
     let search = run.pack("acme/search").await.expect("opens C Pack");
-    let local = run.pack("acme/local").await.expect("opens Rust Pack");
+    let local = run.pack("acme/local").await.expect("opens local Pack");
 
     let files = VfsFiles(vfs);
     let origin = ToolCallOrigin::new("main", ToolCaller::Script);
@@ -139,7 +153,7 @@ async fn host_facade_composes_plugins_vfs_resources_keys_client_and_registry() {
     let local_out = local
         .call(ToolContext::new(&echo_id, &origin, &files), json!({}))
         .await
-        .expect("calls Rust tool");
+        .expect("calls local tool");
     assert_eq!(local_out.into_text(), "local-ok");
 
     // KeyStore, Client/Endpoint, and RegistryClient are all reachable from `runvil-host`.

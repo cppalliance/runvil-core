@@ -6,13 +6,10 @@ use futures_util::FutureExt as _;
 use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
 };
-use harness_runner::{Host, RunControl, RunSetup};
-use runvil_plugin::{Pack, PackInfo, ToolContext, VfsOp};
-use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, PackId, ToolCall, ToolDescriptor,
-    ToolId, ToolOutput,
-};
-use serde_json::{Value, json};
+use harness_runner::{Host, RunControl};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, ToolCall};
+use serde_json::json;
 use tokio::sync::Notify;
 
 use super::{
@@ -22,7 +19,7 @@ use super::{
 use crate::scripted::{
     Held, HeldTimer, Listing, MODEL, ScriptedBroker, held_broker, hold_host, reply,
 };
-use crate::support::{assert_canceled, host_over, registry};
+use crate::support::assert_canceled;
 
 #[tokio::test]
 async fn a_stop_seen_between_steps_is_noted_there_and_a_run_given_it_drops_the_same_round() {
@@ -208,14 +205,11 @@ async fn a_stop_raised_while_the_loop_waits_is_noted_as_one_and_a_run_given_it_r
     };
     let (chat, tool, timer) = held();
     let memory = Arc::new(MemoryRecorder::new());
-    let harness = launch(
-        hold_host(&tool),
-        WAITS_ON_THREE,
-        RunSetup {
-            timer: Arc::new(HeldTimer(Arc::clone(&timer))),
-            ..setup(memory.clone(), held_broker(&chat))
-        },
-    );
+    let harness = launch(hold_host(&tool), WAITS_ON_THREE, {
+        let mut setup = setup(memory.clone(), held_broker(&chat));
+        setup.timer = Arc::new(HeldTimer(Arc::clone(&timer)));
+        setup
+    });
     let in_flight = [chat, tool, timer];
     let first = run_beside(harness, |control| async move {
         until("a round, a tool call, and a timer are in flight", || {
@@ -243,16 +237,13 @@ async fn a_stop_raised_while_the_loop_waits_is_noted_as_one_and_a_run_given_it_r
     let (chat, tool, timer) = held();
     let again = Arc::new(MemoryRecorder::new());
     let seed = memory.meta(FIRST_RUN).expect("the run began").seed;
-    let harness = launch(
-        hold_host(&tool),
-        WAITS_ON_THREE,
-        RunSetup {
-            timer: Arc::new(HeldTimer(Arc::clone(&timer))),
-            ..setup(again.clone(), held_broker(&chat))
-                .seed(seed)
-                .stops(stops.clone())
-        },
-    );
+    let harness = launch(hold_host(&tool), WAITS_ON_THREE, {
+        let mut setup = setup(again.clone(), held_broker(&chat))
+            .seed(seed)
+            .stops(stops.clone());
+        setup.timer = Arc::new(HeldTimer(Arc::clone(&timer)));
+        setup
+    });
     let second = run_beside(harness, |_control| async {})
         .await
         .expect("the run is reported");
@@ -486,8 +477,11 @@ async fn a_stop_a_surviving_call_raises_as_it_asks_for_a_file_keeps_its_request_
             Ok("chat:false:canceled|tool:true".to_owned()),
             Vec::from([(StopCheck::Waiting, 1)]),
             true,
-            Vec::from([(true, vfs_id, json!({ "Exists": { "path": "/note.md" } }))]),
-            Vec::from([(vfs_id, json!({ "VfsReceipt": { "Ok": { "Bool": false } } }))])
+            Vec::from([(true, vfs_id, json!({ "Stat": { "path": "/note.md" } }))]),
+            Vec::from([(
+                vfs_id,
+                json!({ "VfsReceipt": { "Err": { "kind": "not_found", "message": "not found: /note.md" } } })
+            )])
         )
     );
 
@@ -1189,8 +1183,6 @@ const KEEPS_BESIDE_A_ROUND: &str = "---\nname: keeps\ndescription: d\nrunvil: 0\
     ## Tool\n\n```lua\n\
     return 'tool:' .. tostring((pcall(tools.call, 'asks/ask')))\n```\n";
 
-const ASKS: PackInfo = PackInfo::new("tests/asks");
-
 const ASKS_ONCE: &str = "---\nname: asks\ndescription: d\nrunvil: 0\n\
     uses:\n  - tests/asks\n---\n\n\
     ## Only\n\n```lua\n\
@@ -1207,36 +1199,33 @@ enum Asking {
     SurvivesAStop(Arc<OnceLock<RunControl>>),
 }
 
+#[derive(Clone)]
 struct Asks {
-    tools: Vec<ToolDescriptor>,
+    tools: Vec<ToolInfo>,
     asking: Arc<Asking>,
     asked: Arc<AtomicBool>,
 }
 
 impl Pack for Asks {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         self.tools.clone()
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
-            let exists = || VfsOp::Exists {
-                path: "/note.md".to_owned(),
-            };
             match &*self.asking {
                 Asking::Never => {}
                 Asking::Once => {
-                    let _ = cx.files().request(exists()).now_or_never();
+                    let _ = cx.stat("/note.md").now_or_never();
                 }
                 Asking::AfterAStop(control) => {
                     if let Some(control) = control.get() {
                         control.stop_round();
                     }
-                    let _ = cx.files().request(exists()).await;
+                    let _ = cx.stat("/note.md").await;
                 }
                 Asking::Survives(gate) => {
                     self.asked.store(true, Ordering::SeqCst);
@@ -1247,7 +1236,7 @@ impl Pack for Asks {
                     if let Some(control) = control.get() {
                         control.stop_round();
                     }
-                    let _ = cx.files().request(exists()).await;
+                    let _ = cx.stat("/note.md").await;
                     return Ok(ToolOutput::trusted("kept"));
                 }
             }
@@ -1261,23 +1250,22 @@ fn asks_host(asking: Asking, asked: &Arc<AtomicBool>) -> Arc<Host> {
     let survives = matches!(asking, Asking::Survives(_) | Asking::SurvivesAStop(_));
     let asking = Arc::new(asking);
     let asked = Arc::clone(asked);
-    let mut packs = registry(&[]);
-    packs
-        .insert(ASKS, move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-            Ok(Arc::new(Asks {
-                tools: Vec::from([ToolId::parse(&format!("{name}/ask"))
-                    .unwrap()
-                    .into_tool_info(
-                        "Ask for one file and wait.",
-                        json!({ "type": "object", "properties": {} }),
-                    )
-                    .with_survives_stop(survives)]),
-                asking: Arc::clone(&asking),
-                asked: Arc::clone(&asked),
-            }))
-        })
-        .unwrap();
-    host_over(packs)
+    crate::support::linked!(
+        Asks,
+        Asks {
+            tools: vec![
+                ToolInfo::new(
+                    "ask",
+                    "Ask for one file and wait.",
+                    json!({"type":"object","properties":{}})
+                )
+                .with_survives_stop(survives)
+            ],
+            asking,
+            asked,
+        },
+        "tests/asks"
+    )
 }
 
 fn calls_ask_once() -> ScriptedBroker {

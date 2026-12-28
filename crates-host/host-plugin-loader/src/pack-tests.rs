@@ -1,5 +1,5 @@
 //! Tests for the Packs a Plugin's entry point inserts: what reaches the
-//! registry, what one run's instance holds, what `add_tool` and the Pack
+//! Host, what one run's instance holds, what `add_tool` and the Pack
 //! `refuse` accept, and that RV_PACK_DELETE and RV_PLUGIN_UNLOAD each
 //! come once, in that order.
 
@@ -7,12 +7,11 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use runvil_plugin::PackRegistry;
-use runvil_types::{ErrorCode, ErrorFact, ToolDescriptor};
+use runvil_types::{ErrorCode, ToolDescriptor};
 use serde_json::json;
 
 use crate::fakes::*;
-use crate::plugin::{HostResources, insert_plugin};
+use crate::plugin::HostResources;
 
 #[path = "pack-tests-render.rs"]
 mod render;
@@ -44,18 +43,23 @@ pack_fake!(
 );
 
 #[test]
-fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flags() {
-    let mut packs = PackRegistry::new();
-    let plugin =
-        insert_into(&mut packs, good::entry, &HostResources::new()).expect("the Plugin loads");
+fn a_loaded_pack_makes_instances_with_tools_and_flags() {
+    let plugin = loaded(good::entry);
     assert_eq!(plugin.name(), "fake");
-    let listed: Vec<(&str, &str)> = packs
-        .list()
+    let listed: Vec<(&str, &str)> = plugin
+        .packs()
+        .iter()
         .map(|info| (info.fqn.as_ref(), info.description.as_ref()))
         .collect();
     assert_eq!(listed, [(FAKE_PACK, "A fake Pack")]);
 
-    let pack = made(good::entry);
+    let pack = plugin
+        .attach()
+        .unwrap()
+        .begin_run(HostResources::new())
+        .unwrap()
+        .new_pack(FAKE_PACK)
+        .unwrap();
     assert_eq!(good::WELL_FORMED.load(Ordering::SeqCst), 1);
     assert_eq!(*good::PACK_NAME.lock().expect("the lock holds"), FAKE_PACK);
     let tools = pack.tools();
@@ -228,18 +232,20 @@ pack_fake!(
 
 #[test]
 fn pack_instances_keep_plugin_loaded_delete_once_with_pointer_and_unload_last() {
-    let mut packs = PackRegistry::new();
-    drop(insert_into(&mut packs, kept::entry, &HostResources::new()).expect("the Plugin loads"));
+    let host = loaded(kept::entry).attach().unwrap();
     assert_eq!(kept::UNLOADS.load(Ordering::SeqCst), 0);
-    let (_info, id, factory) = packs
-        .into_entries()
-        .find(|(info, _, _)| info.fqn.as_ref() == FAKE_PACK)
-        .expect("the Plugin inserted its Pack");
-    let factory = factory.expect("the Pack is usable");
-    let first = factory.new_pack(&id).expect("the first run's instance");
-    let second = factory.new_pack(&id).expect("the second run's instance");
+    let first = host
+        .begin_run(HostResources::new())
+        .unwrap()
+        .new_pack(FAKE_PACK)
+        .unwrap();
+    let second = host
+        .begin_run(HostResources::new())
+        .unwrap()
+        .new_pack(FAKE_PACK)
+        .unwrap();
     assert!(!Arc::ptr_eq(&first, &second));
-    drop(factory);
+    drop(host);
     drop(first);
     assert_eq!(kept::DELETES.load(Ordering::SeqCst), 1);
     assert_eq!(kept::DELETED.load(Ordering::SeqCst), instance(PACK_TAG));
@@ -267,31 +273,6 @@ fn pack_instances_keep_plugin_loaded_delete_once_with_pointer_and_unload_last() 
         *kept::ORDER.lock().expect("the lock holds"),
         [RV_PACK_DELETE, RV_PACK_DELETE, RV_PLUGIN_UNLOAD]
     );
-}
-
-#[test]
-fn a_pack_the_registry_refuses_is_a_failure_and_its_plugin_stays_in_the_report() {
-    let mut packs = PackRegistry::new();
-    let resources = HostResources::new();
-    // Reserve the name without touching the lifetime test's unload counter.
-    let first = script_pack_new(|_| RV_ERR_UNSUPPORTED);
-    let _first = insert_into(&mut packs, first, &resources).expect("the first Plugin loads");
-    let report = insert_plugin(&mut packs, good::entry, &resources);
-    let [failure] = report.failures() else {
-        panic!("the Pack name is taken, got {:?}", report.failures());
-    };
-    assert_eq!(failure.code, ErrorCode::PluginLoadFailed);
-    assert_eq!(reason(failure), Some("pack"));
-    assert_eq!(failure.facts.get(&ErrorFact::Name), Some(&json!(FAKE_PACK)));
-    assert_eq!(
-        failure.message,
-        "the Pack acme/fake of the Plugin fake was not inserted: Pack `acme/fake` is already in \
-         the registry"
-    );
-    let [plugin] = report.plugins() else {
-        panic!("the Plugin loaded, got {:?}", report.plugins());
-    };
-    assert_eq!(plugin.name(), "fake");
 }
 
 #[test]

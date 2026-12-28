@@ -56,13 +56,14 @@ pub enum Approval {
 }
 
 /// One proposed action. Omit secrets. Only the action and effective target
-/// identify the operation. Details are ordered display text.
+/// identify the operation. Details are ordered display text. The complete
+/// JSON encoding must fit in 256 KiB.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequest {
-    /// A lowercase ASCII action identifier.
+    /// An action identifier of 1 to 64 ASCII bytes from `[a-z0-9._-]`.
     pub action: String,
-    /// The effective destination of this attempt.
+    /// The nonblank effective destination of this attempt.
     pub target: String,
     /// Nonblank labels and their values.
     pub details: Vec<(String, String)>,
@@ -121,9 +122,7 @@ type Reviewer<'a> = dyn Fn(PermissionRequest) -> BoxFuture<'a, Approval> + Send 
 /// files, move them into a spawned task or thread, or keep them past the
 /// call.
 ///
-/// A Rust Plugin takes shared inputs at `install` when the builder builds
-/// the Plugin set. Its [`PackFactory`](crate::PackFactory) supplies them
-/// to each instance. The Harness reads C resources at the start of each
+/// The Harness reads resources at the start of each
 /// live tool call and lends that snapshot to every step of the call.
 pub struct ToolContext<'a> {
     tool: &'a ToolId,
@@ -193,6 +192,7 @@ impl<'a> ToolContext<'a> {
     }
 
     /// Offer a plain text update of at most 64 KiB, separate from the result.
+    /// Empty or oversized updates are dropped. A sink panic stays inside `emit`.
     pub fn emit(&self, text: &str) {
         if let Some(output) = self.output
             && !text.is_empty()
@@ -202,8 +202,10 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// Build the question only when review is enabled. Success permits one
-    /// attempt under the usual access checks.
+    /// Disabled review skips `build` and returns success. A Plugin requiring
+    /// positive approval must check [`Self::has_approval`] first and refuse
+    /// when it is false. Approval permits one attempt, still subject to the
+    /// filesystem policy and other access checks.
     ///
     /// # Errors
     /// Returns a tool error for an invalid question or a refusal.
@@ -385,7 +387,55 @@ mod tests {
     };
     use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
 
-    use super::{RenderContext, ToolContext, ToolFiles};
+    use super::{Approval, PermissionRequest, RenderContext, ToolContext, ToolFiles};
+
+    #[test]
+    fn permission_limits_apply_to_encoded_bytes_and_trimmed_labels() {
+        for action in ["a", "a0._-", &"x".repeat(64)] {
+            assert!(PermissionRequest::new(action, "x").valid());
+        }
+        for action in ["", "A", "é", "/", &"x".repeat(65)] {
+            assert!(!PermissionRequest::new(action, "x").valid());
+        }
+        assert!(!PermissionRequest::new("a", " \t").valid());
+        assert!(!PermissionRequest::new("a", "x").detail(" ", "v").valid());
+        let mut q = PermissionRequest::new("a", "");
+        q.target = "x".repeat(262_144 - serde_json::to_vec(&q).unwrap().len());
+        assert!(q.valid());
+        q.target.push('x');
+        assert!(!q.valid());
+    }
+
+    #[test]
+    fn progress_is_bounded_and_review_is_opt_in() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll, Waker};
+
+        let calls = AtomicUsize::new(0);
+        let sink = |text: &str| {
+            calls.fetch_add(text.len(), Ordering::Relaxed);
+            panic!("sink failed");
+        };
+        let (tool, origin) = (fetch(), model_origin());
+        let cx = ToolContext::new(&tool, &origin, &NoFiles).with_output(&sink);
+        cx.emit("");
+        cx.emit(&"x".repeat(65_537));
+        cx.emit(&"x".repeat(65_536));
+        assert_eq!(calls.load(Ordering::Relaxed), 65_536);
+        assert!(!cx.has_approval());
+        let mut task = Context::from_waker(Waker::noop());
+        let mut skipped = cx.request_permission(|| panic!("review disabled"));
+        assert!(matches!(
+            skipped.as_mut().poll(&mut task),
+            Poll::Ready(Ok(()))
+        ));
+        let cx = cx.with_approval(&|_| Box::pin(async { Approval::Deny }));
+        let mut denied = cx.request_permission(|| PermissionRequest::new("a", "x"));
+        assert!(matches!(
+            denied.as_mut().poll(&mut task),
+            Poll::Ready(Err(_))
+        ));
+    }
 
     fn fetch() -> ToolId {
         ToolId::parse("web/fetch").expect("a two-segment tool id parses")

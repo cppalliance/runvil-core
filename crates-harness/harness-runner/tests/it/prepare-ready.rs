@@ -1,7 +1,7 @@
-//! Readiness at preparation: the Harness waits for the `ready` of each of
+//! Readiness at preparation: the Harness waits for the `prepare` of each of
 //! the run's Packs before the run's snapshot, asking each one before any
 //! answers, so a Pack still starting has its tools in the run once it is
-//! ready, a Pack whose `ready` fails is unavailable to that run and
+//! ready, a Pack whose `prepare` fails is unavailable to that run and
 //! offering it raises its reason, a run waits on a Pack its prompt does
 //! not declare, whatever the Pack's vendor, a built-in Pack with no tools
 //! still reaches the prompt's Lua, a cancel during the wait ends the run
@@ -9,14 +9,12 @@
 //! first step would refuse it, a cancel that lands while a refusal is
 //! recorded
 //! leaves the report holding what the record holds, and a Pack that keeps
-//! the default `ready` serves as before.
+//! the default `prepare` serves as before.
 
 use super::*;
 
 use std::time::Duration;
 
-use futures_util::FutureExt as _;
-use runvil_plugin::PackFactory;
 use tokio::sync::{Notify, watch};
 
 use crate::support::hooked_end_recorder;
@@ -35,7 +33,7 @@ enum Phase {
 /// The startup a test drives for one [`Starting`] Pack.
 struct Startup {
     phase: watch::Receiver<Phase>,
-    /// Notified when the Harness first polls the Pack's `ready`.
+    /// Notified when the Harness first polls the Pack's `prepare`.
     asked: Notify,
     /// Number of times `Pack::tools()` was called.
     tools_calls: std::sync::atomic::AtomicUsize,
@@ -77,58 +75,70 @@ const COUNTS_OFFERED: &str = "---\nname: counts\ndescription: d\nrunvil: 0\n---\
 
 /// A Pack whose tools wait on the test's [`Startup`].
 struct Starting {
-    echo: Arc<dyn Pack>,
     startup: Arc<Startup>,
 }
 
-/// The factory of a [`Starting`] Pack over `startup`, which the test
-/// drives.
-fn starting(startup: Arc<Startup>) -> impl PackFactory {
-    move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        Ok(Arc::new(Starting {
-            echo: new_echo(name)?,
-            startup: Arc::clone(&startup),
+struct SlowPlugin<const OTHER: bool, const PAIR: bool>(Vec<Arc<Startup>>);
+thread_local! { static STARTUPS: std::cell::Cell<Vec<Arc<Startup>>> = const { std::cell::Cell::new(Vec::new()) }; }
+impl<const OTHER: bool, const PAIR: bool> sdk::Plugin for SlowPlugin<OTHER, PAIR> {
+    const NAME: &'static str = "startup";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = if PAIR {
+        &[sdk::PackInfo::new(SLOW), sdk::PackInfo::new(SLOWER)]
+    } else if OTHER {
+        &[sdk::PackInfo::new(OTHER_SLOW)]
+    } else {
+        &[sdk::PackInfo::new(SLOW)]
+    };
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self(STARTUPS.take()))
+    }
+    fn tools(&self, _: &str) -> Vec<ToolInfo> {
+        Echo.tools()
+    }
+    fn new_pack(&self, name: &str, _: &str) -> Result<Box<dyn Pack>, sdk::Refusal> {
+        Ok(Box::new(Starting {
+            startup: self.0[usize::from(name == SLOWER)].clone(),
         }))
     }
 }
 
 impl Pack for Starting {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         self.startup
             .tools_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match *self.startup.phase.borrow() {
             Phase::Starting => Vec::new(),
-            Phase::Ready | Phase::Failed(_) => self.echo.tools(),
+            Phase::Ready | Phase::Failed(_) => Echo.tools(),
         }
     }
 
-    fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
-        let mut phase = self.startup.phase.clone();
-        Box::pin(async move {
-            self.startup.asked.notify_one();
+    fn prepare(
+        &self,
+        _: sdk::Preparation,
+        _: &str,
+    ) -> Option<BoxFuture<'static, Result<Value, sdk::Refusal>>> {
+        let startup = self.startup.clone();
+        Some(Box::pin(async move {
+            let mut phase = startup.phase.clone();
+            startup.asked.notify_one();
             let settled = *phase
                 .wait_for(|phase| !matches!(phase, Phase::Starting))
                 .await
-                .map_err(|_closed| {
-                    Error::from_text(
-                        ErrorCode::ToolOther,
-                        "the test dropped the fixture's startup",
-                    )
-                })?;
+                .map_err(|_| sdk::Refusal::new("the test dropped the fixture's startup"))?;
             match settled {
-                Phase::Failed(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason)),
-                Phase::Starting | Phase::Ready => Ok(()),
+                Phase::Failed(reason) => Err(sdk::Refusal::new(reason)),
+                Phase::Starting | Phase::Ready => Ok(json!({})),
             }
-        })
+        }))
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        self.echo.call(cx, args)
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
+        Echo.call(cx)
     }
 }
 
@@ -136,21 +146,26 @@ impl Pack for Starting {
 /// every startup standing at `phase`, beside each Pack's handle in `fqns`
 /// order.
 fn starting_host(fqns: &[&'static str], phase: Phase) -> (Arc<Host>, Vec<StartupHandle>) {
-    let mut packs = registry(&[]);
     let mut handles = Vec::new();
-    for &fqn in fqns {
+    for _ in fqns {
         let (moves, watched) = watch::channel(phase);
         let startup = Arc::new(Startup {
             phase: watched,
             asked: Notify::new(),
             tools_calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        packs
-            .insert(PackInfo::new(fqn), starting(Arc::clone(&startup)))
-            .unwrap();
         handles.push((moves, startup));
     }
-    (host_over(packs), handles)
+    STARTUPS.set(handles.iter().map(|(_, s)| s.clone()).collect());
+    let builder = Host::builder(Arc::new(harness_runner::PromptSet::new()));
+    let host = match fqns {
+        [SLOW] => builder.with_plugin(sdk::entry::<SlowPlugin<false, false>>),
+        [OTHER_SLOW] => builder.with_plugin(sdk::entry::<SlowPlugin<true, false>>),
+        [SLOW, SLOWER] => builder.with_plugin(sdk::entry::<SlowPlugin<false, true>>),
+        _ => unreachable!(),
+    }
+    .build();
+    (host, handles)
 }
 
 /// A Host that installed [`SLOW`], whose startup stands at `phase`, beside
@@ -418,13 +433,9 @@ async fn a_cancel_that_lands_while_a_refusal_is_recorded_leaves_the_report_holdi
 
 #[tokio::test]
 async fn a_pack_that_keeps_the_default_ready_is_ready_at_once_and_serves_the_run() {
-    let echo = new_echo(&PackId::parse("tools").unwrap()).unwrap();
-    assert!(
-        matches!(echo.ready().now_or_never(), Some(Ok(()))),
-        "the default ready resolves Ok on its first poll"
-    );
+    assert!(Echo.prepare(sdk::Preparation::Required, "{}").is_none());
     assert_eq!(
-        completed(drive_over(CALLS_ECHO, building(TOOLS)).await),
+        completed(drive_over(CALLS_ECHO, echo_host!(TOOLS)).await),
         "hi",
         "its tools reach the run as before"
     );

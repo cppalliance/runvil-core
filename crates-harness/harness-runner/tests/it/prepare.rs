@@ -10,7 +10,7 @@
 //! methods set; each run starts with an empty store, which shares no
 //! file with the setup's filesystem; each run makes its own instance of
 //! each of its Packs and drops it by the time `Harness::run` returns,
-//! handing its factory nothing but the Pack id; and the run's tool
+//! handing its Plugin the Pack FQN and resources; and the run's tool
 //! performer sends a `ToolCall` effect to the Pack its id names. The
 //! setup's arguments reaching the prepared run sit in the `args` child
 //! module, a Pack's prelude reaching the prepared run sits in the
@@ -28,16 +28,15 @@ use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, RunReport, RunSetup};
 use runvil_engine::vfs::{Origin, VfsRef};
 use runvil_engine::{RunLimits, RunSeed};
-use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, PackId, Timestamp, ToolCall,
-    ToolDescriptor, ToolId, ToolOutput,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, Timestamp, ToolCall,
 };
 use serde_json::{Value, json};
 
 use crate::harness::launch;
 use crate::scripted::{MODEL, ScriptedBroker};
-use crate::support::{FailingRecorder, Make, Unused, bare_host, host_over, parsed, registry};
+use crate::support::{FailingRecorder, Unused, bare_host, parsed};
 
 #[path = "prepare-args.rs"]
 mod args;
@@ -79,12 +78,6 @@ fn assert_no_records(recorder: &MemoryRecorder, run_id: RunId) {
     );
 }
 
-/// A Host whose Packs are `pack`, an info beside its factory, and the
-/// built-ins.
-pub(crate) fn building(pack: (PackInfo, Make)) -> Arc<Host> {
-    host_over(registry(&[pack]))
-}
-
 /// The setup of a run recorded through `recorder` and served by the
 /// scripted broker. It selects no model, so the run binds the broker's
 /// one model, and it holds an empty memory filesystem and a timer whose
@@ -118,60 +111,50 @@ pub(crate) fn run_of(error: &Error) -> RunId {
 
 /// The fixture Pack `tools`: one tool, `tools/echo`, echoing its
 /// `value` argument as trusted text.
-const TOOLS: (PackInfo, Make) = echo_pack("tests/tools", None);
+const TOOLS: sdk::PackInfo = sdk::PackInfo::new("tests/tools");
 
-/// A Pack with the FQN `fqn` that offers `<name>/echo`, with `prelude`,
-/// beside its factory.
-pub(crate) const fn echo_pack(
-    fqn: &'static str,
-    prelude: Option<&'static str>,
-) -> (PackInfo, Make) {
-    let info = PackInfo::new(fqn);
-    let info = match prelude {
-        Some(prelude) => info.prelude(prelude),
-        None => info,
-    };
-    (info, new_echo)
-}
-
-/// A Pack offering the one echo tool.
-struct Echo {
-    tools: Vec<ToolDescriptor>,
-}
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the PackFactory signature fixes the return type"
-)]
-fn new_echo(name: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    let echo = ToolId::parse(&format!("{name}/echo"))
-        .unwrap()
-        .into_tool_info(
+pub(crate) struct Echo;
+impl Pack for Echo {
+    fn tools(&self) -> Vec<ToolInfo> {
+        vec![ToolInfo::new(
+            "echo",
             "Echo the value argument.",
             json!({"type": "object", "properties": {"value": {"type": "string"}}}),
-        );
-    Ok(Arc::new(Echo { tools: vec![echo] }))
-}
-
-impl Pack for Echo {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+        )]
     }
-
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         Box::pin(async move {
-            let value = args
-                .get("value")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::from_text(ErrorCode::ToolOther, "echo: missing `value`"))?;
+            let args: Value = serde_json::from_str(cx.arguments()).unwrap();
+            let value = args.get("value").and_then(Value::as_str).ok_or_else(|| {
+                sdk::ToolError::new(sdk::ToolErrorKind::Other, "echo: missing `value`")
+            })?;
             Ok(ToolOutput::trusted(value.to_owned()))
         })
     }
 }
+
+macro_rules! echo_host {
+    ($($info:expr),+ $(,)?) => {
+        echo_host!(finder = std::sync::Arc::new(harness_runner::PromptSet::new()); $($info),+)
+    };
+    (finder = $finder:expr; $($info:expr),+ $(,)?) => {{
+        use runvil_plugin_sdk as sdk;
+        struct EchoPlugin;
+        impl sdk::Plugin for EchoPlugin {
+            const NAME: &'static str = "echo";
+            const VERSION: &'static str = "1";
+            const PACKS: &'static [sdk::PackInfo] = &[$($info),+];
+            fn load(_: &str) -> Result<Self,sdk::Refusal> { Ok(Self) }
+            fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> { sdk::Pack::tools(&$crate::prepare::Echo) }
+            fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>,sdk::Refusal> { Ok(Box::new($crate::prepare::Echo)) }
+        }
+        harness_runner::Host::builder($finder).with_plugin(sdk::entry::<EchoPlugin>).build()
+    }};
+}
+pub(crate) use echo_host;
 
 /// The wall clock now, as the `Timestamp` that `RunMeta::started_at`
 /// holds.
@@ -309,9 +292,10 @@ impl Timer for PinnedClock {
 /// The setup of [`setup_over`] with a clock pinned at `instant` as its
 /// timer.
 fn pinned_setup(recorder: &Arc<MemoryRecorder>, instant: Timestamp) -> RunSetup {
-    RunSetup {
-        timer: Arc::new(PinnedClock(instant)),
-        ..setup_over(recorder)
+    {
+        let mut setup = setup_over(recorder);
+        setup.timer = Arc::new(PinnedClock(instant));
+        setup
     }
 }
 
@@ -380,7 +364,7 @@ async fn the_setups_limits_reach_the_run() {
     limits.tool_iterations_ceiling = NonZeroU32::new(2).expect("2 is non-zero");
     let setup = RunSetup::new(recorder(), Arc::new(broker), Arc::new(Unused)).limits(limits);
 
-    let report = report_of(LOOPS_ON_ECHO, building(TOOLS), setup).await;
+    let report = report_of(LOOPS_ON_ECHO, echo_host!(TOOLS), setup).await;
     assert_eq!(completed(report.result), "false|tool_loop_exhausted");
     assert_eq!(
         rounds.lock().unwrap().len(),
@@ -397,7 +381,7 @@ fn a_setup_built_in_one_chain_holds_each_value_its_methods_set() {
     let cap = NonZeroUsize::new(3).expect("3 is non-zero");
     let picked = runvil_types::ModelId::new("test", "picked").expect("valid model id");
     let setup = setup_over(&recorder())
-        .vfs(vfs.clone())
+        .vfs(vfs)
         .selected_model(picked.clone())
         .args(r#"{"name":"Ada"}"#)
         .limits(limits)
@@ -409,21 +393,11 @@ fn a_setup_built_in_one_chain_holds_each_value_its_methods_set() {
     assert_eq!(setup.limits, limits);
     assert_eq!(setup.max_tool_calls_in_flight, cap);
     assert!(setup.has_user);
-    // `VfsRef` has no equality, so the check writes a file through the
-    // test's handle and reads it through the setup's.
-    let files = vfs.acquire(Origin::new("setup chain test")).unwrap();
-    files.write("/held.md", b"here").unwrap();
-    drop(files);
-    let held = setup
-        .vfs
-        .expect("setup holds the filesystem its `vfs` method set")
-        .acquire(Origin::new("setup chain test"))
-        .unwrap();
     assert_eq!(
-        held.read_string("/held.md"),
-        Ok("here".to_owned()),
-        "the setup holds the filesystem its `vfs` method set"
+        setup.file_source(),
+        harness_runner::FileSource::CallerManaged
     );
+    assert!(setup.private_memory().is_none());
 }
 
 /// A prompt that asks whether its store holds `a.md`, writes it, asks
@@ -525,17 +499,17 @@ pub(crate) fn refusal(result: Result<String, Error>) -> String {
     }
 }
 
-/// How many [`Counted`] instances a factory made, and how many dropped.
+/// How many [`Counted`] instances a Plugin made, and how many dropped.
 #[derive(Default)]
 struct Counts {
+    inputs: Mutex<Vec<(String, String)>>,
     made: AtomicUsize,
     dropped: AtomicUsize,
 }
 
 /// An echo Pack instance that counts its drop in the [`Counts`] it
-/// shares with its factory.
+/// shares with its Plugin.
 struct Counted {
-    echo: Arc<dyn Pack>,
     counts: Arc<Counts>,
 }
 
@@ -546,39 +520,53 @@ impl Drop for Counted {
 }
 
 impl Pack for Counted {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.echo.tools()
+    fn tools(&self) -> Vec<ToolInfo> {
+        Echo.tools()
     }
 
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        self.echo.call(cx, args)
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
+        Echo.call(cx)
     }
 }
 
-/// The factory of a [`Counted`] Pack, counting each instance it makes in
-/// `counts`.
-fn counting(counts: Arc<Counts>) -> impl PackFactory {
-    move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        counts.made.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(Counted {
-            echo: new_echo(name)?,
-            counts: Arc::clone(&counts),
+struct Counting(Arc<Counts>);
+thread_local! { static COUNTS: std::cell::Cell<Option<Arc<Counts>>> = const { std::cell::Cell::new(None) }; }
+impl sdk::Plugin for Counting {
+    const NAME: &'static str = "counting";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[TOOLS];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self(COUNTS.take().unwrap()))
+    }
+    fn tools(&self, _: &str) -> Vec<ToolInfo> {
+        Echo.tools()
+    }
+    fn new_pack(&self, name: &str, resources: &str) -> Result<Box<dyn Pack>, sdk::Refusal> {
+        self.0
+            .inputs
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), resources.to_owned()));
+        self.0.made.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Counted {
+            counts: self.0.clone(),
         }))
     }
+}
+fn counting_host(counts: &Arc<Counts>) -> Arc<Host> {
+    COUNTS.set(Some(counts.clone()));
+    Host::builder(Arc::new(harness_runner::PromptSet::new()))
+        .with_plugin(sdk::entry::<Counting>)
+        .build()
 }
 
 #[tokio::test]
 async fn each_run_makes_its_own_instance_and_drops_it_by_the_time_harness_run_returns() {
     let counts = Arc::new(Counts::default());
-    let mut packs = registry(&[]);
-    packs
-        .insert(PackInfo::new("tests/tools"), counting(Arc::clone(&counts)))
-        .unwrap();
-    let host = host_over(packs);
+    let host = counting_host(&counts);
     assert_eq!(
         counts.made.load(Ordering::SeqCst),
         0,
@@ -608,38 +596,20 @@ async fn each_run_makes_its_own_instance_and_drops_it_by_the_time_harness_run_re
 }
 
 #[tokio::test]
-async fn a_run_hands_a_packs_factory_nothing_but_the_pack_id() {
-    let named = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&named);
-    let mut packs = registry(&[]);
-    packs
-        .insert(
-            PackInfo::new("tests/tools"),
-            move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                seen.lock().unwrap().push(name.to_string());
-                new_echo(name)
-            },
-        )
-        .unwrap();
-
-    let report = report_of(CALLS_ECHO, host_over(packs), setup_over(&recorder())).await;
-
+async fn a_run_hands_the_plugin_its_pack_fqn_and_default_resources() {
+    let counts = Arc::new(Counts::default());
+    let report = report_of(CALLS_ECHO, counting_host(&counts), setup_over(&recorder())).await;
+    assert_eq!(completed(report.result), "hi");
     assert_eq!(
-        completed(report.result),
-        "hi",
-        "the Pack made from its id alone serves the run's call"
-    );
-    assert_eq!(
-        *named.lock().unwrap(),
-        ["tools"],
-        "the run hands its factory the Pack id and nothing else"
+        *counts.inputs.lock().unwrap(),
+        [("tests/tools".to_owned(), "{}".to_owned())]
     );
 }
 
 #[tokio::test]
 async fn the_tool_performer_sends_the_effect_to_the_pack_its_id_names() {
     assert_eq!(
-        completed(drive_over(CALLS_ECHO, building(TOOLS)).await),
+        completed(drive_over(CALLS_ECHO, echo_host!(TOOLS)).await),
         "hi",
         "the ToolCall effect reached the echo tool"
     );
@@ -647,12 +617,12 @@ async fn the_tool_performer_sends_the_effect_to_the_pack_its_id_names() {
 
 #[tokio::test]
 async fn a_script_reaches_an_undeclared_runvil_packs_tool_by_full_id_without_its_prelude() {
+    const EXTRA: sdk::PackInfo = sdk::PackInfo::new("runvil/extra").lua_prelude("extra = {}\n");
     let undeclared = "---\nname: undeclared\ndescription: d\nrunvil: 0\n---\n\n\
         ## Only\n\n```lua\n\
         return tools.call('extra/echo', { value = 'hi' }) .. '|' .. type(extra)\n```\n";
-    let extra = echo_pack("runvil/extra", Some("extra = {}\n"));
     assert_eq!(
-        completed(drive_over(undeclared, building(extra)).await),
+        completed(drive_over(undeclared, echo_host!(EXTRA)).await),
         "hi|nil",
         "the undeclared Pack's tool is in the catalog, and its prelude is not installed"
     );
@@ -660,14 +630,14 @@ async fn a_script_reaches_an_undeclared_runvil_packs_tool_by_full_id_without_its
 
 #[tokio::test]
 async fn a_script_reaches_an_undeclared_pack_of_another_vendor_by_full_id_without_its_prelude() {
+    const KIT: sdk::PackInfo = sdk::PackInfo::new("tests/kit").lua_prelude("kit = {}\n");
     let undeclared = "---\nname: undeclared\ndescription: d\nrunvil: 0\n---\n\n\
         ## Only\n\n```lua\n\
         local pack = tools.packs.get('kit')\n\
         return tools.call('kit/echo', { value = 'hi' }) .. '|' .. \
           tostring(pack.required) .. '|' .. type(kit)\n```\n";
-    let kit = echo_pack("tests/kit", Some("kit = {}\n"));
     assert_eq!(
-        completed(drive_over(undeclared, building(kit)).await),
+        completed(drive_over(undeclared, echo_host!(KIT)).await),
         "hi|false|nil",
         "tests/kit is in a run that does not declare it: its tool is in the catalog, it is \
          not required, and its prelude is not installed"
@@ -679,7 +649,7 @@ async fn a_bare_entry_another_vendor_answers_is_refused_naming_its_fqn() {
     let declares_bare = "---\nname: bare\ndescription: d\nrunvil: 0\n\
         uses:\n  - tools\n---\n\n## Only\n\nDone.\n";
     assert_eq!(
-        refusal(drive_over(declares_bare, building(TOOLS)).await),
+        refusal(drive_over(declares_bare, echo_host!(TOOLS)).await),
         "the environment cannot satisfy this prompt:\n\
          - tools is unavailable: tools means runvil/tools, which is not installed; \
          write tests/tools to use that Pack (at prompt:5)",
@@ -696,8 +666,7 @@ async fn the_packs_split_by_declaration_and_a_script_calls_an_extras_tool_object
         local extra = extras[1].tools[1]\n\
         return tostring(declared.required) .. ':' .. declared.tools[1].id .. '|' .. \
           extras[1].name .. ':' .. extra.id .. '|' .. tools.call(extra, { value = 'hi' })\n```\n";
-    let extra = echo_pack("acme/extra", None);
-    let host = host_over(registry(&[TOOLS, extra]));
+    let host = echo_host!(TOOLS, sdk::PackInfo::new("acme/extra"));
     assert_eq!(
         completed(drive_over(offering, host).await),
         "true:tools/echo|extra:extra/echo|hi",

@@ -96,16 +96,25 @@ fn a_cancel_has_no_location_and_reads_as_canceled() {
 
 #[test]
 fn an_unsupported_version_names_the_major_only_in_its_message() {
-    let error = make_unsupported_version_error(3);
+    let source =
+        |_: &str| Ok("---\nname: test\ndescription: d\nrunvil: 3\n---\n## Only\ntext\n".to_owned());
+    let error = runvil_prompt::Prompt::parse(&source, "test.md")
+        .unwrap()
+        .check_version()
+        .unwrap_err();
     assert_eq!(error.code, ErrorCode::UnsupportedVersion);
     assert_eq!(
         error.message,
         "unsupported runvil version: 3 (this build supports major 0)"
     );
-    assert!(error.facts.is_empty());
+    assert_eq!(error.facts[&ErrorFact::Name], "test");
+    assert_eq!(error.facts.len(), 1);
     assert_eq!(
         failed(&error),
-        (ErrorCode::UnsupportedVersion, error.message.clone())
+        (
+            ErrorCode::UnsupportedVersion,
+            format!("{} (at test.md:4)", error.message)
+        )
     );
     assert_eq!(error_kind(&error), ErrorKind::Internal);
 }

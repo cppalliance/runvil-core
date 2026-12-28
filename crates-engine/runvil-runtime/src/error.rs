@@ -43,16 +43,6 @@ pub(crate) fn make_stamp_limit_error() -> Error {
     )
 }
 
-/// A prompt that declares the `runvil:` major `version`, which this build
-/// does not support, so it is refused rather than run under mismatched
-/// rules. Major 0 is the only supported major.
-pub(crate) fn make_unsupported_version_error(version: u32) -> Error {
-    make_failure_error(
-        ErrorCode::UnsupportedVersion,
-        format!("unsupported runvil version: {version} (this build supports major 0)"),
-    )
-}
-
 /// A `models.infer` or `models.loop` round that found no current model,
 /// because the caller supplied none. `section` is the section whose round
 /// had no binding.

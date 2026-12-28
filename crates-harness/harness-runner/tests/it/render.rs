@@ -11,28 +11,18 @@ use std::sync::{Arc, Mutex};
 
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_plugin::{Pack, PackFactory, PackInfo, PackRegistry, RenderContext, ToolContext};
-use runvil_types::{
-    BoxFuture, Error, ErrorCode, InferenceResponse, ModelDescriptor, PackId, ToolCall,
-    ToolDescriptor, ToolId, ToolOutput,
-};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, InferenceResponse, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::harness::{launch, setup};
-use crate::scripted::{MODEL, ScriptedBroker, reply, scripted_model};
-use crate::support::host_over;
+use crate::scripted::{MODEL, ScriptedBroker, reply};
 
 #[path = "render-calls.rs"]
 mod calls;
 #[path = "render-entries.rs"]
 mod entries;
-
-/// The render Pack, whose Pack id is `render`: one catalog tool,
-/// [`ECHO`], and a render that names each offered tool `shout_<model>`
-/// and adds [`SECRET`] as `secret_<model>`, after the name of the round's
-/// model.
-const RENDERER: PackInfo = PackInfo::new("tests/render");
 
 /// The render Pack's one catalog tool.
 const ECHO: &str = "render/echo";
@@ -49,7 +39,7 @@ const FRONTMATTER: &str = "---\nname: renders\ndescription: d\nrunvil: 0\n\
 #[derive(Debug, Clone, PartialEq)]
 struct Rendered {
     entry: String,
-    model: ModelDescriptor,
+    model: Value,
     offered: Vec<String>,
 }
 
@@ -113,6 +103,7 @@ impl Seen {
 }
 
 /// The render Pack's object.
+#[derive(Clone)]
 struct RenderPack {
     seen: Arc<Seen>,
     /// The names of the models whose render marks [`SECRET`] to survive
@@ -124,45 +115,39 @@ struct RenderPack {
     fails: bool,
 }
 
-/// The render Pack's factory over the test's `seen`, from a configuration
-/// whose `surviving` lists model names, whose `panics` makes every render
-/// panic, and whose `fails` makes every render fail.
-fn renderer(seen: &Arc<Seen>, config: Value) -> impl PackFactory + use<> {
-    let seen = Arc::clone(seen);
-    move |_name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        let surviving = config["surviving"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        Ok(Arc::new(RenderPack {
-            seen: Arc::clone(&seen),
-            surviving,
-            panics: config["panics"] == true,
-            fails: config["fails"] == true,
-        }))
+fn renderer(seen: &Arc<Seen>, config: &Value) -> RenderPack {
+    let surviving = config["surviving"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    RenderPack {
+        seen: Arc::clone(seen),
+        surviving,
+        panics: config["panics"] == true,
+        fails: config["fails"] == true,
     }
 }
 
-/// A render Pack tool under `id` whose arguments are any object.
-fn tool(id: &str, description: &str) -> ToolDescriptor {
-    ToolId::parse(id)
-        .expect("a fixture tool id")
-        .into_tool_info(description, json!({ "type": "object" }))
+fn tool(id: &str, description: &str) -> ToolInfo {
+    ToolInfo::new(
+        id.strip_prefix("render/").unwrap(),
+        description,
+        json!({"type":"object"}),
+    )
 }
 
-/// The render Pack's one catalog tool, as its tool list holds it.
-fn echo() -> ToolDescriptor {
+fn echo() -> ToolInfo {
     tool(ECHO, "Echo the value.")
 }
 
 /// What the render Pack shows the model `model` for `offered`: each
 /// offered tool as `shout_<model>`, then [`SECRET`] as `secret_<model>`,
 /// which survives a stop when `surviving` is set.
-fn shown(offered: Vec<ToolDescriptor>, model: &str, surviving: bool) -> Vec<ToolDescriptor> {
-    let mut shown: Vec<ToolDescriptor> = offered
+fn shown(offered: Vec<ToolInfo>, model: &str, surviving: bool) -> Vec<ToolInfo> {
+    let mut shown: Vec<ToolInfo> = offered
         .into_iter()
         .map(|tool| tool.with_wire_name(format!("shout_{model}")))
         .collect();
@@ -175,7 +160,7 @@ fn shown(offered: Vec<ToolDescriptor>, model: &str, surviving: bool) -> Vec<Tool
 }
 
 impl Pack for RenderPack {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![echo()]
     }
 
@@ -183,23 +168,23 @@ impl Pack for RenderPack {
     /// lets it when the arguments set `hold`.
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        let origin = cx.origin();
-        assert_eq!(
-            cx.model().map(|model| model.id().name()),
-            origin.model(),
-            "the call's model info matches the origin's model name"
-        );
-        self.seen.calls.lock().unwrap().push(Called {
-            tool: cx.tool().to_string(),
-            entry: origin.entry.clone(),
-            model: origin.model().map(str::to_owned),
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
+        let args: Value = serde_json::from_str(cx.arguments()).unwrap();
+        let model = cx.model().map(|raw| {
+            let descriptor: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(descriptor["server"], "test");
+            descriptor["name"].as_str().unwrap().to_owned()
         });
-        let model = origin.model().unwrap_or_default().to_owned();
+        let tool = format!("render/{}", cx.tool());
+        self.seen.calls.lock().unwrap().push(Called {
+            tool: tool.clone(),
+            entry: cx.entry().map(str::to_owned),
+            model: model.clone(),
+        });
+        let model = model.unwrap_or_default();
         let value = args["value"].as_str().unwrap_or_default();
-        let text = format!("{} {value} on {model}", cx.tool());
+        let text = format!("{tool} {value} on {model}");
         if args["hold"] != true {
             return Box::pin(async move { Ok(ToolOutput::trusted(text)) });
         }
@@ -219,33 +204,39 @@ impl Pack for RenderPack {
         })
     }
 
-    fn render<'a>(
-        &'a self,
-        cx: RenderContext<'a>,
-        offered: Vec<ToolDescriptor>,
-    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
+    fn render(
+        &self,
+        cx: &sdk::RenderContext<'_>,
+        offered: Vec<ToolInfo>,
+    ) -> Result<Vec<ToolInfo>, sdk::Refusal> {
         assert!(!self.panics, "the render Pack's render panics");
-        let model = cx.model.id().name();
+        let descriptor: Value = serde_json::from_str(cx.model).unwrap();
+        let model = descriptor["name"].as_str().unwrap();
         self.seen.renders.lock().unwrap().push(Rendered {
             entry: cx.entry.to_owned(),
-            model: cx.model.clone(),
+            model: descriptor.clone(),
             offered: offered
                 .iter()
-                .map(|tool| tool.qualified_name().into_owned())
+                .map(|tool| format!("render/{}", tool.name()))
                 .collect(),
         });
         if self.fails {
-            return Box::pin(async {
-                Err(Error::from_text(
-                    ErrorCode::ToolOther,
-                    "no tools for this model",
-                ))
-            });
+            return Err(sdk::Refusal::new("no tools for this model"));
         }
-        let surviving = self.surviving.iter().any(|name| name == model);
-        let shown = shown(offered, model, surviving);
-        Box::pin(async move { Ok(shown) })
+        Ok(shown(
+            offered,
+            model,
+            self.surviving.iter().any(|name| name == model),
+        ))
     }
+}
+
+fn recorded_tools(surviving: bool) -> Value {
+    let tools = shown(vec![echo()], MODEL, surviving)
+        .into_iter()
+        .map(|tool| tool.with_pack("render"))
+        .collect::<Vec<_>>();
+    serde_json::to_value(tools).unwrap()
 }
 
 /// Notes its model in [`Seen::dropped`] when it drops still armed: a
@@ -270,12 +261,11 @@ fn render_harness(
     recorder: &Arc<MemoryRecorder>,
     broker: ScriptedBroker,
     seen: &Arc<Seen>,
-    config: Value,
+    config: &Value,
     source: &str,
 ) -> Harness {
-    let mut packs = PackRegistry::new();
-    packs.insert(RENDERER, renderer(seen, config)).unwrap();
-    launch(host_over(packs), source, setup(recorder.clone(), broker))
+    let host = crate::support::linked!(RenderPack, renderer(seen, config), "tests/render");
+    launch(host, source, setup(recorder.clone(), broker))
 }
 
 /// A prompt over [`FRONTMATTER`] whose sections are `sections`, each a
@@ -323,7 +313,7 @@ async fn run(
     source: &str,
     broker: ScriptedBroker,
     seen: &Arc<Seen>,
-    config: Value,
+    config: &Value,
 ) -> (String, Vec<Record>) {
     let recorder = Arc::new(MemoryRecorder::new());
     let report = render_harness(&recorder, broker, seen, config, source)
@@ -385,7 +375,7 @@ async fn after_a_secret_call(tail: &str) -> (String, Arc<Seen>) {
             "tools.offer('render/echo')\nmessages:user('call the secret')\nmodels.loop()\n{tail}"
         ),
     )]);
-    let (text, _records) = run(&source, broker, &seen, Value::Null).await;
+    let (text, _records) = run(&source, broker, &seen, &Value::Null).await;
     (text, seen)
 }
 

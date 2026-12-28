@@ -9,9 +9,11 @@
 //! [`PluginSetBuilder::build`] installs queued Plugins in order and returns a shared
 //! set and disposable [`harness::PluginReport`] values. The set owns the
 //! loaded Plugins and [`help()`] renders the manual before a Host attaches.
-//! Each [`HostBuilder::with_plugins`] selects that set for a Host with its
+//! Each [`Host::from_plugins`] selects that set for a Host with its
 //! own attachments, default [`PromptFinder`] and resource policy. Each
 //! execution shares one Plugin run among the Packs of the same Plugin.
+//! A Host owns those attachments. For standalone loading or separate
+//! attachments outside the Harness, use the Host facade's `plugins` module.
 //!
 //! [`Host::parse`] uses the default finder. [`Host::parse_with`] accepts
 //! a request's finder. Both parse the named prompt with every
@@ -34,12 +36,14 @@
 //! opens the run, early cancellation and model lookup failures count as
 //! run results, just like final text or an error from the prompt.
 //! A recorder or history refusal or a mismatch with the setup's stop
-//! notes can interrupt recording. These return `RecorderFailed`, the
-//! only error [`Harness::run`] returns. A prompt that fails to parse
+//! notes can interrupt recording. These return `RecorderFailed`. For a
+//! raw prompt, [`Harness::run`] propagates [`Prompt::check_version`]
+//! errors before starting history or recording. A prompt that fails to parse
 //! is the caller's error from [`Host::parse`] and leaves no run record.
 //!
 //! The crate's `run-prompt` example runs one prompt from start to end.
 
+pub use harness_runner::FileSource;
 pub use harness_runner::Harness;
 pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
@@ -47,6 +51,7 @@ pub use harness_runner::HostBuilder;
 pub use harness_runner::RunControl;
 pub use harness_runner::RunReport;
 pub use harness_runner::RunSetup;
+pub use harness_runner::SharedHostBuilder;
 pub use harness_runner::ToolReviewer;
 pub use harness_runner::ToolSink;
 pub use harness_runner::help;
@@ -77,7 +82,11 @@ pub mod harness {
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
     //! configured broker across runs. This constructor takes the run's
     //! [`runvil_types::ModelSelection`] from [`runvil_types::InferenceBroker::model_selection`].
-    //! [`crate::RunSetup::restored`] takes a [`BrokerSource`] instead.
+    //! [`crate::RunSetup::restored`] takes a [`Recording`] paired with its history
+    //! and a [`BrokerSource`]. Deferred startup requires saved Pack preparation.
+    //! Use [`crate::RunSetup::observe`] to display accepted records and borrowed
+    //! events, with [`DiscardRecorder`] when the Host needs only notifications.
+    //! [`CancelAt`] counts completed checks, including zero, separately from stops.
     //! With [`BrokerSource::Deferred`], the Harness asks [`LiveServices`]
     //! for the saved model's broker only when a round needs live inference.
     //! A streaming broker sends [`runvil_types::StreamEvent`] previews to the
@@ -101,9 +110,15 @@ pub mod harness {
     pub use harness_runner::RunHistory;
     pub use harness_runner::RunModels;
     pub use harness_runner::performers::Timer;
+    pub use harness_runner::recorder::CancelAt;
+    pub use harness_runner::recorder::DiscardRecorder;
+    pub use harness_runner::recorder::FileObservation;
     pub use harness_runner::recorder::MemoryRecorder;
     pub use harness_runner::recorder::Record;
+    pub use harness_runner::recorder::RecordDetail;
     pub use harness_runner::recorder::RecordKind;
+    pub use harness_runner::recorder::RecordObserver;
+    pub use harness_runner::recorder::Recording;
     pub use harness_runner::recorder::RunId;
     pub use harness_runner::recorder::RunMeta;
     pub use harness_runner::recorder::RunRecorder;
@@ -120,31 +135,15 @@ pub mod harness {
     pub use host_plugins::PluginRun;
     pub use host_plugins::PluginSource;
     pub use host_plugins::RunHandle;
-    pub use host_plugins::insert_plugin_dir;
-    pub use host_plugins::load_plugin;
-    pub use host_plugins::load_plugin_dir;
-    pub use host_plugins::load_plugin_file;
 }
 
 pub mod plugin {
-    //! The Plugin contract: a Pack and the factory that makes each run's
-    //! instance of it, the registry a Host's Plugins insert Packs into,
-    //! and what a tool call and a
-    //! render are lent, the files through which a tool call asks for
-    //! file operations among them. A Plugin written against these items
-    //! is a function that inserts its Packs into the Host's registry. A
-    //! Host queues it with `HostBuilder::with_rust_plugin` or
-    //! `PluginSetBuilder::with_rust_plugin`. The builder calls it at
-    //! `build` with the registry. The closure supplies the Plugin's
-    //! other arguments.
+    //! Runtime Pack instances, descriptors and per-call contexts. Author Plugins with the SDK.
 
     pub use runvil_plugin::Approval;
     pub use runvil_plugin::NativePrelude;
     pub use runvil_plugin::Pack;
     pub use runvil_plugin::PackDescriptor;
-    pub use runvil_plugin::PackFactory;
-    pub use runvil_plugin::PackInfo;
-    pub use runvil_plugin::PackRegistry;
     pub use runvil_plugin::PermissionRequest;
     pub use runvil_plugin::RenderContext;
     pub use runvil_plugin::ReplayCall;

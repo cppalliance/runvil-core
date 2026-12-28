@@ -11,7 +11,7 @@ use harness_runner::{
 };
 use runvil_engine::Prompt;
 use runvil_engine::vfs::{MemoryBackend, Origin, VfsRef};
-use runvil_plugin::{Approval, Pack, PackInfo, PermissionRequest};
+use runvil_plugin::{Approval, PermissionRequest};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::json;
@@ -31,6 +31,8 @@ struct Counts {
     reads: usize,
     search: bool,
     loads: usize,
+    load_inputs: Vec<String>,
+    teardown: Vec<&'static str>,
     catalogs: usize,
     notes: usize,
     attaches: usize,
@@ -50,12 +52,12 @@ type Trace = Arc<Mutex<Counts>>;
 // A linked entry has no user argument. Only load reads this test-local
 // fixture; callbacks and teardown use the state of that individual load.
 thread_local! {
-    static NEXT: RefCell<Trace> = RefCell::default();
+    static NEXT: RefCell<std::sync::Weak<Mutex<Counts>>> = const { RefCell::new(std::sync::Weak::new()) };
 }
 
 fn trace() -> Trace {
     let trace = Trace::default();
-    NEXT.replace(Arc::clone(&trace));
+    NEXT.replace(Arc::downgrade(&trace));
     trace
 }
 
@@ -84,8 +86,11 @@ impl<const EMPTY: bool> sdk::Plugin for Fixture<EMPTY> {
         ]
     };
 
-    fn load(_resources: &str) -> Result<Self, sdk::Refusal> {
-        let trace = NEXT.with_borrow(Arc::clone);
+    fn load(resources: &str) -> Result<Self, sdk::Refusal> {
+        let trace = NEXT
+            .with_borrow(std::sync::Weak::upgrade)
+            .ok_or_else(|| sdk::Refusal::new("missing fixture trace"))?;
+        trace.lock().unwrap().load_inputs.push(resources.to_owned());
         trace.lock().unwrap().loads += 1;
         Ok(Self(trace))
     }
@@ -194,25 +199,33 @@ impl sdk::Pack for Instance {
 
 impl<const EMPTY: bool> Drop for Fixture<EMPTY> {
     fn drop(&mut self) {
-        self.0.lock().unwrap().unloads += 1;
+        let mut counts = self.0.lock().unwrap();
+        counts.unloads += 1;
+        counts.teardown.push("unload");
     }
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        self.0.lock().unwrap().detaches += 1;
+        let mut counts = self.0.lock().unwrap();
+        counts.detaches += 1;
+        counts.teardown.push("detach");
     }
 }
 
 impl Drop for Execution {
     fn drop(&mut self) {
-        self.0.lock().unwrap().ends += 1;
+        let mut counts = self.0.lock().unwrap();
+        counts.ends += 1;
+        counts.teardown.push("end");
     }
 }
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        self.0.lock().unwrap().deletes += 1;
+        let mut counts = self.0.lock().unwrap();
+        counts.deletes += 1;
+        counts.teardown.push("delete");
     }
 }
 
@@ -225,8 +238,8 @@ fn resources(value: &'static str) -> HostResources {
 }
 
 fn host(set: &Arc<PluginSet>) -> Arc<Host> {
-    Host::builder(FindTextPrompt::new("check.md", BOTH))
-        .with_plugins(Arc::clone(set))
+    Host::from_plugins(Arc::clone(set))
+        .with_prompts(FindTextPrompt::new("check.md", BOTH))
         .with_resources(resources("default"))
         .build()
 }
@@ -248,18 +261,14 @@ async fn execute(host: &Arc<Host>, prompt: &Arc<Prompt>, setup: RunSetup) -> Res
 }
 
 #[test]
-fn rust_installation_runs_at_build_once_for_the_shared_set() {
-    let installs = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&installs);
-    let builder = PluginSet::builder().with_rust_plugin(move |_| {
-        count.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    });
-    assert_eq!(installs.load(Ordering::SeqCst), 0);
+fn linked_installation_runs_at_build_once_for_the_shared_set() {
+    let t = trace();
+    let builder = PluginSet::builder().with_plugin(sdk::entry::<Fixture<true>>);
+    assert_eq!(t.lock().unwrap().loads, 0);
     let (set, _) = builder.build();
-    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    assert_eq!(t.lock().unwrap().loads, 1);
     let _hosts = [host(&set), host(&set)];
-    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    assert_eq!(t.lock().unwrap().loads, 1);
 }
 
 fn search_files(counts: &Trace) -> VfsRef {
@@ -470,7 +479,9 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
     let b = host(&set);
     assert!(a.plugin_reports().is_empty());
     let prompt = a.parse("check.md").unwrap();
-    let first = setup().resources(resources("first")).has_user(true);
+    let mut edited = a.resources().clone();
+    edited.set("tests/value", || Some(json!("first"))).unwrap();
+    let first = setup().resources(edited).has_user(true);
     {
         let gate = Arc::new(Notify::new());
         t.lock().unwrap().gate = Some(Arc::clone(&gate));
@@ -492,8 +503,8 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
         assert_eq!(two.await.unwrap(), "1:2:{}");
     }
     assert_eq!(
-        execute(&b, &prompt, setup()).await.unwrap(),
-        r#"2:3:{"tests/value":"default"}"#
+        execute(&a, &prompt, setup()).await.unwrap(),
+        r#"1:3:{"tests/value":"default"}"#
     );
     assert_eq!(
         execute(&b, &prompt, setup()).await.unwrap(),
@@ -506,7 +517,7 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
     drop(a);
     let c = t.lock().unwrap();
     assert_eq!((c.loads, c.attaches, c.begins, c.packs.len()), (1, 2, 4, 8));
-    for run in ["1:1", "1:2", "2:3", "2:4"] {
+    for run in ["1:1", "1:2", "1:3", "2:4"] {
         let mut names: Vec<_> = c
             .packs
             .iter()
@@ -520,17 +531,87 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
 }
 
 #[test]
+fn selected_views_preserve_load_identity_without_reintroducing_excluded_plugins() {
+    let pair = trace();
+    let (original, _) = PluginSet::builder()
+        .with_resources(resources("original"))
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let empty = trace();
+    let (set, _) = PluginSet::builder()
+        .with_resources(resources("fresh"))
+        .with_plugin(sdk::entry::<Fixture<true>>)
+        .with_loaded_plugin(Arc::clone(&original.plugins()[0]))
+        .build();
+    assert_eq!(
+        pair.lock().unwrap().load_inputs,
+        [r#"{"tests/value":"original"}"#]
+    );
+    assert_eq!(
+        empty.lock().unwrap().load_inputs,
+        [r#"{"tests/value":"fresh"}"#]
+    );
+    let only_pair = ["pair".to_owned()];
+    let only_empty = ["empty".to_owned()];
+    let selected = set.attach_selected(&only_pair, set.resources()).unwrap();
+    let view = selected.plugin_set();
+    assert_eq!(view.plugins().len(), 1);
+    assert_eq!(view.pack_plugin("left").unwrap().0, 1);
+    assert_eq!(view.plugin_slots().next().unwrap().0, 1);
+    assert!(view.attach_selected(&only_empty, view.resources()).is_err());
+    let nested = view.attach_selected(&only_pair, view.resources()).unwrap();
+    assert_eq!(nested.plugin_set().pack_plugin("right").unwrap().0, 1);
+    let first = Host::from_plugins(Arc::clone(view)).build();
+    let second = Host::from_plugins(Arc::clone(&set))
+        .build_selected(&only_empty)
+        .unwrap();
+    assert_eq!(first.packs().count(), 4);
+    assert_eq!(second.packs().count(), 2);
+    assert_eq!(empty.lock().unwrap().attaches, 1);
+    assert_eq!(pair.lock().unwrap().attaches, 3);
+
+    pair.lock().unwrap().refuse = "attach";
+    let both = ["empty".to_owned(), "pair".to_owned()];
+    assert!(Host::from_plugins(set).build_selected(&both).is_err());
+    assert_eq!(empty.lock().unwrap().detaches, 1);
+    let (ambiguous, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<true>>)
+        .with_plugin(sdk::entry::<Fixture<true>>)
+        .build();
+    assert!(
+        Host::from_plugins(ambiguous)
+            .build_selected(&only_empty)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_retained_pack_releases_its_owners_in_order_on_the_last_worker_drop() {
+    let counts = trace();
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let mut run = set.attach().begin_run(HostResources::new());
+    let pack = run.pack("left").await.unwrap();
+    drop(set);
+    drop(run);
+    assert!(counts.lock().unwrap().teardown.is_empty());
+    tokio::spawn(async move { drop(pack) }).await.unwrap();
+    assert_eq!(
+        counts.lock().unwrap().teardown,
+        ["delete", "end", "detach", "unload"]
+    );
+}
+
+#[test]
 fn help_queries_each_catalog_and_named_note_once_per_request() {
     for standalone in [false, true] {
         let counts = trace();
         let entry = sdk::entry::<Fixture<false>>;
         let builder = PluginSet::builder();
         let builder = if standalone {
-            builder.with_rust_plugin(move |registry| {
-                let report = host_plugins::insert_plugin(registry, entry, &HostResources::new());
-                assert!(report.failures().is_empty());
-                Ok(())
-            })
+            let plugin = host_plugins::load_plugin(entry).unwrap();
+            builder.with_loaded_plugin(plugin)
         } else {
             builder.with_plugin(entry)
         };
@@ -652,6 +733,30 @@ async fn zero_pack_load_survives_a_gap_and_reused_load_resolves_at_a_different_s
 }
 
 #[tokio::test]
+async fn raw_version_failure_precedes_recording_discovery_and_pack_preparation() {
+    let t = trace();
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let recorder = Arc::new(crate::support::FailingRecorder::never_failing());
+    let broker = crate::scripted::ScriptedBroker::replying();
+    let listings = broker.listings();
+    let setup = crate::harness::setup(recorder.clone(), broker);
+    let source = BOTH.replace("runvil: 0", "runvil: 42");
+    let prompt = Prompt::parse(&|_: &str| Ok(source.clone()), "check.md").unwrap();
+    let error = Harness::new(host(&set), Arc::new(prompt), setup)
+        .run()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert!(!error.facts.contains_key(&ErrorFact::Run));
+    assert_eq!(recorder.calls(), 0);
+    assert_eq!(listings.load(Ordering::SeqCst), 0);
+    let counts = t.lock().unwrap();
+    assert_eq!((counts.begins, counts.packs.len()), (0, 0));
+}
+
+#[tokio::test]
 async fn refusals_are_local_to_one_host_one_execution_or_one_pack() {
     let t = trace();
     let (set, _) = PluginSet::builder()
@@ -663,10 +768,12 @@ async fn refusals_are_local_to_one_host_one_execution_or_one_pack() {
     let h = host(&set);
     let error = denied.parse("check.md").unwrap_err();
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.facts[&ErrorFact::Reason], "packs_unavailable");
     assert_eq!(error.message.matches("attachment denied").count(), 2);
     let prompt = h.parse("check.md").unwrap();
     let error = execute(&h, &prompt, setup()).await.unwrap_err();
     assert_eq!(error.message.matches("execution denied").count(), 2);
+    assert_eq!(error.facts[&ErrorFact::Reason], "packs_unavailable");
     assert_eq!(t.lock().unwrap().begins, 1);
     t.lock().unwrap().refuse = "acme/left";
     let error = execute(&h, &prompt, setup()).await.unwrap_err();
@@ -680,12 +787,21 @@ async fn refusals_are_local_to_one_host_one_execution_or_one_pack() {
     assert_eq!((c.deletes, c.ends, c.detaches), (3, 2, 1));
 }
 
-fn native(_: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    Err(Error::from_text(ErrorCode::ToolOther, "native winner"))
+struct Winner;
+impl sdk::Plugin for Winner {
+    const NAME: &'static str = "winner";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/left")];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+    fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Err(sdk::Refusal::new("linked winner"))
+    }
 }
 
 #[tokio::test]
-async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override() {
+async fn linked_packs_cannot_read_host_defaults_after_an_empty_override() {
     let t = trace();
     let reads = Arc::new(AtomicUsize::new(0));
     let reader = Arc::clone(&reads);
@@ -699,13 +815,6 @@ async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override()
     let h = Host::builder(FindTextPrompt::new("check.md", BOTH))
         .with_resources(defaults)
         .with_plugin(sdk::entry::<Fixture<false>>)
-        .with_rust_plugin(|registry| {
-            for (info, _, factory) in std::mem::take(registry).into_entries() {
-                let inner = factory?;
-                registry.insert(info, move |id: &PackId| inner.new_pack(id))?;
-            }
-            Ok(())
-        })
         .build();
     assert!(h.plugin_reports().iter().all(|r| r.failures().is_empty()));
     let before_run = reads.load(Ordering::Relaxed);
@@ -713,26 +822,16 @@ async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override()
     let prompt = h.parse("check.md").unwrap();
     let result = execute(&h, &prompt, setup().resources(HostResources::new())).await;
     assert_eq!(reads.load(Ordering::Relaxed), before_run);
-    let error = result.unwrap_err();
-    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
-    assert_eq!(
-        error
-            .message
-            .matches("requires a scoped Plugin run")
-            .count(),
-        2
-    );
-    assert!(!error.message.contains("decorate"));
+    assert_eq!(result.unwrap(), "1:1:{}");
     let c = t.lock().unwrap();
-    assert_eq!((c.attaches, c.begins, c.packs.len()), (1, 0, 0));
+    assert_eq!((c.attaches, c.begins, c.packs.len()), (1, 1, 2));
 }
 
 #[tokio::test]
-async fn registration_uses_the_winning_factory_not_its_name() {
+async fn registration_uses_the_winning_load_not_its_name() {
     let t = trace();
-    let left = PackInfo::new("acme/left");
     let (set, reports) = PluginSet::builder()
-        .with_rust_plugin(move |registry| registry.insert(left, native))
+        .with_plugin(sdk::entry::<Winner>)
         .with_plugin(sdk::entry::<Fixture<false>>)
         .build();
     let failure = &reports[1].failures()[0];
@@ -750,43 +849,32 @@ async fn registration_uses_the_winning_factory_not_its_name() {
     let h = host(&set);
     let prompt = h.parse("check.md").unwrap();
     let error = execute(&h, &prompt, setup()).await.unwrap_err();
-    assert!(error.message.contains("native winner"));
+    assert!(error.message.contains("linked winner"));
     assert_eq!(t.lock().unwrap().packs.len(), 1);
 
     let (linked, reports) = PluginSet::builder()
+        .with_loaded_plugin(Arc::clone(&set.plugins()[1]))
         .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
-        .with_rust_plugin(move |registry| registry.insert(left, native))
         .build();
-    assert_eq!(
-        reports[1].failures()[0].facts[&ErrorFact::Reason],
-        "duplicate_pack"
-    );
+    assert_eq!(reports[1].failures()[0].facts[&ErrorFact::Reason], "pack");
     assert!(execute(&host(&linked), &prompt, setup()).await.is_ok());
     assert_eq!(t.lock().unwrap().packs.len(), 3);
 
-    let (replaced, _) = PluginSet::builder()
-        .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
-        .with_rust_plugin(move |registry| {
-            // Keep the original factory alive, as a decorating installer can.
-            let old = std::mem::take(registry);
-            registry.insert(left, move |id: &PackId| {
-                let _keep = &old;
-                native(id)
-            })?;
-            registry.insert_unavailable(
-                PackInfo::new("acme/right"),
-                Error::from_text(ErrorCode::ToolOther, "offline"),
-            )
-        })
-        .build();
-    let h = host(&replaced);
-    assert!(h.parse("check.md").unwrap_err().message.contains("offline"));
-    let error = execute(&h, &prompt, setup()).await.unwrap_err();
-    assert!(error.message.contains("native winner"));
-    let plain = h
+    t.lock().unwrap().refuse = "attach";
+    let denied = host(&set);
+    assert!(
+        denied
+            .parse("check.md")
+            .unwrap_err()
+            .message
+            .contains("attachment denied")
+    );
+    let error = execute(&denied, &prompt, setup()).await.unwrap_err();
+    assert!(error.message.contains("linked winner"));
+    let plain = denied
         .parse_with(&*FindTextPrompt::new("plain.md", PLAIN), "plain.md")
         .unwrap();
-    assert_eq!(execute(&h, &plain, setup()).await.unwrap(), "ok");
+    assert_eq!(execute(&denied, &plain, setup()).await.unwrap(), "ok");
     let c = t.lock().unwrap();
     assert_eq!((c.loads, c.begins, c.packs.len()), (1, 2, 3));
 }

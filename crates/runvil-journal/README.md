@@ -1,71 +1,23 @@
 # Runvil Journal
 
-Inspect a finished run from its SQLite database alone. To execute it again, use the same trusted Plugins. Replay runs the prompt from the beginning, checks the recorded part of the run and supplies its answers. Work beyond that point runs live.
+Record Host-defined UTF-8 facts in a stream, such as one chat. For prompt execution, replay and forks use [Runvil Harness Journal](../../crates-harness/runvil-harness-journal/README.md). The two formats are separate.
 
-## Private Pack state
+See [record a turn](examples/turn.rs), [reconnect](examples/reconnect.rs) and [the independent Host crash fixture](tests/consumer.rs). Async calls use Tokio's blocking pool. Use `Journal::open_or_create` for initialization, `open_existing` for recovery, `open_read_only` for inspection and `memory` for disposable work.
 
-The Harness can deliver a completed historical tool call to the owning Pack when its catalog sets `observe_replay`. This notification occurs once after the answer matches, including a tool failure or drop. It cannot change the recorded answer. An observer failure prevents continuation. Read-only inspection never invokes observers.
+## Admission and recovery
 
-For RAG, successful mutations rebuild a run-local index. Saved queries remain authoritative. Full input documents, receipts and returned passages remain in the journal after `rag.clear`. The index and its vectors have no separate persistent store.
+1. Persist stable stream and submission keys before `begin`. The input and run are admitted together. A retry with identical input gives `Begin::Existing`, including after completion. Changed input conflicts. Another unfinished submission blocks new input on that stream. Different streams can proceed independently.
+2. Commit an attempt identity and target revision before calling a Plugin. Commit each decision before releasing it. A storage failure blocks dispatch or approval. Keep previews, transient instructions and live grants outside durable state.
+3. `Batch::new` takes a per-run key and a first fact. Group adjacent facts with `push` when the whole group can commit together. Optional private state replaces the run's previous private value. A snapshot represents the full public stream through the batch. A terminal outcome closes the run atomically with the other fields.
+4. After cancellation or lost acknowledgment, use `status(stream, submission)` or `receipt(run, batch_id)`. Local handles opened on the same canonical path wait behind accepted operations. A different process sees only committed data and can race an outstanding operation. Acquire ownership before treating absence as final. Identical retries return the original receipt, even after later batches. A changed retry conflicts. Retrying storage never authorizes another external action.
+5. `unfinished` includes live runs. `resume` reacquires recording for one unfinished run, returning `Busy` for an owner and `Ended` for a terminal run. Reread after acquisition. A dropped writer releases ownership once outstanding database work finishes. On `Stale`, drop the writer and reacquire. `recover` explicitly reads private input and state. An unresolved intent proves neither dispatch nor success. Expire open questions and reconcile with the Plugin or require a newly reviewed attempt.
 
-## Inspect a run
+## Subscribers
 
-`Journal::open_read_only(path).await?` opens an existing journal without migrating it. Inspection needs neither the original files nor a running Host, Plugins or credentials. Older journals expose the data they recorded. Missing or corrupt data required for replay stops execution.
+`reader()` restricts a clone to inspection. `read(stream, None, limit)` loads the latest snapshot and a bounded suffix. Follow `next` through `high_water`, then reuse the final cursor to poll. Persist tokens with Serde. Reload from the latest snapshot on `Gap`; repeated gaps indicate missing history or an unknown stream. Encode new fact types in Host payloads. Include unresolved attempts in snapshots or private recovery state if earlier facts are needed to reconcile them.
 
-- `runs` and `run_info` identify the parent, replay count, wall times, status, result or reason, and clean pause position.
-- `manifest` includes the entry name, exact sources by finder name, setup readiness, limits, prepared Packs and a fork's requested and actual cutoffs. A failed startup can have sources but an incomplete setup. `Launch.model` is a display label.
-- `stored_records` pairs compact records with request and answer details, including model bindings, tool definitions and available diagnostics. `usage_report` summarizes recorded calls and timing.
-- `outputs` reads saved store files by chain and tool file evidence separately. A pause saves files at `paused_at_seq`, before cancellation cleanup. `materialize(run, Some(n))` reconstructs files from records `0..n`, even at a position unsuitable for execution. Unknown prior file contents can make a tool output unavailable (`vfs_unavailable` in the manifest).
+## Durability
 
-For a `Chat` or `Render` effect, read `StoredRecord.answer` under `Chat.binding` or `Render.binding`. `requested_options` preserves the caller's selection, such as `effort: "highest"`. `required_thinking` records the role constraint separately. When known, `options` gives the effective settings, such as `effort: "high"` and a transport cap, and `render_info` describes the deployment. Replay checks the logical role, its requirements and the requested options. Replacing `highest` with `high` changes the request even when they resolve alike. A different provider label or effective cap alone does not.
+Use a private directory on a local filesystem with SQLite WAL and OS locking support. Keep the database, WAL, shared memory and lock sidecars together. Use one canonical file identity and leave lock files in place during use. Public projection separates subscribers from private state in the API. The files contain both in plaintext.
 
-After a model calls a tool, the next `Chat` effect stores its reply in `record.payload.Chat.messages`. Look for a message with role `tool` and a block with `type: "tool_reply"`. Its `call_id` matches the original call's `id`, and `is_error` distinguishes failure from success. Replay checks this conversation before reusing the saved model answer.
-
-Protect the database, its side files and exports as user data. Agent configuration excludes credentials and resource values. A custom Host's `Session::set_metadata` stores its JSON verbatim. Source, arguments, messages, files and results can all contain secrets.
-
-## Choose a session
-
-`Journal::open` creates or opens a writable journal. `open_existing` opens one for writing and can migrate its schema. Use `:memory:` for a temporary journal.
-
-- `start(launch)` records a new run. If the latest row is unfinished, resume it or close it as failed with `abandon` before starting another.
-- `resume(id).await?` replays an unfinished row and appends to that same ID. It requires the original prompt graph. A persisted pause is an ended row.
-- `fork(id, point, launch_override).await?` leaves the parent intact and records a child with its own sources and validated prefix. `ForkPoint::PauseOrEnd` uses the clean pause or all records. `Record(n)` selects the first `n` records. Section cutoffs select a start or finish by name, optional task and one-based occurrence.
-- `Record(0)` reuses the parent's seed and logical start but takes every action live. Earlier writes and other side effects can happen again.
-
-For the original graph, `journal.prompt_sources(id).await?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work. Divergence leaves a resume open and fails a started fork. An interrupted prefix copy cannot be used as a shorter recording.
-
-## Run through the Harness
-
-```rust
-let setup = session.setup(broker, timer);
-let harness = Harness::new(host, prompt, setup);
-let report = harness.run().await?;
-```
-
-`Session::setup` pairs the recorder and history for one execution. `Harness::run` binds control automatically. Take `harness.control()` before `run` if the application sends messages, stops a round or cancels. Drive journal replay on Tokio with timers enabled. `set_observer` sees replayed and live records; `set_stop_condition` matches only live ones. Check `session.breakpoint_hit()` for a pause and `report.result` for the prompt outcome.
-
-A replayed prefix uses saved limits, decisions and answers. The Harness prepares current Packs and checks them against the archive. It runs preludes and Lua again, rebuilding private stores. Recorded renders, tool calls, nested tool file operations, model requests and sleeps use history.
-
-The journal records the model answer the prompt received: validated output in order, including signed blocks, provider replay data, the stop reason, metrics and diagnostics. The Host handles live previews separately. Network debugging copies stay with the caller. If the stream fails, replay delivers the recorded failure.
-
-Inspection and replay derive each successful model answer's compact summary from that answer. The journal checks the summary against a checksum of the original Engine summary before returning it. Execution events keep their own positions in the run.
-
-When `session.replay_ready()?` is true, `session.setup_deferred(services, timer)?` can start replay without opening a broker. A resume can be ready even before the first record if Pack preparation finished. Fresh runs, forks at record zero and runs interrupted before preparation need `Session::setup` with a ready broker for discovery.
-
-During replay, `models.available()` reads the current local catalog from `LiveServices::local_models` or `InferenceBroker::local_catalog`. Both default to an empty catalog. Lua that checks the old catalog can fail. Once the prefix and stops settle, the first live render or model round resolves the current broker through `LiveServices::resolve_broker()` unless the Host supplied a ready broker. Live rounds share that broker and its catalog. The Harness checks the requested settings against the current deployment before dispatch. A new request can send earlier conversation content to the current provider.
-
-With the default private memory filesystem, replay also rebuilds successful tool writes for later calls. A caller-supplied filesystem stays untouched during replay. New work sees the current contents of that filesystem.
-
-If a Pack depends on private state from skipped calls, use `LiveServices::prepare_tool` to restore it or refuse the affected live call. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. Deferred setup uses the same services for both hooks. `RunSetup::live_services` supplies these hooks independently for a ready broker or overrides them for a deferred one. A matching Plugin version alone cannot recreate private state.
-
-Breakpoints wait for outstanding tool calls, file operations and stop groups across all tasks. Unsafe explicit cutoffs, including positions in a pause's cancellation tail, report nearby safe positions. A safe cutoff describes the record stream. New work sees the current mounts and services. Review external effects before retrying interrupted work or forking before a mutation.
-
-## Copy or recover a file journal
-
-1. Let the run finish. Completion, pause, failure, cancellation and abandonment commit the outcome and output snapshot before attempting to truncate SQLite's write-ahead log (WAL). A round stop continues the run. Memory journals skip the checkpoint.
-2. Check `session.checkpoint_pending()` after finalization. A reader can pin the WAL until SQLite's five-second busy timeout expires. A busy or failed checkpoint leaves the committed run intact. End old read transactions and retry `journal.checkpoint().await?` on a writable journal. `true` confirms success, `false` means still busy, and an error reports a lock or checkpoint failure. Use the retry result for the copy decision.
-3. Copy just the main file only after a successful checkpoint with writers idle through the copy. A daemon can start another writer between checkpoint and copy. For a live database use SQLite's backup API. Open the copy read-only and verify the expected run, sources and outputs before sharing it.
-
-Desktop Hosts can let the run finish before closing the last connection. A daemon should finish each run while its connections stay open and keep read transactions short. A pinned WAL can keep growing as writes accumulate and exhaust disk space. A write failure before commit requires checking the stored status; retrying a checkpoint only flushes committed data.
-
-After forced termination, keep the database, `-wal` and `-shm` together. Reopen the original normally for SQLite recovery, inspect the last committed state and retry the checkpoint. A process can exit before the terminal commit or between that commit and truncation.
+File writers verify WAL and FULL synchronization. Acknowledgment follows SQLite commit and depends on the filesystem honoring sync. `checkpoint` copies WAL pages separately. A busy reader can delay that copy after a successful commit. Retry the checkpoint, never the action. The crash fixture exercises process termination. Tests inject SQLite's sync error at the transaction boundary for both rollback and committed-but-unacknowledged outcomes, and exercise disk exhaustion using SQLite's page limit. These checks cannot prove physical power-loss behavior.

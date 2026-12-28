@@ -31,8 +31,8 @@ async fn run_with_args(source: &str, args: &str) -> String {
         "plugin load failed: {reports:?}"
     );
     drop(reports);
-    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
-        .with_plugins(plugins)
+    let host = Host::from_plugins(plugins)
+        .with_prompts(FindTextPrompt::new("prompt.md", source))
         .build();
     let prompt = match host.parse("prompt.md") {
         Ok(prompt) => prompt,

@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use harness_runner::RunSetup;
 use harness_runner::recorder::MemoryRecorder;
 use runvil_types::{Error, InferenceResponse, ToolCall};
 use serde_json::json;
@@ -89,14 +88,11 @@ async fn a_stop_drops_a_chat_round_a_tool_call_and_a_timer_and_a_pcall_keeps_the
     let tool = Arc::new(Held::default());
     let timer = Arc::new(Held::default());
     let recorder = Arc::new(MemoryRecorder::new());
-    let harness = launch(
-        hold_host(&tool),
-        STOPS_ALL,
-        RunSetup {
-            timer: Arc::new(HeldTimer(Arc::clone(&timer))),
-            ..setup(recorder.clone(), held_broker(&chat))
-        },
-    );
+    let harness = launch(hold_host(&tool), STOPS_ALL, {
+        let mut setup = setup(recorder.clone(), held_broker(&chat));
+        setup.timer = Arc::new(HeldTimer(Arc::clone(&timer)));
+        setup
+    });
     let in_flight = [Arc::clone(&chat), Arc::clone(&tool), Arc::clone(&timer)];
 
     let report = run_beside(harness, |control| async move {

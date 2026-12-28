@@ -91,7 +91,7 @@ fn an_unparseable_manifest_is_reported() {
 }
 
 #[test]
-fn the_harness_crates_are_the_three_crates_under_crates_harness() {
+fn harness_checks_cover_execution_and_the_journal_adapter() {
     let root = crate::product::test_support::workspace_root();
     let dir = harness_dir(&root);
     let covered = harness_crates(&dir);
@@ -99,6 +99,7 @@ fn the_harness_crates_are_the_three_crates_under_crates_harness() {
         dir.join("harness-runner"),
         dir.join("harness-test-plugin"),
         dir.join("runvil-harness"),
+        dir.join("runvil-harness-journal"),
     ];
     assert_eq!(covered.len(), expected.len(), "covered: {covered:?}");
     for expected_dir in &expected {
@@ -111,7 +112,71 @@ fn the_harness_crates_are_the_three_crates_under_crates_harness() {
 }
 
 #[test]
-fn harness_crates_declare_no_tokio_outside_dev_dependencies() {
+fn only_the_exact_adapter_can_declare_tokio() {
+    use crate::product::test_support::write_crate_at;
+
+    let dir = fake_root();
+    let root = dir.path();
+    let adapter = "crates-harness/runvil-harness-journal";
+    let deps = "[target.'cfg(unix)'.dependencies]\nexecutor = { package = 'tokio', version = '1' }\n\
+                [build-dependencies]\ntokio-util.workspace = true";
+    write_crate_at(root, adapter, JOURNAL_ADAPTER, deps);
+    let violations = bans(root);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].contains("tokio-util"));
+    write_crate_at(root, adapter, "harness-runner", deps);
+    write_crate_at(root, "crates-harness/other", JOURNAL_ADAPTER, deps);
+    assert_eq!(bans(root).len(), 4);
+}
+
+#[test]
+fn indirect_adapter_and_tokio_edges_are_both_reported_for_runtime() {
+    use crate::product::test_support::write_crate_at;
+
+    let dir = fake_root();
+    let root = dir.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['crates-harness/*', 'bridge', 'tokio']\nresolver = '2'",
+    )
+    .expect("workspace");
+    for (path, package, deps) in [
+        ("tokio", "tokio", ""),
+        (
+            "crates-harness/runvil-harness-journal",
+            JOURNAL_ADAPTER,
+            "[dependencies]\ntokio = { path = '../../tokio' }",
+        ),
+        (
+            "bridge",
+            "bridge",
+            "[dependencies]\narchive = { package = 'runvil-harness-journal', path = '../crates-harness/runvil-harness-journal' }",
+        ),
+        (
+            "crates-harness/harness-runner",
+            "harness-runner",
+            "[build-dependencies]\nbridge = { path = '../../bridge' }",
+        ),
+    ] {
+        write_crate_at(root, path, package, deps);
+        let src = root.join(path).join("src");
+        fs::create_dir_all(&src).expect("src");
+        fs::write(src.join("lib.rs"), "").expect("lib");
+    }
+    let violations = resolved_family_graph_bans(root);
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    for dep in [JOURNAL_ADAPTER, "tokio"] {
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.starts_with("harness-runner:") && v.ends_with(&format!("`{dep}`"))),
+            "{violations:?}"
+        );
+    }
+}
+
+#[test]
+fn harness_runtime_declares_no_tokio_outside_dev_dependencies() {
     let root = crate::product::test_support::workspace_root();
     let violations = harness_tokio_bans(&harness_dir(&root));
     assert!(
@@ -122,12 +187,12 @@ fn harness_crates_declare_no_tokio_outside_dev_dependencies() {
 }
 
 #[test]
-fn resolved_host_and_harness_graphs_exclude_forbidden_dependencies_across_all_targets() {
+fn resolved_host_harness_and_journal_graphs_exclude_forbidden_dependencies_across_all_targets() {
     let root = crate::product::test_support::workspace_root();
     let violations = resolved_family_graph_bans(&root);
     assert!(
         violations.is_empty(),
-        "resolved Host/Harness graph violations:\n{}",
+        "resolved Host/Harness/Journal graph violations:\n{}",
         violations.join("\n")
     );
 }

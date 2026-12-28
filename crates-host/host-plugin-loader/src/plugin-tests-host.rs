@@ -401,31 +401,25 @@ fn cross_plugin_ctx_other_thread_ctx_and_stashed_load_ctx_are_misuse() {
 #[test]
 fn boundary_lengths_refusal_precedence_and_host_table_shape_hold() {
     // 1. Exact 64-byte name & version, and exact 64/64 pack name & 1024-byte pack description
-    let mut packs = runvil_plugin::PackRegistry::new();
-    let resources = super::HostResources::new();
-    let plugin = insert_into(
-        &mut packs,
-        script_load(|call| {
-            describe(call, &"a".repeat(64), &"1".repeat(64));
-            insert_pack(
-                call,
-                &format!("{}/{}", "v".repeat(64), "p".repeat(64)),
-                &"d".repeat(1024),
-            )
-        }),
-        &resources,
-    )
-    .expect("the Plugin loads");
+    let plugin = loaded(script_load(|call| {
+        describe(call, &"a".repeat(64), &"1".repeat(64));
+        insert_pack(
+            call,
+            &format!("{}/{}", "v".repeat(64), "p".repeat(64)),
+            &"d".repeat(1024),
+        )
+    }));
     assert_eq!(plugin.name(), "a".repeat(64));
     assert_eq!(plugin.version(), "1".repeat(64));
     let fqn = format!("{}/{}", "v".repeat(64), "p".repeat(64));
-    let description = packs
-        .list()
+    let description = plugin
+        .packs()
+        .iter()
         .find(|info| info.fqn.as_ref() == fqn)
         .map(|info| info.description.as_ref());
     assert_eq!(description, Some("d".repeat(1024).as_str()));
     assert!(scripted_counts().3);
-
+    drop(plugin);
     // 2. Exact 1024-byte refusal reason, empty refusal reason, second refusal, and precedence
     let err = failure(script_load(|call| refuse(call, &"r".repeat(1024))));
     assert_eq!(

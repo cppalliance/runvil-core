@@ -138,6 +138,7 @@ mod opt_time {
         nanos: u32,
     }
 
+    #[expect(clippy::ref_option, reason = "Serde passes the field by reference")]
     pub(super) fn serialize<S: Serializer>(
         time: &Option<SystemTime>,
         serializer: S,

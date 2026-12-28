@@ -586,6 +586,10 @@ mod io_kind {
         ("other", ErrorKind::Other),
     ];
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde passes the field by reference"
+    )]
     pub(super) fn serialize<S: Serializer>(
         kind: &ErrorKind,
         serializer: S,

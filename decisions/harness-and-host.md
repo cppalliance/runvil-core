@@ -10,7 +10,7 @@ The same loop drives recording, replay and live continuation. The journal owns s
 
 ### A prompt names roles and Pack ids, and the Host binds both
 
-A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host binds the roles, its Plugins supply the Packs, and `RunSetup.vfs` is the file system that the run's tool calls work in.
+A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host binds the roles and its Plugins supply the Packs. By default, tool files live in private memory and replay reconstructs successful changes there. `RunSetup::vfs` supplies caller-managed files, even for a new memory volume. Replay leaves them untouched so retaining a handle or inspecting files cannot change recovery.
 
 ### `runvil-harness` leaves out the Engine's stepping API
 
@@ -34,7 +34,7 @@ The Host can set startup and call timeouts, simultaneous calls, waiting slots an
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
-`harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when `runvil-harness` or an internal Harness crate lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
+`harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when the Harness facade or runner lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
 
 A Host that uses the HTTP clients in `runvil-host` polls the run on Tokio and passes `Arc::new(tokio::time::sleep)` as its timer.
 
@@ -42,23 +42,31 @@ A Host that uses the HTTP clients in `runvil-host` polls the run on Tokio and pa
 
 ### Hosts can share a Plugin set and keep separate attachments
 
-`PluginSetBuilder::build` returns an immutable `Arc<PluginSet>` and separate installation reports. The set keeps every distinct load alive, even between Hosts and even for a Plugin that contributes zero Packs. `Host::builder(prompts).with_plugins(plugins).build()` returns an `Arc<Host>` using that set. Its `plugin_reports()` slice is empty because the application received the reports at installation.
+`Host::builder(finder)` creates a private set with `with_plugin`, `with_plugin_file` or `with_plugin_dir`. The Host owns the attachments and exposes installation reports through `Host::plugin_reports`. Both builder modes include the Harness built-ins `runvil/subagents` and `runvil/user`.
 
-By default `Host::builder(prompts)` builds a private set with the Harness built-ins, `runvil/subagents` and `runvil/user`. Direct installation steps on `HostBuilder` add to that private set, and `Host::plugin_reports()` returns their reports. Switching modes replaces the selection: `with_plugins` discards queued steps, and a subsequent direct installation starts a fresh private set.
+`PluginSetBuilder::build` returns an immutable `Arc<PluginSet>` and separate reports. Each distinct load stays alive, even between Hosts or with zero Packs. `Host::from_plugins(set)` returns a `SharedHostBuilder`. Use `with_prompts(finder)` for a default finder or `parse_with` per request. Separate builders prevent a shared set from silently replacing queued installations.
 
-Each Host attempts one attachment per distinct loaded Plugin. A refusal makes that Plugin's Packs unavailable on this Host alone. `Host::packs` and `Host::help` still describe the set, so an application can inspect what was installed separately from what this Host can run.
+Ordinary `build()` attempts one attachment per distinct loaded Plugin. A refusal makes that Plugin's Packs unavailable on this Host alone. `Host::packs` and `Host::help` still describe the set, so an application can inspect what was installed separately from what this Host can run.
+
+`build_selected(&names)` on the shared builder attaches exactly the named Plugins. An empty selection keeps only built-ins. Unknown or ambiguous names fail, and attachment refusal rolls back the selection so a restricted workspace cannot silently run with a partial set. Reattaching the selected set preserves that restriction.
+
+Standalone applications use `runvil_host::plugins::load_plugin_file` or `load_plugin_file_with(path, &resources)` and `PluginSetBuilder::with_loaded_plugin` for existing handles. Reusing a load preserves its original environment. A prompt Host manages its own attachments.
+
+Construction, finder reads and final release can block. A Plugin stops its workers before unload returns. Core orders Pack deletion, run end, detach and unload by ownership. A single `Arc` release may leave other owners, so the application chooses where to wait and for how long.
 
 Parsing precedes recording because a malformed prompt never starts a run.
 
 A parsed prompt is shared because a run only reads it. One parse compiles every Lua block and reads every prompt that the `prompts:` lists reach, so a parse or a copy for each run would repeat that work and hold the same prompts in memory again. A Host that wants a changed prompt file to take effect calls `Host::parse` again, and the runs that hold the earlier parse are unaffected.
 
+`Host::check_prompt` checks versions before Pack declarations on an existing graph. This lets argument validation and execution use the same sources even when a finder changes between reads. `Host::parse` and `Host::parse_with` apply the same checks. A declaration failure reports `packs_unavailable` so applications can offer installation guidance without guessing from unrelated requirements. A run that only lacks an interactive user reports `user_required` instead.
+
 The Host supplies linked prompts rather than making the parser depend on a filesystem. Supplying the recorder, broker and clock explicitly makes offline execution a deliberate choice. The Engine checks arguments so every caller gets the same validation.
 
 ### A journal session uses the ordinary Harness
 
-A session supplies history to the ordinary effect loop rather than implementing another prompt runner.
+`runvil-journal` stores independent Host facts. `runvil-harness-journal` owns the prompt archive and supplies history to the ordinary effect loop. Sharing SQLite mechanics keeps durability consistent without requiring independent Hosts to understand Engine answers. See [journal recovery](journal.md).
 
-The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
+`RunSetup::new(recorder, broker, timer)` starts a ready run. A session pairs its own recorder and history through `session.setup(broker, timer)` and supplies arguments, seed and stop notes. Custom integrations pass `Recording::paired(recorder, history)` to `RunSetup::restored(recording, source, timer)`. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
 
 When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A resume can be ready even if the only action was a stop before the first record. A fresh run, a fork at record zero or a resume interrupted before preparation needs a ready broker for discovery. Missing setup for recorded work or stops, or an incomplete prefix copy, fails replay.
 
@@ -76,7 +84,7 @@ The Host chooses where the files of a run's tool calls are stored, because the E
 
 ### Check recording and history first, then the prompt's result
 
-`let report = harness.run().await?;` propagates `RecorderFailed` if the recorder or history refuses the run, including a replay mismatch. Otherwise the Host receives a `RunReport` with `run_id`, `result` and `unread`.
+`let report = harness.run().await?;` checks the version of a raw graph before starting history, opening a recording or consulting services. A version error returns directly so an invalid graph cannot interrupt an existing recording. The call propagates `RecorderFailed` if the recorder or history refuses the run, including a replay mismatch. Otherwise the Host receives a `RunReport` with `run_id`, `result` and `unread`.
 
 `let text = report.result?;` extracts the final text or propagates the error that ended the run. Recording starts before live model discovery, so a failed catalog lookup can itself be a recorded result. A replayed model failure reaches the prompt just like a live failure. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause.
 
@@ -114,7 +122,9 @@ The loop answers file operations inline because storage is synchronous. Replay r
 
 ### The loop catches a performer that panics and answers `Internal` when the effect can fail
 
-The loop catches a panic from a broker, a Pack, or a timer and logs it with the effect id. A panicked model round or tool call is answered with an `Internal` error naming the panic, so Lua sees the `internal` error kind and an uncaught panic ends the run as `Internal`. A panicked render or timer is answered `Dropped`, since those answers have only a success value; a Pack's render that returns an error gets the same answer, logged with its cause.
+The loop catches a panic from a broker, a Pack, or a timer and logs it with the effect id. A panicked model round or tool call is answered with an `Internal` error with a fixed message that excludes the panic payload, so Lua sees the `internal` error kind and an uncaught panic ends the run as `Internal`. A panicked Pack render or timer is answered `Dropped`; a Pack's render that returns an error gets the same answer, logged with its cause.
+
+After history releases a live render, the Harness checks cancellation and asks the Host whether each offered Pack can continue before resolving the broker. A refusal, a guard panic (reported as `Internal`), or a binding error ends the run with a recorded `RenderFailed` answer. Replaying that answer skips the guard, lookup and Pack. This prevents Lua from continuing with missing private state and keeps a failed execution distinct from an interrupted recording.
 
 ### A pending run whose effects are all answered ends with an `Internal` error, unless its main chain waits for a message
 
@@ -122,17 +132,19 @@ A `Step::Pending` with an empty effect list, while every earlier effect is answe
 
 When the main chain, the run's root task, waits on its inbox of sent messages, `Step::Pending` sets `waiting_for_input`, and the loop waits for a `RunControl::send` or a cancel. The same applies to a run whose `has_user` is `false`, since a Host may still call `RunControl::send` from code.
 
-### Fresh runs discover models before startup, and replay exposes the current local catalog
+### Fresh runs discover models before startup, and replay restores catalog observations
 
-For ordinary startup the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+The Harness inherits the broker's roles. `RunSetup::role_model` edits one binding. `RunSetup::role_models` replaces all roles, including earlier edits, so an empty map explicitly clears them. The same edits apply to local replay choices and deferred live choices.
 
-With prepared history the Harness supplies Lua with current information from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. A role can still replay without a deployment. A prompt that explicitly checks `models.available()` sees today's list, so an assertion about yesterday's list can fail.
+For ordinary startup the Harness awaits `models()` until the broker answers or the Host cancels. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+
+With prepared history the Harness supplies Lua with current information from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. A role can still replay without a deployment. The Engine restores recorded `models.available()` results so a catalog change cannot redirect a recorded branch. New reads after each task's cutoff use the current local catalog.
 
 ### The first live render or model round resolves the current broker
 
 After the prefix and its stops match, the Harness uses the ready broker or awaits `LiveServices::resolve_broker()` for the current `Arc<dyn InferenceBroker>`. Live renders and rounds share the lookup and the broker's `models()` result. Recorded and stopped rounds skip both lookup and inference, so a fully recorded run can replay offline.
 
-Each live request binds just the role it needs. If `fast` now selects a different model, that model answers the next `fast` request, including one left unanswered at the cutoff. A catalog handle keeps the exact ID Lua selected from today's list. The Harness checks the role's requirements and requested options against the current deployment. A loop request must fit its current input allowance as issued. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
+Each live request binds just the role it needs. If `fast` now selects a different model, that model answers the next `fast` request, including one left unanswered at the cutoff. A catalog handle keeps the exact ID Lua selected from the list it saw. The Harness checks the role's requirements and requested options against the current deployment. A loop request must fit its current input allowance as issued. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
 
 Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error.
 
@@ -142,7 +154,7 @@ A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. 
 
 The callback is the simpler primitive, and each Host owns its queue. The Host chooses the queue's type, its capacity, what happens when it is full, and how much memory it may use, where a stream from the Harness would choose one answer for every Host. A Host that lags stops taking pieces in its own code, keeps the first part of the reply, and takes the rest from the finished reply.
 
-The callback returns at once and never calls into the Harness. It runs inside the future that drives the run, so a callback that waits stalls every effect of the run. The Harness is not reentrant, so it promises nothing about a call to `RunControl::send`, `RunControl::stop_round`, or `RunControl::cancel` from the callback. A Host that reacts to a piece does so from its own code, outside the callback: the callback hands the piece to a channel, a flag, or a broadcast and returns, and the Host's own task then stops the round or cancels the run. A callback that panics ends its round as a broker that panics does: the Harness answers the round with an `Internal` error naming the panic.
+The callback returns at once and never calls into the Harness. It runs inside the future that drives the run, so a callback that waits stalls every effect of the run. The Harness is not reentrant, so it promises nothing about a call to `RunControl::send`, `RunControl::stop_round`, or `RunControl::cancel` from the callback. A Host that reacts to a piece does so from its own code, outside the callback: the callback hands the piece to a channel, a flag, or a broadcast and returns, and the Host's own task then stops the round or cancels the run. A callback that panics ends its round as a broker that panics does: the Harness answers the round with an `Internal` error with a fixed message.
 
 A caller-supplied timer avoids imposing a particular async runtime. A parked Plugin call wakes the loop rather than forcing repeated polling. File effects complete inline, so the loop can record the result before applying a stop.
 
@@ -150,7 +162,9 @@ A caller-supplied timer avoids imposing a particular async runtime. A parked Plu
 
 ### The Host authorizes resources for each execution
 
-`HostBuilder::with_resources` sets the Host's defaults for contract Plugins (and for Plugins loaded directly in a private set). Without it, a Host inherits the shared `PluginSet`'s installation resources; passing an empty `HostResources` explicitly replaces them. `HostResources::provide(name, read)` registers a reader for a JSON value under a vendor and name, such as `runvil/web-search`. An invalid or duplicate name returns `InvalidValue`.
+On either builder, `with_resources` sets the Host's defaults for contract Plugins (and for Plugins loaded directly in a private set). Without it, a Host inherits the shared `PluginSet`'s installation resources; passing an empty `HostResources` explicitly replaces them. `HostResources::provide(name, read)` registers a reader for a JSON value under a vendor and name, such as `runvil/web-search`. An invalid or duplicate name returns `InvalidValue`.
+
+`RunSetup::resources` replaces the entire run map. To inherit defaults, clone `host.resources()` and use `set` to insert or replace a reader or `remove` to omit one. The clone shares readers but owns its map. For restricted runs, build an explicit allowlist and consider what the Plugin already read at load and attachment.
 
 The loader calls each `read` once per live operation (load, attachment, run start, Pack creation, native prelude open, render, and tool call) and lends the resulting JSON object text through `RvCall.resources`. Pack creation's snapshot is reused across preparation polls, and a tool call's first-step snapshot is reused across later steps. Restore, replay, help, and teardown receive `{}` without consulting readers. A `read` that returns nothing leaves its resource out of that snapshot, and a `read` that panics fails that operation before invoking the Plugin so cleanup still runs. A clone of a `HostResources` shares the functions, and its `Debug` lists the names and leaves the values out, because a value can hold a key.
 
@@ -158,9 +172,9 @@ A resource is read when a call starts so that a Host whose value changes has not
 
 ### Each installation step returns a report independent of the load
 
-`PluginSetBuilder::build` runs steps in order. The first accepted registration keeps its Pack id, including an entry installed as unavailable. A refusal leaves accepted Packs in place and later steps still run. The application decides whether to use the resulting set.
+`PluginSetBuilder::build` runs steps in order. The first accepted registration keeps its Pack id. A refusal leaves accepted Packs in place and later steps still run. The application decides whether to use the resulting set.
 
-Each `PluginReport` owns the name, version and source of each successful contract Plugin and the step's errors. A rejected Pack appears as a failure alongside its Plugin's metadata. A Rust installer reports any error it returned. Discarding reports immediately or keeping them past teardown leaves the lifetime of every Plugin unchanged.
+Each `PluginReport` owns the name, version and source of each successful contract Plugin and the step's errors. A rejected Pack appears as a failure alongside its Plugin's metadata. Discarding reports immediately or keeping them past teardown leaves the lifetime of every Plugin unchanged.
 
 Relative paths resolve at build time. A directory step tries libraries in file-name order, accepts the first successful load of each Plugin name and reports individual failures while continuing with the rest. An unreadable directory produces one `PluginLoadFailed` with reason `directory`. Separate steps may load the same Plugin name.
 
@@ -170,7 +184,11 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 ## Recording is part of execution
 
-Deliver the typed event and its serialized record together. A Host can display progress without reparsing JSON, while the recorder controls whether to persist or display first and can refuse the write.
+Pair the recorder and history for one execution. Startup and deferred readiness checks precede opening the recording. A refusal has a run ID only after the recorder accepts the start. Each request, answer or Host inbox input arrives with its borrowed evidence in one append, so overlapping runs and out-of-order answers cannot exchange details. A nested file position counts all records from zero. A copied receipt uses that position to retain the original observation without reading the file again.
+
+Use `RunSetup::observe` for progress and traces, with `DiscardRecorder` when persistence is unnecessary. Publish the compact record, borrowed event and replay flag only after the append or prefix comparison succeeds. Keep private evidence with the recorder. An observer failure cannot invalidate a committed record. Report unread messages before terminal commit.
+
+Persist the first observed cancellation independently of the next event because a canceled run may emit nothing else. `CancelAt` counts completed checks at a position, including zero. `StopAt` names the one-based check that acted on a stop. The Harness matches both against its own counters.
 
 ### The Harness writes every event, effect, and answer in loop order
 

@@ -116,7 +116,7 @@ fn done_to_shared(records: &[Record]) -> Vec<String> {
         .filter(|record| record.kind == RecordKind::Effect && performed(record))
         .filter_map(|effect| {
             let op = &effect.payload["Vfs"]["op"];
-            if op["Read"]["path"] == "/shared.md" {
+            if op["ReadRange"]["path"] == "/shared.md" {
                 return Some("read".to_owned());
             }
             let write = op.get("Write")?;

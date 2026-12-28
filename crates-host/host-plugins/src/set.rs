@@ -1,6 +1,5 @@
 //! Plugin installation, ordered Pack registration, and cold-path catalog queries.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,16 +8,13 @@ use std::sync::Arc;
 
 use host_plugin_loader::{
     Plugin, PluginReport, load_plugin_dir_with, load_plugin_file_with, load_plugin_with,
-    make_report, pack_failure,
+    pack_failure,
 };
 use host_resources::HostResources;
-use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackRegistry};
+use runvil_plugin::{PackDescriptor, detail::BuiltinPack};
 use runvil_plugin_sys::PluginEntry;
-use runvil_types::{Error, ErrorCode, ErrorFact, PackId, ToolDescriptor};
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId, ToolDescriptor, is_reserved_pack_id};
 use serde_json::Value;
-
-/// Reason reported when a Pack's factory panics during instantiation.
-pub(crate) const FACTORY_PANICKED: &str = "the Pack's factory panicked";
 
 /// Reason reported when a Pack panics in `catalog`.
 const CATALOG_PANICKED: &str = "the Pack panicked in catalog";
@@ -27,24 +23,18 @@ const CATALOG_PANICKED: &str = "the Pack panicked in catalog";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PluginSlot(pub(crate) usize);
 
-#[derive(Clone)]
-pub(crate) enum PackBinding {
-    Rust(Arc<dyn PackFactory>),
-    Plugin(PluginSlot),
-}
-
 /// One installed Pack entry in [`PackTable`].
 #[derive(Clone)]
 pub(crate) struct Installed {
     pub(crate) id: PackId,
     pub(crate) info: PackDescriptor,
-    pub(crate) binding: Result<PackBinding, String>,
+    pub(crate) slot: PluginSlot,
 }
 
 /// Frozen Pack definitions keyed by fully qualified name (`vendor/name`).
 #[derive(Default, Clone)]
 pub(crate) struct PackTable {
-    pub(crate) installed: BTreeMap<Arc<str>, Installed>,
+    installed: BTreeMap<Arc<str>, Installed>,
 }
 
 impl fmt::Debug for PackTable {
@@ -59,48 +49,79 @@ impl fmt::Debug for PackTable {
 }
 
 impl PackTable {
-    fn new(packs: PackRegistry, registrations: &[(Arc<dyn PackFactory>, PluginSlot)]) -> Self {
-        let installed = packs
-            .into_entries()
-            .map(|(info, id, factory)| {
-                // lint-allow(flattened-error): full error is logged via tracing::warn; String is stored for Clone
-                let factory = factory.map_err(|error| {
-                    tracing::warn!(
-                        pack = %id,
-                        fqn = info.fqn.as_ref(),
-                        %error,
-                        "Pack was inserted unavailable"
-                    );
-                    error.to_string()
-                });
-                let binding = factory.map(|factory| {
-                    match registrations
-                        .iter()
-                        .find(|(original, _)| Arc::ptr_eq(original, &factory))
-                    {
-                        Some((_, slot)) => PackBinding::Plugin(*slot),
-                        None => PackBinding::Rust(factory),
-                    }
-                });
-                (Arc::clone(&info.fqn), Installed { id, info, binding })
+    fn insert(&mut self, info: &PackDescriptor, slot: PluginSlot) -> Result<(), Error> {
+        let fqn = info.fqn.as_ref();
+        let id = info.pack_id().ok_or_else(|| {
+            make_refusal_error(
+                "invalid_fqn",
+                format!("Pack fully qualified name `{fqn}` is not a vendor/name pair"),
+                fqn,
+            )
+        })?;
+        if self.installed.contains_key(fqn) {
+            return Err(make_refusal_error(
+                "duplicate_pack",
+                format!("Pack `{fqn}` is already in the registry"),
+                fqn,
+            ));
+        }
+        if is_reserved_pack_id(&id) {
+            return Err(make_refusal_error(
+                "reserved_pack_id",
+                format!("Pack `{fqn}` cannot take the Pack id {id}, which the Engine reserves"),
+                fqn,
+            ));
+        }
+        if let Some(builtin) = BuiltinPack::ALL
+            .into_iter()
+            .map(BuiltinPack::fqn)
+            .find(|held_fqn| {
+                held_fqn
+                    .split_once('/')
+                    .is_some_and(|(_, name)| name == id.as_str())
             })
-            .collect();
-        Self { installed }
+        {
+            return Err(make_refusal_error(
+                "pack_id_taken",
+                format!(
+                    "Pack `{fqn}` cannot take the Pack id {id}, which the built-in Pack \
+                     `{builtin}` holds"
+                ),
+                fqn,
+            ));
+        }
+        if let Some((holder, _)) = self.installed.iter().find(|(_, entry)| entry.id == id) {
+            return Err(make_refusal_error(
+                "pack_id_taken",
+                format!("Pack `{fqn}` cannot take the Pack id {id}, which `{holder}` holds"),
+                fqn,
+            ));
+        }
+        self.installed.insert(
+            Arc::clone(&info.fqn),
+            Installed {
+                id,
+                info: info.clone(),
+                slot,
+            },
+        );
+        Ok(())
     }
 
-    pub(crate) fn selected(&self, plugins: &[Arc<Plugin>], names: &[String]) -> Self {
+    fn selected(&self, remap: &[Option<PluginSlot>]) -> Self {
         let installed = self
             .installed
             .iter()
-            .filter(|(_, entry)| match &entry.binding {
-                Ok(PackBinding::Plugin(PluginSlot(slot))) => {
-                    names.iter().any(|name| name == plugins[*slot].name())
-                }
-                // Only Rust installers can insert an unavailable descriptor,
-                // and Rust bindings have no named Plugin slot to select.
-                Ok(PackBinding::Rust(_)) | Err(_) => false,
+            .filter_map(|(key, entry)| {
+                let slot = remap[entry.slot.0]?;
+                Some((
+                    Arc::clone(key),
+                    Installed {
+                        slot,
+                        ..entry.clone()
+                    },
+                ))
             })
-            .map(|(key, item)| (Arc::clone(key), item.clone()))
             .collect();
         Self { installed }
     }
@@ -133,6 +154,9 @@ pub struct PackCatalog {
 /// Keep the set alive to keep dynamic libraries loaded.
 pub struct PluginSet {
     pub(crate) plugins: Vec<Arc<Plugin>>,
+    // Local slots index compact attachment arrays. Manifests identify loads
+    // by their positions before any selection, including nested selections.
+    installation_slots: Vec<usize>,
     pub(crate) resources: HostResources,
     pub(crate) packs: PackTable,
 }
@@ -169,8 +193,13 @@ impl PluginSet {
         &self.plugins
     }
 
-    /// Accepted Packs in fully qualified name order, including entries inserted
-    /// unavailable.
+    /// Pairs each visible load with its original installation position.
+    /// Positions can have gaps after selection and are local to one installation.
+    pub fn plugin_slots(&self) -> impl Iterator<Item = (usize, &Arc<Plugin>)> {
+        self.installation_slots.iter().copied().zip(&self.plugins)
+    }
+
+    /// Accepted Packs in fully qualified name order.
     pub fn packs(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.packs.installed.values().map(|entry| &entry.info)
     }
@@ -181,25 +210,12 @@ impl PluginSet {
         self.packs.lookup(pack).map(|entry| &entry.info)
     }
 
-    /// Returns `(slot_index, plugin)` in [`Self::plugins`] when `pack`
-    /// (`vendor/name` or bare Pack id) won registration from a C [`Plugin`], or
-    /// `None` for Rust Packs, unavailable entries, or absent names.
+    /// Returns `(installation_position, plugin)` in [`Self::plugin_slots`] when `pack`
+    /// (`vendor/name` or bare Pack id) is installed.
     #[must_use]
     pub fn pack_plugin(&self, pack: &str) -> Option<(usize, &Arc<Plugin>)> {
-        let installed = self.packs.lookup(pack)?;
-        match &installed.binding {
-            Ok(PackBinding::Plugin(PluginSlot(slot))) => Some((*slot, &self.plugins[*slot])),
-            Ok(PackBinding::Rust(_)) | Err(_) => None,
-        }
-    }
-
-    /// Returns the registration unavailability reason if `pack` was inserted
-    /// unavailable, or `None` when `pack` is available or absent.
-    #[must_use]
-    pub fn unavailable_reason(&self, pack: &str) -> Option<&str> {
-        self.packs
-            .lookup(pack)
-            .and_then(|entry| entry.binding.as_ref().err().map(String::as_str))
+        let PluginSlot(slot) = self.packs.lookup(pack)?.slot;
+        Some((self.installation_slots[slot], &self.plugins[slot]))
     }
 
     /// Queries the model-independent catalog and resolved Pack documentation
@@ -208,15 +224,13 @@ impl PluginSet {
     ///
     /// # Errors
     /// Returns `NotFound` when `pack` is not installed, or `ToolOther` when
-    /// `pack` was inserted unavailable, refused `catalog`, or panicked.
+    /// the catalog query failed or panicked.
     pub fn pack_catalog(&self, pack: &str) -> Result<PackCatalog, Error> {
         let Some(installed) = self.packs.lookup(pack) else {
             return Err(not_found_pack_error(pack));
         };
-        let (tools, notes) = catch_unwind(AssertUnwindSafe(|| match &installed.binding {
-            Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
-            Ok(PackBinding::Rust(factory)) => factory.catalog(&installed.id),
-            Ok(PackBinding::Plugin(slot)) => self.plugins[slot.0].catalog(&installed.info.fqn),
+        let (tools, notes) = catch_unwind(AssertUnwindSafe(|| {
+            self.plugins[installed.slot.0].catalog(&installed.info.fqn)
         }))
         .map_err(|_| Error::from_text(ErrorCode::ToolOther, CATALOG_PANICKED))??;
         Ok(PackCatalog {
@@ -227,8 +241,7 @@ impl PluginSet {
 
     /// Queries optional Markdown documentation for `pack` (`vendor/name` or
     /// bare Pack id) without starting a run: nonempty `PackDescriptor::help`
-    /// takes precedence, followed by Rust `PackFactory::help` or C
-    /// `RV_PACK_HELP` Pack notes.
+    /// takes precedence over `RV_PACK_HELP` Pack notes.
     ///
     /// # Errors
     /// Returns `NotFound` when `pack` is not installed.
@@ -239,17 +252,10 @@ impl PluginSet {
         if let Some(declared) = installed.info.help.as_deref().filter(|s| !s.is_empty()) {
             return Ok(Some(declared.to_owned()));
         }
-        let notes = match &installed.binding {
-            Ok(PackBinding::Rust(factory)) => {
-                optional_notes(|| factory.help(&installed.id)).map(Cow::into_owned)
-            }
-            Ok(PackBinding::Plugin(slot)) => self.plugins[slot.0]
-                .catalog(&installed.info.fqn)
-                .ok()
-                .and_then(|(_, notes)| notes.filter(|s| !s.is_empty())),
-            Err(_) => None,
-        };
-        Ok(notes)
+        Ok(self
+            .pack_catalog(&installed.info.fqn)
+            .ok()
+            .and_then(|catalog| catalog.notes))
     }
 
     /// Queries optional Markdown authoring notes for `tool` inside `pack`
@@ -262,14 +268,12 @@ impl PluginSet {
         let Some(installed) = self.packs.lookup(pack) else {
             return Err(not_found_pack_error(pack));
         };
-        let notes = optional_notes(|| match &installed.binding {
-            Ok(PackBinding::Rust(factory)) => factory.tool_help(&installed.id, tool),
-            Ok(PackBinding::Plugin(slot)) => self.plugins[slot.0]
-                .help(&installed.info.fqn, tool)
-                .map(|text| text.map(Cow::Owned)),
-            Err(_) => Ok(None),
-        });
-        Ok(notes.map(Cow::into_owned))
+        let query = || self.plugins[installed.slot.0].help(&installed.info.fqn, tool);
+        Ok(catch_unwind(AssertUnwindSafe(query))
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .filter(|text| !text.is_empty()))
     }
 
     pub(crate) fn selected_view(&self, names: &[String]) -> Result<Arc<Self>, Error> {
@@ -281,9 +285,24 @@ impl PluginSet {
                 ));
             }
         }
+        let mut plugins = Vec::new();
+        let mut installation_slots = Vec::new();
+        let remap: Vec<_> = self
+            .plugin_slots()
+            .map(|(original, plugin)| {
+                if !names.iter().any(|name| name == plugin.name()) {
+                    return None;
+                }
+                let slot = PluginSlot(plugins.len());
+                plugins.push(Arc::clone(plugin));
+                installation_slots.push(original);
+                Some(slot)
+            })
+            .collect();
         Ok(Arc::new(Self {
-            plugins: self.plugins.clone(),
-            packs: self.packs.selected(&self.plugins, names),
+            plugins,
+            installation_slots,
+            packs: self.packs.selected(&remap),
             resources: self.resources.clone(),
         }))
     }
@@ -298,19 +317,14 @@ pub(crate) fn not_found_pack_error(pack: &str) -> Error {
     error
 }
 
-fn optional_notes(
-    query: impl FnOnce() -> Result<Option<Cow<'static, str>>, Error>,
-) -> Option<Cow<'static, str>> {
-    match catch_unwind(AssertUnwindSafe(query)) {
-        Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
-        _ => None,
-    }
+fn make_refusal_error(reason: &'static str, message: String, fqn: &str) -> Error {
+    let mut error = Error::from_text(ErrorCode::InvalidValue, message);
+    error.facts.insert(ErrorFact::Name, Value::from(fqn));
+    error.facts.insert(ErrorFact::Reason, Value::from(reason));
+    error
 }
 
-type Install = Box<dyn FnOnce(&mut PackRegistry) -> Result<(), Error> + Send>;
-
 enum Step {
-    Rust(Install),
     Dir(PathBuf),
     File(PathBuf),
     Entry(PluginEntry),
@@ -320,7 +334,6 @@ enum Step {
 impl fmt::Debug for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Step::Rust(_) => f.write_str("Rust"),
             Step::Dir(directory) => f.debug_tuple("Dir").field(directory).finish(),
             Step::File(path) => f.debug_tuple("File").field(path).finish(),
             Step::Entry(_) => f.write_str("Entry"),
@@ -386,18 +399,6 @@ impl PluginSetBuilder {
         self
     }
 
-    /// Lends the registry to a Rust installer at this point in the build.
-    /// Leave linked and library entries intact so each Pack stays bound to its
-    /// Plugin run.
-    #[must_use]
-    pub fn with_rust_plugin(
-        mut self,
-        install: impl FnOnce(&mut PackRegistry) -> Result<(), Error> + Send + 'static,
-    ) -> Self {
-        self.steps.push(Step::Rust(Box::new(install)));
-        self
-    }
-
     /// Runs every step in order and returns one disposable metadata and failure
     /// report per step. The first registration keeps its Pack id. A failure
     /// leaves previously accepted Packs in place and later steps still run.
@@ -410,14 +411,10 @@ impl PluginSetBuilder {
             log_report(&report);
             reports.push(report);
         }
-        let Installation {
-            registry,
-            plugins,
-            registrations,
-        } = installation;
-        let packs = PackTable::new(registry, &registrations);
+        let Installation { plugins, packs } = installation;
         (
             Arc::new(PluginSet {
+                installation_slots: (0..plugins.len()).collect(),
                 plugins,
                 resources: self.resources,
                 packs,
@@ -427,30 +424,15 @@ impl PluginSetBuilder {
     }
 }
 
-/// Sentinel factory whose pointer identity binds a C Plugin's Pack registration
-/// back to its private [`PluginSlot`].
-struct ScopedRegistration;
-
-impl PackFactory for ScopedRegistration {
-    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        Err(Error::from_text(
-            ErrorCode::ToolOther,
-            format!("Pack {id} requires a scoped Plugin run; preserve its registry entry"),
-        ))
-    }
-}
-
 #[derive(Default)]
 struct Installation {
-    registry: PackRegistry,
+    packs: PackTable,
     plugins: Vec<Arc<Plugin>>,
-    registrations: Vec<(Arc<dyn PackFactory>, PluginSlot)>,
 }
 
 impl Installation {
     fn apply(&mut self, step: Step, resources: &HostResources) -> PluginReport {
         let loaded = match step {
-            Step::Rust(install) => return make_report(install(&mut self.registry)),
             Step::Entry(entry) => vec![load_plugin_with(entry, resources)],
             Step::Loaded(plugin) => vec![Ok(plugin)],
             Step::File(path) => vec![load_plugin_file_with(&path, resources)],
@@ -481,13 +463,8 @@ impl Installation {
                 index
             });
         for info in plugin.packs() {
-            let factory: Arc<dyn PackFactory> = Arc::new(ScopedRegistration);
-            match self
-                .registry
-                .insert_shared(info.clone(), Arc::clone(&factory))
-            {
-                Ok(()) => self.registrations.push((factory, PluginSlot(index))),
-                Err(error) => failures.push(pack_failure(plugin, &info.fqn, &error)),
+            if let Err(error) = self.packs.insert(info, PluginSlot(index)) {
+                failures.push(pack_failure(plugin, &info.fqn, &error));
             }
         }
     }
@@ -507,3 +484,6 @@ fn log_report(report: &PluginReport) {
         tracing::warn!(path, %error, "Plugin failed");
     }
 }
+#[cfg(test)]
+#[path = "set-tests.rs"]
+mod tests;

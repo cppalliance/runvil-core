@@ -23,12 +23,12 @@ async fn each_section_entry_renders_once_with_its_entry_and_its_first_rounds_mod
              return var.first .. ' ' .. sys.id",
         ),
     ]);
-    let (text, records) = run(&source, broker, &seen, Value::Null).await;
+    let (text, records) = run(&source, broker, &seen, &Value::Null).await;
     let (first, second) = text.split_once(' ').expect("the run returns both entries");
     assert_ne!(first, second, "two entries, two ids");
     let rendered = |entry: &str| Rendered {
         entry: entry.to_owned(),
-        model: scripted_model(),
+        model: json!({"server":"test","name":MODEL,"description":"The scripted model","context":131_072,"thinking":"never"}),
         offered: vec![ECHO.to_owned()],
     };
     assert_eq!(
@@ -66,7 +66,7 @@ async fn a_panicking_render_answers_dropped_and_the_log_holds_the_render_and_its
         &source,
         ScriptedBroker::replying(),
         &seen,
-        json!({ "panics": true }),
+        &json!({ "panics": true }),
     )
     .await;
     let (entry, ended) = text.split_once(' ').expect("the run returns its entry");
@@ -104,7 +104,7 @@ async fn a_failing_render_answers_dropped_like_a_panicking_one_and_the_log_holds
         &source,
         ScriptedBroker::replying(),
         &seen,
-        json!({ "fails": true }),
+        &json!({ "fails": true }),
     )
     .await;
     let (entry, ended) = text.split_once(' ').expect("the run returns its entry");
@@ -148,7 +148,7 @@ async fn the_model_calls_both_rendered_tools_and_each_origin_names_the_entry_and
         "Only",
         "tools.offer('render/echo')\nmessages:user('call both')\nmodels.loop()\nreturn sys.id",
     )]);
-    let (entry, records) = run(&source, broker, &seen, Value::Null).await;
+    let (entry, records) = run(&source, broker, &seen, &Value::Null).await;
     assert_eq!(
         seen.calls(),
         [
@@ -183,7 +183,7 @@ async fn the_model_calls_both_rendered_tools_and_each_origin_names_the_entry_and
             ),
         ]
     );
-    let rendered = serde_json::to_value(shown(vec![echo()], MODEL, false)).unwrap();
+    let rendered = recorded_tools(false);
     let answers: Vec<Value> = answered(&records, "Render")
         .into_iter()
         .map(|(_, answer)| answer)

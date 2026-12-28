@@ -195,7 +195,7 @@ let text = report.result?;
 
 `replay_ready()` checks saved startup settings and prepared Packs. A resume can be ready before the first record, including a stop at that point. Fresh runs, forks at record zero and resumes interrupted before preparation need a ready broker. `session.replayed().await` answers a different question: whether the recorded entries and stops matched.
 
-During replay Lua sees the current local catalog from `LiveServices::local_models()` or `InferenceBroker::local_catalog()`. Both default to an empty catalog. Keep credential lookup and network discovery out of these reads. `models.available()` can change even when every answer is recorded.
+Replay returns the recorded result of each `models.available()` query. New queries after each task's cutoff read the current local catalog from `LiveServices::local_models()` or `InferenceBroker::local_catalog()`. Both default to an empty catalog. Keep credential lookup and network discovery out of these reads.
 
 The Harness reuses recorded decisions and answers. Once the prefix and stops match, the first live render or model round uses the ready broker or awaits `services.resolve_broker()`. Live work shares that broker and its catalog. The Harness binds each role to its current model, including for an unanswered request at the cutoff. A catalog handle keeps the exact model Lua selected. The current model must support the role requirements, requested options and tools. A loop request must fit its current input allowance.
 

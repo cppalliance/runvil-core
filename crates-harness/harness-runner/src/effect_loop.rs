@@ -102,8 +102,8 @@
 //! A performer that panics is caught where its future is polled and
 //! logged, so a lost performer can never leave the run waiting
 //! forever. A panicked model round or tool call is answered with an
-//! `Internal` failure naming the panic; a panicked render or timer is
-//! answered `Dropped`, since those answers have only a success form.
+//! `Internal` failure naming the panic. A Pack render or timer panic
+//! answers `Dropped`; a render guard panic ends the run as `Internal`.
 //!
 //! The loop delivers each message a Host sends to the run's main chain
 //! through `Run::deliver`, and records the events that return before the
@@ -157,7 +157,8 @@ use crate::models::{LiveModels, check_context};
 use crate::packs::RunPacks;
 use crate::performers::panic_message;
 use crate::recorder::{
-    Record, RecordKind, RunId, RunRecorder, StopAt, StopCheck, make_recorder_error, refused,
+    CancelAt, FileObservation, Record, RecordDetail, RecordKind, RunId, StopAt, StopCheck,
+    make_recorder_error, refused,
 };
 use crate::tool_files::{Asked, CallDesk};
 
@@ -418,15 +419,17 @@ pub(crate) enum DriveError {
 /// Ends `run_id` at `recorder` with `result` and returns the [`RunReport`],
 /// or a [`refused`] `RecorderFailed` error when the recorder refuses `end_run`.
 pub(crate) async fn finish_run(
-    recorder: &dyn RunRecorder,
+    setup: &RunSetup,
     run_id: RunId,
     unread: Vec<String>,
     result: Result<String, Error>,
 ) -> Result<RunReport, Error> {
-    recorder
+    setup
+        .recorder
         .end_run(run_id, result.clone())
         .await
         .map_err(|error| refused(run_id, error))?;
+    setup.notify(|o| o.on_run_end(run_id, &result));
     Ok(RunReport {
         run_id,
         result,
@@ -458,6 +461,7 @@ pub(crate) async fn drive(
         sent_after: 0,
         cancel_seen: false,
         rendered_tasks: Vec::new(),
+        render_failed: false,
         carried: Vec::new(),
         appended: 0,
         checks: 0,
@@ -520,6 +524,9 @@ struct Driver<'a> {
     /// previous step completed, except those a before-step stop moved to
     /// `carried`.
     rendered_tasks: Vec<TaskId>,
+    /// A terminal answer can arrive while draining a partial withdrawal.
+    /// Even effects already issued by that step must now be dropped.
+    render_failed: bool,
     carried: Vec<TaskId>,
     appended: u64,
     checks: u32,
@@ -559,7 +566,7 @@ impl Driver<'_> {
             // The step after a file request has no stop check, and the loop
             // notes each stop to the recorder before it drops anything.
             let requested = std::mem::take(&mut self.requested);
-            let mut stopped = if self.canceled(StopCheck::BeforeStep) {
+            let mut stopped = if self.canceled(StopCheck::BeforeStep).await? {
                 self.rendered_tasks.clear();
                 self.carried.clear();
                 Vec::new()
@@ -608,7 +615,7 @@ impl Driver<'_> {
                             || (events.is_empty() && withdrawn.is_empty() && effects.len() == 1)
                     );
                     self.commit_events(events).await?;
-                    if self.canceled(StopCheck::AfterStep) {
+                    if self.canceled(StopCheck::AfterStep).await? {
                         self.drop_step_effects(effects).await?;
                         continue;
                     }
@@ -642,7 +649,7 @@ impl Driver<'_> {
                             true
                         }
                     };
-                    if self.canceled(StopCheck::AfterStep) {
+                    if self.canceled(StopCheck::AfterStep).await? {
                         self.drop_step_effects(effects).await?;
                         continue;
                     }
@@ -650,7 +657,10 @@ impl Driver<'_> {
                         let dispatch = self.commit_effect(&issued).await?;
                         let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
                             && stopped.contains(&issued.provenance.task);
-                        if reissued || withdrawn.binary_search(&issued.id).is_ok() {
+                        if self.render_failed
+                            || reissued
+                            || withdrawn.binary_search(&issued.id).is_ok()
+                        {
                             self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
                                 .await?;
                             answered = true;
@@ -661,7 +671,7 @@ impl Driver<'_> {
                         }
                     }
                     if !self.pending_sends.is_empty() {
-                        if self.canceled(StopCheck::AfterStep) {
+                        if self.canceled(StopCheck::AfterStep).await? {
                             self.drop_in_flight(Reach::All).await?;
                             continue;
                         }
@@ -689,30 +699,35 @@ impl Driver<'_> {
 
     /// Use the existing stop counter without adding a stop check. A
     /// cancellation while waiting can be the only input that wakes a run.
-    fn canceled(&mut self, at: StopCheck) -> bool {
+    async fn canceled(&mut self, at: StopCheck) -> Result<bool, DriveError> {
         let canceled = self.control.cancel.is_canceled();
-        let Some(history) = &self.setup.history else {
-            return canceled;
-        };
         if self.cancel_seen {
-            return true;
+            return Ok(true);
         }
-        let point = StopAt {
+        let point = CancelAt {
             after: self.appended,
-            check: if self.checked_after == self.appended {
+            checks_done: if self.checked_after == self.appended {
                 self.checks
             } else {
                 0
             },
             at,
-            reached: 0,
         };
-        let replay = history.cancel_at(point, canceled);
-        if replay && !canceled {
+        let replay = self
+            .setup
+            .history
+            .as_ref()
+            .is_some_and(|history| history.cancel_at(point, canceled));
+        if canceled || replay {
             self.control.cancel();
+            self.setup
+                .recorder
+                .record_cancel(self.run_id, point)
+                .await
+                .map_err(|e| DriveError::Recorder(refused(self.run_id, e)))?;
+            self.cancel_seen = true;
         }
-        self.cancel_seen = canceled || replay;
-        self.cancel_seen
+        Ok(self.cancel_seen)
     }
 
     async fn finish(
@@ -723,7 +738,7 @@ impl Driver<'_> {
         if let Some(history) = &self.setup.history {
             history.unread(&unread);
         }
-        finish_run(&*self.setup.recorder, self.run_id, unread, result)
+        finish_run(self.setup, self.run_id, unread, result)
             .await
             .map_err(DriveError::Recorder)
     }
@@ -769,17 +784,17 @@ impl Driver<'_> {
         {
             return Err(differs(next, &place(waiting)));
         }
-        if self.canceled(StopCheck::Waiting) {
+        if self.canceled(StopCheck::Waiting).await? {
             return self.drop_in_flight(Reach::All).await;
         }
         loop {
             match self.wake().await {
                 Woken::Cancel => {
-                    self.canceled(StopCheck::Waiting);
+                    self.canceled(StopCheck::Waiting).await?;
                     return self.drop_in_flight(Reach::All).await;
                 }
                 Woken::Stop => {
-                    return if self.canceled(StopCheck::Waiting) {
+                    return if self.canceled(StopCheck::Waiting).await? {
                         self.drop_in_flight(Reach::All).await
                     } else {
                         self.act_on_stop(Reach::AllButSurvivors, waiting, None)
@@ -788,7 +803,7 @@ impl Driver<'_> {
                     };
                 }
                 Woken::Sent(texts) => {
-                    if self.canceled(StopCheck::Waiting) {
+                    if self.canceled(StopCheck::Waiting).await? {
                         self.pending_sends.extend(texts);
                         return self.drop_in_flight(Reach::All).await;
                     }
@@ -802,7 +817,7 @@ impl Driver<'_> {
                     self.sent_after = self.appended;
                     self.pending_sends.extend(texts);
                     self.answer_landed().await?;
-                    if self.canceled(StopCheck::BeforeStep) {
+                    if self.canceled(StopCheck::BeforeStep).await? {
                         return self.drop_in_flight(Reach::All).await;
                     }
                     if self.rendered_tasks.contains(&TaskId::from(ChainId::root())) {
@@ -902,8 +917,9 @@ impl Driver<'_> {
             .record_stop(self.run_id, stop)
             .await
             .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+        self.setup.notify(|o| o.on_stop(self.run_id, stop));
         let owed = self.flights.len();
-        let aborted = if self.canceled(stop.at) {
+        let aborted = if self.canceled(stop.at).await? {
             self.flights.abort_all_from(reach)
         } else {
             self.flights.abort(reach)
@@ -983,7 +999,9 @@ impl Driver<'_> {
 
     /// Answers every effect that has already landed, without waiting.
     async fn answer_landed(&mut self) -> Result<(), DriveError> {
-        while let Some((id, provenance, answer)) = self.flights.landed_now() {
+        while !self.render_failed
+            && let Some((id, provenance, answer)) = self.flights.landed_now()
+        {
             self.answer(id, provenance, answer, None).await?;
         }
         Ok(())
@@ -1015,20 +1033,22 @@ impl Driver<'_> {
         id: EffectId,
         provenance: Provenance,
         answer: EffectAnswer,
-        file: Option<&Result<VfsOutcome, VfsError>>,
+        file: Option<FileObservation<'_>>,
     ) -> Result<(), DriveError> {
         let rendered = matches!(answer, EffectAnswer::Render(_));
-        if let Some(history) = &self.setup.history {
-            history
-                .answer(&answer, file)
-                .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        }
-        self.append(record(
-            &provenance,
-            RecordKind::Answer,
-            Some(id.get()),
-            answer.record(),
-        ))
+        self.append(
+            record(
+                &provenance,
+                RecordKind::Answer,
+                Some(id.get()),
+                answer.record(),
+            ),
+            RecordDetail::Answer {
+                id,
+                answer: &answer,
+                file,
+            },
+        )
         .await?;
         if let Some(pending) = self.observers.remove(&id) {
             let result = match &answer {
@@ -1066,6 +1086,9 @@ impl Driver<'_> {
                 }
             }
         }
+        // Stop polling immediately. The next Engine step withdraws the
+        // outstanding effects and the usual path settles each one once.
+        self.render_failed |= matches!(answer, EffectAnswer::RenderFailed(_));
         self.run.resume(id, answer);
         if rendered {
             self.rendered_tasks.push(provenance.task);
@@ -1135,7 +1158,7 @@ impl Driver<'_> {
                         return EffectAnswer::Dropped;
                     }
                     if let Some(history) = history {
-                        history.dispatched(round.id, &binding);
+                        history.dispatched(id, round.id, &binding);
                     }
                     let dispatch_model = Box::new(binding.render_info());
                     EffectAnswer::Chat(
@@ -1152,33 +1175,50 @@ impl Driver<'_> {
                 binding,
                 offered,
             } => {
-                if matches!(dispatch.replay, Replay::Live)
-                    && let Some(services) = self.setup.tool_services()
-                {
-                    let packs = offered
-                        .iter()
-                        .filter(|sets| !sets.static_set.is_empty() || !sets.dynamic_set.is_empty())
-                        .map(|sets| sets.pack.clone())
-                        .collect::<Vec<_>>();
-                    services
-                        .prepare_render(&packs)
-                        .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-                }
+                let services = self.setup.tool_services().cloned();
                 let models = self.models.clone();
                 let cancel = self.control.cancel.clone();
                 let packs = Arc::clone(&self.packs);
+                // Dispatch polls this only after history releases live work.
                 let render = async move {
+                    if cancel.is_canceled() {
+                        return EffectAnswer::Dropped;
+                    }
+                    if let Some(services) = services {
+                        let ids = offered
+                            .iter()
+                            .filter(|sets| {
+                                !sets.static_set.is_empty() || !sets.dynamic_set.is_empty()
+                            })
+                            .map(|sets| sets.pack.clone())
+                            .collect::<Vec<_>>();
+                        let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            services.prepare_render(&ids)
+                        }));
+                        match prepared {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => return EffectAnswer::RenderFailed(error),
+                            Err(panic) => {
+                                tracing::error!(effect = %id, panic = panic_message(&*panic), "render preparation panicked");
+                                return EffectAnswer::RenderFailed(Error::from_text(
+                                    ErrorCode::Internal,
+                                    "render preparation panicked",
+                                ));
+                            }
+                        }
+                        if cancel.is_canceled() {
+                            return EffectAnswer::Dropped;
+                        }
+                    }
                     let resolved = models.bind(binding).await;
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let result = match resolved {
-                        Ok((_, binding)) => {
-                            packs.render(entry, binding.render_info(), offered).await
-                        }
-                        Err(error) => Err(error),
+                    let (_, binding) = match resolved {
+                        Ok(resolved) => resolved,
+                        Err(error) => return EffectAnswer::RenderFailed(error),
                     };
-                    match result {
+                    match packs.render(entry, binding.render_info(), offered).await {
                         Ok(rendered) => EffectAnswer::Render(rendered),
                         Err(error) => {
                             tracing::error!(
@@ -1255,19 +1295,19 @@ impl Driver<'_> {
         let recorded = match replay {
             Replay::Live => None,
             Replay::Recorded { at, answer } if u64::try_from(at) == Ok(self.appended) => {
-                Some(answer)
+                Some((at, answer))
             }
             _ => return Err(self.invalid_history("the file answer is not the next record")),
         };
         let VfsAsker::Tool { call } = asker else {
-            if let Some(EffectAnswer::Dropped) = recorded {
+            if let Some((_, EffectAnswer::Dropped)) = recorded {
                 return self
                     .answer(id, provenance, EffectAnswer::Dropped, None)
                     .await;
             }
             // Rebuild the private store for later Lua calls, including a live suffix.
             let outcome = access.perform(op);
-            if let Some(answer) = recorded
+            if let Some((_, answer)) = recorded
                 && !matches!(answer, EffectAnswer::Vfs(expected) if expected == outcome)
             {
                 return Err(
@@ -1288,13 +1328,15 @@ impl Driver<'_> {
             return Err(self.invalid_history("the file and its tool call disagree about replay"));
         }
         let files = Arc::clone(&desk.files);
-        if let Some(answer) = recorded {
+        if let Some((at, answer)) = recorded {
             if !matches!(answer, EffectAnswer::VfsReceipt(_) | EffectAnswer::Dropped) {
                 return Err(self.invalid_history("expected a tool file receipt or drop"));
             }
             // History keeps the original observation. The Engine consumes
             // its receipt and only the replay scheduler needs to wake up.
-            self.answer(id, provenance, answer, None).await?;
+            let evidence = matches!(answer, EffectAnswer::VfsReceipt(_))
+                .then_some(FileObservation::Recorded(at));
+            self.answer(id, provenance, answer, evidence).await?;
             files.acknowledge(id);
             return Ok(());
         }
@@ -1304,7 +1346,7 @@ impl Driver<'_> {
             id,
             provenance,
             EffectAnswer::VfsReceipt(receipt),
-            Some(&outcome),
+            Some(FileObservation::Live(&outcome)),
         )
         .await?;
         files.deliver(id, outcome);
@@ -1326,10 +1368,7 @@ impl Driver<'_> {
                 // reports the failure through the ordinary step loop.
                 continue;
             };
-            if let Some(history) = &self.setup.history {
-                history.inbox(self.sent_after);
-            }
-            self.commit_event(&message).await?;
+            self.commit_event(&message, Some(self.sent_after)).await?;
         }
         Ok(())
     }
@@ -1337,39 +1376,45 @@ impl Driver<'_> {
     /// Appends one step's events to the recorder.
     async fn commit_events(&mut self, events: Vec<Event>) -> Result<(), DriveError> {
         for event in events {
-            self.commit_event(&event).await?;
+            self.commit_event(&event, None).await?;
         }
         Ok(())
     }
 
-    async fn commit_event(&mut self, event: &Event) -> Result<(), DriveError> {
+    async fn commit_event(&mut self, event: &Event, after: Option<u64>) -> Result<(), DriveError> {
         let payload = serde_json::to_value(event).map_err(|error| {
             DriveError::Recorder(refused(self.run_id, make_recorder_error(error)))
         })?;
         let event_record = record(event.provenance(), RecordKind::Event, None, payload);
+        if let Some(after) = after {
+            return self
+                .append(event_record, RecordDetail::Inbox { event, after })
+                .await;
+        }
+        let observed = self.setup.observer.as_ref().map(|_| event_record.clone());
         self.setup
             .recorder
             .append_event(self.run_id, event_record, event)
             .await
             .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        self.appended += 1;
+        self.accepted(observed.as_ref(), Some(event));
         Ok(())
     }
 
-    /// Stage typed details before projecting the compact record. Only
-    /// decide how to dispatch once the recorder has accepted the request.
+    /// Decide replay only after the request and its detail are accepted.
     async fn commit_effect(&mut self, issued: &IssuedEffect) -> Result<Dispatch, DriveError> {
-        if let Some(history) = &self.setup.history {
-            history
-                .effect(&issued.effect)
-                .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        }
-        self.append(record(
-            &issued.provenance,
-            RecordKind::Effect,
-            Some(issued.id.get()),
-            issued.effect.record(),
-        ))
+        self.append(
+            record(
+                &issued.provenance,
+                RecordKind::Effect,
+                Some(issued.id.get()),
+                issued.effect.record(),
+            ),
+            RecordDetail::Effect {
+                id: issued.id,
+                effect: &issued.effect,
+            },
+        )
         .await?;
         let Some(history) = &self.setup.history else {
             return Ok(Dispatch {
@@ -1385,13 +1430,25 @@ impl Driver<'_> {
         {
             return Err(self.invalid_history("only a replayed tool call may have recorded files"));
         }
+        let mut first = usize::try_from(self.appended).unwrap_or(usize::MAX);
+        for (turn, _) in &files {
+            // A nested request and its inline answer occupy two positions.
+            if *turn < first
+                || matches!(replay,Replay::Recorded{at,..} if turn.saturating_add(1)>=at)
+            {
+                return Err(self.invalid_history("invalid nested file position"));
+            }
+            first = turn
+                .checked_add(2)
+                .ok_or_else(|| self.invalid_history("invalid nested file position"))?;
+        }
         if let Replay::Recorded { answer, .. } = &replay
             && !matches!(
                 (&issued.effect, answer),
                 (_, EffectAnswer::Dropped)
                     | (Effect::Chat { .. }, EffectAnswer::Chat(_))
                     | (Effect::ToolCall { .. }, EffectAnswer::ToolCall(_))
-                    | (Effect::Render { .. }, EffectAnswer::Render(_))
+                    | (Effect::Render { .. }, EffectAnswer::Render(_) | EffectAnswer::RenderFailed(_))
                     | (Effect::Timer { .. }, EffectAnswer::Timer)
                     // Inline answers are checked against their asker in `file`.
                     | (Effect::Vfs { .. }, _)
@@ -1428,13 +1485,31 @@ impl Driver<'_> {
         DriveError::Recorder(refused(self.run_id, make_recorder_error(message)))
     }
 
-    async fn append(&mut self, record: Record) -> Result<(), DriveError> {
+    fn accepted(&mut self, record: Option<&Record>, event: Option<&Event>) {
+        if let Some(record) = record {
+            let replayed = self
+                .setup
+                .history
+                .as_ref()
+                .is_some_and(|h| self.appended < h.replayed_prefix_len());
+            self.setup
+                .notify(|o| o.on_record(self.run_id, self.appended, record, event, replayed));
+        }
+        self.appended += 1;
+    }
+
+    async fn append(&mut self, record: Record, detail: RecordDetail<'_>) -> Result<(), DriveError> {
+        let event = match detail {
+            RecordDetail::Inbox { event, .. } => Some(event),
+            _ => None,
+        };
+        let observed = self.setup.observer.as_ref().map(|_| record.clone());
         self.setup
             .recorder
-            .append(self.run_id, record)
+            .append_detailed(self.run_id, record, detail)
             .await
             .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        self.appended += 1;
+        self.accepted(observed.as_ref(), event);
         Ok(())
     }
 }
@@ -1653,7 +1728,7 @@ fn panicked_answer(state: &FlightState) -> EffectAnswer {
         FlightState::RunningTool { .. } => {
             EffectAnswer::ToolCall(Err(Error::from_text(ErrorCode::Internal, TOOL_PANICKED)))
         }
-        // Renders and timers have only success answers, and waiting tools are never polled.
+        // Pack render and timer panics are drops. Waiting tools are never polled.
         FlightState::Other(_) | FlightState::WaitingTool { .. } => EffectAnswer::Dropped,
     }
 }

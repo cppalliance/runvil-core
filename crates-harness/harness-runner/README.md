@@ -10,12 +10,12 @@ Each `Harness` drives one execution. The first eligible Pack begins a Plugin run
 
 Hosts use `runvil` for the Harness and import shared types such as `InferenceBroker`, `ToolDescriptor`, and `Error` directly from `runvil_types`. The Harness itself works on any executor. Its services may require a particular runtime. Take `harness.control()` before `harness.run().await` to send messages, stop a round or cancel from outside the run.
 
-For a [journaled run](../../crates/runvil-journal/README.md), pass either setup to `Harness::new`. `Harness::run` binds control and checks the prepared Packs before the first Engine step.
+For a [journaled run](../runvil-harness-journal/README.md), pass either setup to `Harness::new`. `Harness::run` binds control and checks the prepared Packs before the first Engine step.
 
 - `session.setup(broker, timer)` takes a ready broker for any session. Fresh runs, forks at record zero and resumes interrupted before Pack preparation need this form for discovery.
 - `session.setup_deferred(services, timer)?` works when `session.replay_ready()?` is true. A resume can be ready before the first record if startup saved the prepared Packs.
 
-Replay uses recorded decisions and answers in task order. Lua reads the current local catalog from `InferenceBroker::local_catalog()` or `LiveServices::local_models()`, empty when unavailable. Recorded model calls can replay offline.
+Replay uses recorded decisions, catalog observations and answers in task order. New queries after the cutoff read the current local catalog from `InferenceBroker::local_catalog()` or `LiveServices::local_models()`, empty when unavailable. Recorded model calls can replay offline.
 
 After the prefix and stops match, the first live render or model round uses the ready broker or awaits `LiveServices::resolve_broker()`. Live requests share that broker and catalog. The Harness resolves each requested role against current choices, including a round left unanswered at the cutoff. A catalog handle keeps the exact model Lua selected. Lookup failure or cancellation prevents inference.
 

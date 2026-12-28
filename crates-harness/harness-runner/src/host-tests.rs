@@ -5,49 +5,52 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine::Prompt;
-use runvil_plugin::{Pack, PackInfo, ToolContext};
-use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, PackId, SourceSpan, ToolDescriptor, ToolOutput,
-};
-use serde_json::Value;
+use runvil_plugin_sdk as sdk;
+use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan};
 
 use super::{Host, HostBuilder};
 use crate::prompt_finders::PromptSet;
 
-struct Idle;
-
-impl Pack for Idle {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+struct Kit;
+impl sdk::Plugin for Kit {
+    const NAME: &'static str = "kit";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[
+        sdk::PackInfo::new("acme/kit"),
+        sdk::PackInfo::new("acme/broken"),
+    ];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+    fn new_pack(&self, pack: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        if pack == "acme/broken" {
+            return Err(sdk::Refusal::new("the broken backend is down"));
+        }
+        Ok(Box::new(Self))
+    }
+}
+impl sdk::Pack for Kit {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
         Vec::new()
     }
-
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(async {
-            Err(Error::from_text(
-                ErrorCode::ToolOther,
-                "idle answers no call",
-            ))
-        })
+        _: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async { Err(sdk::ToolError::new(sdk::ToolErrorKind::Other, "idle")) })
     }
 }
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the PackFactory signature fixes the return type"
-)]
-fn builds(_id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    Ok(Arc::new(Idle))
-}
-
-fn fails(_id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    Err(Error::from_text(
-        ErrorCode::ToolOther,
-        "the broken backend is down",
-    ))
+struct Offline;
+impl sdk::Plugin for Offline {
+    const NAME: &'static str = "offline";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/offline")];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+    fn attach_host(&self, _: &str) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
+        Err(sdk::Refusal::new("offline takes no configuration"))
+    }
 }
 
 fn host(sources: &[(&str, String)]) -> Arc<Host> {
@@ -62,17 +65,8 @@ fn host(sources: &[(&str, String)]) -> Arc<Host> {
             .ok_or_else(|| missing_prompt(name))
     };
     Host::builder(Arc::new(finder))
-        .with_rust_plugin(|packs| {
-            packs.insert(PackInfo::new("acme/kit"), builds).unwrap();
-            packs.insert(PackInfo::new("acme/broken"), fails).unwrap();
-            packs
-                .insert_unavailable(
-                    PackInfo::new("acme/offline"),
-                    Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
-                )
-                .unwrap();
-            Ok(())
-        })
+        .with_plugin(sdk::entry::<Kit>)
+        .with_plugin(sdk::entry::<Offline>)
         .build()
 }
 
@@ -97,7 +91,7 @@ fn declaring(uses: &str) -> String {
 }
 
 #[test]
-fn host_parse_accepts_installed_or_factory_refusing_packs_and_links_graphs() {
+fn host_parse_accepts_installed_or_creation_refusing_packs_and_links_graphs() {
     for uses in ["uses:\n  - acme/kit\n", "uses:\n  - acme/broken\n"] {
         let h = host(&[("research.md", declaring(uses))]);
         let prompt = h.parse("research.md").expect("parses");
@@ -150,6 +144,46 @@ fn concurrent_requests_resolve_root_and_links_with_their_own_finder() {
 }
 
 #[test]
+fn version_checks_use_one_snapshot_of_a_cyclic_diamond_before_pack_checks() {
+    let host = builder().build();
+    let sources = std::sync::Mutex::new(BTreeMap::from([
+        (
+            "root.md",
+            declaring("prompts: [b.md, c.md]\nuses: [gone]\n"),
+        ),
+        ("b.md", declaring("prompts: [leaf.md]\n")),
+        ("c.md", declaring("prompts: [leaf.md]\n")),
+        (
+            "leaf.md",
+            declaring("prompts: [root.md]\n").replace("runvil: 0", "runvil: 3"),
+        ),
+    ]));
+    let finder = |name: &str| Ok(sources.lock().unwrap().remove(name).expect("read once"));
+    let error = host.parse_with(&finder, "root.md").unwrap_err();
+    assert!(sources.lock().unwrap().is_empty());
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert_eq!(
+        error.at,
+        Some(SourceSpan::line("leaf.md", NonZeroU32::new(4).unwrap()))
+    );
+}
+
+#[test]
+fn version_checks_distinguish_missing_and_malformed_declarations() {
+    for value in ["null", "", "-1", "0.1", "later"] {
+        let source = declaring("").replace("runvil: 0", &format!("runvil: {value}"));
+        let error = host(&[("root.md", source)]).parse("root.md").unwrap_err();
+        assert_eq!(error.code, ErrorCode::FrontmatterInvalid, "{value}");
+    }
+    let source = declaring("").replace("runvil: 0\n", "");
+    let prompt = Prompt::parse(&move |_: &str| Ok(source.clone()), "root.md").unwrap();
+    let error = builder().build().check_prompt(&prompt).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StructureInvalid);
+    assert_eq!(error.facts[&ErrorFact::Path], "root.md");
+    assert!(error.prose.contains("runvil: 0"));
+}
+
+#[test]
 fn host_parse_refuses_uninstalled_and_unavailable_packs_across_single_and_diamond_linked_prompts() {
     for (label, sources, expected_msg) in [
         (
@@ -162,7 +196,7 @@ fn host_parse_refuses_uninstalled_and_unavailable_packs_across_single_and_diamon
              - gone is unavailable: acme/gone is not installed",
         ),
         (
-            "inserted unavailable pack",
+            "attachment refused",
             vec![("research.md", declaring("uses:\n  - acme/offline\n"))],
             "the environment cannot satisfy this prompt:\n\
              - offline is unavailable: offline takes no configuration",
@@ -203,6 +237,7 @@ fn host_parse_refuses_uninstalled_and_unavailable_packs_across_single_and_diamon
             ErrorCode::RequirementsUnmet,
             "{label}: {error:?}"
         );
+        assert_eq!(error.facts[&ErrorFact::Reason], "packs_unavailable");
         assert_eq!(error.message, expected_msg, "{label}");
     }
 }
@@ -231,52 +266,88 @@ fn finder_and_syntax_failures_propagate_before_uses_checks() {
 }
 
 #[test]
+fn shared_hosts_without_a_default_finder_accept_request_prompts() {
+    let (set, _) = crate::PluginSet::builder().build();
+    let host = Host::from_plugins(set).build_selected(&[]).unwrap();
+    assert_eq!(fqns(&host), ["runvil/subagents", "runvil/user"]);
+    let missing = host.parse("research.md").unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+    assert_eq!(missing.facts[&ErrorFact::Name], "research.md");
+    host.parse_with(&|_: &str| Ok(declaring("")), "research.md")
+        .unwrap();
+}
+
+// Inherent methods take precedence over these zero-argument probes. Adding
+// a mixed-mode method breaks compilation here, without compiling doctests.
+#[test]
+fn builders_exclude_the_other_modes_methods() {
+    trait PrivateProbe: Sized {
+        fn build_selected(self) {}
+        fn with_plugins(self) {}
+    }
+    trait SharedProbe: Sized {
+        fn with_plugin(self) {}
+        fn with_plugin_dir(self) {}
+        fn with_plugin_file(self) {}
+    }
+    impl PrivateProbe for HostBuilder {}
+    impl SharedProbe for super::SharedHostBuilder {}
+
+    builder().build_selected();
+    builder().with_plugins();
+    let (set, _) = crate::PluginSet::builder().build();
+    Host::from_plugins(Arc::clone(&set)).with_plugin();
+    Host::from_plugins(Arc::clone(&set)).with_plugin_dir();
+    Host::from_plugins(set).with_plugin_file();
+}
+
+#[test]
 fn host_builder_runs_plugins_in_order_and_records_plugin_reports() {
+    struct Web;
+    impl sdk::Plugin for Web {
+        const NAME: &'static str = "web";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/web")];
+        fn load(_: &str) -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+    }
+    struct Partial;
+    impl sdk::Plugin for Partial {
+        const NAME: &'static str = "partial";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [sdk::PackInfo] = &[
+            sdk::PackInfo::new("acme/kit"),
+            sdk::PackInfo::new("runvil/web"),
+        ];
+        fn load(_: &str) -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+    }
     let bare = builder().build();
     assert_eq!(fqns(&bare), ["runvil/subagents", "runvil/user"]);
     assert!(bare.plugin_reports().is_empty());
 
     let ordered = builder()
-        .with_rust_plugin(|packs| packs.insert(PackInfo::new("acme/web"), builds))
-        .with_rust_plugin(|packs| packs.insert(PackInfo::new("runvil/web"), builds))
+        .with_plugin(sdk::entry::<Web>)
+        .with_plugin(sdk::entry::<Partial>)
         .build();
     assert_eq!(
         fqns(&ordered),
-        ["acme/web", "runvil/subagents", "runvil/user"]
+        ["acme/kit", "acme/web", "runvil/subagents", "runvil/user"]
     );
     let [first, second] = ordered.plugin_reports() else {
-        panic!("expected two reports");
+        panic!("expected two reports")
     };
-    assert!(first.plugins().is_empty() && first.failures().is_empty());
+    assert_eq!(first.plugins()[0].name(), "web");
+    assert!(first.failures().is_empty());
+    assert_eq!(second.plugins()[0].name(), "partial");
     let [refusal] = second.failures() else {
-        panic!("expected one refusal");
+        panic!("expected one refusal")
     };
-    assert_eq!(
-        refusal.facts.get(&ErrorFact::Reason),
-        Some(&Value::from("pack_id_taken"))
-    );
-    assert_eq!(
-        refusal.message,
-        "Pack `runvil/web` cannot take the Pack id web, which `acme/web` holds"
-    );
-
-    let failure = Error::from_text(ErrorCode::ToolOther, "the kit's second Pack has no backend");
-    let returned = failure.clone();
-    let partial = builder()
-        .with_rust_plugin(move |packs| {
-            packs.insert(PackInfo::new("acme/kit"), builds)?;
-            Err(returned)
-        })
-        .build();
-    assert_eq!(
-        fqns(&partial),
-        ["acme/kit", "runvil/subagents", "runvil/user"]
-    );
-    let [report] = partial.plugin_reports() else {
-        panic!("expected one report");
-    };
-    assert!(report.plugins().is_empty());
-    assert_eq!(report.failures(), [failure]);
+    assert_eq!(refusal.facts[&ErrorFact::Reason], "pack");
+    assert_eq!(refusal.facts[&ErrorFact::Name], "runvil/web");
+    assert!(refusal.to_string().contains("acme/web"));
 
     assert_eq!(
         fqns(&host(&[])),
@@ -291,87 +362,7 @@ fn host_builder_runs_plugins_in_order_and_records_plugin_reports() {
 }
 
 #[test]
-fn host_parse_logs_the_actual_outcome_at_debug_level() {
-    use std::fmt;
-    use std::sync::Mutex;
-
-    struct Messages(Arc<Mutex<Vec<String>>>);
-
-    struct MessageVisitor(Option<String>);
-
-    impl tracing::field::Visit for MessageVisitor {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "message" {
-                self.0 = Some(value.to_owned());
-            }
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-            if field.name() == "message" {
-                self.0 = Some(format!("{value:?}"));
-            }
-        }
-    }
-
-    impl tracing::Subscriber for Messages {
-        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut visitor = MessageVisitor(None);
-            event.record(&mut visitor);
-            if let Some(message) = visitor.0 {
-                self.0.lock().unwrap().push(message);
-            }
-        }
-
-        fn enter(&self, _span: &tracing::span::Id) {}
-
-        fn exit(&self, _span: &tracing::span::Id) {}
-    }
-
-    let capture = |sources: &[(&str, String)], name: &str| {
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = Messages(Arc::clone(&messages));
-        let h = host(sources);
-        let outcome = tracing::subscriber::with_default(subscriber, || h.parse(name));
-        let logged = messages.lock().unwrap().clone();
-        (outcome.is_ok(), logged)
-    };
-
-    assert_eq!(
-        capture(&[("ok.md", declaring("uses:\n  - acme/kit\n"))], "ok.md"),
-        (true, vec!["prompt parsed".to_owned()])
-    );
-    assert_eq!(
-        capture(
-            &[("refused.md", declaring("uses:\n  - acme/gone\n"))],
-            "refused.md",
-        ),
-        (
-            false,
-            vec!["prompt refused for missing or unavailable packs".to_owned()],
-        )
-    );
-    assert_eq!(
-        capture(&[], "missing.md"),
-        (false, vec!["prompt failed to parse".to_owned()])
-    );
-}
-
-#[test]
 fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
-    use runvil_plugin_sdk as sdk;
-
     struct Alpha;
     impl sdk::Plugin for Alpha {
         const NAME: &'static str = "alpha";
@@ -395,19 +386,18 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
     let (set, _) = crate::PluginSet::builder()
         .with_plugin(sdk::entry::<Alpha>)
         .with_plugin(sdk::entry::<Beta>)
-        .with_rust_plugin(|packs| packs.insert(PackInfo::new("rust/extra"), builds))
+        .with_plugin(sdk::entry::<Offline>)
         .build();
 
     // Pre-attachment `help(&set, ...)` shows all three Packs.
     let full_index = crate::help(&set, &[]).expect("full help index");
     assert!(full_index.contains("`acme/alpha`"));
     assert!(full_index.contains("`acme/beta`"));
-    assert!(full_index.contains("`rust/extra`"));
+    assert!(full_index.contains("`acme/offline`"));
 
     // Selected Host shows only `acme/alpha` plus the two built-in Packs.
     let selected = ["alpha".to_owned()];
-    let host = builder()
-        .with_plugins(set)
+    let host = Host::from_plugins(set)
         .build_selected(&selected)
         .expect("selected Host builds");
     let host_index = host.help(&[]).expect("selected Host index");
@@ -415,6 +405,6 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
     assert!(host_index.contains("`runvil/subagents`"));
     assert!(host_index.contains("`runvil/user`"));
     assert!(!host_index.contains("`acme/beta`"));
-    assert!(!host_index.contains("`rust/extra`"));
+    assert!(!host_index.contains("`acme/offline`"));
     assert!(host.help(&["beta".into()]).is_err());
 }

@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use runvil_engine::vfs::Origin;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRequest, InferenceResponse, ModelCatalog,
     ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp, phrase,
@@ -62,6 +63,55 @@ where
 }
 
 #[test]
+fn local_choices_preserve_siblings_and_never_substitute_for_missing_ids() {
+    struct Local;
+    impl LiveServices for Local {
+        fn local_models(&self) -> crate::RunModels {
+            let model = |name| ModelId::new("test", name).unwrap();
+            let catalog = ModelCatalog::new(
+                ["first", "selected"]
+                    .map(|name| ModelDescriptor::new(model(name), "test", None, None)),
+            )
+            .unwrap();
+            (
+                ModelSelection {
+                    selected_model: Some(model("selected")),
+                    role_models: [
+                        (ModelRole::Fast, model("first")),
+                        (ModelRole::Strong, model("missing")),
+                    ]
+                    .into(),
+                },
+                catalog,
+            )
+        }
+    }
+    let setup = RunSetup::build(
+        Arc::new(MemoryRecorder::new()),
+        None,
+        BrokerSource::Deferred(Arc::new(Local)),
+        Arc::new(Pinned(INSTANT)),
+    );
+    assert!(format!("{setup:?}").contains("tool_render_override: false"));
+    let (local, _) = setup.local_models();
+    assert_eq!(local[&ModelRole::Default].id().name(), "selected");
+    assert_eq!(local[&ModelRole::Fast].id().name(), "first");
+    assert!(!local.contains_key(&ModelRole::Strong));
+    let setup = setup.role_model(ModelRole::Default, ModelId::new("test", "missing").unwrap());
+    assert!(!setup.local_models().0.contains_key(&ModelRole::Default));
+    let setup = setup
+        .role_models(BTreeMap::new())
+        .role_model(ModelRole::Default, ModelId::new("test", "first").unwrap());
+    let (local, _) = setup.local_models();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[&ModelRole::Default].id().name(), "first");
+    let setup = setup
+        .role_models(BTreeMap::new())
+        .selected_model(ModelId::new("test", "missing").unwrap());
+    assert!(setup.local_models().0.is_empty());
+}
+
+#[test]
 fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = Arc::new(OfflineBroker);
@@ -80,7 +130,19 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
         assert_eq!(setup.timer.now(), INSTANT);
     }
 
-    let setup = erased;
+    let vfs = VfsRef::default();
+    let setup = erased.vfs(vfs.clone());
+    // `VfsRef` has no equality, so the check writes a file through the
+    // test's handle and reads it through the setup's.
+    let files = vfs.acquire(Origin::new("setup chain test")).unwrap();
+    files.write("/held.md", b"here").unwrap();
+    drop(files);
+    let held = setup.vfs.acquire(Origin::new("setup chain test")).unwrap();
+    assert_eq!(
+        held.read_string("/held.md"),
+        Ok("here".to_owned()),
+        "the setup holds the filesystem its `vfs` method set"
+    );
     assert!(setup.streaming.is_none());
     assert!(format!("{setup:?}").contains("streaming: false"));
     let setup = setup.streaming(|_round, _piece| {});

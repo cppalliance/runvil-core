@@ -12,8 +12,7 @@ use harness_runner::{Host, PromptSet};
 use runvil_engine::PromptFinder;
 
 use super::*;
-use crate::prepare::echo_pack;
-use crate::support::{host_finding, registry};
+use crate::prepare::echo_host;
 
 /// A directory under the temp directory named for a test and this
 /// process, removed when dropped.
@@ -193,11 +192,9 @@ const GREET_USES_THEIRS: &str = "---\nname: greet\ndescription: d\nrunvil: 0\n\
 
 #[tokio::test]
 async fn each_prompts_sections_get_its_own_packs_preludes_and_a_tool_of_any_pack_answers_either() {
-    let packs = registry(&[
-        echo_pack("tests/mine", Some("mine_loaded = 'mine'\n")),
-        echo_pack("tests/theirs", Some("theirs_loaded = 'theirs'\n")),
-    ]);
-    let host = host_finding(packs, two_prompts(PLAN_USES_MINE, GREET_USES_THEIRS));
+    let host = echo_host!(finder = two_prompts(PLAN_USES_MINE, GREET_USES_THEIRS);
+        runvil_plugin_sdk::PackInfo::new("tests/mine").lua_prelude("mine_loaded = 'mine'\n"),
+        runvil_plugin_sdk::PackInfo::new("tests/theirs").lua_prelude("theirs_loaded = 'theirs'\n"));
     let report = run_plan(&host, &Arc::new(MemoryRecorder::new())).await;
     assert_eq!(
         report.result,

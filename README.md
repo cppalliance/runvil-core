@@ -5,7 +5,7 @@
 
 The Rust libraries that power [Runvil](https://github.com/cppalliance/runvil) applications and prompt runners.
 
-- **`runvil-host`** gives an application everything needed to host models, credentials, virtual filesystems, and Rust or C Plugins in its own Rust loop, with zero Engine, Lua VM, or prompt Harness dependencies.
+- **`runvil-host`** gives an application everything needed to host models, credentials, virtual filesystems, and linked and dynamically loaded Plugins in its own Rust loop, with zero Engine, Lua VM, or prompt Harness dependencies.
 - **`runvil-engine`** parses Runvil Markdown prompts and steps their deterministic Lua and task state machine, emitting outside work as effects.
 - **`runvil-harness`** drives `runvil-engine` prompt runs on any async executor over a `PluginSet` and an `InferenceBroker`, recording events, effects, and answers.
 
@@ -23,9 +23,9 @@ The workspace is grouped into five flat top-level directories with directory-sco
 |---|---|
 | `crates-host/` (`runvil-host`, `host-plugins`, `host-plugin-loader`, `host-resources`, `host-providers`, `host-client`, `host-keys`, `host-mcp-registry`) | Engine-independent Host services behind the `runvil-host` facade: `PluginSet` installation, `AttachedPlugins` and `PluginRun` scopes, `Client` and `Model` for Anthropic, Google Gemini, and OpenAI-compatible endpoints, `Broker`, `KeyStore`, `RegistryClient`, `provide_web_search`, and `vfs` / `plugin` re-exports. |
 | `crates-engine/` (`runvil-engine`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine`. |
-| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`) | Executor-independent prompt Harness crates (zero normal `tokio`, HTTP client, or keyring dependencies). A prompt Host imports `runvil-harness`. |
+| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [SQLite prompt recording and replay](crates-harness/runvil-harness-journal/README.md). A prompt Host imports `runvil-harness`. The journal adapter uses Tokio. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared leaf vocabulary (`runvil-types`), virtual filesystem (`runvil-vfs`, `std` + `serde`), VM-free native prelude and Rust Plugin contracts (`runvil-prelude`, `runvil-plugin`), SQLite prompt run journal (`runvil-journal`), built-in MCP client Plugin (`plugin-mcp`), `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
+| `crates/` (`runvil-types`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `journal-storage`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, virtual filesystem, native preludes, Pack runtime types, [independent Host journal](crates/runvil-journal/README.md), internal SQLite mechanics, the `lexical` Plugin and workspace structural checks. |
 
 ## Using `runvil-host` in an application
 
@@ -62,9 +62,11 @@ runvil-types = { version = "0.3.0", git = "https://github.com/cppalliance/runvil
 ```rust
 use std::sync::Arc;
 use runvil_harness::harness::MemoryRecorder;
-use runvil_harness::{Harness, RunSetup};
+use runvil_harness::{Harness, Host, RunSetup};
 use runvil_host::client::Model;
 
+let host = Host::from_plugins(set).with_prompts(finder).build();
+let prompt = host.parse(entry_name)?;
 let broker = Arc::new(Model::from_endpoint(endpoint, model)?);
 let setup = RunSetup::new(
     Arc::new(MemoryRecorder::new()),
@@ -75,9 +77,9 @@ let report = Harness::new(host, prompt, setup).run().await?;
 let text = report.result?;
 ```
 
-`run().await?` checks whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` postpones broker lookup until live work needs a model; see [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+`run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` postpones broker lookup until live work needs a model; see [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
-Library and linked C Plugins follow [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), pinned here as `runvil-plugin-sys`. Because `runvil-plugin-sys` sets `links`, a Host or Plugin crate that also names `runvil-plugin-sdk` pins that same commit.
+All installed Plugins follow [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), pinned here as `runvil-plugin-sys`. Because `runvil-plugin-sys` sets `links`, a Host or Plugin crate that also names `runvil-plugin-sdk` pins that same commit.
 
 Examples:
 
@@ -86,6 +88,9 @@ Examples:
 
 ## Downstream migration
 
+- For Rust Plugins, pass `runvil_plugin_sdk::entry::<Example>` to `with_plugin`. Use `Host::builder(finder)` for private installation or `Host::from_plugins(set)` to reuse a set. Standalone loaders live in `runvil_host::plugins`.
+- Import prompt `Journal`, `Launch` and `Session` from `runvil_harness_journal`. Use `runvil_journal` for independent Host facts.
+- Install the [standalone MCP client](https://github.com/cppalliance/runvil-plugin-mcp/blob/master/docs/plugin-mcp.md) and declare `uses: [mcp]`. Prompts calling `mcp/get_dynamic_tools` or `mcp/call_dynamic_tool` must change. List with `mcp:servers()` and `mcp:tools(server)`, inspect with `mcp:describe(server, name)` and invoke with `tools.call(mcp:tool(server, name), args)`. Engine discovery uses model-visible names, so the old server-specific calls cannot be aliases.
 - Replace `runvil` imports and manifest entries with `runvil-harness` (`runvil_harness`).
 - Replace `runvil-client`, `runvil-providers`, `runvil-keys`, `runvil-mcp-registry`, `harness-plugin-loader`, and `harness-client` dependencies with `runvil-host` (`runvil_host::client`, `runvil_host::providers`, `runvil_host::keys`, `runvil_host::mcp_registry`, `runvil_host::plugins`, `runvil_host::plugin`, `runvil_host::vfs`, and `runvil_host::provide_web_search`).
 - Import `ToolCallOrigin` and `is_reserved_pack_id` directly from `runvil_types`.

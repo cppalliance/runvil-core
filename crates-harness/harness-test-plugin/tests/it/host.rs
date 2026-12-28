@@ -2,7 +2,7 @@
 //! a Plugin directory, one library file, and an entry
 //! point each load the fixture, and the Host has its Pack and keeps its
 //! Plugin; a directory that cannot be read is one failure and the Host
-//! is built; a Pack that the registry refuses is reported in one way for
+//! is built; a Pack that the set refuses is reported in one way for
 //! a library and for an entry point, and its Plugin stays loaded with
 //! the Host; and a private installation keeps one report per step
 //! in the order written. Each test drops its Host, then removes
@@ -14,13 +14,12 @@ use std::sync::Arc;
 
 use libloading::Library;
 use runvil_harness::harness::{HostResources, PluginSource, PromptSet};
-use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
 use runvil_harness::{Host, HostBuilder, PluginSet};
+use runvil_plugin_sdk as sdk;
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_PLUGIN_LOAD, RvCall, RvHost,
 };
-use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, PackId, ToolDescriptor, ToolOutput};
-use serde_json::Value;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 
 use crate::support::{
     already_loaded, copy_fixture, counter, fact, library_path, library_source, remove, scratch,
@@ -75,45 +74,23 @@ fn with_entry_of(builder: HostBuilder, library: &Library) -> HostBuilder {
     builder.with_plugin(*entry)
 }
 
-/// A Pack with no tools that answers no call.
-struct Idle;
+/// The collision case claims the same short Pack id as `fixture/test`.
+struct Acme<const COLLIDE: bool>;
 
-impl Pack for Idle {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        Vec::new()
-    }
+impl<const COLLIDE: bool> sdk::Plugin for Acme<COLLIDE> {
+    const NAME: &'static str = "acme";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = if COLLIDE {
+        &[sdk::PackInfo::new("acme/test")]
+    } else {
+        &[sdk::PackInfo::new("acme/kit")]
+    };
 
-    fn call<'a>(
-        &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(async {
-            Err(Error::from_text(
-                ErrorCode::ToolOther,
-                "idle answers no call",
-            ))
-        })
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
     }
 }
 
-/// The factory of an [`Idle`] Pack.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the PackFactory signature fixes the return type"
-)]
-fn idle(_id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    Ok(Arc::new(Idle))
-}
-
-/// A Rust Plugin that inserts `acme/test`, which takes the Pack id `test`
-/// that the fixture's Pack `fixture/test` needs.
-fn install_acme_test(packs: &mut PackRegistry) -> Result<(), Error> {
-    packs.insert(PackInfo::new("acme/test"), idle)
-}
-
-/// What the registry says when it refuses the fixture's Pack after
-/// [`install_acme_test`] ran.
 const TEST_IS_TAKEN: &str = "the Pack fixture/test of the Plugin test-plugin was not inserted: \
     Pack `fixture/test` cannot take the Pack id test, which `acme/test` holds";
 
@@ -259,22 +236,23 @@ fn an_entry_point_given_to_the_builder_loads_as_a_linked_plugin() {
 }
 
 #[test]
-fn a_library_whose_pack_id_an_earlier_rust_plugin_took_is_a_failure_and_stays_loaded_with_the_host()
-{
-    let dir = scratch("a_library_whose_pack_id_an_earlier_rust_plugin_took");
+fn a_library_whose_pack_id_an_earlier_linked_plugin_took_is_a_failure_and_stays_loaded_with_the_host()
+ {
+    let dir = scratch("a_library_whose_pack_id_an_earlier_linked_plugin_took");
     let file =
         std::path::absolute(copy_fixture(&dir, "plugin")).expect("the working directory is known");
     let (set, reports) = PluginSet::builder()
-        .with_rust_plugin(install_acme_test)
+        .with_plugin(sdk::entry::<Acme<true>>)
         .with_plugin_file(&file)
         .build();
     let library = already_loaded(&file).expect("the set holds the library open");
-    let [rust, fixture] = reports.as_slice() else {
+    let [linked, fixture] = reports.as_slice() else {
         panic!("one report for each step: {reports:?}");
     };
     assert!(
-        rust.plugins().is_empty() && rust.failures().is_empty(),
-        "{rust:?}"
+        matches!(linked.plugins(), [p] if p.source() == &PluginSource::Linked && p.name() == "acme")
+            && linked.failures().is_empty(),
+        "{linked:?}"
     );
     let [plugin] = fixture.plugins() else {
         panic!("the fixture did load, got {:?}", fixture.plugins());
@@ -292,11 +270,11 @@ fn a_library_whose_pack_id_an_earlier_rust_plugin_took_is_a_failure_and_stays_lo
     assert_eq!(failure.message, TEST_IS_TAKEN);
 
     drop(reports);
-    let host = builder().with_plugins(set).build();
+    let host = Host::from_plugins(set).build();
     assert_eq!(
         fqns(&host),
         ["acme/test", "runvil/subagents", "runvil/user"],
-        "the Rust Plugin stands first, so its Pack keeps the Pack id"
+        "the linked Plugin stands first, so its Pack keeps the Pack id"
     );
     assert_eq!(counter(&library, "attaches"), 1);
     assert_eq!(
@@ -316,11 +294,11 @@ fn a_library_whose_pack_id_an_earlier_rust_plugin_took_is_a_failure_and_stays_lo
 }
 
 #[test]
-fn an_entry_point_whose_pack_id_an_earlier_rust_plugin_took_is_reported_as_a_library_is() {
+fn an_entry_point_whose_pack_id_an_earlier_linked_plugin_took_is_reported_as_a_library_is() {
     /// The one Plugin and the one failure in the report of the second
-    /// step of `host`, whose first step is [`install_acme_test`].
+    /// step of `host`, whose first step is [`Acme`].
     fn refused(host: &Host) -> (String, PluginSource, Error) {
-        let [_rust, fixture] = host.plugin_reports() else {
+        let [_linked, fixture] = host.plugin_reports() else {
             panic!("one report for each step: {:?}", host.plugin_reports());
         };
         let ([plugin], [failure]) = (fixture.plugins(), fixture.failures()) else {
@@ -333,17 +311,17 @@ fn an_entry_point_whose_pack_id_an_earlier_rust_plugin_took_is_reported_as_a_lib
         )
     }
 
-    let dir = scratch("an_entry_point_whose_pack_id_an_earlier_rust_plugin_took");
+    let dir = scratch("an_entry_point_whose_pack_id_an_earlier_linked_plugin_took");
     let file = copy_fixture(&dir, "plugin");
     let by_file = builder()
-        .with_rust_plugin(install_acme_test)
+        .with_plugin(sdk::entry::<Acme<true>>)
         .with_plugin_file(&file)
         .build();
     let (file_plugin, file_source, mut file_failure) = refused(&by_file);
     drop(by_file);
 
     let library = open(&file);
-    let by_entry = with_entry_of(builder().with_rust_plugin(install_acme_test), &library).build();
+    let by_entry = with_entry_of(builder().with_plugin(sdk::entry::<Acme<true>>), &library).build();
     let (entry_plugin, entry_source, entry_failure) = refused(&by_entry);
     drop(by_entry);
     drop(library);
@@ -380,20 +358,21 @@ fn the_host_keeps_one_report_for_each_step_in_the_order_written() {
     let in_dir = copy_fixture(&plugins, "plugin");
     let single = copy_fixture(&dir, "single");
     let host = builder()
-        .with_rust_plugin(|packs| packs.insert(PackInfo::new("acme/kit"), idle))
+        .with_plugin(sdk::entry::<Acme<false>>)
         .with_resources(HostResources::new())
         .with_plugin_dir(&plugins)
         .with_plugin_file(&single)
         .build();
-    let [rust, from_dir, from_file] = host.plugin_reports() else {
+    let [linked, from_dir, from_file] = host.plugin_reports() else {
         panic!(
             "one report for each step that names a Plugin, and none for the resources: {:?}",
             host.plugin_reports()
         );
     };
     assert!(
-        rust.plugins().is_empty() && rust.failures().is_empty(),
-        "{rust:?}"
+        matches!(linked.plugins(), [p] if p.source() == &PluginSource::Linked && p.name() == "acme")
+            && linked.failures().is_empty(),
+        "{linked:?}"
     );
 
     let [plugin] = from_dir.plugins() else {
@@ -406,7 +385,7 @@ fn the_host_keeps_one_report_for_each_step_in_the_order_written() {
     assert!(from_dir.failures().is_empty(), "{:?}", from_dir.failures());
 
     // Each step is one call of the loader, so the second Plugin of the
-    // same name loads too, and the registry refuses its Pack.
+    // same name loads too, and the set refuses its Pack.
     let [plugin] = from_file.plugins() else {
         panic!("the file loads one Plugin, got {:?}", from_file.plugins());
     };
@@ -463,7 +442,7 @@ fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() 
         assert_eq!(counter(&library, name), 0, "{name} before a Host exists");
     }
 
-    let host = builder().with_plugins(set).build();
+    let host = Host::from_plugins(set).build();
     assert_eq!(host.help(&[]).expect("Host index"), index);
     assert_eq!(
         host.help(&["test".into()]).expect("Host Pack help"),

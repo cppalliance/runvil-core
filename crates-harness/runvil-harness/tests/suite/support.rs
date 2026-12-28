@@ -1,6 +1,6 @@
 //! What every suite Host hands a Harness: a Host that finds the one
 //! prompt a test runs, with the built-in Packs alone or with the Packs of
-//! a test's Rust Plugin beside them, plus the unified [`SuiteBroker`] used
+//! a test's linked Plugin beside them, plus the unified [`SuiteBroker`] used
 //! across broker and host integration tests.
 
 use std::num::NonZeroU32;
@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
 use runvil_harness::harness::FindTextPrompt;
-use runvil_harness::plugin::PackRegistry;
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::{
     BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,
@@ -26,15 +25,10 @@ pub(crate) fn launch(source: &str, setup: RunSetup) -> Harness {
     harness_on(host, setup)
 }
 
-/// A Harness running `source` with `setup` on a Host whose one Rust
-/// Plugin is `install` and that finds `source` by its name.
-pub(crate) fn launch_with(
-    install: impl FnOnce(&mut PackRegistry) -> Result<(), Error> + Send + 'static,
-    source: &str,
-    setup: RunSetup,
-) -> Harness {
+/// Runs the suite prompt with one linked Plugin.
+pub(crate) fn launch_with<P: runvil_plugin_sdk::Plugin>(source: &str, setup: RunSetup) -> Harness {
     let host = Host::builder(FindTextPrompt::new(PROMPT, source))
-        .with_rust_plugin(install)
+        .with_plugin(runvil_plugin_sdk::entry::<P>)
         .build();
     harness_on(host, setup)
 }

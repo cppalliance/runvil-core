@@ -1,22 +1,18 @@
-//! Harness tokio ban: no Harness crate declares `tokio` or `tokio-util` as
-//! a normal dependency.
+//! The Harness runtime must work on any executor. Its manifests exclude
+//! `tokio` and `tokio-util` except in tests. Its resolved normal and build
+//! graphs exclude both packages and the journal adapter, even indirectly.
 //!
-//! The Harness polls every effect inside the run's own future and starts
-//! no task, so any executor can drive a run. The `crates-harness/runvil-harness/` facade
-//! and every crate under `crates-harness/` therefore may not name
-//! `tokio` or `tokio-util` in `[dependencies]` or its target-specific
-//! forms. `[dev-dependencies]` are outside the ban: the suites and doc
-//! examples drive runs on tokio, as a real Host does.
-//!
-//! The check reads declared dependencies, not the resolved graph. It binds
-//! the facade and every crate in the container, the set its workspace test
-//! pins.
+//! The prompt journal is an integration consumer beside the runtime. Only
+//! that package may use Tokio for storage. It still gets the other graph
+//! checks, and the product matrix restricts its workspace dependencies.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::product::{JOURNAL_ADAPTER, is_journal_adapter};
 
 /// The crates a Harness manifest may not declare outside
 /// `[dev-dependencies]`.
@@ -25,6 +21,8 @@ const BANNED: [&str; 2] = ["tokio", "tokio-util"];
 /// Forbidden packages in the resolved `normal,build` dependency graph of any
 /// `crates-harness/*` crate across all features and targets.
 const FORBIDDEN_HARNESS_GRAPH: &[&str] = &[
+    JOURNAL_ADAPTER,
+    "runvil-journal",
     "runvil-host",
     "host-client",
     "host-providers",
@@ -40,8 +38,8 @@ const FORBIDDEN_HARNESS_GRAPH: &[&str] = &[
 ];
 
 /// Forbidden packages in the resolved `normal,build` dependency graph of any
-/// `crates-host/*` crate across all features and targets.
-const FORBIDDEN_HOST_GRAPH: &[&str] = &[
+/// Host crate or independent journal across all features and targets.
+const FORBIDDEN_PROMPT_DEPS: &[&str] = &[
     "runvil-engine",
     "runvil-runtime",
     "runvil-lua",
@@ -49,6 +47,7 @@ const FORBIDDEN_HOST_GRAPH: &[&str] = &[
     "runvil-markdown",
     "runvil-engine-types",
     "runvil-harness",
+    JOURNAL_ADAPTER,
     "harness-runner",
     "harness-test-plugin",
     "mlua",
@@ -57,15 +56,15 @@ const FORBIDDEN_HOST_GRAPH: &[&str] = &[
 ];
 
 /// The dependency tables the ban scans, directly and under `[target]`.
-const CHECKED_KINDS: [&str; 1] = ["dependencies"];
+const CHECKED_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
 
 /// Checks every Harness crate's manifest under `harness_dir` for a banned
-/// normal dependency.
+/// normal or build dependency.
 #[must_use]
 pub(crate) fn harness_tokio_bans(harness_dir: &Path) -> Vec<String> {
     harness_crates(harness_dir)
         .iter()
-        .flat_map(|dir| check_manifest(&dir.join("Cargo.toml")))
+        .flat_map(|dir| check_manifest(harness_dir, dir))
         .collect()
 }
 
@@ -100,8 +99,9 @@ fn collect_crates(dir: &Path, crates: &mut Vec<PathBuf>) {
 
 /// The violations in one manifest: one per banned entry, or one when the
 /// manifest cannot be read or parsed.
-fn check_manifest(manifest: &Path) -> Vec<String> {
-    let text = match fs::read_to_string(manifest) {
+fn check_manifest(harness_dir: &Path, dir: &Path) -> Vec<String> {
+    let manifest = dir.join("Cargo.toml");
+    let text = match fs::read_to_string(&manifest) {
         Ok(text) => text,
         Err(error) => {
             return vec![format!(
@@ -119,6 +119,15 @@ fn check_manifest(manifest: &Path) -> Vec<String> {
             )];
         }
     };
+    let package = value
+        .get("package")
+        .and_then(|pkg| pkg.get("name"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default();
+    let adapter = harness_dir
+        .parent()
+        .and_then(|root| dir.strip_prefix(root).ok())
+        .is_some_and(|rel| is_journal_adapter(rel, package));
     let mut violations = Vec::new();
     for (table, entries) in crate::manifest::dependency_tables(&value, &CHECKED_KINDS) {
         for (key, entry) in entries {
@@ -126,11 +135,10 @@ fn check_manifest(manifest: &Path) -> Vec<String> {
                 .get("package")
                 .and_then(toml::Value::as_str)
                 .unwrap_or(key);
-            if BANNED.contains(&package) {
+            if BANNED.contains(&package) && !(adapter && package == "tokio") {
                 violations.push(format!(
-                    "{}: [{table}] declares {package}; harness crates declare {} only under [dev-dependencies]",
-                    manifest.display(),
-                    BANNED.join(" and ")
+                    "{}: [{table}] declares {package}; this crate may use it only under [dev-dependencies]",
+                    manifest.display()
                 ));
             }
         }
@@ -139,7 +147,7 @@ fn check_manifest(manifest: &Path) -> Vec<String> {
 }
 
 /// Checks resolved `normal,build` graphs across `--all-features --target all`
-/// for every crate under `crates-harness/` and `crates-host/`.
+/// for Harness, Host and the independent journal (including its storage leaf).
 #[must_use]
 pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
     let workspace = root.join("Cargo.toml");
@@ -153,7 +161,7 @@ pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
             FORBIDDEN_HARNESS_GRAPH,
             "Harness",
         ),
-        (crate::doc_hidden::HOST_DIR, FORBIDDEN_HOST_GRAPH, "Host"),
+        (crate::doc_hidden::HOST_DIR, FORBIDDEN_PROMPT_DEPS, "Host"),
     ] {
         let mut crates = harness_crates(&root.join(dir_name));
         crates.sort();
@@ -162,6 +170,15 @@ pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
                 root, &workspace, &crate_dir, forbidden, label,
             ));
         }
+    }
+    for package in ["runvil-journal", "journal-storage"] {
+        violations.extend(check_resolved_graph(
+            root,
+            &workspace,
+            &root.join("crates").join(package),
+            FORBIDDEN_PROMPT_DEPS,
+            "Journal",
+        ));
     }
     violations
 }
@@ -209,10 +226,14 @@ fn check_resolved_graph(
         }
     };
     let stdout = String::from_utf8_lossy(&stdout);
+    let adapter = crate_dir
+        .strip_prefix(root)
+        .is_ok_and(|dir| is_journal_adapter(dir, package));
     let reached: BTreeSet<&str> = stdout
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .filter(|dep| *dep != package && forbidden.contains(dep))
+        .filter(|dep| !(adapter && *dep == "tokio"))
         .collect();
     reached
         .into_iter()

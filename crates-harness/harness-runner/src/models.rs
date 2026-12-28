@@ -28,28 +28,19 @@ pub(crate) struct Current {
 impl LiveModels {
     pub(crate) fn resumed(setup: &RunSetup, cancel: CancelHandle) -> Self {
         let source = setup.broker.clone();
-        let overrides = ModelSelection {
-            selected_model: setup.selected_model.clone(),
-            role_models: setup.role_models.clone(),
-        };
+        let resolve = setup.selection_resolver();
         let lookup = async move {
             if cancel.is_canceled() {
                 return Err(Error::canceled());
             }
             let (broker, selection) = match source {
-                BrokerSource::Ready(broker) => (broker, overrides),
+                BrokerSource::Ready(broker) => (broker, resolve(ModelSelection::default())),
                 BrokerSource::Deferred(services) => {
                     let broker = services.resolve_broker().await?;
                     if cancel.is_canceled() {
                         return Err(Error::canceled());
                     }
-                    let mut selection = broker.model_selection();
-                    if overrides.selected_model.is_some() {
-                        selection.selected_model = overrides.selected_model;
-                    }
-                    if !overrides.role_models.is_empty() {
-                        selection.role_models = overrides.role_models;
-                    }
+                    let selection = resolve(broker.model_selection());
                     (broker, selection)
                 }
             };

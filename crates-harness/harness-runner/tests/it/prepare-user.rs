@@ -32,6 +32,10 @@ async fn a_prompt_declaring_user_runs_with_a_user_and_is_refused_at_its_first_st
     let recorder = recorder();
     let (run_id, result) = prepare_and_drive(NEEDS_USER, bare_host(), setup_over(&recorder)).await;
     assert_eq!(
+        result.as_ref().unwrap_err().facts[&runvil_types::ErrorFact::Reason],
+        "user_required"
+    );
+    assert_eq!(
         refusal(result),
         "the environment cannot satisfy this prompt:\n\
          - user is unavailable: this run has no user (at prompt:5)",

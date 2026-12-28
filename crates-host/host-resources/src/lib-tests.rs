@@ -187,6 +187,22 @@ fn a_clone_shares_the_functions_and_goes_its_own_way_afterward() {
 }
 
 #[test]
+fn editing_a_clone_preserves_other_readers_and_leaves_the_original_intact() {
+    let mut defaults = HostResources::new();
+    defaults.set("acme/a", || Some(json!(1))).unwrap();
+    defaults.set("acme/b", || Some(json!(2))).unwrap();
+    let mut edited = defaults.clone();
+    edited.set("acme/a", || Some(json!(3))).unwrap();
+    let error = edited.set("acme/a/b", || None).unwrap_err();
+    assert_refused(&error, "invalid_name", "acme/a/b");
+    assert_eq!(edited.text(), r#"{"acme/a":3,"acme/b":2}"#);
+    assert!(edited.remove("acme/b"));
+    assert!(!edited.remove("acme/b"));
+    assert_eq!(edited.text(), r#"{"acme/a":3}"#);
+    assert_eq!(defaults.text(), r#"{"acme/a":1,"acme/b":2}"#);
+}
+
+#[test]
 fn debug_lists_the_names_and_reads_no_value() {
     let reads = Arc::new(AtomicU32::new(0));
     let counted = Arc::clone(&reads);

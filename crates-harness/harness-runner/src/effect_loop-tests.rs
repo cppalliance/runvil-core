@@ -10,19 +10,19 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::recorder::{FileObservation, RecordDetail, Recording};
 use futures_util::FutureExt as _;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{Effect, EffectAnswer, VfsReceipt};
+use runvil_engine::effect::{EffectAnswer, EffectId, VfsReceipt};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::{MemoryBackend, VfsError, VfsOp, VfsOutcome, VfsRef};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
-use runvil_plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
+use runvil_plugin_sdk as sdk;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
     InferenceRoundId, ModelBinding, ModelCatalog, ModelControlSupport, ModelDescriptor, ModelId,
-    ModelRole, ModelSelection, PackId, StreamEventSink, Timestamp, ToolDescriptor, ToolId,
-    ToolOutput,
+    ModelRole, ModelSelection, PackId, StreamEventSink, Timestamp, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -182,8 +182,11 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
     let history = Arc::new(History::default());
     let report = drive(
         lost_run(),
-        &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused))
-            .history(history.clone()),
+        &RunSetup::restored(
+            Recording::paired(recorder.clone(), history.clone()),
+            BrokerSource::Ready(Arc::new(Unused)),
+            Arc::new(Unused),
+        ),
         RunPacks::default(),
         LiveModels::Fresh(Arc::new(Unused)),
         run_id,
@@ -212,6 +215,8 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
 /// driver waited. Unscripted effects are live.
 #[derive(Default)]
 struct History {
+    ends: AtomicUsize,
+    fail_end: AtomicBool,
     interactions: Mutex<Vec<String>>,
     recorder: MemoryRecorder,
     ready: bool,
@@ -253,7 +258,37 @@ impl RunRecorder for History {
         run: RunId,
         result: Result<String, Error>,
     ) -> BoxFuture<'_, Result<(), Error>> {
+        self.ends.fetch_add(1, Ordering::SeqCst);
+        if self.fail_end.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(Error::from_text(ErrorCode::Io, "terminal write failed"))
+            });
+        }
         self.recorder.end_run(run, result)
+    }
+    fn append_detailed<'a>(
+        &'a self,
+        run: RunId,
+        record: Record,
+        detail: RecordDetail<'a>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        let payload = match detail {
+            RecordDetail::Effect { id, effect } => {
+                assert_eq!(record.effect_id, Some(id.get()));
+                effect.record()
+            }
+            RecordDetail::Answer { id, answer, file } => {
+                assert_eq!(record.effect_id, Some(id.get()));
+                if let Some(FileObservation::Live(file)) = file {
+                    self.outcomes.lock().unwrap().push(file.clone());
+                }
+                answer.record()
+            }
+            RecordDetail::Inbox { event, .. } => return self.append_event(run, record, event),
+        };
+        assert_eq!(payload, record.payload);
+        self.details.lock().unwrap().push(payload);
+        self.append(run, record)
     }
 }
 
@@ -275,35 +310,20 @@ impl RunHistory for History {
     }
 
     fn recorded_packs(&self) -> Result<Option<Value>, Error> {
-        Ok(self.ready.then(|| json!({})))
+        Ok(self
+            .ready
+            .then(|| json!({"tools": [probe_tool().with_pack("probe")]})))
     }
 
     fn prepared(&self, _: RunId, _: Value) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn dispatched(&self, round: InferenceRoundId, binding: &ModelBinding) {
+    fn dispatched(&self, _id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
         self.dispatched
             .lock()
             .unwrap()
             .push((round, binding.clone()));
-    }
-
-    fn effect(&self, effect: &Effect) -> Result<(), Error> {
-        self.details.lock().unwrap().push(effect.record());
-        Ok(())
-    }
-
-    fn answer(
-        &self,
-        answer: &EffectAnswer,
-        file: Option<&Result<VfsOutcome, VfsError>>,
-    ) -> Result<(), Error> {
-        self.details.lock().unwrap().push(answer.record());
-        if let Some(file) = file {
-            self.outcomes.lock().unwrap().push(file.clone());
-        }
-        Ok(())
     }
 
     fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
@@ -351,48 +371,66 @@ struct Probe {
     renders: Mutex<Vec<ModelId>>,
 }
 
-impl Pack for Probe {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![
-            ToolId::parse("probe/read")
-                .unwrap()
-                .into_tool_info(
-                    "Append and read two bytes.",
-                    json!({ "type": "object", "properties": {} }),
-                )
-                .with_changes_files(true),
-        ]
+// The synchronous load takes this test's counters; subsequent calls may move threads.
+thread_local! {static NEXT_PROBE: std::cell::Cell<Option<Arc<Probe>>> = const {std::cell::Cell::new(None)};}
+struct LinkedProbe(Arc<Probe>);
+impl sdk::Plugin for LinkedProbe {
+    const NAME: &'static str = "probe";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("tests/probe")];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        NEXT_PROBE
+            .take()
+            .map(Self)
+            .ok_or_else(|| sdk::Refusal::new("missing probe"))
     }
+    fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        Ok(Box::new(Self(self.0.clone())))
+    }
+}
+fn probe_tool() -> sdk::ToolInfo {
+    sdk::ToolInfo::new(
+        "read",
+        "Append and read two bytes.",
+        json!({"type":"object","properties":{}}),
+    )
+    .with_changes_files(true)
+}
 
+impl sdk::Pack for LinkedProbe {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        vec![probe_tool()]
+    }
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        _: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        self.0.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            cx.request_permission(|| {
-                runvil_plugin::PermissionRequest::new("files.append", "/data")
-            })
-            .await?;
+            cx.request_permission(|| sdk::PermissionRequest::new("files.append", "/data"))
+                .await?;
             cx.emit("writing");
-            for op in file_ops() {
-                cx.files().request(op).await.map_err(|error| {
-                    Error::from_text(ErrorCode::ToolOther, "probe file operation failed")
-                        .with_cause(&error)
-                })?;
-            }
-            Ok(ToolOutput::trusted("done"))
+            let failed =
+                |_| sdk::ToolError::new(sdk::ToolErrorKind::Other, "probe file operation failed");
+            cx.append("/data", vec![0, 255]).await.map_err(failed)?;
+            cx.read_range("/data", 0, 2).await.map_err(failed)?;
+            Ok(sdk::ToolOutput::trusted("done"))
         })
     }
-
-    fn render<'a>(
-        &'a self,
-        cx: RenderContext<'a>,
-        offered: Vec<ToolDescriptor>,
-    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
-        self.renders.lock().unwrap().push(cx.model.id().clone());
-        Box::pin(async move { Ok(offered) })
+    fn render(
+        &self,
+        cx: &sdk::RenderContext<'_>,
+        offered: Vec<sdk::ToolInfo>,
+    ) -> Result<Vec<sdk::ToolInfo>, sdk::Refusal> {
+        let model: Value = serde_json::from_str(cx.model).unwrap();
+        self.0.renders.lock().unwrap().push(
+            ModelId::new(
+                model["server"].as_str().unwrap(),
+                model["name"].as_str().unwrap(),
+            )
+            .unwrap(),
+        );
+        Ok(offered)
     }
 }
 
@@ -419,23 +457,14 @@ async fn run_probe_lua(
          ## Only\n\n```lua\n{lua}\n```\n"
     );
     let prompt = Prompt::parse(&|_: &str| Ok(source.clone()), "prompt").unwrap();
-    let mut registry = PackRegistry::new();
     let probe = Arc::new(Probe {
         calls: Arc::clone(&calls),
         ..Probe::default()
     });
-    registry
-        .insert(
-            PackInfo::new("tests/probe"),
-            move |_: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(probe.clone()) },
-        )
-        .unwrap();
+    NEXT_PROBE.set(Some(probe));
     let control = RunControl::new(history.cancel.clone());
     let (plugin_set, _) = crate::PluginSet::builder()
-        .with_rust_plugin(move |r| {
-            *r = registry;
-            Ok(())
-        })
+        .with_plugin(sdk::entry::<LinkedProbe>)
         .build();
     let attached = plugin_set.attach();
     let packs = PackSet::from_set(&plugin_set)
@@ -470,14 +499,17 @@ async fn run_probe_lua(
         .unwrap();
     let reviews = history.clone();
     let updates = history.clone();
-    let setup = RunSetup::new(history.clone(), Arc::new(Unused), Arc::new(Unused))
-        .tool_approval(move |_, _, _, question| {
-            reviews.interactions.lock().unwrap().push(question.action);
-            async { runvil_plugin::Approval::AllowOnce }
-        })
-        .tool_output(move |_, text| updates.interactions.lock().unwrap().push(text.to_owned()))
-        .history(history.clone())
-        .live_services(history.clone());
+    let setup = RunSetup::restored(
+        Recording::paired(history.clone(), history.clone()),
+        BrokerSource::Ready(Arc::new(Unused)),
+        Arc::new(Unused),
+    )
+    .tool_approval(move |_, _, _, question| {
+        reviews.interactions.lock().unwrap().push(question.action);
+        async { runvil_plugin::Approval::AllowOnce }
+    })
+    .tool_output(move |_, text| updates.interactions.lock().unwrap().push(text.to_owned()))
+    .live_services(history.clone());
     let report = tokio::time::timeout(
         Duration::from_secs(5),
         drive(
@@ -647,6 +679,18 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
+    for invalid in [0, read - 1, parent, usize::MAX] {
+        let mut answers = script();
+        answers[1].files[0].0 = invalid;
+        let history = Arc::new(History {
+            script: Mutex::new(answers),
+            ..History::default()
+        });
+        assert!(
+            matches!(run_probe(history,calls.clone()).await,Err(DriveError::Recorder(error)) if error.code==ErrorCode::RecorderFailed)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
     for broken in [
         Replay::Live,
         Replay::Recorded {
@@ -751,7 +795,10 @@ impl LiveServices for Resolver {
     fn local_models(&self) -> RunModels {
         let local = descriptor("local");
         (
-            [(ModelRole::Default, local.clone())].into(),
+            ModelSelection {
+                selected_model: Some(local.id().clone()),
+                role_models: std::collections::BTreeMap::new(),
+            },
             ModelCatalog::new([descriptor("first"), local]).unwrap(),
         )
     }
@@ -795,11 +842,10 @@ impl Resolver {
 
     fn setup(self: &Arc<Self>) -> RunSetup {
         RunSetup::restored(
-            self.history.clone(),
+            Recording::paired(self.history.clone(), self.history.clone()),
             BrokerSource::Deferred(self.clone()),
             Arc::new(Unused),
         )
-        .history(self.history.clone())
     }
 
     fn harness(self: &Arc<Self>) -> Harness {
@@ -966,10 +1012,13 @@ async fn cancellation_drops_the_round_while_waiting_for_history_or_a_broker() {
 async fn a_ready_broker_uses_setup_overrides_even_with_live_hooks() {
     let hooks = Resolver::new(Replay::Live, Lookup::Refuse);
     let broker = Arc::new(RoundBroker::default());
-    let setup = RunSetup::new(hooks.history.clone(), broker.clone(), Arc::new(Unused))
-        .selected_model(model("first"))
-        .history(hooks.history.clone())
-        .live_services(hooks.clone());
+    let setup = RunSetup::restored(
+        Recording::paired(hooks.history.clone(), hooks.history.clone()),
+        BrokerSource::Ready(broker.clone()),
+        Arc::new(Unused),
+    )
+    .selected_model(model("first"))
+    .live_services(hooks.clone());
     let report = inference(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
     assert_eq!(*broker.calls.lock().unwrap(), [model("first")]);
@@ -983,15 +1032,16 @@ async fn a_ready_broker_uses_setup_overrides_even_with_live_hooks() {
 async fn deferred_setup_requires_prepared_packs_before_the_first_step() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let setup = RunSetup::restored(
-        Arc::new(MemoryRecorder::new()),
+        Recording::paired(
+            Arc::new(MemoryRecorder::new()),
+            Arc::new(History::default()),
+        ),
         BrokerSource::Deferred(resolver.clone()),
         Arc::new(Unused),
     );
-    let report = inference(setup).run().await.unwrap();
-    assert_eq!(
-        report.result.unwrap_err().code,
-        ErrorCode::RequirementsUnmet
-    );
+    let error = inference(setup).run().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(!error.facts.contains_key(&runvil_types::ErrorFact::Run));
     resolver.assert_idle();
 }
 
@@ -999,8 +1049,11 @@ async fn deferred_setup_requires_prepared_packs_before_the_first_step() {
 async fn fresh_rounds_reuse_startup_selection_and_discovery() {
     let broker = Arc::new(RoundBroker::default());
     let history = Arc::new(History::default());
-    let setup =
-        RunSetup::new(history.clone(), broker.clone(), Arc::new(Unused)).history(history.clone());
+    let setup = RunSetup::restored(
+        Recording::paired(history.clone(), history.clone()),
+        BrokerSource::Ready(broker.clone()),
+        Arc::new(Unused),
+    );
     let result = with_lua(setup, "", "models.infer('one')\nreturn models.infer('two')")
         .run()
         .await
@@ -1049,9 +1102,12 @@ async fn a_missing_selection_leaves_the_ready_brokers_local_catalog_visible() {
         ready: true,
         ..History::default()
     });
-    let setup = RunSetup::new(history.clone(), broker.clone(), Arc::new(Unused))
-        .history(history)
-        .selected_model(model("missing"));
+    let setup = RunSetup::restored(
+        Recording::paired(history.clone(), history.clone()),
+        BrokerSource::Ready(broker.clone()),
+        Arc::new(Unused),
+    )
+    .selected_model(model("missing"));
     let report = with_lua(setup, "", "assert(models.get('fast').description == 'first')\nreturn models.available()[2].description")
         .run()
         .await
@@ -1148,6 +1204,135 @@ async fn an_unavailable_handle_or_incompatible_live_binding_fails_before_dispatc
     }
 }
 
+struct RenderGuard {
+    calls: AtomicUsize,
+    check: fn() -> Result<(), Error>,
+}
+
+impl LiveServices for RenderGuard {
+    fn prepare_render(&self, packs: &[PackId]) -> Result<(), Error> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(packs, &[PackId::parse("probe").unwrap()]);
+        (self.check)()
+    }
+}
+
+fn guarded_render(resolver: &Arc<Resolver>, guard: Arc<RenderGuard>) -> (Harness, Arc<Probe>) {
+    let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+        ## Only\n\n```lua\ntasks.fanout('Worker', {'one', 'two'})\nreturn 'continued'\n```\n\n\
+        ### Worker\n\n```lua\ntools.offer('probe/read')\nmessages:user(item)\n\
+        pcall(models.loop)\nreturn tools.call('probe/read')\n```\n";
+    let probe = Arc::new(Probe::default());
+    NEXT_PROBE.set(Some(Arc::clone(&probe)));
+    let host = Host::builder(FindTextPrompt::new("test", source))
+        .with_plugin(sdk::entry::<LinkedProbe>)
+        .build();
+    let prompt = host.parse("test").unwrap();
+    (
+        Harness::new(host, prompt, resolver.setup().live_services(guard)),
+        probe,
+    )
+}
+
+#[tokio::test]
+async fn render_guard_waits_for_history_and_cancellation_skips_it() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let guard = Arc::new(RenderGuard {
+        calls: AtomicUsize::new(0),
+        check: || Ok(()),
+    });
+    let (harness, probe) = guarded_render(&resolver, guard.clone());
+    let control = harness.control();
+    let mut run = std::pin::pin!(harness.run());
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(*resolver.history.waits.lock().unwrap(), [None, None]);
+    control.cancel();
+    assert!(run.await.unwrap().result.unwrap_err().is_canceled());
+    assert_eq!(guard.calls.load(Ordering::SeqCst), 0);
+    assert!(probe.renders.lock().unwrap().is_empty());
+    resolver.assert_idle();
+}
+
+#[tokio::test]
+async fn render_failure_ends_once_outside_pcall_and_withdraws_the_other_render() {
+    for case in ["refusal", "panic", "lookup", "write"] {
+        let lookup = if case == "lookup" {
+            Lookup::Refuse
+        } else {
+            Lookup::Return
+        };
+        let resolver = Resolver::new(Replay::Live, lookup);
+        let history = &resolver.history;
+        history.fail_end.store(case == "write", Ordering::SeqCst);
+        let guard = Arc::new(RenderGuard {
+            calls: AtomicUsize::new(0),
+            check: match case {
+                "lookup" => || Ok(()),
+                "panic" => || panic!("private guard payload"),
+                _ => || {
+                    Err(Error::from_text(
+                        ErrorCode::ToolBackend,
+                        "private state missing",
+                    ))
+                },
+            },
+        });
+        let (harness, probe) = guarded_render(&resolver, guard.clone());
+        let result = harness.run().await;
+        assert_eq!(guard.calls.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(history.ends.load(Ordering::SeqCst), 1);
+        assert!(probe.renders.lock().unwrap().is_empty());
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+        if case == "lookup" {
+            assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+            assert!(resolver.broker.calls.lock().unwrap().is_empty());
+        } else {
+            resolver.assert_idle();
+        }
+        if case == "write" {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::RecorderFailed);
+            assert!(error.facts.contains_key(&runvil_types::ErrorFact::Run));
+            continue;
+        }
+        let report = result.unwrap();
+        let error = report.result.unwrap_err();
+        let expected = match case {
+            "lookup" => Error::from_text(ErrorCode::Unavailable, "lookup refused"),
+            "panic" => Error::from_text(ErrorCode::Internal, "render preparation panicked"),
+            _ => Error::from_text(ErrorCode::ToolBackend, "private state missing"),
+        };
+        assert_eq!(error, expected);
+        assert_eq!(history.recorder.result(report.run_id), Some(Err(expected)));
+        let rows = history.recorder.records(report.run_id);
+        let effects: Vec<_> = rows
+            .iter()
+            .filter(|r| r.kind == RecordKind::Effect)
+            .collect();
+        let answers: Vec<_> = rows
+            .iter()
+            .filter(|r| r.kind == RecordKind::Answer)
+            .collect();
+        assert_eq!(effects.len(), 2);
+        assert_eq!(answers.len(), 2);
+        for effect in effects {
+            assert!(effect.payload.get("Render").is_some());
+            assert_eq!(
+                answers
+                    .iter()
+                    .filter(|a| a.effect_id == effect.effect_id)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(
+            answers[0].payload,
+            EffectAnswer::RenderFailed(error).record()
+        );
+        assert_eq!(answers[1].payload, "Dropped");
+    }
+}
+
 #[tokio::test]
 async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
     for (role, server, supports_tools) in [("default", "live", true), ("fast", "first", false)] {
@@ -1158,14 +1343,9 @@ async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
             models.loop(models.get('{role}'))\nreturn 'done'\n```\n"
         );
         let probe = Arc::new(Probe::default());
-        let pack = Arc::clone(&probe);
+        NEXT_PROBE.set(Some(Arc::clone(&probe)));
         let host = Host::builder(FindTextPrompt::new("test", source))
-            .with_rust_plugin(move |packs| {
-                packs.insert(
-                    PackInfo::new("tests/probe"),
-                    move |_: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(pack.clone()) },
-                )
-            })
+            .with_plugin(sdk::entry::<LinkedProbe>)
             .build();
         let prompt = host.parse("test").unwrap();
         let report = Harness::new(host, prompt, resolver.setup())

@@ -96,7 +96,7 @@ struct RawFrontmatter {
     description: String,
     #[serde(default, deserialize_with = "title")]
     title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "declared_major")]
     runvil: Option<u32>,
     #[serde(default, deserialize_with = "max_tool_iterations")]
     max_tool_iterations: Option<NonZeroU32>,
@@ -113,6 +113,14 @@ struct RawFrontmatter {
     prompts: Vec<String>,
     #[serde(default, deserialize_with = "annotations")]
     annotations: RawAnnotations,
+}
+
+// Omission permits syntax inspection. An explicit null is a malformed declaration.
+fn declared_major<'de, D>(deserializer: D) -> std::result::Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    u32::deserialize(deserializer).map(Some)
 }
 
 /// The parsed frontmatter of a prompt file.

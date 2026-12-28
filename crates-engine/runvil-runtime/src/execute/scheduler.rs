@@ -27,7 +27,7 @@ use runvil_engine_types::event_lifecycle::{self as lifecycle, Lifecycle};
 use runvil_engine_types::ids::AbandonReason;
 use runvil_lua::{Answer, Blocked, CoroStep, LibraryKey, LuaBlockResult, Request, YieldParse};
 use runvil_prompt::{Block, Prompt, Section};
-use runvil_types::{Error, ErrorCode, make_failure_error, place};
+use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
 
 use crate::execute::context::{ChainState, chain_args, empty_args};
@@ -183,41 +183,6 @@ fn classify_vfs_failure(op: StoreOp, cause: &VfsError) -> Error {
         VfsError::Conflict { detail, .. } => error::make_determinism_error(detail),
         cause => error::make_store_op_kind_error(op == StoreOp::Glob, cause),
     }
-}
-
-/// The version gate: checks that `prompt` declares the one `runvil:`
-/// version this build runs.
-fn check_version(prompt: &Prompt) -> Result<()> {
-    let frontmatter = prompt.frontmatter();
-    let declined = match frontmatter.runvil() {
-        Some(0) => return Ok(()),
-        Some(other) => place(
-            error::make_unsupported_version_error(other),
-            prompt.file(),
-            runvil_prompt::detail::key_line(prompt, "runvil"),
-        ),
-        None => {
-            let mut error = runvil_prompt::detail::with_prompt_context(
-                make_failure_error(
-                    ErrorCode::StructureInvalid,
-                    "not a runvil prompt: no runvil version",
-                ),
-                frontmatter.name(),
-                prompt.file(),
-            );
-            error.prose = format!(
-                "{}: {}. Add `runvil: 0` to the frontmatter.",
-                prompt.file(),
-                error.message,
-            );
-            return Err(error);
-        }
-    };
-    Err(runvil_prompt::detail::with_prompt_context(
-        declined,
-        frontmatter.name(),
-        prompt.file(),
-    ))
 }
 
 /// Exhaustion interrupts Lua through the run-local cancel flag. It can
@@ -509,10 +474,7 @@ impl Scheduler {
 
     /// Checks that the run can start.
     fn check_start(&self) -> Result<()> {
-        let prompt = self.ctx.prompt();
-        for prompt in std::iter::once(prompt).chain(prompt.linked()) {
-            check_version(prompt)?;
-        }
+        self.ctx.prompt().check_version()?;
         if let Some(refusal) = self.ctx.refusal() {
             return Err(refusal.clone());
         }
@@ -995,6 +957,7 @@ impl Scheduler {
                 },
                 EffectAnswer::Chat(result),
             ) => self.accept_chat(chain, round, debug_request, result)?,
+            (Continuation::Render(_), EffectAnswer::RenderFailed(error)) => return Err(error),
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {
                     Ok((list, frozen)) => {
@@ -1023,6 +986,7 @@ impl Scheduler {
                 | Continuation::Timer(_),
                 EffectAnswer::Chat(_)
                 | EffectAnswer::Render(_)
+                | EffectAnswer::RenderFailed(_)
                 | EffectAnswer::ToolCall(_)
                 | EffectAnswer::Vfs(_)
                 | EffectAnswer::VfsReceipt(_)

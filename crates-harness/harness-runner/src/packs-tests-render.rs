@@ -7,7 +7,6 @@
 use std::num::NonZeroU32;
 
 use runvil_engine::effect::PackToolSets;
-use runvil_plugin::RenderContext;
 use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport};
 
 use super::*;
@@ -17,71 +16,76 @@ use super::*;
 struct Rendered {
     pack: String,
     entry: String,
-    model: ModelDescriptor,
+    model: Value,
     offered: Vec<String>,
 }
 
-/// A [`Listed`] Pack whose render logs what it is asked in `renders`
-/// and adds `<pack>/extra`, a tool only the model sees.
+thread_local! {static RENDERS: RefCell<Vec<Rendered>> = const {RefCell::new(Vec::new())};}
+struct Pair<const FAIL: bool>;
+impl<const FAIL: bool> sdk::Plugin for Pair<FAIL> {
+    const NAME: &'static str = "pair";
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = &[
+        sdk::PackInfo::new("runvil/one"),
+        sdk::PackInfo::new("runvil/two"),
+        sdk::PackInfo::new("runvil/backed"),
+    ];
+    fn load(_: &str) -> Result<Self, sdk::Refusal> {
+        Ok(Self)
+    }
+    fn new_pack(&self, pack: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        match pack {
+            "runvil/one" => Ok(Box::new(Rendering {
+                name: "one",
+                fails: false,
+            })),
+            "runvil/two" => Ok(Box::new(Rendering {
+                name: "two",
+                fails: FAIL,
+            })),
+            _ => Err(sdk::Refusal::new("missing backend")),
+        }
+    }
+}
 struct Rendering {
-    name: PackId,
-    listed: Arc<dyn Pack>,
-    renders: Arc<Mutex<Vec<Rendered>>>,
-    /// Whether the render fails, after it logs what it was asked.
+    name: &'static str,
     fails: bool,
 }
-
-/// The factory of a [`Rendering`] Pack made from a [`listed`]
-/// configuration, which logs each render of each instance it makes in
-/// `renders`.
-fn rendering(config: Value, renders: Arc<Mutex<Vec<Rendered>>>) -> Factory {
-    Box::new(move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
-        Ok(Arc::new(Rendering {
-            name: name.clone(),
-            listed: new_listed(name, &config),
-            renders: Arc::clone(&renders),
-            fails: config["fails"] == true,
-        }))
-    })
-}
-
-impl Pack for Rendering {
-    fn tools(&self) -> Vec<ToolDescriptor> {
-        self.listed.tools()
+impl sdk::Pack for Rendering {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        let mut tools = vec![sdk::ToolInfo::new("a", "A listed tool.", json!({}))];
+        if self.name == "one" {
+            tools.push(sdk::ToolInfo::new("b", "Another tool.", json!({})));
+        }
+        tools
     }
-
     fn call<'a>(
         &'a self,
-        cx: ToolContext<'a>,
-        args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        self.listed.call(cx, args)
+        _: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async { Err(sdk::ToolError::new(sdk::ToolErrorKind::Other, "idle")) })
     }
-
-    fn render<'a>(
-        &'a self,
-        cx: RenderContext<'a>,
-        mut offered: Vec<ToolDescriptor>,
-    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
-        self.renders.lock().unwrap().push(Rendered {
-            pack: self.name.to_string(),
-            entry: cx.entry.to_owned(),
-            model: cx.model.clone(),
-            offered: offered
-                .iter()
-                .map(|tool| tool.qualified_name().into_owned())
-                .collect(),
+    fn render(
+        &self,
+        cx: &sdk::RenderContext<'_>,
+        mut offered: Vec<sdk::ToolInfo>,
+    ) -> Result<Vec<sdk::ToolInfo>, sdk::Refusal> {
+        RENDERS.with_borrow_mut(|renders| {
+            renders.push(Rendered {
+                pack: self.name.to_owned(),
+                entry: cx.entry.to_owned(),
+                model: serde_json::from_str(cx.model).unwrap(),
+                offered: offered
+                    .iter()
+                    .map(|tool| format!("{}/{}", self.name, tool.name()))
+                    .collect(),
+            });
         });
         if self.fails {
-            return Box::pin(async {
-                Err(Error::from_text(
-                    ErrorCode::ToolOther,
-                    "no tools for this model",
-                ))
-            });
+            return Err(sdk::Refusal::new("no tools for this model"));
         }
-        offered.push(listed_tool(&format!("{}/extra", self.name)));
-        Box::pin(async move { Ok(offered) })
+        offered.push(sdk::ToolInfo::new("extra", "Model only.", json!({})));
+        Ok(offered)
     }
 }
 
@@ -128,18 +132,8 @@ fn ids(answer: &[PackToolSets<ToolDescriptor>]) -> Vec<(String, Vec<String>, Vec
 
 #[tokio::test]
 async fn a_render_asks_each_usable_pack_once_per_set_it_was_offered_into_and_answers_in_order() {
-    let renders = Arc::new(Mutex::new(Vec::new()));
-    let host = host_with(vec![
-        (
-            PackInfo::new("runvil/one"),
-            rendering(offering(&["one/a", "one/b"]), Arc::clone(&renders)),
-        ),
-        (
-            PackInfo::new("runvil/two"),
-            rendering(offering(&["two/a"]), Arc::clone(&renders)),
-        ),
-        (PackInfo::new("runvil/backed"), backed(None)),
-    ]);
+    RENDERS.take();
+    let host = host::<Pair<false>>();
     let run = begin(&host, BTreeMap::new(), &prompt(""));
     let offered = vec![
         sets("two", &["two/a"], &[]),
@@ -154,11 +148,11 @@ async fn a_render_asks_each_usable_pack_once_per_set_it_was_offered_into_and_ans
     let asked = |pack: &str, offered: &[&str]| Rendered {
         pack: pack.to_owned(),
         entry: "0.1".to_owned(),
-        model: model(),
+        model: json!({"server":"test","name":"m","description":"The round's model","context":4096,"thinking":"never"}),
         offered: owned(offered),
     };
     assert_eq!(
-        *renders.lock().unwrap(),
+        RENDERS.take(),
         [
             asked("two", &["two/a"]),
             asked("one", &["one/a"]),
@@ -185,19 +179,8 @@ async fn a_render_asks_each_usable_pack_once_per_set_it_was_offered_into_and_ans
 
 #[tokio::test]
 async fn a_pack_whose_render_fails_fails_the_whole_render_with_an_error_that_names_it() {
-    let renders = Arc::new(Mutex::new(Vec::new()));
-    let mut failing = offering(&["two/a"]);
-    failing["fails"] = Value::Bool(true);
-    let host = host_with(vec![
-        (
-            PackInfo::new("runvil/one"),
-            rendering(offering(&["one/a"]), Arc::clone(&renders)),
-        ),
-        (
-            PackInfo::new("runvil/two"),
-            rendering(failing, Arc::clone(&renders)),
-        ),
-    ]);
+    RENDERS.take();
+    let host = host::<Pair<true>>();
     let run = begin(&host, BTreeMap::new(), &prompt(""));
     let offered = vec![sets("one", &["one/a"], &[]), sets("two", &["two/a"], &[])];
     let error = run
@@ -213,9 +196,8 @@ async fn a_pack_whose_render_fails_fails_the_whole_render_with_an_error_that_nam
         shown.contains("no tools for this model"),
         "the Pack's own error is the cause: {shown}"
     );
-    let asked: Vec<String> = renders
-        .lock()
-        .unwrap()
+    let asked: Vec<String> = RENDERS
+        .take()
         .iter()
         .map(|render| render.pack.clone())
         .collect();
@@ -228,7 +210,8 @@ async fn a_pack_whose_render_fails_fails_the_whole_render_with_an_error_that_nam
 
 #[tokio::test]
 async fn a_call_goes_to_the_pack_its_id_names_when_the_catalog_lacks_the_tool() {
-    let host = host(&[(info("runvil/one"), offering(&["one/echo"]))]);
+    listed_plugin!(One,"runvil/one":&["echo"]);
+    let host = host::<One>();
     let run = begin(&host, BTreeMap::new(), &prompt(""));
     let extra = ToolId::parse("one/extra").unwrap();
     assert!(

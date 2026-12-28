@@ -22,7 +22,7 @@ A list covers its own prompt alone. If A lists B and B lists C, then B may execu
 
 The names are in the front matter, where the parser reads them, because a name that Lua computed would be known only when the `execute` runs. The owner's rule: "I want to parse each of those named prompts so that we don't have to find it later". Prompts may list each other, and a prompt may list itself.
 
-Check the language marker for the whole graph before execution. Otherwise a linked prompt could fail on an unsupported version after earlier sections have already done work. While the language is at version zero, replace obsolete syntax rather than growing aliases.
+Check the language marker for the whole graph before execution. Otherwise a linked prompt could fail on an unsupported version after earlier sections have already done work. Syntax inspection accepts an omitted marker or another unsigned major so callers can inspect archived sources. An explicit null is malformed. `Prompt::check_version` checks the root first, then each linked file once in name order, so all callers report the same first incompatible declaration. While the language is at version zero, replace obsolete syntax rather than growing aliases.
 
 ## Sections and prose
 

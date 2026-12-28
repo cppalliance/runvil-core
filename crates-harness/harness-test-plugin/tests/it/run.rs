@@ -58,8 +58,8 @@ fn host_offering(dir: &Path, source: String, resources: HostResources) -> Arc<Ho
     };
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     drop(reports);
-    Host::builder(FindTextPrompt::new(PROMPT, source))
-        .with_plugins(plugins)
+    Host::from_plugins(plugins)
+        .with_prompts(FindTextPrompt::new(PROMPT, source))
         .with_resources(resources)
         .build()
 }
@@ -179,8 +179,8 @@ async fn two_hosts_share_a_library_and_both_packs_share_each_execution() {
     )
     .replace("  - fixture/test", "  - fixture/test\n  - fixture/peer");
     let host = || {
-        Host::builder(FindTextPrompt::new(PROMPT, source.clone()))
-            .with_plugins(Arc::clone(&plugins))
+        Host::from_plugins(Arc::clone(&plugins))
+            .with_prompts(FindTextPrompt::new(PROMPT, source.clone()))
             .build()
     };
     let first = host();

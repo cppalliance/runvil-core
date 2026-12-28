@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use runvil_plugin::{Pack, ToolContext};
-use runvil_types::{BoxFuture, Error, ToolDescriptor, ToolOutput};
-use serde_json::{Value, json};
+use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error};
+use serde_json::json;
 
 use crate::support::{
     PendingTool, RaiseOnDrop, TIMED_MAIN, Unused, WAITS, assert_canceled, drive_canceling,
@@ -89,15 +89,14 @@ struct DelayedTool {
 }
 
 impl Pack for DelayedTool {
-    fn tools(&self) -> Vec<ToolDescriptor> {
+    fn tools(&self) -> Vec<ToolInfo> {
         vec![wait_tool()]
     }
 
     fn call<'a>(
         &'a self,
-        _cx: ToolContext<'a>,
-        _args: Value,
-    ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        _cx: sdk::ToolCall<'a>,
+    ) -> BoxFuture<'a, Result<ToolOutput, sdk::ToolError>> {
         let delay = self.delay;
         let text = self.text;
         Box::pin(async move {

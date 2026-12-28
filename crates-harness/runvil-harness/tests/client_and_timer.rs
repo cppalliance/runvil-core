@@ -125,7 +125,7 @@ async fn configured_direct_client_serves_two_hosts() {
             Arc::new(tokio::time::sleep),
         )
         .selected_model(model.clone());
-        let BrokerSource::Ready(broker) = &setup.broker else {
+        let BrokerSource::Ready(broker) = setup.broker() else {
             panic!("a fresh run uses its configured broker");
         };
         assert!(Arc::ptr_eq(broker, &client));

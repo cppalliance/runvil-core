@@ -5,11 +5,11 @@ use std::num::NonZeroU32;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::{Pack, PackRegistry, RenderContext};
-use runvil_types::{ModelDescriptor, ModelId, PackId, ThinkingSupport};
+use runvil_plugin::{Pack, RenderContext};
+use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport};
 
 use crate::fakes::*;
-use crate::{HostResources, PluginReport, RunHandle, insert_plugin};
+use crate::{HostResources, PluginReport, RunHandle};
 
 const SECOND: &str = "acme/second";
 
@@ -331,14 +331,16 @@ fn pending_call_cancels_before_pack_run_host_and_plugin_teardown() {
 }
 
 #[test]
-fn standalone_factory_uses_the_offered_name_even_with_a_different_id() {
-    let mut registry = PackRegistry::new();
-    drop(insert_plugin(&mut registry, entry, &HostResources::new()));
-    let (_, _, factory) = registry.into_entries().next().expect("a Pack");
-    let factory = factory.expect("registered");
-    let other = PackId::parse("second").expect("valid Pack id");
-    let (schemas, _) = factory.catalog(&other).expect("schemas");
-    let pack = factory.new_pack(&other).expect("Pack");
+fn catalog_and_execution_use_the_same_offered_name() {
+    let plugin = loaded(entry);
+    let (schemas, _) = plugin.catalog(FAKE_PACK).expect("schemas");
+    let run = plugin
+        .attach()
+        .unwrap()
+        .begin_run(HostResources::new())
+        .unwrap();
+    assert!(run.new_pack("other/fake").is_err());
+    let pack = run.new_pack(FAKE_PACK).expect("Pack");
     assert_eq!(
         [
             schemas[0].qualified_name(),
@@ -351,22 +353,19 @@ fn standalone_factory_uses_the_offered_name_even_with_a_different_id() {
 #[test]
 fn standalone_help_validates_schemas_before_any_execution() {
     TRACE.with_borrow_mut(|trace| trace.refuse = Some(RV_PACK_NEW));
-    let mut registry = PackRegistry::new();
-    drop(insert_plugin(&mut registry, entry, &HostResources::new()));
-    let (_, id, factory) = registry.into_entries().next().expect("a Pack");
-    let factory = factory.expect("registered");
-    let (tools, notes) = factory.catalog(&id).expect("schemas");
+    let plugin = loaded(entry);
+    let (tools, notes) = plugin.catalog(FAKE_PACK).expect("schemas");
     assert_eq!(notes.as_deref(), Some("Pack help"));
     assert_eq!(tools[0].qualified_name(), "fake/tool");
     assert_eq!(
-        factory.tool_help(&id, "tool").expect("notes").as_deref(),
+        plugin.help(FAKE_PACK, "tool").expect("notes").as_deref(),
         Some("Tool notes")
     );
-    let error = factory
-        .tool_help(&id, "invalid")
+    let error = plugin
+        .help(FAKE_PACK, "invalid")
         .expect_err("named query added a schema");
     assert!(error.message.contains("add_tool"));
-    drop(factory);
+    drop(plugin);
     let expected = [
         RV_PLUGIN_LOAD,
         RV_PACK_HELP,

@@ -1,28 +1,36 @@
-//! `insert_plugin_dir` against copies of the fixture library: what loads,
+//! `with_plugin_dir` against copies of the fixture library: what loads,
 //! what fails and why, what is ignored, and that every library closes.
-//! `insert_plugin_file` against one copy named by its file: it reports
+//! `with_plugin_file` against one copy named by its file: it reports
 //! the copy as the directory function reports each library it finds.
 //! Each test drops its report, then removes its directory.
 
 use std::fs;
 use std::path::Path;
 
-use host_plugins::{HostResources, PluginReport, insert_plugin_dir, insert_plugin_file};
-use runvil_plugin::PackRegistry;
+use host_plugins::{PluginReport, PluginSet, PluginSetBuilder};
 use runvil_types::{ErrorCode, ErrorFact};
 
 use crate::support::{copy_fixture, fact, library_path, library_source, remove, scratch};
 
-/// Inserts every library in `dir` into a fresh Pack registry.
-fn insert(dir: &Path) -> PluginReport {
-    insert_plugin_dir(&mut PackRegistry::new(), dir, &HostResources::new())
+fn report_for(builder: PluginSetBuilder) -> PluginReport {
+    let (_, reports) = builder.build();
+    let [report] = reports.try_into().expect("one report per step");
+    report
+}
+
+fn directory(dir: &Path) -> PluginReport {
+    report_for(PluginSet::builder().with_plugin_dir(dir))
+}
+
+fn file_report(file: &Path) -> PluginReport {
+    report_for(PluginSet::builder().with_plugin_file(file))
 }
 
 #[test]
-fn insert_plugin_dir_loads_the_fixture() {
-    let dir = scratch("insert_plugin_dir_loads_the_fixture");
+fn with_plugin_dir_loads_the_fixture() {
+    let dir = scratch("with_plugin_dir_loads_the_fixture");
     let file = copy_fixture(&dir, "plugin");
-    let report = insert(&dir);
+    let report = directory(&dir);
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     let [plugin] = report.plugins() else {
         panic!("one Plugin loads, got {:?}", report.plugins());
@@ -42,8 +50,8 @@ fn the_same_fixture_in_two_directories_loads_in_both() {
     let second_dir = scratch("the_same_fixture_in_two_directories_second");
     let first_file = copy_fixture(&first_dir, "plugin");
     let second_file = copy_fixture(&second_dir, "plugin");
-    let first = insert(&first_dir);
-    let second = insert(&second_dir);
+    let first = directory(&first_dir);
+    let second = directory(&second_dir);
     for (report, file) in [(&first, &first_file), (&second, &second_file)] {
         assert!(report.failures().is_empty(), "{:?}", report.failures());
         let [plugin] = report.plugins() else {
@@ -64,7 +72,7 @@ fn a_garbage_library_fails_at_insert_and_the_fixture_beside_it_still_loads() {
     let garbage = dir.join(format!("garbage.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&garbage, b"this is not a library").expect("the garbage file is written");
     let file = copy_fixture(&dir, "plugin");
-    let report = insert(&dir);
+    let report = directory(&dir);
     let [failure] = report.failures() else {
         panic!("one file fails, got {:?}", report.failures());
     };
@@ -101,7 +109,7 @@ fn a_file_without_the_library_extension_is_ignored() {
     let dir = scratch("a_file_without_the_library_extension_is_ignored");
     fs::write(dir.join("README.txt"), b"not a Plugin").expect("the README is written");
     copy_fixture(&dir, "plugin");
-    let report = insert(&dir);
+    let report = directory(&dir);
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     assert_eq!(report.plugins().len(), 1);
     drop(report);
@@ -114,7 +122,7 @@ fn a_second_copy_with_the_same_plugin_name_fails_as_a_duplicate() {
     // The first by file name loads; the second repeats its Plugin name.
     let first = copy_fixture(&dir, "first");
     let second = copy_fixture(&dir, "second");
-    let report = insert(&dir);
+    let report = directory(&dir);
     let [plugin] = report.plugins() else {
         panic!("one Plugin loads, got {:?}", report.plugins());
     };
@@ -143,12 +151,15 @@ fn directory_failures_follow_file_order_across_load_and_registration() {
     let garbage = dir.join(format!("b.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&garbage, b"not a library").unwrap();
     let repeat = copy_fixture(&dir, "c");
-    let mut packs = PackRegistry::new();
-    let resources = HostResources::new();
-    let initial = insert_plugin_file(&mut packs, &first, &resources);
+    let (set, reports) = PluginSet::builder()
+        .with_plugin_file(&first)
+        .with_plugin_dir(&dir)
+        .build();
+    let [initial, report] = reports.as_slice() else {
+        panic!("expected two installation reports")
+    };
     assert!(initial.failures().is_empty());
 
-    let report = insert_plugin_dir(&mut packs, &dir, &resources);
     let failures: Vec<_> = report
         .failures()
         .iter()
@@ -167,22 +178,25 @@ fn directory_failures_follow_file_order_across_load_and_registration() {
             ("duplicate", library_path(&repeat)),
         ]
     );
-    drop((initial, report, packs));
+    drop((set, reports));
     remove(&dir);
 }
 
 #[test]
-fn a_pack_the_registry_already_holds_is_reported_and_its_plugin_still_loads() {
-    let first_dir = scratch("a_pack_the_registry_already_holds_first");
-    let second_dir = scratch("a_pack_the_registry_already_holds_second");
+fn a_pack_the_set_already_holds_is_reported_and_its_plugin_still_loads() {
+    let first_dir = scratch("a_pack_the_set_already_holds_first");
+    let second_dir = scratch("a_pack_the_set_already_holds_second");
     copy_fixture(&first_dir, "plugin");
     let second_file = copy_fixture(&second_dir, "plugin");
-    let mut packs = PackRegistry::new();
-    let resources = HostResources::new();
-    let first = insert_plugin_dir(&mut packs, &first_dir, &resources);
+    let (set, reports) = PluginSet::builder()
+        .with_plugin_dir(&first_dir)
+        .with_plugin_dir(&second_dir)
+        .build();
+    let [first, second] = reports.as_slice() else {
+        panic!("expected two installation reports")
+    };
     assert!(first.failures().is_empty(), "{:?}", first.failures());
 
-    let second = insert_plugin_dir(&mut packs, &second_dir, &resources);
     assert_eq!(second.plugins().len(), 1, "the second Plugin did load");
     let [failure] = second.failures() else {
         panic!("its Pack is refused, got {:?}", second.failures());
@@ -198,16 +212,16 @@ fn a_pack_the_registry_already_holds_is_reported_and_its_plugin_still_loads() {
         "the Pack fixture/test of the Plugin test-plugin was not inserted: Pack `fixture/test` \
          is already in the registry"
     );
-    drop((first, second, packs));
+    drop((set, reports));
     remove(&first_dir);
     remove(&second_dir);
 }
 
 #[test]
-fn insert_plugin_file_loads_the_fixture() {
-    let dir = scratch("insert_plugin_file_loads_the_fixture");
+fn with_plugin_file_loads_the_fixture() {
+    let dir = scratch("with_plugin_file_loads_the_fixture");
     let file = copy_fixture(&dir, "plugin");
-    let report = insert_plugin_file(&mut PackRegistry::new(), &file, &HostResources::new());
+    let report = file_report(&file);
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     let [plugin] = report.plugins() else {
         panic!("one Plugin loads, got {:?}", report.plugins());
@@ -226,7 +240,7 @@ fn a_file_that_is_no_library_is_one_open_failure_with_its_path() {
     let dir = scratch("a_file_that_is_no_library_is_one_open_failure");
     let garbage = dir.join(format!("garbage.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&garbage, b"this is not a library").expect("the garbage file is written");
-    let report = insert_plugin_file(&mut PackRegistry::new(), &garbage, &HostResources::new());
+    let report = file_report(&garbage);
     assert!(report.plugins().is_empty(), "{:?}", report.plugins());
     let [failure] = report.failures() else {
         panic!("the file fails, got {:?}", report.failures());
@@ -246,11 +260,7 @@ fn a_file_that_is_no_library_is_one_open_failure_with_its_path() {
 
     // A path that cannot be made absolute fails the same way, with the
     // path as it was given.
-    let unnamed = insert_plugin_file(
-        &mut PackRegistry::new(),
-        Path::new(""),
-        &HostResources::new(),
-    );
+    let unnamed = file_report(Path::new(""));
     assert!(unnamed.plugins().is_empty(), "{:?}", unnamed.plugins());
     let [failure] = unnamed.failures() else {
         panic!("the empty path fails, got {:?}", unnamed.failures());
@@ -262,18 +272,21 @@ fn a_file_that_is_no_library_is_one_open_failure_with_its_path() {
 }
 
 #[test]
-fn a_file_whose_pack_the_registry_already_holds_stays_in_the_report_with_the_refusal() {
-    let dir = scratch("a_file_whose_pack_the_registry_already_holds");
+fn a_file_whose_pack_the_set_already_holds_stays_in_the_report_with_the_refusal() {
+    let dir = scratch("a_file_whose_pack_the_set_already_holds");
     // Two copies of one library are two Plugins of one name, and each file
     // is a call of its own, so both load.
     let first_file = copy_fixture(&dir, "first");
     let second_file = copy_fixture(&dir, "second");
-    let mut packs = PackRegistry::new();
-    let resources = HostResources::new();
-    let first = insert_plugin_file(&mut packs, &first_file, &resources);
+    let (set, reports) = PluginSet::builder()
+        .with_plugin_file(&first_file)
+        .with_plugin_file(&second_file)
+        .build();
+    let [first, second] = reports.as_slice() else {
+        panic!("expected two installation reports")
+    };
     assert!(first.failures().is_empty(), "{:?}", first.failures());
 
-    let second = insert_plugin_file(&mut packs, &second_file, &resources);
     let [plugin] = second.plugins() else {
         panic!("the second Plugin did load, got {:?}", second.plugins());
     };
@@ -292,7 +305,7 @@ fn a_file_whose_pack_the_registry_already_holds_stays_in_the_report_with_the_ref
         "the Pack fixture/test of the Plugin test-plugin was not inserted: Pack `fixture/test` \
          is already in the registry"
     );
-    drop((first, second, packs));
+    drop((set, reports));
     remove(&dir);
 }
 
@@ -300,7 +313,7 @@ fn a_file_whose_pack_the_registry_already_holds_stays_in_the_report_with_the_ref
 fn a_missing_directory_returns_a_directory_failure_in_its_report() {
     let dir = scratch("a_missing_directory_returns_a_directory_failure");
     let missing = dir.join("missing");
-    let report = insert_plugin_dir(&mut PackRegistry::new(), &missing, &HostResources::new());
+    let report = directory(&missing);
     assert!(report.plugins().is_empty());
     let [failure] = report.failures() else {
         panic!(

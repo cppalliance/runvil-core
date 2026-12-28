@@ -55,7 +55,7 @@ keyring-core = "1"
 windows-native-keyring-store = { version = "1", default-features = false }
 zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 # Embedded SQLite with bundled C library for the run journal.
-rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 # Buffer type `reqwest` yields per body chunk in `runvil-client`.
 bytes = "1"
 percent-encoding = "2"
@@ -83,16 +83,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 httpdate = "1"
 rand = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
-# Dev-only: the mock servers that the client and mcp Plugin tests send real
-# requests to.
+# Dev-only mock HTTP servers.
 axum = "0.8"
-# Pinned to 3.9.0, which fixes RUSTSEC-2026-0457, -0461, and -0462. `plugin-mcp`
-# was written against 3.5.1 (its `ClientConfig` handler,
-# `send_cancellable_request`, and `RequestHandle` fields). default-features off
-# drops `server` and `macros`; `base64` still arrives through `client-side-sse`,
-# which `transport-streamable-http-client` turns on. Each crate that uses it
-# names the features it needs.
-rmcp = { version = "=3.9.0", default-features = false }
 futures-util = "0.3"
 mlua = { version = "0.12", features = ["lua55", "vendored", "serialize", "send"] }
 # Reads each crate's manifest for build-xtask's structural checks.

@@ -2,11 +2,11 @@
 
 ## Names must resolve without installation order
 
-### A registry holds one Pack for each Pack id
+### One Plugin contract binds each Pack id to one load
 
-`PackRegistry` refuses a Pack whose id it already holds, whatever the vendor of either Pack. The first Pack that a Plugin inserts keeps the id, and the second insert fails with the reason `pack_id_taken` and a message that names the holder, as in ``Pack `acme/web` cannot take the Pack id web, which `runvil/web` holds``. A Pack that a Plugin inserted as unavailable holds its id too. The owner's rule: "runvil/web and acme/web cannot both be in the host's PackRegistry".
+Rust authors declare Packs and tools with the SDK and pass `runvil_plugin_sdk::entry::<Example>` to `with_plugin`. Linked entries, library files, directory loads and reused handles all use the same C ABI. Each accepted descriptor binds directly to its owning load so help, calls and replay agree on which Plugin supplied the Pack.
 
-Every Host has the built-in Packs `subagents` and `user`, which the Harness makes itself, so a registry starts empty and holds only what Plugins inserted. The registry still keeps the id of each built-in: it refuses a Pack that takes one of them with the same reason, `pack_id_taken`, and the message names the built-in, as in ``Pack `acme/user` cannot take the Pack id user, which the built-in Pack `runvil/user` holds``. The Harness makes the built-ins because no Plugin delivers them and no Host can leave them out.
+The first accepted Pack keeps its id across vendors. A duplicate reports `pack_id_taken` and names the holder. The Harness supplies `runvil/subagents` and `runvil/user` internally, so their ids are reserved even in an otherwise empty set.
 
 The rule follows from the tool id. A tool id starts with the Pack id and leaves the vendor out, and the Harness finds the Pack for a tool call from that first segment. With one Pack for each id, `web/fetch` names one tool on a Host, and a prompt reaches every Pack of a run by its bare Pack id.
 
@@ -22,7 +22,7 @@ The tool objects that Lua reads omit wire names, because the Engine may rename t
 
 Under this rule each name has one meaning. If a bare name could mean a third-party Pack, a `runvil` Pack of the same name that ships later would silently take its place in an existing prompt.
 
-An entry must name the vendor that the Host installed the Pack from. On a Host that has `acme/poop`, the entry `poop` is refused with `poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, and on a Host that has `runvil/web`, the entry `acme/web` is refused with `acme/web is not installed`. The Harness leaves the installed Pack of that id out of such a run, because the run's roster lists the id as unavailable, and the run's first step refuses the run.
+An entry must name the vendor that the Host installed the Pack from. On a Host that has `acme/poop`, the entry `poop` is refused with `poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, and on a Host that has `runvil/web`, the entry `acme/web` is refused with `acme/web is not installed`. The Host checks the entire graph before recording so a vendor mismatch cannot silently bind another implementation.
 
 The Engine reserves the Pack ids `adhoc`, `dynamic`, and `engine` for its own tools and help topics. A tool that a prompt defines in Lua gets an id under `adhoc`, the discovery tools get ids under `dynamic`, and built-in Engine help topics live under `engine`.
 
@@ -42,7 +42,7 @@ A prompt's preludes run in the order of its `uses:`. A prelude that fails to loa
 
 ### A refusal affects one set, one Host or one execution
 
-1. Installation. A failed contract load contributes zero Packs. A Rust installer can insert a Pack as unavailable with a reason. If the installer returns an error, its earlier insertions stand. The step's report records the error.
+1. Installation. A failed load contributes zero Packs. A rejected declaration leaves earlier accepted Packs in place. The step reports each failure and later steps still run.
 2. Attachment. A Plugin can refuse one Host while serving another from the same set. `Host::parse` and `Host::parse_with` check the root and every linked prompt for missing Packs, unavailable entries and attachment refusals.
 3. Execution. A Plugin that refuses to begin makes all its Packs unavailable for that execution. Failure to create or ready one Pack affects only that Pack. The Harness also marks `runvil/user` unavailable when `has_user` is false.
 
@@ -64,7 +64,7 @@ The reason is the provider's prompt cache. A tool list rebuilt every round can a
 
 The Static Set is the list of tools offered with `tools.offer`, and every round sends it. The Dynamic Set is the list of tools offered with `tools.offer_dynamic`. When the Dynamic Set has members, the Engine appends its own discovery tools to the Static Set. `GetDynamicTools` lists and searches the Dynamic Set, and `CallDynamicTool` calls one of its tools.
 
-The names and parameters copy Cursor's discovery tools, and the search pattern is a regex because models that know Cursor send regexes. The Engine answers a mistake in a discovery call with text that tells the model what to do next. The `mcp` Pack has its own tool that lists servers' tools and its own tool that calls one.
+The names and parameters copy Cursor's discovery tools, and the search pattern is a regex because models that know Cursor send regexes. The Engine answers a mistake in a discovery call with text that tells the model what to do next. With the standalone MCP Plugin, `tools.offer_dynamic("mcp")` and `mcp:offer("demo", "greet")` put `greet` in the Static Set in either order. The Engine removes static identities before freezing discovery, refuses dynamic calls to them and omits both discovery tools when the Dynamic Set is empty.
 
 ### Offer order sets list order, and a shared wire name fails the round
 
@@ -74,13 +74,13 @@ Two tools that share a wire name across the Static Set and the Dynamic Set fail 
 
 ### `Pack::render` lets a Pack shape its tools for each model
 
-At the first loop round, the Harness calls `render` on each Pack the section offered from. The Pack receives the offered tools and the round's model, and returns the tools the model will see. It may rename a tool, rewrite its description, drop it, or add tools only the model sees. Each shipped Pack uses the default, which returns the tools unchanged. A Pack that cannot render for a model returns an error, and the Harness logs it and drops the render, so the round that asked for it ends as canceled, the same as when a render panics. A library Pack renders through the contract's render verb: the loader sends the verb with the offered tools and the model as JSON text, and the Pack lists what the model is shown. A Plugin that does not render answers that the verb is unsupported, and the model is shown the offered tools as they are. A Plugin that declines, misuses the render functions, or answers with another status fails the render the way a failing Rust render does.
+At the first loop round the Harness sends the offered tools and model to each participating Pack. A render can change descriptions, rename or omit tools and introduce model-only names. An unsupported render preserves the offers. A Pack refusal or panic drops the render and cancels the round. A Host continuation refusal or broker binding failure instead ends execution with a recorded failure.
 
 A tool the section offered keeps its parameters, so one catalog name always means one parameter schema. A render that lists an offered tool with other parameters fails the round, the same way a render that lists a tool the section did not offer does. A model that needs other parameters gets a tool only the model sees, under a name of its own, such as a patch tool in place of a replace tool. Lua can call a catalog tool by its id, and it cannot name a tool only the model sees.
 
 One hook covers every Pack, so the Engine treats all tools the same way. The Engine requests the render as an effect: the Harness performs it, so the Engine is still pure, and the run log records it.
 
-A Rust Pack receives catalog facts through `ModelDescriptor`. Across the Plugin contract the model JSON names the server, model and description, plus context and provider when known. Its `thinking` describes the deployment (`always`, `never` or `switchable`), with unknown support rendered as `never`. The prompt chooses reasoning settings separately. A render describes tools for the section entry, so it cannot depend on a particular round's effort or budget.
+Across the Plugin contract the model JSON names the server, model and description, plus context and provider when known. Its `thinking` describes the deployment (`always`, `never` or `switchable`), with unknown support rendered as `never`. The prompt chooses reasoning settings separately. A render describes tools for the section entry, so it cannot depend on a particular round's effort or budget.
 
 ## Lua handlers run inside the section
 
@@ -138,7 +138,7 @@ The calls run at the same time because they are independent of each other, and t
 
 ### Each call works under its own file identity
 
-The Engine forks a file identity for each tool call when it issues the call, and ends it when the Harness answers the call or the Engine aborts it. Every file operation of the call runs under that identity, and the file system refuses one that arrives after the end ([Files and the VFS](files-and-the-vfs.md)). The claims check belongs to a store alone, so on the Host's files the calls that one round runs together, and the calls of two tasks, may read and write one path, and the later write is the content. Of the shipped Packs, `web` and `mcp` leave the files of their calls unused, and the tools of `std` and `bash` ask for file operations through the file functions of the C contract.
+The Engine forks a file identity for each tool call when it issues the call, and ends it when the Harness answers the call or the Engine aborts it. Every file operation of the call runs under that identity, and the file system refuses one that arrives after the end ([Files and the VFS](files-and-the-vfs.md)). The claims check belongs to a store alone, so on the Host's files the calls that one round runs together, and the calls of two tasks, may read and write one path, and the later write is the content.
 
 Each call has an identity of its own so that the end of one call stops the operations of that call alone. The file changes of a call that the Harness dropped then stop with the call.
 
@@ -156,41 +156,37 @@ A tool whose `ToolDescriptor` sets `survives_stop` continues to run through a st
 
 A model may follow instructions in external data. A section's offers determine which tools it can call. Keep tools that could disclose sensitive data out of sections that read external text.
 
-### The `mcp` Pack marks listings untrusted and calls by caller
+### A Plugin can distinguish model and script calls
 
-`mcp/get_dynamic_tools` returns untrusted output for every caller and sets `describes_tools`, so Lua scripts still receive raw JSON to decode while recorded listings stay untrusted and any adhoc handler that calls it has its output marked untrusted. For `mcp/call_dynamic_tool`, the `mcp` Pack reads the caller from its `ToolContext`: model calls receive untrusted output, and a script's `tools.call` receives trusted text so the script reads the server's text without the envelope. A library Pack receives the call's origin and the requesting round's model in `RvToolCallArgs` as well: `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` (the JSON text describing the round's model on a model call, and empty on a script call).
+`RvToolCallArgs` supplies `caller`, `section` and `entry`. The `model` field describes the requesting model on a model call and is empty on a script call. The Plugin remains responsible for marking externally influenced results.
 
 ## Pack isolation and replay
 
 ### Pack listings share text independently of a Plugin's lifetime
 
-A Rust installer can keep its `PackInfo` declaration in a constant. The registry converts it to a `PackDescriptor`. For a C Plugin the loader copies the text during the load, treating an empty Lua prelude as omitted. The registry, Plugin, Plugin set and Host list these descriptors. A reader can clone one to keep the text after unload without keeping the library open. Each string is released when its last owner drops, including for a load that the caller discards or the registry rejects.
+The loader copies a `PackDescriptor` during load, treating an empty Lua prelude as omitted. A reader can clone the descriptor to retain the text after unload without keeping the library open.
 
 ### The Harness makes one Pack instance for each run
 
-The Harness calls `PackFactory::new_pack` once for each Pack in a run. The instance drops when the run ends, and its `Drop` does the cleanup. The factory owns the state that runs share, such as MCP connections and HTTP clients.
-
-A Rust Pack is per run because the C contract has the same design for library Plugins, with verbs that create and delete a per-run Pack.
-
-### `new_pack` returns at once, and `install` builds what the runs share
-
-The Harness calls `new_pack` while it prepares the run, so a factory returns quickly: it clones the parts that `install` built and stores them in a fresh instance. `new_pack` runs inside the run's future, so the crate's docs forbid it to block, do I/O, or panic.
+A Plugin can share expensive resources such as HTTP clients across runs. Each execution creates its own Pack instances so concurrent runs keep separate mutable state. Creation runs inside the run future and must return quickly.
 
 ### A Pack describes each attempt before acting
 
-For a direct call, the Host can use `ToolContext::with_approval` and `ToolContext::with_output` together or separately. A Rust Pack awaits `request_permission` with a closure that builds a `PermissionRequest` from the effective action, target and ordered display details. It omits secrets. Without review the closure never runs. With review only `AllowOnce` permits one attempt. A changed destination needs a new decision. The Pack still applies its access checks. It uses `emit` for progress and returns the complete answer separately.
+The Host configures `ToolContext::with_approval` and `ToolContext::with_output` independently. With review disabled, `request_permission` skips the question builder and succeeds. A Pack requiring positive review must check `has_approval()` first. `AllowOnce` covers one attempt at the stated target. File access checks still apply.
+
+An action uses 1 to 64 ASCII bytes from `[a-z0-9._-]`. Targets and labels must be nonblank. The encoded question must fit in 256 KiB and should omit secrets. Progress skips empty messages and text over 64 KiB. A progress sink panic cannot change the final answer.
 
 ### The rules that every `Pack::call` follows
 
 1. Return to the poll quickly. A call sends blocking or CPU-heavy work to the Host's runtime, because the Harness polls every effect of a run on the same task. A call awaits a file operation that it asks for through its files, and the Harness performs it between two polls of the call.
-2. Report failure as an `Error` on `ToolCaller::Script`, or as plain-text `ToolOutput::trusted` on `ToolCaller::Model` when the Pack wants the model to recover from a domain, argument, or fetch error without emitting `ToolCallFailed`. The Harness answers a panicking call with an `Internal` error naming the panic and logs the panic.
+2. Report failure as an `Error` on `ToolCaller::Script`, or as plain-text `ToolOutput::trusted` on `ToolCaller::Model` when the Pack wants the model to recover from a domain, argument, or fetch error without emitting `ToolCallFailed`. The Harness logs a caught panic and returns a fixed `Internal` error without the payload. Plugins must contain panics before crossing the ABI.
 3. Preserve trust metadata for externally influenced results. Marking data does not make the remote source trustworthy.
 4. Expect to be dropped. The Harness drops the call's future on a stop, on a cancel, and when the calling task ends.
 5. Finish independently of the run's other calls. A call that waits for a sibling queued behind the limit on calls in progress can stall the run.
 
 ### A tool's result depends on the call's arguments, the run's files, and what the tool reaches outside the run
 
-A tool's result depends on the call's arguments, the run's files, and what the tool reaches outside the run. Whatever one call would leave for a later call goes into the run's files, and the record holds each such change, because a tool changes a file of the run only by a request through the files of its call ([Files and the VFS](files-and-the-vfs.md)). A connection or a client that a Pack's factory shares between runs leaves each result unchanged, so the rule leaves it alone.
+A tool's result depends on the call's arguments, the run's files, and what the tool reaches outside the run. Whatever one call would leave for a later call goes into the run's files, and the record holds each such change, because a tool changes a file of the run only by a request through the files of its call ([Files and the VFS](files-and-the-vfs.md)). A connection or a client that a Plugin shares between runs leaves each result unchanged, so the rule leaves it alone.
 
 The owner's rule: "Tools are not allowed to have internal states, and if they do, they have to be recorded." Replay supplies a tool's recorded result without calling it.
 
@@ -206,7 +202,7 @@ The Harness performs every file operation of a tool on the file access of its ca
 
 The check is in the file system because every operation passes through the access, so the check covers every tool, including each tool written later.
 
-### A Rust Pack runs on the Host's async runtime, and a library Plugin owns a runtime
+### The Plugin owns any runtime it needs
 
 A linked Rust Pack can use the application runtime. A dynamic library cannot assume a compatible Rust runtime across the C boundary and must provide its own if needed.
 
@@ -244,7 +240,7 @@ A call waiting for a network reply or timer returns `RV_PENDING` again on any un
 
 A step submits one file request or permission question and yields. An early wake cannot overtake the pending answer. Approval covers only that attempt; progress messages convey neither permission nor completion.
 
-The loader makes each request through the files of the call, as a Rust Pack's tool does. Each file operation of a library Pack's tool, a read as well as a change, is therefore a `Vfs` effect that the Harness performs under the run's policy and records ([Files and the VFS](files-and-the-vfs.md)). The owner's rule: "every VFS operation that's performed by a tool has to turn into an effect in the engine." The answer waits for the next step because the Harness performs each operation as an effect of the run, between two steps of the call. A function that returned its result inside the step would perform the operation there, outside the run's record.
+The loader makes each request through the files of the call. Each file operation of a Plugin tool, a read as well as a change, is therefore a `Vfs` effect that the Harness performs under the run's policy and records ([Files and the VFS](files-and-the-vfs.md)). The owner's rule: "every VFS operation that's performed by a tool has to turn into an effect in the engine." The answer waits for the next step because the Harness performs each operation as an effect of the run, between two steps of the call. A function that returned its result inside the step would perform the operation there, outside the run's record.
 
 The contract has an error kind for a conflict between two tool calls, `RV_FILE_ERROR_CONFLICT`, and the Harness reports each failed operation under one of the other kinds, because the claims check belongs to a store alone and a tool reaches the Host's files.
 
@@ -258,14 +254,10 @@ The loader checks the incoming JSON byte limit before reading the text. It also 
 
 ## Discovery and help
 
-### The `mcp` Pack names the keys of `env` and `headers` and omits their values
-
-A value in an entry's `env` or `headers` is often a secret. Each refusal reason, log line, `Debug` output, and tool error of the Pack may name a key and omits the value. The Pack leaves the values out because a reason appears in the notice of a refusal, and a secret inside it would appear there too.
-
 ### Help describes capabilities independently of the model
 
-Each `runvil_harness::help` or `Host::help` request shares one catalog per Pack across topic lookup, index estimates and the manual. For a C Plugin, `Plugin::catalog` and a standalone factory's `PackFactory::catalog` use one `RV_PACK_HELP` with an empty tool name for both Pack documentation and generic schemas. A named query supplies notes for that tool only. A refusal makes the catalog unavailable. Omitted notes leave the schemas usable.
+Each `runvil_harness::help` or `Host::help` request shares one catalog per Pack across topic lookup, index estimates and the manual. The loader requests `RV_PACK_HELP` with an empty tool name for documentation and generic schemas. A named query supplies notes for that tool only. A refusal makes the catalog unavailable. Omitted notes leave the schemas usable.
 
-Nonempty `PackInfo::help` takes precedence over catalog notes. Rust factories can also supply separate prose with `PackFactory::help` and named notes with `PackFactory::tool_help`. Help shows `tools.offer` for a tool marked `model_only_call` and `tools.call` for a tool Lua can invoke directly.
+Declare the catalog and tool notes through the SDK. Help shows `tools.offer` for a tool marked `model_only_call` and `tools.call` for a tool Lua can invoke directly. Dispatch by full tool identity because nested names can share a final segment.
 
 Help works before attachment and even when Pack creation would fail. A dynamic Pack can describe its capabilities in prose. `Pack::tools` supplies the execution catalog. A render may shorten a description for a small model while keeping the schema of a retained name. Render-only names belong to that model's tool list.
