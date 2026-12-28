@@ -67,7 +67,7 @@ impl RunHistory for Shared {
             }
         }
         let mut detail = history_codec::answer(answer, file)?;
-        if let EffectAnswer::Chat(Ok(reply)) = answer
+        if let EffectAnswer::Chat(Ok((reply, _))) = answer
             && let Some(reported) = reply
                 .reported_model
                 .as_deref()

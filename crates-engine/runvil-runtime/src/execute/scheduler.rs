@@ -980,7 +980,7 @@ impl Scheduler {
             ) => {
                 let chain_ref = &self.chains[chain];
                 accept_infer(
-                    result,
+                    result.map(|(completion, _)| completion),
                     round,
                     debug_request,
                     chain_ref.ctx.reporting(),

@@ -77,7 +77,13 @@ fn calls_reply(calls: &[(&str, &str, Value)]) -> EffectAnswer {
         .collect();
     let completion = InferenceResponse::tool_calls("test-model", calls)
         .expect("a scripted model batch is accepted");
-    EffectAnswer::Chat(Ok(Box::new(completion)))
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", "test-model").expect("static id"),
+        "test",
+        None,
+        None,
+    ));
+    EffectAnswer::Chat(Ok((Box::new(completion), model)))
 }
 
 /// A tool call's trusted answer `text`.

@@ -133,7 +133,9 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
                         InferenceRequest::from_binding(&binding, messages, &tools)
                             .expect("the Engine produced a valid round"),
                     );
-                    EffectAnswer::Chat(reply.map(Box::new))
+                    EffectAnswer::Chat(
+                        reply.map(|response| (Box::new(response), Box::new(binding.render_info()))),
+                    )
                 }
                 Effect::Render { offered, .. } => EffectAnswer::Render(offered),
                 Effect::ToolCall { .. } => {

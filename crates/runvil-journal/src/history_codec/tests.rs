@@ -500,16 +500,30 @@ fn event_labels_are_scoped_to_the_model_turn() {
     assert!(!matches(&task, &extra));
 }
 
+fn test_dispatch_model() -> Box<ModelDescriptor> {
+    Box::new(ModelDescriptor::new(
+        ModelId::new("test", "dispatch").unwrap(),
+        "test",
+        None,
+        None,
+    ))
+}
+
 #[test]
 fn signed_mixed_output_preserves_every_item_and_local_measurement() {
     let mut response = signed_turn();
-    let mut row = stored(&EffectAnswer::Chat(Ok(Box::new(response.clone()))), None);
+    let dispatch = test_dispatch_model();
+    let mut row = stored(
+        &EffectAnswer::Chat(Ok((Box::new(response.clone()), dispatch.clone()))),
+        None,
+    );
     assert!(response.raw.take().is_some());
     assert_eq!(row.metrics().as_ref(), response.metrics());
-    let EffectAnswer::Chat(Ok(restored)) = restore(&row).unwrap() else {
+    let EffectAnswer::Chat(Ok((restored, restored_model))) = restore(&row).unwrap() else {
         panic!("expected a successful model turn");
     };
     assert_eq!(*restored, response);
+    assert_eq!(restored_model, dispatch);
     assert_eq!(restored.reasoning_content().as_deref(), Some(""));
     assert_eq!(restored.pending_calls().len(), 1);
     assert_eq!(restored.pending_calls()[0].id(), "toolu_7");
@@ -541,10 +555,12 @@ fn signed_mixed_output_preserves_every_item_and_local_measurement() {
     assert!(restore(&row).is_err());
     row.answer = Some(saved.clone());
     row.record.payload["Chat"]["Ok"]["model"] = json!("changed");
-    assert!(matches!(restore(&row), Ok(EffectAnswer::Chat(Ok(value))) if value == restored));
+    assert!(
+        matches!(restore(&row), Ok(EffectAnswer::Chat(Ok((value, model)))) if value == restored && model == dispatch)
+    );
     row.record.payload["Chat"]["Ok"]["reply"] = json!("changed");
     assert!(restore(&row).is_err());
-    row.record.payload = EffectAnswer::Chat(Ok(restored)).record();
+    row.record.payload = EffectAnswer::Chat(Ok((restored, dispatch))).record();
     let mut detail = saved.clone();
     detail["Ok"]["model"] = json!("another model");
     let matches = |value: &Value| matches_detail(RecordKind::Answer, Some(&saved), Some(value));
@@ -584,7 +600,10 @@ fn only_typed_detail_roots_accept_journal_annotations() {
     let file = Ok(VfsOutcome::Text("contents".into()));
     let error = Error::new(ErrorCode::Unavailable, "unavailable", "unavailable");
     for mut row in [
-        stored(&EffectAnswer::Chat(Ok(Box::new(signed_turn()))), None),
+        stored(
+            &EffectAnswer::Chat(Ok((Box::new(signed_turn()), test_dispatch_model()))),
+            None,
+        ),
         stored(&EffectAnswer::Chat(Err(error)), None),
         stored(
             &EffectAnswer::ToolCall(Ok(ToolOutput::trusted("value"))),
@@ -640,9 +659,12 @@ fn invalid_timing_is_an_explicit_capture_error() {
         .unwrap()
         .with_metrics(InferenceMetrics::new().with_client(Some(ClientTimings::new(f64::NAN))));
     assert_eq!(
-        answer(&EffectAnswer::Chat(Ok(Box::new(response))), None)
-            .unwrap_err()
-            .code,
+        answer(
+            &EffectAnswer::Chat(Ok((Box::new(response), test_dispatch_model()))),
+            None
+        )
+        .unwrap_err()
+        .code,
         ErrorCode::RecorderFailed
     );
 }

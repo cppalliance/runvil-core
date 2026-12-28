@@ -182,7 +182,17 @@ pub(crate) fn reply(text: impl Into<String>) -> Result<InferenceResponse, Error>
 }
 
 pub(crate) fn recorded_reply(text: &str) -> Value {
-    EffectAnswer::Chat(Ok(Box::new(reply(text).expect("valid scripted reply")))).record()
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", MODEL).expect("valid model id"),
+        "scripted",
+        None,
+        None,
+    ));
+    EffectAnswer::Chat(Ok((
+        Box::new(reply(text).expect("valid scripted reply")),
+        model,
+    )))
+    .record()
 }
 
 pub(crate) fn calls_hold_once() -> ScriptedBroker {

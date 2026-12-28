@@ -998,7 +998,13 @@ mod tests {
         let response = InferenceResponse::text(spec.model, "ok")
             .unwrap()
             .with_metrics(metrics);
-        let result = EffectAnswer::Chat(Ok(Box::new(response)));
+        let model = Box::new(runvil_types::ModelDescriptor::new(
+            runvil_types::ModelId::new("test", spec.model).unwrap(),
+            "test",
+            None,
+            None,
+        ));
+        let result = EffectAnswer::Chat(Ok((Box::new(response), model)));
         StoredRecord {
             record: Record {
                 task_id: spec.task.to_owned(),

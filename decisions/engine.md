@@ -138,7 +138,7 @@ For a loop round, `frozen_tools` describes the section entry's validated Static 
 
 The binding holds the requested settings. Its `deployment()` can be `None` during replay. The compact record's `effective` settings describe what the local deployment would select, or are null if it is unknown or would refuse. The requested settings distinguish a relative choice such as `highest` from a literal level that happens to resolve the same way.
 
-The caller answers with the complete validated turn or an error. Text, reasoning and tool calls can share a turn. The Engine needs their original order and replay data because the next request can depend on more than the text the caller displays.
+Every successful `EffectAnswer::Chat` pairs its `InferenceResponse` with the resolved dispatch `ModelDescriptor`. The Engine records that descriptor for the matching round before tool dispatch, so `Effect::ToolCall::model` and `ToolCallOrigin::model()` always identify the actual model that answered (including on deferred/replayed rounds). Provider-reported labels stay diagnostic.
 
 ### The Engine numbers the model rounds of a run from 0
 

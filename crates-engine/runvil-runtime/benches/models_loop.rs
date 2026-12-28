@@ -97,7 +97,8 @@ fn run_once(prompt: &Prompt, chat: &ScriptedChat, context: u32) -> Result<String
                 unreachable!("perform_locally hands the model only chat effects");
             };
             let answer = chat.infer_now(messages, tools, binding);
-            EffectAnswer::Chat(answer.map(Box::new))
+            let model = Box::new(binding.render_info());
+            EffectAnswer::Chat(answer.map(|response| (Box::new(response), model)))
         })
     });
     result

@@ -164,7 +164,13 @@ fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
     let mut db = Db::open(Path::new(":memory:")).unwrap();
     let run = start(&mut db, &manifest(), None).unwrap();
     let reply = InferenceResponse::text("test", "$500, then another $500").unwrap();
-    let result = EffectAnswer::Chat(Ok(Box::new(reply)));
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", "test").unwrap(),
+        "test",
+        None,
+        None,
+    ));
+    let result = EffectAnswer::Chat(Ok((Box::new(reply), model)));
     let detail = crate::history_codec::answer(&result, None).unwrap();
     let record = Record {
         task_id: "0".to_owned(),

@@ -361,7 +361,7 @@ pub runvil_engine::effect::Effect::Vfs::access: alloc::sync::Arc<runvil_engine::
 pub runvil_engine::effect::Effect::Vfs::asker: runvil_engine::effect::VfsAsker
 pub runvil_engine::effect::Effect::Vfs::op: runvil_engine::vfs::VfsOp
 pub runvil_engine::effect::EffectAnswer::Chat(..)
-pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<alloc::boxed::Box<runvil_types::InferenceResponse>, runvil_types::Error>
+pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::boxed::Box<runvil_types::InferenceResponse>, alloc::boxed::Box<runvil_types::ModelDescriptor>), runvil_types::Error>
 pub runvil_engine::effect::EffectAnswer::Dropped
 pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>

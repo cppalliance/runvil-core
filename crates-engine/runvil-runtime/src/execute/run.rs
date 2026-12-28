@@ -675,8 +675,11 @@ impl Effect {
 /// new effect kind, and both break every caller's build.
 #[derive(Debug)]
 pub enum EffectAnswer {
-    /// The model round's completion or its failure.
-    Chat(std::result::Result<Box<InferenceResponse>, runvil_types::Error>),
+    /// The model round's completion paired with the resolved dispatch model
+    /// descriptor, or its failure.
+    Chat(
+        std::result::Result<(Box<InferenceResponse>, Box<ModelDescriptor>), runvil_types::Error>,
+    ),
     /// Each offered Pack's rendered tools for each set, in the order the
     /// render asked.
     Render(Vec<PackToolSets<ToolDescriptor>>),
@@ -702,7 +705,7 @@ impl EffectAnswer {
     #[must_use]
     pub fn record(&self) -> Value {
         match self {
-            EffectAnswer::Chat(Ok(completion)) => {
+            EffectAnswer::Chat(Ok((completion, _))) => {
                 let text = completion.visible_text();
                 let tool_calls: Vec<_> = completion
                     .iter_pending_calls()
@@ -777,7 +780,7 @@ impl EffectAnswer {
     pub(crate) fn to_record(&self) -> AnswerRecord {
         match self {
             EffectAnswer::Chat(result) => AnswerRecord::Chat(match result {
-                Ok(completion) => Ok(ChatAnswerRecord::from(completion.as_ref())),
+                Ok((completion, _)) => Ok(ChatAnswerRecord::from(completion.as_ref())),
                 Err(error) => Err(FailureRecord::new(error.code.tag(), error.prose.clone())),
             }),
             EffectAnswer::Render(rendered) => AnswerRecord::Render(rendered.clone()),

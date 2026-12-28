@@ -15,8 +15,8 @@ use runvil_lua::{
 };
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceResponse, InferenceRoundId, InferenceRoundOrigin,
-    InferenceStopReason, Message, ModelBinding, RawProviderExchange, ToolDescriptor, ToolOffer,
-    chat_has_tools,
+    InferenceStopReason, Message, ModelBinding, ModelDescriptor, RawProviderExchange,
+    ToolDescriptor, ToolOffer, chat_has_tools,
 };
 use serde_json::{Value, json};
 
@@ -465,10 +465,10 @@ impl Scheduler {
         id: ChainIndex,
         round: InferenceRoundId,
         debug_request: Option<Box<Value>>,
-        result: Result<Box<InferenceResponse>>,
+        result: Result<(Box<InferenceResponse>, Box<ModelDescriptor>)>,
     ) -> Result<Result<Answer>> {
-        let mut completion = match result {
-            Ok(completion) => completion,
+        let (mut completion, dispatch_model) = match result {
+            Ok(pair) => pair,
             Err(mut error) => {
                 let failure = {
                     let chain = &self.chains[id];
@@ -535,6 +535,10 @@ impl Scheduler {
             let chain = &self.chains[id];
             let section = chain.section_name();
             let frame = chain.frame()?;
+            frame
+                .vm()
+                .messages()
+                .set_round_model(round, *dispatch_model);
             let reporting = frame.reporting_handles();
             let turn = advance_turn(&reporting.turns);
             report_model_turn(

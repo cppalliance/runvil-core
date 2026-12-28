@@ -1137,7 +1137,13 @@ impl Driver<'_> {
                     if let Some(history) = history {
                         history.dispatched(round.id, &binding);
                     }
-                    EffectAnswer::Chat(broker.infer(request, on_event).await.map(Box::new))
+                    let dispatch_model = Box::new(binding.render_info());
+                    EffectAnswer::Chat(
+                        broker
+                            .infer(request, on_event)
+                            .await
+                            .map(|response| (Box::new(response), dispatch_model)),
+                    )
                 };
                 (Target::Chat, Box::pin(chat))
             }

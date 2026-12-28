@@ -382,7 +382,9 @@ impl Driver {
                     Reply::Output(output, stop) => InferenceResponse::new(served, output, stop),
                     Reply::Failure(error) => Err(error),
                 };
-                EffectAnswer::Chat(completion.map(Box::new))
+                EffectAnswer::Chat(
+                    completion.map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
+                )
             }
             Effect::ToolCall { tool, args, .. } => match &self.tool {
                 Some(registered) if tool.to_string() == registered.id => {

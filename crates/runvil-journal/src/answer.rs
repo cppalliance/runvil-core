@@ -5,15 +5,18 @@ use runvil_harness::effect::EffectAnswer;
 use runvil_harness::harness::make_recorder_error;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse, InferenceStopReason, Message,
-    SourceSpan, ToolOutput, ToolOutputTrust,
+    ModelDescriptor, SourceSpan, ToolOutput, ToolOutputTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) fn of_chat(result: &Result<Box<InferenceResponse>, Error>) -> Result<Value, Error> {
+pub(crate) fn of_chat(
+    result: &Result<(Box<InferenceResponse>, Box<ModelDescriptor>), Error>,
+) -> Result<Value, Error> {
     let stored = match result {
-        Ok(response) => Ok(StoredResponse {
+        Ok((response, dispatch_model)) => Ok(StoredResponse {
             model: response.model().to_owned(),
+            dispatch_model: dispatch_model.as_ref().clone(),
             output: response.output().to_vec(),
             stop_reason: response.stop_reason().clone(),
             metrics: response.metrics.clone(),
@@ -47,7 +50,7 @@ pub(crate) fn chat(answer: &Value) -> Result<EffectAnswer, Error> {
                 .map_err(make_recorder_error)?;
             response.metrics = saved.metrics;
             response.metadata_diagnostics = saved.metadata_diagnostics;
-            Ok(Box::new(response))
+            Ok((Box::new(response), Box::new(saved.dispatch_model)))
         }
         Err(error) => Err(error.rebuild()?),
     }))
@@ -79,6 +82,7 @@ pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
 #[serde(deny_unknown_fields)]
 struct StoredResponse {
     model: String,
+    dispatch_model: ModelDescriptor,
     output: Vec<Message>,
     stop_reason: InferenceStopReason,
     metrics: Option<InferenceMetrics>,
@@ -216,6 +220,15 @@ mod tests {
 
     use super::{chat, of_chat};
 
+    fn test_model(name: &str) -> Box<super::ModelDescriptor> {
+        Box::new(super::ModelDescriptor::new(
+            runvil_types::ModelId::new("test", name).expect("valid id"),
+            "test",
+            None,
+            None,
+        ))
+    }
+
     #[test]
     fn chat_answer_omits_even_a_custom_brokers_debug_copy() {
         let raw = RawProviderExchange::new(
@@ -225,9 +238,11 @@ mod tests {
         let original = InferenceResponse::text("gpt-5", "hi")
             .expect("valid response")
             .with_raw(raw);
-        let stored = of_chat(&Ok(Box::new(original))).expect("completion serializes");
+        let stored =
+            of_chat(&Ok((Box::new(original), test_model("gpt-5")))).expect("completion serializes");
         assert!(stored["Ok"].get("raw").is_none());
-        let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("completion rebuilds") else {
+        let EffectAnswer::Chat(Ok((rebuilt, _))) = chat(&stored).expect("completion rebuilds")
+        else {
             panic!("expected completion");
         };
 
@@ -246,8 +261,9 @@ mod tests {
         let second = ToolCall::from_parts("c2", "bare", json!({})).expect("call 2");
         let original =
             InferenceResponse::tool_calls("gemini-2.5-pro", vec![first, second]).unwrap();
-        let stored = of_chat(&Ok(Box::new(original.clone()))).expect("serializes");
-        let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("rebuilds") else {
+        let stored = of_chat(&Ok((Box::new(original.clone()), test_model("gemini-2.5-pro"))))
+            .expect("serializes");
+        let EffectAnswer::Chat(Ok((rebuilt, _))) = chat(&stored).expect("rebuilds") else {
             panic!("expected response");
         };
         assert_eq!(*rebuilt, original);

@@ -407,7 +407,7 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
             .push(requested_name.clone());
         let completion =
             InferenceResponse::text(requested_name, "pong").expect("a text completion builds");
-        EffectAnswer::Chat(Ok(Box::new(completion)))
+        EffectAnswer::Chat(Ok((Box::new(completion), Box::new(binding.render_info()))))
     })
     .run();
     assert_eq!(trace.text(), "pong");

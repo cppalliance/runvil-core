@@ -48,7 +48,13 @@ fn one_call() -> EffectAnswer {
         .expect("a scripted call is whole");
     let completion = InferenceResponse::tool_calls("test-model", vec![call])
         .expect("a scripted batch is accepted");
-    EffectAnswer::Chat(Ok(Box::new(completion)))
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", "test-model").expect("static id"),
+        "test",
+        None,
+        None,
+    ));
+    EffectAnswer::Chat(Ok((Box::new(completion), model)))
 }
 
 #[track_caller]

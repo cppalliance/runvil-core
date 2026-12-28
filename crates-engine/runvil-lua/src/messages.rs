@@ -383,6 +383,17 @@ impl MessageList {
         })
     }
 
+    /// Records the resolved dispatch model for `round` once its reply
+    /// arrives, when `round` matches the committed send.
+    pub fn set_round_model(&self, round: InferenceRoundId, model: ModelDescriptor) {
+        let mut state = self.state();
+        if let Some((sent_round, slot, _)) = state.last_send.as_mut()
+            && *sent_round == round
+        {
+            *slot = Some(model);
+        }
+    }
+
     /// Returns the current deployment of the last send, when known.
     #[must_use]
     pub fn last_model(&self) -> Option<ModelDescriptor> {

@@ -164,7 +164,8 @@ impl Answers {
             } => match &self.chat {
                 Some(Chat::Script(chat)) => {
                     let answer = chat.infer_now(messages, tools, binding);
-                    EffectAnswer::Chat(answer.map(Box::new))
+                    let model = Box::new(binding.render_info());
+                    EffectAnswer::Chat(answer.map(|response| (Box::new(response), model)))
                 }
                 Some(Chat::Closure(answer)) => answer(effect),
                 None => EffectAnswer::Chat(Err(Error::from_text(

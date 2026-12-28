@@ -206,12 +206,24 @@ fn finished_completion(result: InferenceResponse, finish_reason: &str) -> Infere
     result.with_raw(raw)
 }
 
+fn test_dispatch_model(name: &str) -> Box<runvil_types::ModelDescriptor> {
+    Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", name).expect("valid id"),
+        "test",
+        None,
+        None,
+    ))
+}
+
 #[test]
 fn a_chat_answer_records_the_reply_model_and_finish_reason_without_the_bodies() {
-    let answer = EffectAnswer::Chat(Ok(Box::new(finished_completion(
-        InferenceResponse::text("test-model", "the reply").expect("valid reply"),
-        "stop",
-    ))));
+    let answer = EffectAnswer::Chat(Ok((
+        Box::new(finished_completion(
+            InferenceResponse::text("test-model", "the reply").expect("valid reply"),
+            "stop",
+        )),
+        test_dispatch_model("test-model"),
+    )));
     let record = answer.to_record();
     assert_eq!(
         record,
@@ -237,7 +249,10 @@ fn a_chat_answer_with_tool_calls_records_their_names_in_call_order_and_no_reply(
         ],
     )
     .expect("valid calls");
-    let answer = EffectAnswer::Chat(Ok(Box::new(finished_completion(calls, "tool_calls"))));
+    let answer = EffectAnswer::Chat(Ok((
+        Box::new(finished_completion(calls, "tool_calls")),
+        test_dispatch_model("test-model"),
+    )));
     let record = answer.to_record();
     assert_eq!(
         record,
@@ -257,7 +272,10 @@ fn a_chat_answer_with_tool_calls_records_their_names_in_call_order_and_no_reply(
 fn a_canned_chat_answer_records_normal_stop() {
     let completion =
         InferenceResponse::text("canned-model", "canned").expect("a text result is accepted");
-    let answer = EffectAnswer::Chat(Ok(Box::new(completion)));
+    let answer = EffectAnswer::Chat(Ok((
+        Box::new(completion),
+        test_dispatch_model("canned-model"),
+    )));
     assert_eq!(
         answer.to_record(),
         AnswerRecord::Chat(Ok(ChatAnswerRecord::new("canned-model")
@@ -447,10 +465,13 @@ fn every_kinds_public_record_is_json_that_round_trips_exactly() {
         assert_exact_round_trip(&effect.record(), &effect.to_record().record());
     }
     let answers = [
-        EffectAnswer::Chat(Ok(Box::new(finished_completion(
-            InferenceResponse::text("test-model", "the reply").expect("valid reply"),
-            "stop",
-        )))),
+        EffectAnswer::Chat(Ok((
+            Box::new(finished_completion(
+                InferenceResponse::text("test-model", "the reply").expect("valid reply"),
+                "stop",
+            )),
+            test_dispatch_model("test-model"),
+        ))),
         EffectAnswer::Chat(Err(Error::from_text(
             ErrorCode::RateLimited,
             "the model backend is limiting the request rate",

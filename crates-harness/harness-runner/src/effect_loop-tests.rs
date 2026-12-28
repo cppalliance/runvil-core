@@ -838,7 +838,8 @@ async fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
         Replay::Recorded {
             at: 7,
             answer: EffectAnswer::Chat(
-                InferenceResponse::text("same-name", "saved reply").map(Box::new),
+                InferenceResponse::text("same-name", "saved reply")
+                    .map(|r| (Box::new(r), Box::new(descriptor("same-name")))),
             ),
         },
         Lookup::Return,
@@ -1020,7 +1021,10 @@ async fn current_catalog_reads_and_recorded_replies_skip_live_discovery() {
     let resolver = Resolver::new(
         Replay::Recorded {
             at: 1,
-            answer: EffectAnswer::Chat(InferenceResponse::text("yesterday", "saved").map(Box::new)),
+            answer: EffectAnswer::Chat(
+                InferenceResponse::text("yesterday", "saved")
+                    .map(|r| (Box::new(r), Box::new(descriptor("yesterday")))),
+            ),
         },
         Lookup::Refuse,
     );
@@ -1063,7 +1067,10 @@ async fn only_the_unanswered_arm_of_a_parallel_call_is_dispatched() {
     let resolver = Resolver::new(
         Replay::Recorded {
             at: 7,
-            answer: EffectAnswer::Chat(InferenceResponse::text("old", "saved").map(Box::new)),
+            answer: EffectAnswer::Chat(
+                InferenceResponse::text("old", "saved")
+                    .map(|r| (Box::new(r), Box::new(descriptor("old")))),
+            ),
         },
         Lookup::Return,
     );

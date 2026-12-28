@@ -58,9 +58,10 @@ pub fn answer(effect: Effect) -> EffectAnswer {
                 VfsAsker::Lua { .. } => EffectAnswer::Vfs(outcome),
             }
         }
-        Effect::Chat { .. } => {
-            EffectAnswer::Chat(InferenceResponse::text("canned", "hi there").map(Box::new))
-        }
+        Effect::Chat { binding, .. } => EffectAnswer::Chat(
+            InferenceResponse::text("canned", "hi there")
+                .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
+        ),
         Effect::Render { offered, .. } => EffectAnswer::Render(offered),
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
         Effect::Timer { .. } => EffectAnswer::Timer,

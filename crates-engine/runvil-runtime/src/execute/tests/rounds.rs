@@ -7,8 +7,8 @@ use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
 use runvil_types::{
     BlockContent, InferenceMetrics, InferenceRequest, InferenceResponse, InferenceRound,
-    InferenceRoundId, InferenceRoundOrigin, InferenceStopReason, MessageBlock, ProviderReplayData,
-    TokenUsage, ToolCall, ToolExecutor, ToolReply,
+    InferenceRoundId, InferenceRoundOrigin, InferenceStopReason, MessageBlock, ModelDescriptor,
+    ModelId, ProviderReplayData, TokenUsage, ToolCall, ToolExecutor, ToolReply,
 };
 
 use super::fixtures::echo_tool;
@@ -52,7 +52,15 @@ fn thinking(result: MessageBlock, thought: &str) -> EffectAnswer {
         InferenceStopReason::Stop,
     )
     .expect("a scripted result is accepted");
-    EffectAnswer::Chat(Ok(Box::new(completion)))
+    let model = |name: &str| {
+        Box::new(ModelDescriptor::new(
+            ModelId::new("test", name).expect("static id"),
+            "test",
+            None,
+            None,
+        ))
+    };
+    EffectAnswer::Chat(Ok((Box::new(completion), model("test"))))
 }
 
 #[test]
@@ -162,23 +170,35 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
         payload: json!("c2lnXzA="),
     };
     let call_2 = ToolCall::from_parts("call_1", "echo", json!({ "value": "two" })).expect("call 2");
+    let model = |name: &str| {
+        Box::new(ModelDescriptor::new(
+            ModelId::new("test", name).expect("static id"),
+            "test",
+            None,
+            None,
+        ))
+    };
     let mut answers = vec![
-        EffectAnswer::Chat(Ok(Box::new(
-            InferenceResponse::new(
-                "gemini",
-                vec![Message::new(
-                    MessageRole::Assistant,
-                    vec![
-                        MessageBlock::tool_call(call_1).with_replay(signature.clone()),
-                        MessageBlock::tool_call(call_2),
-                    ],
-                )],
-                InferenceStopReason::ToolCalls,
-            )
-            .expect("round 1"),
+        EffectAnswer::Chat(Ok((
+            Box::new(
+                InferenceResponse::new(
+                    "gemini",
+                    vec![Message::new(
+                        MessageRole::Assistant,
+                        vec![
+                            MessageBlock::tool_call(call_1).with_replay(signature.clone()),
+                            MessageBlock::tool_call(call_2),
+                        ],
+                    )],
+                    InferenceStopReason::ToolCalls,
+                )
+                .expect("round 1"),
+            ),
+            model("gemini"),
         ))),
-        EffectAnswer::Chat(Ok(Box::new(
-            InferenceResponse::text("gemini", "done").expect("round 2"),
+        EffectAnswer::Chat(Ok((
+            Box::new(InferenceResponse::text("gemini", "done").expect("round 2")),
+            model("gemini"),
         ))),
     ]
     .into_iter();
@@ -243,7 +263,16 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
         .expect("mixed turn")
         .with_metrics(metrics.clone());
     assert_eq!(
-        EffectAnswer::Chat(Ok(Box::new(turn.clone()))).record(),
+        EffectAnswer::Chat(Ok((
+            Box::new(turn.clone()),
+            Box::new(ModelDescriptor::new(
+                ModelId::new("test", "claude").expect("static id"),
+                "test",
+                None,
+                None,
+            )),
+        )))
+        .record(),
         json!({"Chat":{"Ok":{
             "model":"claude", "finish_reason":"stop",
             "reply":"I'll check VERSION. Next.", "tool_calls":["read_file","read_file"]
@@ -298,7 +327,11 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
         } => {
             InferenceRequest::from_binding(binding, messages.clone(), tools)
                 .expect("valid request");
-            EffectAnswer::Chat(scripted.infer_now(messages, tools, binding).map(Box::new))
+            EffectAnswer::Chat(
+                scripted
+                    .infer_now(messages, tools, binding)
+                    .map(|r| (Box::new(r), Box::new(binding.render_info()))),
+            )
         }
         other => panic!("only adhoc tools: {other:?}"),
     });
@@ -381,9 +414,12 @@ fn interrupted_batches_never_reach_the_handler_or_the_list() {
             reason,
         ));
         let (result, events) = drive(loop_scenario(source).into_run(), |_, effect| match effect {
-            Effect::Chat { .. } => {
-                EffectAnswer::Chat(answer.take().expect("one round").map(Box::new))
-            }
+            Effect::Chat { binding, .. } => EffectAnswer::Chat(
+                answer
+                    .take()
+                    .expect("one round")
+                    .map(|r| (Box::new(r), Box::new(binding.render_info()))),
+            ),
             other => panic!("an interrupted round issued {other:?}"),
         });
         assert_eq!(text_of(result), "refused");

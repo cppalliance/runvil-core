@@ -417,7 +417,7 @@ fn live_round_in_the_same_loop_uses_todays_window_and_ignores_replayed_usage() {
             turns += 1;
             if turns == 1 {
                 let mut answer = chat_answer(&calls(&[("one", "check", "{}")]));
-                let EffectAnswer::Chat(Ok(reply)) = &mut answer else {
+                let EffectAnswer::Chat(Ok((reply, _))) = &mut answer else {
                     panic!("tool call")
                 };
                 reply.metrics =
@@ -539,4 +539,46 @@ fn undecodable_decision_stops_pcall_and_leaves_sibling_handle_clear() {
     assert_eq!(effects_seen, 0);
     assert_eq!(corrupt.0.lock().unwrap().len(), 1);
     assert!(!parent.is_canceled(), "parent and sibling runs stay clear");
+}
+
+#[test]
+fn deferred_chat_answer_supplies_dispatch_model_for_subsequent_tool_call() {
+    let source = one_section(
+        r"
+        tools.offer('tools/echo')
+        messages:user('go')
+        models.loop()
+        return messages[#messages].content
+    ",
+    );
+    let dispatched = test_model("actual-a").with_provider("provider-a");
+    let mut saw_tool_model = None;
+    let mut turn = 0;
+    let run = Scenario::new(&source)
+        .tool(echo_tool())
+        .params(|params| params.with_deferred_models())
+        .into_run();
+    let (result, _) = drive(run, |_, effect| match effect {
+        Effect::Render { .. } => pass_through(effect),
+        Effect::Chat { binding, .. } => {
+            assert!(binding.deployment().is_none());
+            turn += 1;
+            let reply = if turn == 1 {
+                calls(&[("c1", "tools_echo", r#"{"value":"hi"}"#)]).answer()
+            } else {
+                text("done").answer()
+            };
+            EffectAnswer::Chat(reply.map(|r| (Box::new(r), Box::new(dispatched.clone()))))
+        }
+        Effect::ToolCall { model, origin, .. } => {
+            saw_tool_model = Some((model.clone(), origin.model().map(str::to_owned)));
+            EffectAnswer::ToolCall(Ok(ToolOutput::trusted("ok")))
+        }
+        other => panic!("unexpected effect {other:?}"),
+    });
+    assert_eq!(result.unwrap(), "done");
+    assert_eq!(
+        saw_tool_model,
+        Some((Some(dispatched), Some("actual-a".to_owned())))
+    );
 }

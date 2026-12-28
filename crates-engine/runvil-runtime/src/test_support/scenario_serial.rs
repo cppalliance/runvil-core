@@ -10,7 +10,7 @@ use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
 use runvil_types::{
     Error, InferenceOptions, InferenceResponse, InferenceRoundId, ModelBindingOptions,
-    ToolCallOrigin, ToolDescriptor, ToolId, ToolOutputTrust,
+    ModelDescriptor, ModelId, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutputTrust,
 };
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;
@@ -168,7 +168,13 @@ impl ToolAnswerRecord {
 ///
 /// [`ScriptedChat::infer_now`]: super::scripted_chat::ScriptedChat::infer_now
 pub(crate) fn chat_answer(reply: &ScriptedReply) -> EffectAnswer {
-    EffectAnswer::Chat(reply.answer().map(Box::new))
+    let model = ModelDescriptor::new(
+        ModelId::new("test", "default").expect("static model id"),
+        "scripted test model",
+        None,
+        None,
+    );
+    EffectAnswer::Chat(reply.answer().map(|response| (Box::new(response), Box::new(model))))
 }
 
 /// The answer to `effect`, a render, that leaves every offered tool as

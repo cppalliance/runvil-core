@@ -67,7 +67,13 @@ fn a_dropped_chat_or_tool_call_resumes_a_pcall_with_the_canceled_error_and_the_r
         "the run went on to its next round: {effect:?}"
     );
     let completion = InferenceResponse::text("m", "kept").expect("a text result is accepted");
-    run.resume(id, EffectAnswer::Chat(Ok(Box::new(completion))));
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", "m").expect("valid id"),
+        "test",
+        None,
+        None,
+    ));
+    run.resume(id, EffectAnswer::Chat(Ok((Box::new(completion), model))));
     let (result, events) = run.finish();
     assert_eq!(
         result.expect("a caught drop leaves the run to succeed"),
@@ -124,7 +130,13 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
         "the run went on to the next loop's round: {effect:?}"
     );
     let completion = InferenceResponse::text("m", "kept").expect("a text result is accepted");
-    run.resume(id, EffectAnswer::Chat(Ok(Box::new(completion))));
+    let model = Box::new(runvil_types::ModelDescriptor::new(
+        runvil_types::ModelId::new("test", "m").expect("valid id"),
+        "test",
+        None,
+        None,
+    ));
+    run.resume(id, EffectAnswer::Chat(Ok((Box::new(completion), model))));
     let (result, events) = run.finish();
     assert_eq!(
         result.expect("a caught drop leaves the run to succeed"),
