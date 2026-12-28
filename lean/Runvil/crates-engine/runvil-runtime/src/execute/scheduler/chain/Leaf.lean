@@ -105,7 +105,7 @@ theorem main_message (rows : List Row) (fits : rows.length < 2^32)
     (granted : l.grants = p :: ps) (view : s.chains [0] = current rows [0]) :
     let name := ((rows.filter (eligible [0])).getLast?.map Row.label).getD s.ctx
     let copy := { x with generation := x.generation + 1 }
-    (deliver s x l).1.1 = l.events ++ [.inboxMessage name p copy] := by
+    (deliver s x l).1.1 = (l.events, some (.inboxMessage name p copy)) := by
   rw [event_and_queue s x l p ps granted, view, latest _ _ fits]
 
 /-- The send path names the same leaf but uses the destination's own

@@ -17,6 +17,14 @@ structure Data (A : Type) where
   value : A
   site : CallSite
 
+inductive Code where
+  | determinism | other
+  deriving DecidableEq
+
+structure Failure (A : Type) where
+  code : Code
+  payload : A
+
 inductive Reply (A : Type) where
   | Chat (result : A)
   | Render (result : A)
@@ -32,14 +40,6 @@ inductive Value (A : Type) where
   | ToolCallResult (result : A)
   | Store (result : A)
   | other (result : A)
-
-inductive Code where
-  | determinism | other
-  deriving DecidableEq
-
-structure Failure (A : Type) where
-  code : Code
-  payload : A
 
 structure Chain (A : Type) where
   ctx : A

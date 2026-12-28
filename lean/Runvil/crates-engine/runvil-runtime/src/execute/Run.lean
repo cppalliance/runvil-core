@@ -154,7 +154,7 @@ theorem late_input (g : Inbox.QueueMessage.Guards E) (s : Inbox.QueueMessage.Sch
     (r : Except E String) (ending : s.phase = .Ending r)
     (limit : g.exhausted = true ∨ g.next = 4294967295) :
     deliver (Inbox.QueueMessage.queueMessage g) ⟨s⟩ x l =
-      ((l.events, ⟨{ s with inboxes.delivered := s.inboxes.delivered ++ [x] }⟩),
+      (((l.events, none), ⟨{ s with inboxes.delivered := s.inboxes.delivered ++ [x] }⟩),
        { l with events := [] }) := by
   simp [deliver, bind, StateT.bind, pure, StateT.pure,
     Inbox.QueueMessage.ending_late g s x l r ending limit]

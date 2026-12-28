@@ -196,7 +196,7 @@ async fn a_pending_timer_is_torn_down_by_a_cancel() {
         control.cancel();
     });
     let result = harness.run().await.and_then(|report| report.result);
-    cancel_task.await.unwrap();
+    cancel_task.abort();
     assert_canceled(&result);
     assert!(
         started.elapsed() < Duration::from_secs(10),

@@ -93,17 +93,21 @@ theorem accepts_iff (s : Scheduler) :
     check_start s = Except.ok () ↔
     (∀ p ∈ s.ctx.root :: s.ctx.linked, p.version = some 0) ∧ s.ctx.refusal = none := by
   unfold check_start
-  simp only [rootOf, refusalOf, ok, checkPromptVersion, residualError, bind]
+  simp only [refusalOf, ok, checkPromptVersion, residualError, bind]
   cases h : checkPromptList (s.ctx.root :: s.ctx.linked) with
   | error e =>
     have notAll : ¬ ∀ p ∈ s.ctx.root :: s.ctx.linked, p.version = some 0 := by
       intro hall
       rw [(checkList_ok_iff _).mpr hall] at h
       contradiction
-    simp [notAll]
+    constructor
+    · intro bad; cases bad
+    · intro ⟨hall, _⟩; exact (notAll hall).elim
   | ok u =>
     have allOk := (checkList_ok_iff _).mp h
-    cases s.ctx.refusal <;> simp [allOk]
+    cases s.ctx.refusal
+    · exact ⟨fun _ => ⟨allOk, rfl⟩, fun _ => rfl⟩
+    · exact ⟨fun bad => by cases bad, fun ⟨_, hr⟩ => by cases hr⟩
 
 /-- The first bad declaration wins even if the context already has a refusal.
     Its file, prompt name and, for an unsupported number, key location are used. -/
@@ -112,7 +116,7 @@ theorem first_invalid (s : Scheduler) (before after : List Prompt) (p : Prompt)
     (valid : ∀ q ∈ before, q.version = some 0) (bad : p.version ≠ some 0) :
     check_start s = Except.error (problem p) := by
   unfold check_start
-  simp only [rootOf, ok, checkPromptVersion, residualError, bind, order]
+  simp only [ok, checkPromptVersion, residualError, bind, order]
   rw [checkList_first_bad before after p valid bad]
 
 /-- Valid versions preserve the exact startup refusal. -/
@@ -121,7 +125,7 @@ theorem refusal_preserved (s : Scheduler) (e : Diagnostic)
     (refused : s.ctx.refusal = some e) :
     check_start s = Except.error e := by
   unfold check_start
-  simp only [rootOf, refusalOf, ok, checkPromptVersion, bind]
+  simp only [refusalOf, ok, checkPromptVersion, bind]
   rw [(checkList_ok_iff _).mpr valid, refused]
 
 end Runvil.Start
