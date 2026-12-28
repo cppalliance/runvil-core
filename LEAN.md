@@ -6,11 +6,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 Through the [blocked spawn fix](lean/Findings.md), `cargo xtask verify --full` passed with 326 matching Rust extractions, 4,897 passing tests, 52 skipped, 1,970 registered claims, 27 traces and fresh replay. Changing the capacity guard or allocating on the blocked path failed compiled checks. The sparse counter map can cost more for dense nested workloads.
 
+The late reply proof brings the register to 1,971 claims. The Lean build, 27 traces, resume, routing and timer comparisons and fresh replay of Waiting and its dependencies passed. [Drift examples](lean/README.md#can-a-rust-change-leave-a-proof-out-of-date) show a detected routing change and an undetected Windows-only copy.
+
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-Extend [notifications](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) to late replies for withdrawn effects during synchronous calls. Derive the absence of a live chat from the initial state. Then check other effect callbacks and movement of waiting spawns during [partial admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs).
+[Notifications](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) now cover replies for withdrawn effects. Connect [tool file receipts](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/ApplyAnswer.lean) to the same waiting parent. Check whether [partial admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) repeatedly moves surviving spawn records when removing selected indices. Keep model assumptions explicit.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

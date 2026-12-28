@@ -1078,7 +1078,7 @@ run_cmd do
       ``Requests.consumes, ``Admit.resume_head,
       ``Admit.Waiting.survives, ``Admit.Waiting.service, ``Admit.Waiting.unopened,
       ``Admit.Waiting.Slots.protected_slot, ``Admit.Waiting.dispatched,
-      ``Suspended.Routing.message, ``Deferred.preserved,
+      ``Suspended.Routing.message, ``Deferred.duplicate, ``Deferred.preserved,
       ``Deferred.parent, ``Deferred.return_once, ``Deferred.parent_plan, ``Deferred.dispatch_next,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
       ``Status.after_wake,

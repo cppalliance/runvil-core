@@ -335,7 +335,7 @@ theorem dispatched {first out : DispatchReply.State Y} {copies : Nat}
     simp [board, Deferred.board, plan, empty, Action.id]
   obtain ⟨saved, bound, front, back, queue, size⟩ := service turns keep rank
   have original : pending (view project t) i = some (decode p) := by simp [pending, saved]
-  refine ⟨prior.2, (unopened turns).1, original, bound, ?_, ?_⟩
+  refine ⟨prior.2.1, (unopened turns).1, original, bound, ?_, ?_⟩
   · intro count
     have short : front.length = 0 := by omega
     simp [queue, List.length_eq_zero_iff.mp short]

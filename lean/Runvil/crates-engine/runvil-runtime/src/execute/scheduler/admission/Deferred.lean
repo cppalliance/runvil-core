@@ -1,10 +1,12 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Resume
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.ResumeDelay
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Focus
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Timers
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Redispatch
 
 /-! Track a deferred request or a parent awaiting a synchronous return
-    across notifications. Exclude a simultaneous live chat on that chain. Assume
+    across notifications. Inbox delivery assumes no live chat on this
+    chain at the start. Later messages inherit that fact. Assume
     ordinary arena indices, callback contracts and an accurate live
     effect table. A payload is opaque here and can carry an identity. -/
 namespace Runvil.Suspended.Routing
@@ -18,20 +20,43 @@ def watch (s : State A E) (i : UInt32) :=
   (s.chains.states i, s.ready.count i, s.admission.resuming.filter (fun p => p.1 == i),
     s.admission.spawned)
 
+/-- These notifications cannot introduce a new pending callback or
+    recreate an ID that the host has already answered. Withdrawal can
+    turn a live callback into an orphan until the host replies. -/
+def NoNew (out s : State A E) : Prop :=
+  (∀ (k : UInt64) (w : Runvil.Extracted.Waiting A), out.effects.outstanding[k]? = some (some w) →
+    s.effects.outstanding[k]? = some (some w)) ∧
+  ∀ k : UInt64, s.effects.outstanding[k]? = none → out.effects.outstanding[k]? = none
+
+private theorem withdrawn (s : State A E) (j : UInt32) (k : UInt64) :
+    Round.Live s.view j k → NoNew (interrupted s j k) s := by
+  rintro ⟨r, debug, active⟩
+  constructor
+  · intro id w live
+    by_cases same : k = id
+    · simp [interrupted, same] at live
+    · simpa [interrupted, Std.HashMap.getElem?_insert, same] using live
+  · intro id absent
+    have other : k ≠ id := by
+      rintro rfl
+      simp [State.view, absent] at active
+    simp [interrupted, Std.HashMap.getElem?_insert, other, absent]
+
 private theorem resume_other (h : Hooks A E) (s : State A E) (i j : UInt32)
     (other : i ≠ j) (a : Response A E) (verdict : Except E Unit) (out : State A E)
-    (run : resume h s j a = ok (verdict, out)) : watch out i = watch s i := by
+    (run : resume h s j a = ok (verdict, out)) : watch out i = watch s i ∧ NoNew out s := by
   have rev := Ne.symm other
   by_cases blocked : ¬ ∃ r, (s.chains.states j).suspended = some r ∧ r.answer = none
   · obtain ⟨e, failed⟩ := wake_refused h.internal h.queued s.waiting j a
       (fun r active empty => blocked ⟨r, active, empty⟩)
     simp only [resume, failed, bind, Except.bind] at run
     cases run
-    rfl
+    exact ⟨rfl, ⟨fun _ _ h => h, fun _ h => h⟩⟩
   · obtain ⟨r, active, empty⟩ := Classical.byContradiction blocked
     obtain ⟨next, _, _, _, woke⟩ := wake_exact h.internal h.queued s.waiting j a r active empty
     simp only [resume, woke, bind, Except.bind] at run
     cases run
+    refine ⟨?_, ⟨fun _ _ h => h, fun _ h => h⟩⟩
     cases s.waiting.owners j with
     | none => simp [watch, write, other, rev, State.waiting]
     | some k =>
@@ -45,7 +70,7 @@ theorem message (h : Hooks A E) (s : State A E) (i : UInt32)
     (parked : (s.chains.states i).parked ≠ some (.Inbox true))
     (quiet : ∀ k, ¬Round.Live s.view i k)
     (task : Inbox.TaskId) (text : String) (verdict : Except E Unit) (out : State A E)
-    (run : route h s task text = ok (verdict, out)) : watch out i = watch s i := by
+    (run : route h s task text = ok (verdict, out)) : watch out i = watch s i ∧ NoNew out s := by
   cases chosen : reader s.chains.entries task with
   | error e => exact Empty.elim e
   | ok hit =>
@@ -61,10 +86,10 @@ theorem message (h : Hooks A E) (s : State A E) (i : UInt32)
       by_cases idle : ∃ e stamp, s.tasks.entries task = some e ∧ e.state = .Idle stamp
       · obtain ⟨e, stamp, live, state⟩ := idle
         rw [selected.1 e stamp live state] at run
-        simpa [watch, stopped, Arena.put, write, other] using
+        simpa [watch, stopped, Arena.put, write, other, NoNew] using
           resume_other h _ i j other _ _ _ run
       · rw [selected.2 idle] at run
-        simpa [watch, stopped, Arena.put, write, other] using
+        simpa [watch, stopped, Arena.put, write, other, NoNew] using
           resume_other h _ i j other _ _ _ run
     | none =>
       have free := (no_reader task _).mp chosen
@@ -74,7 +99,7 @@ theorem message (h : Hooks A E) (s : State A E) (i : UInt32)
         obtain ⟨_, pushed, _⟩ := fallback h s task text free valid
         rw [pushed] at run
         cases run
-        rfl
+        exact ⟨rfl, ⟨fun _ _ h => h, fun _ h => h⟩⟩
       | some pair =>
         obtain ⟨j, k⟩ := pair
         have other : i ≠ j := by
@@ -86,12 +111,13 @@ theorem message (h : Hooks A E) (s : State A E) (i : UInt32)
           obtain ⟨c, _, _, _, done⟩ := chat_delivery h s task text free j k first r running slot
           rw [done] at run
           cases run
+          refine ⟨?_, withdrawn s j k valid.1.2⟩
           simp [watch, interrupted, Arena.put, write, other, Ne.symm other]
         · obtain ⟨_, rejected⟩ := chat_rejected h s task text free j k first
             (fun r openSlot empty => active ⟨r, openSlot, empty⟩)
           rw [rejected] at run
           cases run
-          rfl
+          exact ⟨rfl, withdrawn s j k valid.1.2⟩
 
 end Runvil.Suspended.Routing
 
@@ -103,14 +129,21 @@ variable {E : Type}
 /-- An interval between scheduler turns. The state entering a child
     notification already has the child's new status. The cost counts
     task-path elements copied by timer recovery and child notification,
-    excluding message handling and publication of results. -/
+    excluding message handling and publication of results. Check for
+    an overlapping chat only in the initial state. In resume, rest
+    projects the non-effect fields and the returned effect table wins. -/
 inductive Notifications (i : UInt32) (allowed : Timers.Hooks E → Prop) : State E → State E → Nat → Prop where
   | start (s) : Notifications i allowed s s 0
   | message {s m out n} (h : Routing.Hooks (Payload E) E) (task text verdict) :
       Notifications i allowed s m n →
-      (∀ k, ¬Round.Live m.view i k) →
+      (∀ k, ¬Round.Live s.view i k) →
       Routing.route h m task text = .ok (verdict, out) →
       Notifications i allowed s out n
+  | orphan {s m n} {R : Type} (h : Router.Hooks (Payload E) (Payload E) (State E) E R)
+      (k : UInt64) (answer : R) (next : Router.Scheduler (Payload E) (Payload E) (State E) E) :
+      Notifications i allowed s m n → m.effects.outstanding[k]? = some none →
+      Router.resume h ⟨m.effects, .Running, m⟩ k answer = .ok next →
+      Notifications i allowed s {next.rest with effects := next.effects} n
   | child {s m out n} (h : DispatchReply.Hooks E) (tasks : Delivery.Arena E) (child verdict copies) :
       Notifications i allowed s m n →
       DispatchReply.metered h { m with tasks } i child = .ok ((verdict, out), copies) →
@@ -128,14 +161,29 @@ private theorem unchanged {i : UInt32} {s out : State E} {n : Nat}
     {allowed : Timers.Hooks E → Prop} (history : Notifications i allowed s out n) (p : Payload E)
     (parked : (s.chains.states i).parked = some (.Deferred p) ∨
       ((s.chains.states i).parked = some (.Simple p) ∧ ∀ h, allowed h → h.blocked i p = .Call)) :
-    Routing.watch out i = Routing.watch s i ∧ n = 0 := by
+    Routing.watch out i = Routing.watch s i ∧ n = 0 ∧ Routing.NoNew out s := by
   induction history with
-  | start => exact ⟨rfl, rfl⟩
+  | start => exact ⟨rfl, rfl, ⟨fun _ _ h => h, fun _ h => h⟩⟩
   | @message m out n h task text verdict _ quiet run ih =>
     have same : m.chains.states i = s.chains.states i := congrArg Prod.fst ih.1
+    have inactive : ∀ k, ¬Round.Live m.view i k := by
+      rintro k ⟨r, debug, live⟩
+      exact quiet k ⟨r, debug, ih.2.2.1 k _ live⟩
     have kept := Routing.message h m i (by
-      rcases parked with saved | ⟨saved, _⟩ <;> simp [same, saved]) quiet task text verdict out run
-    exact ⟨kept.trans ih.1, ih.2⟩
+      rcases parked with saved | ⟨saved, _⟩ <;> simp [same, saved]) inactive task text verdict out run
+    exact ⟨kept.1.trans ih.1, ih.2.1, ⟨fun k w live => ih.2.2.1 k w (kept.2.1 k w live),
+      fun k missing => kept.2.2 k (ih.2.2.2 k missing)⟩⟩
+  | @orphan m n R h k answer next _ dead run ih =>
+    rw [Router.discard h _ k answer (by simp) dead] at run
+    cases run
+    refine ⟨ih.1, ih.2.1, ⟨?_, ?_⟩⟩
+    · intro id w live
+      apply ih.2.2.1 id w
+      by_cases same : k = id
+      · simp [Router.paid, same] at live
+      · simpa [Router.paid, Std.HashMap.getElem?_erase, same] using live
+    · intro id absent
+      simp [Router.paid, Std.HashMap.getElem?_erase, ih.2.2.2 id absent]
   | @child m out n h tasks child verdict copies _ run ih =>
     have same : m.chains.states i = s.chains.states i := congrArg Prod.fst ih.1
     rw [DispatchReply.skip_notify h { m with tasks } child i
@@ -153,22 +201,48 @@ private theorem unchanged {i : UInt32} {s out : State E} {n : Nat}
     cases run
     exact ih
 
+/-- A late reply removes the withdrawn effect without waking Lua. After
+    any further modeled notifications, another reply triggers the
+    scheduler's unknown-ID failure before any answer callback runs.
+    Both replies are observed while the scheduler is still running. -/
+theorem duplicate {i : UInt32} {s : State E} {n : Nat} {R : Type}
+    (h : Router.Hooks (Payload E) (Payload E) (State E) E R)
+    (k : UInt64) (answer again : R) (orphan : s.effects.outstanding[k]? = some none)
+    (p : Payload E) {allowed : Timers.Hooks E → Prop}
+    (parked : (s.chains.states i).parked = some (.Deferred p) ∨
+      ((s.chains.states i).parked = some (.Simple p) ∧ ∀ h, allowed h → h.blocked i p = .Call))
+    (out : State E)
+    (later : Notifications i allowed
+      {s with effects := {s.effects with outstanding := s.effects.outstanding.erase k}} out n) :
+    let before := Router.Scheduler.mk s.effects (.Running : Router.Phase E) s
+    let now := Router.Scheduler.mk out.effects (.Running : Router.Phase E) out
+    Router.resume h before k answer = .ok (Router.paid before k) ∧
+    Routing.watch out i = Routing.watch s i ∧ n = 0 ∧
+    ∃ msg, Router.resume h now k again =
+      h.finish (Router.paid now k) (.error (h.internal msg)) := by
+  intro before now
+  obtain ⟨same, cost, _, absent⟩ := unchanged later p parked
+  refine ⟨Router.discard h before k answer (by simp [before]) orphan, same, cost, ?_⟩
+  exact Router.unknown h now k again (by simp [now]) (absent k (by simp))
+
 /-- Deferred work retains the same suspended answer slot and payload.
     No extra ready turn or admission ticket is created for it, nor is
-    the existing ticket consumed. No timer or child task ID is copied. -/
+    the existing ticket consumed. No timer or child task ID is copied.
+    No new callback can appear and no paid ID is recreated. -/
 theorem preserved {i : UInt32} {s out : State E} {n : Nat}
     (history : Interval i s out n) (p : Payload E)
     (parked : (s.chains.states i).parked = some (.Deferred p)) :
-    Routing.watch out i = Routing.watch s i ∧ n = 0 := by
+    Routing.watch out i = Routing.watch s i ∧ n = 0 ∧ Routing.NoNew out s := by
   exact unchanged history p (.inl parked)
 
 /-- Neither another child's completion, a timer nor inbox traffic can
     supply the synchronous return. The parent cannot gain a turn or a
-    resumption ticket and its answer slot is unchanged. -/
+    resumption ticket and its answer slot is unchanged. No new callback
+    can appear and no paid ID is recreated. -/
 theorem parent {i : UInt32} {s out : State E} {n : Nat} (p : Payload E)
     (history : Notifications i (fun h => h.blocked i p = .Call) s out n)
     (parked : (s.chains.states i).parked = some (.Simple p)) :
-    Routing.watch out i = Routing.watch s i ∧ n = 0 := by
+    Routing.watch out i = Routing.watch s i ∧ n = 0 ∧ Routing.NoNew out s := by
   exact unchanged history p (.inr ⟨parked, fun _ h => h⟩)
 
 /-- Once a synchronous child returns, its parent's previously empty
@@ -197,7 +271,7 @@ theorem return_once {i child : UInt32} {s out : State E} {n : Nat}
       ∀ again, ∃ msg, Routing.inlineAnswer internal after i again =
         .ok (.error (internal msg), after) := by
   intro response
-  obtain ⟨kept, cost⟩ := parent p history parked
+  obtain ⟨kept, cost, _⟩ := parent p history parked
   have same : out.chains.states i = s.chains.states i := congrArg Prod.fst kept
   have count : out.ready.count i = s.ready.count i := congrArg Prod.fst (congrArg Prod.snd kept)
   have zero : out.ready.count i = 0 := count.trans (List.count_eq_zero_of_not_mem absent)

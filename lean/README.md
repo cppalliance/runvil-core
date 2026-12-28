@@ -149,6 +149,29 @@ definitions, review the diff and run the checks again. A failed check
 without `--write` leaves the proof files unchanged. With `--write`, earlier
 adapters may have written their files before a later failure.
 
+## Can a Rust change leave a proof out of date?
+
+Yes. The [CI filter](../.github/workflows/ci.yml) skips Lean on Rust-only
+changes. Run `cargo xtask verify --full` after an Engine change. A comparison
+can show a generated diff or stop at a guard that needs review. Neither
+`--write` nor fresh kernel replay updates a handwritten assumption.
+
+Two checks in temporary Rust copies illustrate the boundary.
+
+* Swapping the withdrawn and unknown reply branches changed the extracted
+  [resume](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Resume.lean)
+  definition and broke both routing proofs.
+* Adding a Windows-only map clone to `SlotCounts::count_at` left the Linux
+  [counter extraction](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Sparse.lean)
+  unchanged. The [Windows allocation probe](Findings.md) with 4,096 blocked
+  nested spawns went from 84 to 688,212 requested bytes. This was a deliberate
+  test change, absent from the checked-in Rust.
+
+For a rewrite, trace the changed helpers through the [synopsis](Synopsis.md).
+Check the caller's guarantee on affected platforms, including features and
+callbacks outside extraction. Try a violation in a temporary copy and identify
+which comparison, proof or Rust test catches it.
+
 ## Read the evidence
 
 * **Extracted definitions** come from Rust via hax, Charon, Aeneas and local
