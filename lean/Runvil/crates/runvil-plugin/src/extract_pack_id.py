@@ -60,14 +60,14 @@ def specialize(folder: Path) -> str:
         raise ValueError("review compiled Pack ID reservation check")
     ctl, delete, lo, hi, first, last, dash, under, dot = byte_values(body(functions, VALIDATE))
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    reg = (root / "crates/runvil-plugin/src/registry.rs").read_text(encoding="utf-8")
+    reg = (root / "crates/runvil-plugin/src/pack.rs").read_text(encoding="utf-8")
     ids = (root / "crates/runvil-types/src/tool/definition/ids.rs").read_text(encoding="utf-8")
     check(ids, f'const RESERVED_PACK_IDS: &[&str] = &{json.dumps(names)};')
     check(ids, "pub fn is_reserved_pack_id(id: &PackId) -> bool { RESERVED_PACK_IDS.contains(&id.as_str()) }")
     check(ids, "pub fn as_str(&self) -> &str { &self.0 }")
     # split_once's Pattern trait blocks Aeneas. Pin the complete parser chain.
-    check(reg, """pub fn pack_id(fqn: &str) -> Option<PackId> {
-        let (vendor, name) = fqn.split_once('/')?;
+    check(reg, """pub fn pack_id(&self) -> Option<PackId> {
+        let (vendor, name) = self.fqn.split_once('/')?;
         PackId::parse(vendor).ok()?;
         PackId::parse(name).ok()
     }""")

@@ -123,7 +123,7 @@ def script (p : Prelude) (env : Nat) : List Step :=
   let native := match p.native with
     | none => []
     | some token => [Step.opener env (pack p) token]
-  native ++ if !(source p).isEmpty || p.native.isNone then
+  native ++ if p.code.source.isSome then
     [.text env (pack p) (source p)] else []
 
 def nativeFailure (name : String) (e : NativeError) : Stop :=
@@ -136,7 +136,7 @@ def activate (p : Prelude) (env : Nat)
     List Step × Option Stop :=
   let finish := fun (_ : Unit) =>
     let calls := script p env
-    if (!(source p).isEmpty || p.native.isNone) && !lua () then
+    if p.code.source.isSome && !lua () then
       (calls, some (.sourceRuntime (pack p)))
     else (calls, none)
   match p.native with
@@ -173,16 +173,16 @@ def inject (host : Context) (names : List String) : Result :=
   | none => publish host.write names
 -- END generated
 
-/-- A source-only prelude runs once even for an empty chunk. A native
-opener comes first. Only native-only packs can skip the Lua call. -/
+/-- A prelude runs Lua only when Lua source was supplied, including an empty
+chunk. A native opener comes first. Native-only packs skip the Lua call. -/
 theorem activation (p : Prelude) (env : Nat) :
     script p env =
-      match p.native with
-      | none => [.text env p.code.pack p.code.source]
-      | some t =>
-        if p.code.source.isEmpty then [.opener env p.code.pack t]
-        else [.opener env p.code.pack t, .text env p.code.pack p.code.source] := by
-  cases h : p.native <;> cases hs : p.code.source.isEmpty <;> simp [script, pack, source, h, hs]
+      match p.native, p.code.source with
+      | none, none => []
+      | none, some s => [.text env p.code.pack s]
+      | some t, none => [.opener env p.code.pack t]
+      | some t, some s => [.opener env p.code.pack t, .text env p.code.pack s] := by
+  cases h : p.native <;> cases hs : p.code.source <;> simp [script, pack, source, h, hs]
 
 /-- For a well-typed opener, failure suppresses Lua even when the
 same pack also has source. Cancellation, quota and internal errors
@@ -200,13 +200,13 @@ theorem activated (p : Prelude) (env : Nat) (opener : Nat → Except NativeError
     (lua : Unit → Bool) (ran : ∀ t, p.native = some t → opener t = .ok ()) :
     (activate p env opener lua).1 = script p env ∧
       ((activate p env opener lua).2 = none ↔
-        (p.code.source.isEmpty = true ∧ p.native.isSome = true) ∨ lua () = true) := by
+        p.code.source.isNone = true ∨ lua () = true) := by
   cases h : p.native with
-  | none => simp [activate, h, source]; cases lua () <;> simp
+  | none => cases src : p.code.source <;> cases luaResult : lua () <;> simp [activate, h, src, luaResult]
   | some t =>
     have success := ran t h
-    cases src : p.code.source.isEmpty <;> cases luaResult : lua () <;>
-      simp [activate, h, success, source, src, luaResult]
+    cases src : p.code.source <;> cases luaResult : lua () <;>
+      simp [activate, h, success, src, luaResult]
 
 def issuer : Step → String
   | .opener _ k _ | .text _ k _ => k
@@ -219,7 +219,7 @@ theorem declared (catalog : List Prelude) (uses : List String) (env : Prelude �
   obtain ⟨p, selected, scriptMem⟩ := List.mem_flatMap.mp called
   have used := ((installed_iff catalog uses p).mp selected).2
   rw [activation] at scriptMem
-  cases h : p.native <;> cases hs : p.code.source.isEmpty <;> simp [h, hs] at scriptMem <;>
+  cases h : p.native <;> cases hs : p.code.source <;> simp [h, hs] at scriptMem <;>
     first | subst s; exact used | rcases scriptMem with rfl | rfl <;> exact used
 
 variable (host : Context)

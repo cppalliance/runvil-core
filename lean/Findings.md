@@ -615,18 +615,18 @@ a component. [Lean](Runvil/crates/runvil-vfs/src/real/Reachable.lean)
 checks component transitions and agreement with the byte matcher for
 that pattern. A local three-level tree probe agreed across 1,168 comparisons.
 
-## Measured — registration costs
+## Measured — registration costs (historical)
 
-[Registry](../crates/runvil-plugin/src/registry.rs) scans installed
-IDs in order to reject conflicts, including unavailable Packs.
-[Lean](Runvil/crates/runvil-plugin/src/IdScan.lean) counts
-49,995,000 ID comparisons to install 10,000 distinct Packs from empty.
-A local release probe took about 459 ms for 10,000 prepared descriptors
-and 18 μs for 20. A separate index would retain more data.
-[Conversion](Runvil/crates/runvil-plugin/src/Descriptor.lean)
-also copies declaration text before refusal. With two 65,536-byte fields,
-duplicate registration requested 131,678 bytes from a declaration or 518
-from a prepared descriptor. Neither cost is fixed.
+The former `runvil-plugin` registry scanned installed IDs in order to
+reject conflicts, including unavailable Packs. The retired Lean models
+counted 49,995,000 ID comparisons to install 10,000 distinct Packs from
+empty, and a local release probe took about 459 ms for 10,000 prepared
+descriptors and 18 μs for 20. Declaration conversion also copied text
+before refusal: with two 65,536-byte fields, duplicate registration
+requested 131,678 bytes from a declaration or 518 from a prepared
+descriptor. Registration now lives in
+[host-plugins](../crates-host/host-plugins/src/set.rs), outside the
+`runvil-plugin` Lean extraction set.
 
 ## Fixed — retaining discarded branch diagnostics
 

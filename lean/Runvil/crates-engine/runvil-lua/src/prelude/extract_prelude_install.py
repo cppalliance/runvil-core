@@ -32,7 +32,7 @@ def specialize(folder: Path) -> str:
                        (src / "prelude.rs").read_text("utf8"))
     parts += re.findall(r"(?ms)^pub fn reserved_name\(.*?^}", (src / "globals.rs").read_text("utf8"))
     if len(parts) != 4 or hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-            "81e7cebe4c30e1bc3534e14a4174b84ae2e5b423b8e5f8bb1b478639d9417134"):
+            "f9191cd605fed14731966f9b0e3381eba2fd440033b38c04d80170ec6f9512f4"):
         raise ValueError("review prelude environment, checks and callbacks")
     strings = {}
 
@@ -132,8 +132,8 @@ def specialize(folder: Path) -> str:
     install = (
         "globals new into_iter loop(next None0,Some1[return|] pack create_table map_err ? into_iter loop(next "
         "None0,Some1[read_only_var ? Some0[raw_set map_err ?|] create_table map_err ? raw_set map_err ? "
-        "create_table map_err ? set_metatable map_err ? native Some0[deref downcast_ref ok_or_else ? "
-        f"run_open map_err ?|] source is_empty false1[is_none false1[|{check}]|] source load new_display new "
+        "create_table map_err ? set_metatable map_err ? native_opener Some0["
+        f"run_open map_err ?|] has_lua false1[|{check}] load new_display new "
         f"format must_use set_name set_mode clone set_environment to_string call map_err ? {check}|] "
         "raw_get map_err ? raw_set map_err ? next0) break0) return"
     )
@@ -169,7 +169,7 @@ def script (p : Prelude) (env : Nat) : List Step :=
   let native := match p.native with
     | none => []
     | some token => [Step.opener env (pack p) token]
-  native ++ if !(source p).isEmpty || p.native.isNone then
+  native ++ if p.code.source.isSome then
     [.text env (pack p) (source p)] else []
 
 def nativeFailure (name : String) (e : NativeError) : Stop :=
@@ -182,7 +182,7 @@ def activate (p : Prelude) (env : Nat)
     List Step × Option Stop :=
   let finish := fun (_ : Unit) =>
     let calls := script p env
-    if (!(source p).isEmpty || p.native.isNone) && !lua () then
+    if p.code.source.isSome && !lua () then
       (calls, some (.sourceRuntime (pack p)))
     else (calls, none)
   match p.native with

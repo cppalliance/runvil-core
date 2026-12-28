@@ -30,7 +30,7 @@ fn sync_error() -> rusqlite::Error {
 }
 
 fn remove(file: &std::path::Path) -> Result<()> {
-    fs::remove_file(file).map_err(|err| crate::database::io_context("remove", file, &err).into())
+    fs::remove_file(file).map_err(|err| crate::database::io_context("remove", file, &err))
 }
 
 #[tokio::test]

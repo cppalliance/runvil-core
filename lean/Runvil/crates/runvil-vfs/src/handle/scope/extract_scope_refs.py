@@ -133,7 +133,7 @@ def specialize(folder: Path) -> str:
               ("acquire_access(", "join_scope(", "release(&mut self)", "acquire_with(",
                "acquire(&mut self, cx:", "drop(&mut self)")]
     if hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-        "1835971eb0a54f0a35c6c7fc8b06bcb137259308bb2b862b26b86983b3ceccc6"
+        "e92b7178fde97351b3c72c7e86a50fbf0832864f6d6ddebc021cec9531977d5e"
     ):
         raise ValueError("review scope references and wrappers")
 

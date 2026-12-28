@@ -1,5 +1,3 @@
-import Runvil.crates.«runvil-plugin».src.Registry
-
 namespace Runvil.Registry
 
 /-- The semantics assumed for Rust's split_once('/') on a UTF-8 string. -/
@@ -81,23 +79,5 @@ theorem pack_id_iff (fqn id : String) :
       (split_iff _ _ _).mpr ⟨by simp, no_slash hv⟩
     simp only [packId, split]
     simp [valid_iff, hv, hi]
-
-/-- A Plugin can claim exactly the unused, well-formed IDs outside the
-    Engine and Harness reservations. The setup result may be an error. -/
-theorem registration_iff {E F : Type} (entries : List (Entry E F)) (fqn id : String)
-    (setup : Unit → Except E F) :
-    insertWith packId isReserved entries fqn setup =
-        ⟨none, 1, ⟨fqn, id, setup ()⟩ :: entries⟩ ↔
-      (∃ vendor : String, fqn = vendor ++ "/" ++ id ∧ Segment vendor.toList ∧ Segment id.toList) ∧
-      id ∉ ["adhoc", "dynamic", "engine", "user", "subagents"] ∧
-      ∀ e ∈ entries, e.fqn ≠ fqn ∧ e.id ≠ id := by
-  rw [← pack_id_iff]
-  have user : packId "runvil/user" = some "user" := by decide
-  have subagents : packId "runvil/subagents" = some "subagents" := by decide
-  cases h : packId fqn
-  · simp [insertWith, h]
-  · simp [insertWith, h, builtinNames, user, subagents, isReserved]
-    repeat' split
-    all_goals simp <;> grind
 
 end Runvil.Registry

@@ -36,7 +36,7 @@ def specialize(folder):
     src = accept["item_meta"]["source_text"].replace("\r\n", "\n")
     # Bind the closure captures, first-missing test, event fields and
     # rejection branch to their reviewed Rust operands.
-    if sha256(src.encode()).hexdigest() != "332ccabc951fc74156d5463bee080ea6302a652571461f1d9c7b4f573b186866":
+    if sha256(src.encode()).hexdigest() != "39b721941026109732843d104e90fcc4f3df66547c6520606d99bb23449a5082":
         raise ValueError("review accept_chat operands")
     calls = list(walk(accept["body"]["Structured"]["body"]))
     start = calls.index("iter_pending_calls")

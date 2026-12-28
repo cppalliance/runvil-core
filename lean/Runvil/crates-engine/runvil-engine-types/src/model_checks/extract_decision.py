@@ -64,7 +64,7 @@ def specialize(folder: Path) -> str:
             "trait branch from_residual to_value checked")
     checked("call_once", "a33e7ea1f0ca5d2c4a1c2f41e0f73f2bf17a25804a07df192dbc39bbf6903378",
             "deref trait")
-    ops = checked("decide", "de7a8f5b34a2fab83e848438a28d5dcf7302b94ae0295614af3bbf923237f492",
+    ops = checked("decide", "38be62db4ec17b815fba80be5fdd2d1e0a9597cd8a1507e0aec3a0d858dd0f10",
                   "and_then map to_value checked branch and_then and_then map "
                   "into into into into into into into into into into trait branch from_iter "
                   "deref deref task to_string deref deref next_seq trait branch from_value checked "

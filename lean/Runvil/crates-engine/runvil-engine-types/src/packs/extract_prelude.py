@@ -95,10 +95,17 @@ def specialize(folder: Path) -> str:
         raise ValueError("review Prelude fields")
     init, create = function(["new"], "Prelude")
     moves = {place(lhs): place(v["Use"][0]["Move"]) for lhs, v in init if "Use" in v}
-    if (moves != {"5": "1", "7": "2"} or create != [("Into", "6", ["7"]), ("arc.new", "3", ["4"])]
-            or aggregate(init, "PreludeCode") != ("4", ["5", "6"])
-            or aggregate(init, "Prelude") != ("0", ["3", "8"])
-            or aggregate(init, "Option") != ("8", [])):
+    options = [(place(lhs), [place(a["Move"]) for a in v["Aggregate"][1]])
+               for lhs, v in init if "Aggregate" in v and "Adt" in v["Aggregate"][0]
+               and names(types[v["Aggregate"][0]["Adt"][0]["id"]])[-1:] == ["Option"]]
+    code_dst, code_args = aggregate(init, "PreludeCode")
+    prelude_dst, prelude_args = aggregate(init, "Prelude")
+    if (moves.get("5") != "1" or moves.get("7") != "2"
+            or create != [("Into", "6", ["7"]), ("arc.new", "3", ["4"])]
+            or len(options) != 2
+            or options[0][1] != ["6"] or options[1][1] != []
+            or (code_dst, code_args) != ("4", ["5", options[0][0]])
+            or (prelude_dst, prelude_args) != ("0", ["3", options[1][0]])):
         raise ValueError("review pack and owned source transfer")
     body, copy = function(["clone"], "Prelude")
     native, retain = function(["clone", "call_once"], "AssertUnwindSafe")

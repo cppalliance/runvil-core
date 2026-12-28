@@ -37,7 +37,6 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.M
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Deliver
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Limit
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Step
-import Runvil.crates.«runvil-plugin».src.Registry
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardown
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdown
 import Runvil.crates.«runvil-vfs».src.handle.claims.Transactions
@@ -146,8 +145,6 @@ import Runvil.crates.«runvil-vfs».src.glob.Matcher
 import Runvil.crates.«runvil-vfs».src.glob.MemoryGlob
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Numbers
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Branches
-import Runvil.crates.«runvil-plugin».src.Descriptor
-import Runvil.crates.«runvil-plugin».src.IdScan
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Depth
 import Runvil.crates.«runvil-vfs».src.real.Reachable
 import Runvil.«crates-engine».«runvil-lua».src.Dispatch
@@ -944,10 +941,6 @@ run_cmd do
       ``Vfs.Glob.Reachable.backend_agreement,
       ``Depth.guard, ``Depth.nested_bound, ``Depth.combined_bound,
       ``Depth.no_depth_overflow,
-      ``IdScan.visit_bound, ``IdScan.accepted_visits_all, ``IdScan.successful_batch,
-      ``Descriptor.convert_once, ``Descriptor.duplicate_shares,
-      ``Descriptor.readers_share, ``Descriptor.declaration_cost,
-      ``Descriptor.prepared_cost,
       ``Validation.probe_summary, ``Validation.probe_full, ``Validation.probe_equivalent,
       ``Validation.report_ok,
       ``Branches.reporting_equivalent,
@@ -1167,7 +1160,7 @@ run_cmd do
       ``Settlement.finish_exact, ``Settlement.abandon_no_push,
       ``Settlement.shutdown_no_push, ``Settlement.failure_no_push,
       ``Settlement.success_report,
-      ``Registry.pack_id_iff, ``Registry.registration_iff,
+      ``Registry.pack_id_iff,
       ``Selector.pick_found_iff, ``Selector.ambiguous_iff, ``Selector.diagnostic_cost,
       ``Public.replay, ``Public.cancellation, ``Public.tool_file, ``Public.late_input,
       ``Inbox.QueueMessage.done, ``Inbox.QueueMessage.ending_late,
@@ -1185,7 +1178,6 @@ run_cmd do
       ``Router.step_decides, ``Router.shutdown_limit,
       ``Teardown.teardown_loop_spec, ``Teardown.teardown_spec,
       ``Teardown.teardown_effects,
-      ``Registry.registration_contract, ``Registry.first_pack_keeps_id,
       ``Extracted.has_awaited_iff, ``Extracted.no_awaited_iff, ``Extracted.teardown_waits,
       ``Router.already_decided, ``Router.stable_finish, ``Router.before_start,
       ``Router.after_report,

@@ -846,16 +846,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
-| [IdScan.lean](Runvil/crates/runvil-plugin/src/IdScan.lean) | **Compiled projection.** A successful registration checks every installed ID. Adding n distinct Packs to k existing entries costs k×n + n×(n−1)/2 ID comparisons. |
-| [extract_id_scan.py](Runvil/crates/runvil-plugin/src/extract_id_scan.py) | **Adapter.** Uses the registry projection with short-circuit search and arbitrary map order. Excludes byte comparisons and setup. |
-| [Descriptor.lean](Runvil/crates/runvil-plugin/src/Descriptor.lean) | **Compiled projection.** Descriptor clones preserve shared text. Conversion from a declaration copies each field even on registration refusal. A prepared descriptor avoids those payload copies. |
-| [extract_descriptor.py](Runvil/crates/runvil-plugin/src/extract_descriptor.py) | **Adapter.** Tracks Arc ownership and conversion before validation. Assumes terminating Arc operations and supplied registry acceptance. Excludes map, setup and diagnostic costs. |
 | [Context.lean](Runvil/crates/runvil-plugin/src/Context.lean) | **Mixed.** Context starts with no attached model. A script call or name mismatch refuses attachment. Otherwise all unrelated fields survive. |
 | [extract_context.py](Runvil/crates/runvil-plugin/src/extract_context.py) | **Adapter.** Checks context methods around dynamic files by source and model-name projections via Charon. Assumes the decoded tool origin and descriptor. |
-| [PackId.lean](Runvil/crates/runvil-plugin/src/PackId.lean) | **Mixed.** Proves exact acceptance of two nonempty segments using lowercase ASCII letters, digits, dots, hyphens and underscores. Links registration to the concrete reserved and built-in IDs. |
-| [extract_pack_id.py](Runvil/crates/runvil-plugin/src/extract_pack_id.py) | **Adapter.** Reads the compiled byte bounds and reserved IDs from Charon. Checks the Rust parser and validation bodies and models splitting on the first slash. |
-| [Registry.lean](Runvil/crates/runvil-plugin/src/Registry.lean) | **Mixed.** A refusal skips setup and preserves entries. Accepted setup runs once. Even a failed setup reserves the ID through any sequence of later attempts. Assumes parsing, reservation rules, map semantics and a returning setup callback. |
-| [extract_registry.py](Runvil/crates/runvil-plugin/src/extract_registry.py) | **Adapter.** Extracts built-in names with hax. Checks and translates the Rust `insert_with` guards directly because the factory trait object blocks Aeneas. Ignores error formatting. |
+| [PackId.lean](Runvil/crates/runvil-plugin/src/PackId.lean) | **Mixed.** Proves exact acceptance of two nonempty segments using lowercase ASCII letters, digits, dots, hyphens and underscores. |
+| [extract_pack_id.py](Runvil/crates/runvil-plugin/src/extract_pack_id.py) | **Adapter.** Reads the compiled byte bounds and reserved IDs from Charon. Checks `PackDescriptor::pack_id` and the validation bodies and models splitting on the first slash. |
 
 ## runvil-prompt
 

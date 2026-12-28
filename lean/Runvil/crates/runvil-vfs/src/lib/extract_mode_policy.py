@@ -24,11 +24,11 @@ PINS = {
     "check_descendants": "6c8ff0e75db151678a1268b2c33d5e101732902ea6fc0e9ea415f277ed760434",
     "collect_descendants": "6aa2135fe40c9387ee5267d9cbe4d5dd0fd057b91537fb60d40643c0b60bdbd4",
     "check_active": "a6b61bb28b4e7d52fd9dff445b2d98b2cde7c17835553d772d4b172e5d74f20f",
-    "check": "5c958567004b6c77edc54e109a44b854af3f579cd6ab26f78a0c9677857591de",
+    "check": "02d1360c790045f1f6a73a4398a80d5511df63c2a9936dc6e42cbb36924e6d00",
     "handle": "71914bb361e97701a89ac07d23d10100251cfa77dcc502771595adbf41e15565",
     "set": "99f081bdf047391356bec7b79d2fd9911047504f5d01bbc65f6863f417986ae2",
     "new": "283ed3792ba8e636333392cf7d0946fb4a568281edd588e79f42b98b41956d4c",
-    "is_mutation": "5230dcfb95fc1b77bebdff4fe7953519a2b614603f15bd2adc5a7949e1b134dc",
+    "is_read_only": "1658d654ca4c2582a87da3fbdf9a3a4414cab09bb0b13458eab2a055c8558c7b",
     "check_policy": "b04546e4e6c8979ca2af1a96a77671e37fa694e6e0c817fd2ed7168164fee817",
     "lock": "9f42486b907aca23f1433957e803f7fcd4fde9a029b0d20005d489412a7cf715",
 }
@@ -168,16 +168,16 @@ def specialize(folder: Path) -> str:
         raise ValueError("review path handoff")
     verify(refused, "from_residual")
 
-    # The false branch falls through to the common return at the end.
-    classify = body("is_mutation")
+    # The false branch falls through to the mode lock; true returns Allow.
+    classify = body("is_read_only")
     op_switch, = switches(classify)
-    ops = {op: boolean(b if rows(b) else classify) for op, b in arms(op_switch).items()}
+    ops = {op: not boolean(b if rows(b) else classify) for op, b in arms(op_switch).items()}
     verify(body("new"), "new new")
     verify(body("handle"), "clone")
     verify(body("set"), "deref lock deref_mut")
     verify(body("lock"), "lock unwrap_or_else")
-    verify(policy, "is_mutation deref lock deref")
-    fast = mutation["branches"][1]
+    verify(policy, "is_read_only deref lock deref")
+    fast = mutation["branches"][0]
     verify(fast, "")
     if rows(fast)[-1] != "Return" or variants(fast) != ["Allow"]:
         raise ValueError("read path must return before locking")

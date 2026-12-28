@@ -65,18 +65,18 @@ def specialize(folder):
     seed, _ = inspect("tool_call_counts",
                       "d0e35a6079b46654871ef5a89b0285fffb7cf89809d52f3483524cc2a4c6f079")
     first, _ = inspect("install_first_call_state",
-                       "fa8d622fe1910b30abb24bf2cc11d56ef625ffd6190ea5cf2c6d3da9b26f583a")
+                       "d0bd3cfe3858f5bc8943295ee9f0b8da01c99a5e8be706ea6b5f0dce571f4665")
     # The first call must only forward the borrowed deployment name.
     # In particular it may not rebuild sys or clone its string fields.
     ops = [name(fs[q["Call"]["call"]["func"]["Regular"]["kind"]["Fun"]])
            for f in fs if f and isinstance(f["body"], dict) and name(f) == "install_first_call_state"
            for q in statements(f["body"]["Structured"]["body"]) if "Call" in q]
     if ops != ["install_tool_call_counts", "branch", "current_model", "branch", "as_ref",
-               "deployment", "map", "install_sys_model", "branch",
-               "from_residual", "from_residual", "from_residual"]:
+               "model_checks", "decide", "branch", "as_deref", "install_sys_model", "branch",
+               "from_residual", "from_residual", "from_residual", "from_residual"]:
         raise ValueError("review first model handoff and sys copies")
     installed, = first["install_sys_model"]
-    mapped, = first["map"]
+    mapped, = first["as_deref"]
     if installed["call"]["args"][1]["Move"]["kind"] != mapped["dest"]["kind"]:
         raise ValueError("expected the selected model name")
     if name(live) != "id" or {"clone", "collect", "by_id", "to_owned"} & (calls.keys() | seed.keys()):

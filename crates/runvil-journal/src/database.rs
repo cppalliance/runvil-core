@@ -140,8 +140,11 @@ fn schema(db: &Connection, create: bool) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn io_context(op: &str, path: &Path, error: &std::io::Error) -> std::io::Error {
-    std::io::Error::new(error.kind(), format!("{op} {}: {error}", path.display()))
+pub(crate) fn io_context(op: &str, path: &Path, error: &std::io::Error) -> Error {
+    Error::File(std::io::Error::new(
+        error.kind(),
+        format!("{op} {}: {error}", path.display()),
+    ))
 }
 
 fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
@@ -154,7 +157,7 @@ fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
             Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                 std::path::absolute(&path).map_err(|err| io_context("resolve", &path, &err))?
             }
-            Err(e) => return Err(io_context("canonicalize", &path, &e).into()),
+            Err(e) => return Err(io_context("canonicalize", &path, &e)),
         };
         // SQLite derives WAL names from paths. Hard links would split both
         // the WAL and the ownership sidecar for the same database.

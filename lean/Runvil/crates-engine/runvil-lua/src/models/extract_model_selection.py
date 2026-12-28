@@ -90,7 +90,7 @@ def specialize(folder: Path) -> str:
     start = source.index("pub(crate) fn install_models(")
     body = source[start:source.index("\n}", start) + 2]
     if hashlib.sha256(body.encode()).hexdigest() != (
-        "ba28ea709cefec044283fc0e381c72b281463497ece058e390cb876718c1e88e"
+        "8e6867dc66397073128ec45b2a6871924912bb5d136c9325375eb50c447a9ca1"
     ):
         raise ValueError("review models callbacks and captures")
     start = source.index("fn set_live_model(")
