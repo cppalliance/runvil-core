@@ -130,29 +130,34 @@ def Survives (q : Queue A (Issued P E) S L F) (i : UInt32) (s : MachineState A P
       Trace .fail (· = i) mid final
 
 
-private theorem ran {i head : UInt32} {before after : Bool} {n : Nat}
+/-- When a nonempty drain continues, its head ran without a terminal
+    result or failed and recovered. Cancellation before work or on the
+    failure read cannot lead to another iteration. -/
+theorem continued {head : UInt32} {before after : Bool}
     (turn : tick q before after s = .ok (.again t))
-    (safe : Survives q i s) (front : s.rest.ready.head? = some head)
-    (tail : Ahead i n s.rest.ready.tail) : Ahead i n t.rest.ready := by
+    (front : s.rest.ready.head? = some head) :
+    before = false ∧
+    (q.runChain (popped s) head = .ok (.ok none, t) ∨
+      after = false ∧ ∃ err mid, q.runChain (popped s) head = .ok (.error err, mid) ∧
+        q.failChain mid head (.error err) = .ok (none, t)) := by
   cases before with
   | true =>
     rw [cancel_before_work] at turn
     cases q.life.terminateTasks s <;> simp only [bind, Except.bind] at turn
     all_goals split at turn <;> cases turn
   | false =>
+    refine ⟨rfl, ?_⟩
     simp only [tick, bind, Except.bind, front, Bool.false_eq_true, ↓reduceIte] at turn
     cases chain : q.runChain (popped s) head with
     | error => unfold popped at chain; rw [chain] at turn; contradiction
     | ok pair =>
       obtain ⟨result, mid⟩ := pair
-      obtain ⟨work, failed⟩ := safe head front _ _ chain
-      have ready := forward work rfl tail
       unfold popped at chain
       rw [chain] at turn
       cases result with
       | ok outcome =>
         cases outcome with
-        | none => cases turn; exact ready
+        | none => cases turn; exact .inl rfl
         | some => simp only at turn; split at turn <;> cases turn
       | error err =>
         cases after
@@ -161,14 +166,21 @@ private theorem ran {i head : UInt32} {before after : Bool} {n : Nat}
           | error => rw [failure] at turn; contradiction
           | ok out =>
             obtain ⟨r, final⟩ := out
-            have resumed := forward (failed err rfl _ _ failure) rfl ready
             rw [failure] at turn
             cases r with
-            | none => cases turn; exact resumed
+            | none => cases turn; exact .inr ⟨rfl, err, mid, rfl, failure⟩
             | some => simp only at turn; split at turn <;> cases turn
         · simp only [↓reduceIte] at turn
           split at turn <;> cases turn
 
+private theorem ran {i head : UInt32} {before after : Bool} {n : Nat}
+    (turn : tick q before after s = .ok (.again t))
+    (safe : Survives q i s) (front : s.rest.ready.head? = some head)
+    (tail : Ahead i n s.rest.ready.tail) : Ahead i n t.rest.ready := by
+  rcases (continued turn front).2 with normal | ⟨_, err, mid, call, recovered⟩
+  · exact forward (safe head front _ _ normal).1 rfl tail
+  · obtain ⟨work, failed⟩ := safe head front _ _ call
+    exact forward (failed err rfl _ _ recovered) rfl (forward work rfl tail)
 
 /-- A prefix of continuing turns that chose other heads. The per-turn
     link records that the waiting chain was never removed. -/

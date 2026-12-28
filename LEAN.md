@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-At `c9594329`, `cargo xtask verify --full` passed with 323 matching Rust extractions, 4,894 passing tests, 52 skipped, 1,934 registered claims, 27 traces and fresh replay. The subsequent initial-name work passed targeted extraction and fresh replay for StartName, the build with 1,939 claims and all 27 traces. Forcing sibling zero or removing the fallback broke extraction in temporary Rust copies.
+Through the earlier ready turns proof, `cargo xtask verify --full` passed with 325 matching Rust extractions, 4,894 passing tests, 52 skipped, 1,944 registered claims, 27 traces and fresh replay. Opening a deferred request in a status query or finishing chain zero instead of the running chain broke extraction in temporary Rust copies.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers notifications through admission when selected first. [Recursive cancellation](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/ReleaseTree.lean) also excludes canceled descendants from the next plan. Extend [worker traces](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Workers.lean) to writes to parked requests. Check earlier ready turns, failed steps and cancellation between admission and dispatch. An existing FIFO bound protects the chain's place but does not track its payload. The [initial name proof](lean/Runvil/crates-engine/runvil-runtime/src/section_path/StartName.lean) covers SectionPos lookup and assumes borrowed prompt getters.
+[Waiting](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Waiting.lean) covers earlier ready turns, including failure cleanup, given the modeled writes and a restored slot at dispatch. Check that the slot stays held across those turns. First address the second queue of blocked resumptions in [admission](crates-engine/runvil-runtime/src/execute/scheduler/admission.rs). Preserve validation before mutation and the order of both admitted and waiting chains. Check scratch space on stalled and partially successful passes.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

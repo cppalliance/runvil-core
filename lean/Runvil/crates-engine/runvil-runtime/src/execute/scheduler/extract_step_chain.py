@@ -81,7 +81,9 @@ def check_retry(crate, block):
     # Trace Option::take and the two moves out of Some(Deferred(box)).
     # A dispatch event alone does not tell us which chain or request ran.
     def field(ty, key):
-        decl, = [d for d in crate["type_decls"] if d and name(d) == ty]
+        full = S + {"Chain": "::chain::Chain", "Scheduler": "::Scheduler"}[ty]
+        decl, = [d for d in crate["type_decls"] if d and
+                 "::".join(p["Ident"][0] for p in d["item_meta"]["name"] if "Ident" in p) == full]
         return [f["name"] for f in decl["kind"]["Struct"]].index(key)
 
     def prefix(block):

@@ -364,6 +364,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.S
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.SeedDelivery
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Redispatch
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Deferred
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Waiting
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -862,7 +863,7 @@ run_cmd do
       ``Claims.Retention.pattern_subset,
       ``Claims.PatternReaders.representative, ``Claims.PatternReaders.slots,
       ``Claims.PatternReaders.diagnostic,
-      ``Registration.Worker.internal,
+      ``Registration.Worker.internal, ``Registration.Worker.continued,
       ``Registration.Worker.workers, ``Registration.Worker.admission,
       ``Registration.Worker.service_bound, ``Registration.Worker.at_front,
       ``Registration.Worker.no_live_stop,
@@ -1068,6 +1069,8 @@ run_cmd do
       ``Requests.routing, ``Requests.deferred, ``Requests.forward,
       ``Requests.deferred_iff, ``Requests.admission_status, ``Requests.retry_admitted,
       ``Requests.consumes, ``Admit.resume_head,
+      ``Admit.Waiting.survives, ``Admit.Waiting.service, ``Admit.Waiting.unopened,
+      ``Admit.Waiting.dispatched,
       ``Suspended.Routing.message, ``Deferred.preserved, ``Deferred.dispatch_next,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
       ``Status.after_wake,
