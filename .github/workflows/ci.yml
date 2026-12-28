@@ -322,8 +322,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Compute dylint cache key
+        id: dylint-meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev="$(grep -oE 'dylints", rev = "[0-9a-f]+"' Cargo.toml | grep -oE '[0-9a-f]{40}' || echo unknown)"
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Cache dylint tools, driver and lint library
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-dylint
+            ~/.cargo/bin/dylint-link
+            ~/.dylint_drivers
+            target/dylint
+          key: dylint-${{ runner.os }}-6.3.2-${{ steps.dylint-meta.outputs.rev }}
+
+      - name: Check preinstalled dylint tools
+        id: dylint-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(cargo dylint --version 2>/dev/null || true)" = "cargo-dylint 6.3.2" ] && command -v dylint-link >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # The same release as the `dylint_linting` the library depends on.
       - name: Install cargo-dylint and dylint-link
+        if: steps.dylint-tools.outputs.installed != 'true'
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
           tool: cargo-dylint@6.3.2, dylint-link@6.3.2
