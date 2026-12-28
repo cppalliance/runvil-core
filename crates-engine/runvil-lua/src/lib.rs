@@ -160,7 +160,7 @@ pub use crate::prelude::native::{
     LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
     MAX_USER_VALUES, MAX_VALUES, NativeCallback, PreludeFrame, PreludeOps, UserdataSpec,
 };
-pub use crate::prelude::{attach_native, install_preludes};
+pub use crate::prelude::install_preludes;
 pub use crate::program::LuaProgram;
 pub use crate::projection::project_messages;
 pub use crate::prose::{GlobalLookup, ProseState};

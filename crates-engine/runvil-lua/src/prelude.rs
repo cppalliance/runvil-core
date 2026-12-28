@@ -29,24 +29,17 @@
 pub(crate) mod native;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, Table, Value};
-use runvil_engine_types::packs::{Prelude, detail as pack_detail};
-use runvil_prelude::{NativePrelude, PreludeFrame, open_native_prelude};
+use runvil_engine_types::packs::{Prelude, native_opener};
+use runvil_prelude::{PreludeFrame, open_native_prelude};
 use runvil_types::{Error, ErrorCode, PackId};
 
 use self::native::LuaHost;
 use crate::error::{self, Result, TRACEBACK_HEADING, make_lua_runtime_error, raised_text};
 use crate::order::FirstRefusal;
 use crate::proxy::{key_text, read_only_proxy};
-
-/// Erase only at the boundary with the Lua-independent Engine types.
-#[must_use]
-pub fn attach_native(prelude: Prelude, native: NativePrelude) -> Prelude {
-    pack_detail::with_native(prelude, Arc::new(native))
-}
 
 /// The `_G` names a prelude's environment reads, as bound when it installs.
 const VISIBLE_GLOBALS: [&str; 21] = [
@@ -101,21 +94,14 @@ pub fn install_preludes(lua: &Lua, preludes: &[Prelude]) -> Result<()> {
             env.set_metatable(Some(metatable))
                 .map_err(error::make_lua_error)?;
 
-            let native = pack_detail::native(prelude);
-            if let Some(erased) = native {
-                let opener = erased.downcast_ref::<NativePrelude>().ok_or_else(|| {
-                    Error::from_text(
-                        ErrorCode::Internal,
-                        format!("Pack `{pack}`: invalid native opener"),
-                    )
-                })?;
+            if let Some(opener) = native_opener(prelude) {
                 LuaHost::run_open(lua, &env, |cx, env_val| {
                     open_native_prelude(opener, &mut PreludeFrame::new(cx), env_val, pack)
                 })
                 .map_err(|err| make_native_failure_error(pack, err))?;
             }
 
-            if !prelude.source().is_empty() || native.is_none() {
+            if prelude.has_lua() {
                 lua.load(prelude.source())
                     .set_name(format!("@pack:{pack}"))
                     .set_mode(ChunkMode::Text)

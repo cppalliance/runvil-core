@@ -1681,7 +1681,7 @@ mod tests {
         LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MARK_TAG, PreludeFrame,
         UserdataSpec, issue_token,
     };
-    use crate::prelude::{attach_native, install_preludes};
+    use crate::prelude::install_preludes;
     use crate::test_vm::TestVm;
     use runvil_prelude::native_prelude;
 
@@ -1793,13 +1793,11 @@ mod tests {
             Ok(())
         });
 
-        let prelude = attach_native(
-            Prelude::new(
-                PackId::parse("kit").expect("valid Pack id"),
-                "kit.wrapped = kit.id .. '-lua'",
-            ),
-            native,
-        );
+        let prelude = Prelude::new(
+            PackId::parse("kit").expect("valid Pack id"),
+            "kit.wrapped = kit.id .. '-lua'",
+        )
+        .with_native(native);
         let vm = TestVm::new().build();
         install_preludes(vm.lua(), &[prelude]).expect("hybrid prelude installs");
         let out: String = vm.eval(
@@ -2117,7 +2115,7 @@ mod tests {
             );
             Ok(())
         });
-        let prelude = attach_native(Prelude::new(PackId::parse("walk").unwrap(), ""), native);
+        let prelude = Prelude::native(PackId::parse("walk").unwrap(), native);
         let vm = TestVm::new().build();
         install_preludes(vm.lua(), &[prelude]).expect("prelude installs");
         let walked: bool = vm.eval("assert(k == json.null); return walked");

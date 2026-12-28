@@ -13,7 +13,7 @@ namespace Runvil.EngineTypes.Prelude
 structure Code where
   block : Nat
   pack : String
-  source : String
+  source : Option String
 
 structure Prelude where
   code : Code
@@ -32,13 +32,13 @@ def clone (p : Prelude) : Prelude × List Action :=
     if p.native.isSome then [.retainNative] else [])
 
 def pack (p : Prelude) : String := p.code.pack
-def source (p : Prelude) : String := p.code.source
+def source (p : Prelude) : String := p.code.source.getD ""
 -- END generated
 
 /-- Every original gets one new code block before any native attachment. -/
 theorem owned_input (code : Code) :
     create code = (⟨code, none⟩, [.newCode]) ∧
-    pack (create code).1 = code.pack ∧ source (create code).1 = code.source :=
+    pack (create code).1 = code.pack ∧ source (create code).1 = code.source.getD "" :=
   ⟨rfl, rfl, rfl⟩
 
 theorem clone_shares (p : Prelude) :

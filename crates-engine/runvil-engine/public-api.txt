@@ -224,10 +224,13 @@ pub fn runvil_engine::metrics::ToolCallEvent::with_tool(self, tool: core::option
 pub fn runvil_engine::metrics::ToolCallEvent::with_vendor(self, vendor: core::option::Option<alloc::string::String>) -> runvil_engine::metrics::ToolCallEvent
 pub fn runvil_engine::packs::PackRef::id(&self) -> &runvil_types::PackId
 pub fn runvil_engine::packs::PackRef::vendor(&self) -> &str
+pub fn runvil_engine::packs::Prelude::has_lua(&self) -> bool
+pub fn runvil_engine::packs::Prelude::has_native(&self) -> bool
+pub fn runvil_engine::packs::Prelude::native(pack: runvil_types::PackId, native: runvil_engine::packs::NativePrelude) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::packs::Prelude::new(pack: runvil_types::PackId, source: impl core::convert::Into<alloc::string::String>) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::packs::Prelude::pack(&self) -> &runvil_types::PackId
 pub fn runvil_engine::packs::Prelude::source(&self) -> &str
-pub fn runvil_engine::packs::attach_native(prelude: runvil_engine::packs::Prelude, native: runvil_engine::packs::NativePrelude) -> runvil_engine::packs::Prelude
+pub fn runvil_engine::packs::Prelude::with_native(self, native: runvil_engine::packs::NativePrelude) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil_engine::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::Frontmatter::name(&self) -> &str

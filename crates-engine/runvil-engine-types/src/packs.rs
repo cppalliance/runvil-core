@@ -12,11 +12,11 @@
 //! registry a Plugin inserts its Packs into - is in `runvil-plugin`, and
 //! building Packs is the caller's; the Engine never builds a Pack.
 
-use std::any::Any;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use runvil_prelude::{NativePrelude, same_native_prelude};
 use runvil_types::PackId;
 
 use crate::names::GlobalName;
@@ -105,18 +105,18 @@ impl serde::de::Visitor<'_> for PackRefVisitor {
 /// `local pack = ...` lets it call `tools.call(pack .. "/ask")` without
 /// spelling the id out.
 pub struct Prelude {
-    /// Every prompt declaring the Pack shares its id and Lua source.
+    /// Every prompt declaring the Pack shares its id and optional Lua source.
     code: Arc<PreludeCode>,
-    /// Optional Engine-internal native prelude opener (`runvil_lua::NativePrelude`),
-    /// erased so `runvil-engine-types` depends on no Lua crate.
-    native: Option<AssertUnwindSafe<Arc<dyn Any + Send + Sync>>>,
+    /// Optional native prelude opener installed before any Lua source.
+    native: Option<AssertUnwindSafe<NativePrelude>>,
 }
 
 #[derive(PartialEq, Eq)]
 struct PreludeCode {
     pack: PackId,
-    /// Compiled from text in each section VM. Empty for native-only Packs.
-    source: String,
+    /// `Some` when Lua source was supplied (including an explicit empty chunk);
+    /// `None` for a native-only prelude.
+    source: Option<String>,
 }
 
 impl Clone for Prelude {
@@ -126,7 +126,7 @@ impl Clone for Prelude {
             native: self
                 .native
                 .as_ref()
-                .map(|AssertUnwindSafe(arc)| AssertUnwindSafe(Arc::clone(arc))),
+                .map(|AssertUnwindSafe(opener)| AssertUnwindSafe(opener.clone())),
         }
     }
 }
@@ -146,7 +146,7 @@ impl PartialEq for Prelude {
         self.code == other.code
             && match (&self.native, &other.native) {
                 (None, None) => true,
-                (Some(AssertUnwindSafe(a)), Some(AssertUnwindSafe(b))) => Arc::ptr_eq(a, b),
+                (Some(AssertUnwindSafe(a)), Some(AssertUnwindSafe(b))) => same_native_prelude(a, b),
                 _ => false,
             }
     }
@@ -155,16 +155,32 @@ impl PartialEq for Prelude {
 impl Eq for Prelude {}
 
 impl Prelude {
-    /// Pairs a Pack's id with the prelude source it contributes.
+    /// Pairs a Pack's id with the Lua prelude source it contributes.
     #[must_use]
     pub fn new(pack: PackId, source: impl Into<String>) -> Prelude {
         Prelude {
             code: Arc::new(PreludeCode {
                 pack,
-                source: source.into(),
+                source: Some(source.into()),
             }),
             native: None,
         }
+    }
+
+    /// Pairs a Pack's id with a native prelude opener and no Lua source.
+    #[must_use]
+    pub fn native(pack: PackId, native: NativePrelude) -> Prelude {
+        Prelude {
+            code: Arc::new(PreludeCode { pack, source: None }),
+            native: Some(AssertUnwindSafe(native)),
+        }
+    }
+
+    /// Attaches a native prelude opener to run before any Lua source.
+    #[must_use]
+    pub fn with_native(mut self, native: NativePrelude) -> Prelude {
+        self.native = Some(AssertUnwindSafe(native));
+        self
     }
 
     /// Returns the id of the Pack that contributed this prelude.
@@ -173,44 +189,38 @@ impl Prelude {
         &self.code.pack
     }
 
-    /// Returns the prelude's Lua source.
+    /// Returns the prelude's Lua source, or `""` when it carries none.
     #[must_use]
     pub fn source(&self) -> &str {
-        &self.code.source
+        self.code.source.as_deref().unwrap_or("")
+    }
+
+    /// Whether this prelude carries a Lua source chunk.
+    #[must_use]
+    pub fn has_lua(&self) -> bool {
+        self.code.source.is_some()
+    }
+
+    /// Whether this prelude carries a native opener.
+    #[must_use]
+    pub fn has_native(&self) -> bool {
+        self.native.is_some()
     }
 }
 
-/// Crate-family internal constructors and accessors for attaching a native
-/// prelude opener to a [`Prelude`] without exposing the type-erased slot on
-/// the public facade.
-pub mod detail {
-    use std::any::Any;
-    use std::panic::AssertUnwindSafe;
-    use std::sync::Arc;
-
-    use super::Prelude;
-
-    /// Attaches a type-erased native opener to `prelude`.
-    #[must_use]
-    pub fn with_native(mut prelude: Prelude, native: Arc<dyn Any + Send + Sync>) -> Prelude {
-        prelude.native = Some(AssertUnwindSafe(native));
-        prelude
-    }
-
-    /// Borrows the type-erased native opener on `prelude`, when present.
-    #[must_use]
-    pub fn native(prelude: &Prelude) -> Option<&Arc<dyn Any + Send + Sync>> {
-        prelude.native.as_ref().map(|AssertUnwindSafe(arc)| arc)
-    }
+/// Borrows the native prelude opener on `prelude`, when present.
+/// Kept outside the facade so `runvil-engine` only exposes `Prelude::has_native`.
+#[must_use]
+pub fn native_opener(prelude: &Prelude) -> Option<&NativePrelude> {
+    prelude.native.as_ref().map(|AssertUnwindSafe(opener)| opener)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
+    use runvil_prelude::native_prelude;
     use runvil_types::PackId;
 
-    use super::{PackRef, Prelude, detail};
+    use super::{PackRef, Prelude, native_opener};
 
     #[test]
     fn prompt_copies_share_the_original_prelude_buffers() {
@@ -223,21 +233,37 @@ mod tests {
         for copy in &copies {
             assert_eq!(copy.pack().as_str().as_ptr(), id_ptr);
             assert_eq!(copy.source().as_ptr(), source_ptr);
+            assert!(copy.has_lua());
+            assert!(!copy.has_native());
             assert_eq!(copy, &prelude);
         }
     }
 
     #[test]
-    fn native_attachment_is_local_and_equality_uses_opener_identity() {
-        let web = || Prelude::new(PackId::parse("web").unwrap(), "");
-        let original = web();
-        assert_eq!(original, web());
-        let opener = Arc::new(42_u8);
-        let native = detail::with_native(original.clone(), opener.clone());
-        assert!(detail::native(&original).is_none());
-        assert_eq!(native, detail::with_native(web(), opener));
-        assert_ne!(native, detail::with_native(web(), Arc::new(42_u8)));
-        assert_eq!(native, native.clone());
+    fn native_attachment_uses_opener_identity_and_tracks_lua_presence() {
+        let id = || PackId::parse("web").unwrap();
+        let opener = native_prelude(|_, _, _| Ok(()));
+        let other = native_prelude(|_, _, _| Ok(()));
+
+        let lua_only = Prelude::new(id(), "");
+        assert!(lua_only.has_lua());
+        assert!(!lua_only.has_native());
+        assert!(native_opener(&lua_only).is_none());
+
+        let native_only = Prelude::native(id(), opener.clone());
+        assert!(!native_only.has_lua());
+        assert!(native_only.has_native());
+        assert_eq!(native_only.source(), "");
+        assert!(native_opener(&native_only).is_some());
+        assert_eq!(native_only, Prelude::native(id(), opener.clone()));
+        assert_ne!(native_only, Prelude::native(id(), other));
+        assert_ne!(native_only, lua_only);
+
+        let combined = lua_only.with_native(opener.clone());
+        assert!(combined.has_lua());
+        assert!(combined.has_native());
+        assert_eq!(combined, Prelude::new(id(), "").with_native(opener));
+        assert_eq!(combined, combined.clone());
     }
 
     #[test]

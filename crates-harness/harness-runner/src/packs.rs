@@ -548,13 +548,6 @@ fn tools_of(pack: &dyn Pack) -> Result<Vec<ToolDescriptor>, String> {
     }
 }
 
-/// Captured as the prelude is built, so inspection never has to call a
-/// Pack a second time or serialize its Lua source or native opener.
-struct PreludeKinds {
-    lua: bool,
-    native: bool,
-}
-
 /// One run's frozen snapshot of its Pack instances, roster, preludes, and
 /// tool catalog. It performs the run's renders and tool calls, and the
 /// instances drop with it.
@@ -565,7 +558,6 @@ pub(crate) struct RunPacks {
     pub(crate) catalog: ToolCatalog,
     pub(crate) preludes: Vec<Prelude>,
     refusals: BTreeMap<Arc<str>, PackStage>,
-    prelude_kinds: Vec<PreludeKinds>,
     // Drop after the usable Packs and preludes. Pending calls also retain
     // their own parents through the loader's Pack handles.
     _plugin_run: Option<PluginRun>,
@@ -627,7 +619,7 @@ impl RunPacks {
                 ToolCatalog::default()
             });
         let mut seen_preludes = BTreeSet::new();
-        let (preludes, prelude_kinds) = declared(prompt)
+        let preludes = declared(prompt)
             .into_iter()
             .filter(|Declared { entry, .. }| seen_preludes.insert(entry.id()))
             .filter_map(|Declared { entry, .. }| {
@@ -645,28 +637,23 @@ impl RunPacks {
                         }
                     }
                 });
-                let kinds = PreludeKinds {
-                    lua: info.prelude.is_some(),
-                    native: native.is_some(),
-                };
-                let prelude = match (native, info.prelude.as_deref()) {
+                let prelude = match (info.prelude.as_deref(), native) {
                     (None, None) => return None,
-                    (None, Some(source)) => Prelude::new(entry.id().clone(), source),
-                    (Some(native), source) => runvil_engine::packs::attach_native(
-                        Prelude::new(entry.id().clone(), source.unwrap_or_default()),
-                        native,
-                    ),
+                    (Some(source), None) => Prelude::new(entry.id().clone(), source),
+                    (None, Some(native)) => Prelude::native(entry.id().clone(), native),
+                    (Some(source), Some(native)) => {
+                        Prelude::new(entry.id().clone(), source).with_native(native)
+                    }
                 };
-                Some((prelude, kinds))
+                Some(prelude)
             })
-            .unzip();
+            .collect();
         RunPacks {
             usable,
             roster,
             catalog,
             preludes,
             refusals,
-            prelude_kinds,
             _plugin_run: plugin_run,
         }
     }
@@ -737,8 +724,12 @@ impl RunPacks {
                 "reason": reason,
             })
         });
-        let preludes = self.preludes.iter().zip(&self.prelude_kinds).map(|(prelude, kinds)| {
-            json!({"pack": prelude.pack(), "lua": kinds.lua, "native": kinds.native})
+        let preludes = self.preludes.iter().map(|prelude| {
+            json!({
+                "pack": prelude.pack(),
+                "lua": prelude.has_lua(),
+                "native": prelude.has_native(),
+            })
         });
         let tools = self
             .catalog

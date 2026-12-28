@@ -361,7 +361,7 @@ A Rust Pack that needs an async runtime uses the Host's. Its Plugin takes the ha
 
 ### A Pack's prelude runs once in each section VM
 
-`Pack::native_prelude` returns an optional, opaque `NativePrelude`. The Harness attaches the opener to the declared Pack's Lua source during preparation. The type keeps unrelated values out of the opener slot and keeps the Lua interface inside the loader and Engine.
+`Pack::native_prelude` returns an optional, opaque `NativePrelude`. During preparation the Harness builds `Prelude::native` for a native-only Pack or attaches the opener with `Prelude::with_native` when the Pack also supplies Lua source, so `Prelude` distinguishes absent Lua from an empty chunk and compares native openers by shared allocation identity. The type keeps unrelated values out of the opener slot and keeps the Lua interface inside the loader and Engine.
 
 For a prompt that declares the Pack, the Engine runs the Pack's prelude in each section VM, before `require` and before the author's code. When a Pack supplies a native opener (such as a contract Pack answering `RV_PACK_OPEN`), the native opener runs first against the prelude environment, and any Lua source prelude then runs in that same environment with the Pack id passed through `...`. The Engine checks the globals the prelude defines for collisions and seals them. A prelude defines each global under a name that is a UTF-8 string and leaves its environment a table that is not weak, and the install fails for a prelude that breaks these rules. Among the shipped Packs, `runvil/urls` populates the `urls` table and `runvil/lexical` populates the `lexical` table through `RV_PACK_OPEN`.
 

@@ -87,7 +87,7 @@ def specialize(folder: Path) -> str:
                 trace.append(".newCode")
             elif name == "arc.clone":
                 trace.append(clone)
-            elif name not in ("Into", "option.as_ref", "option.map"):
+            elif name not in ("Into", "option.as_ref", "option.map", "option.as_deref", "option.unwrap_or"):
                 raise ValueError(f"unexpected prelude work {name}")
         return "[" + ", ".join(trace) + "]"
 
@@ -106,15 +106,15 @@ def specialize(folder: Path) -> str:
             or copy != [("arc.clone", "2", ["3"]), ("option.as_ref", "6", ["7"]),
                         ("option.map", "5", ["6", "8"])]
             or aggregate(body, "Prelude") != ("0", ["2", "5"])
-            or retain != [("arc.clone", "5", ["6"])]
+            or retain != [("clone", "5", ["6"])]
             or aggregate(native, "AssertUnwindSafe") != ("0", ["5"])):
         raise ValueError("review prelude clone and native capture")
     pack, pack_ops = function(["pack"], None)
     text, text_ops = function(["source"], None)
     if (pack_ops != [("arc.deref", "3", ["4"])]
             or refs(pack) != {"4": "1.*.0", "2": "3.*.0", "0": "2.*"}
-            or text_ops != [("arc.deref", "5", ["6"]), ("string.deref", "2", ["3"])]
-            or refs(text) != {"6": "1.*.0", "4": "5.*.1", "3": "4.*", "0": "2.*"}):
+            or text_ops != [("arc.deref", "5", ["6"]), ("option.as_deref", "2", ["3"]),
+                            ("option.unwrap_or", "0", ["2", "4"])]):
         raise ValueError("review prelude getters")
 
     return f"""def create (code : Code) : Prelude × List Action :=
@@ -125,5 +125,5 @@ def clone (p : Prelude) : Prelude × List Action :=
     if p.native.isSome then {actions(retain, '.retainNative')} else [])
 
 def pack (p : Prelude) : String := p.code.pack
-def source (p : Prelude) : String := p.code.source
+def source (p : Prelude) : String := p.code.source.getD ""
 """

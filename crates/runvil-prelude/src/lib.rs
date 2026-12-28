@@ -718,6 +718,12 @@ impl fmt::Debug for NativePrelude {
     }
 }
 
+/// Reports whether two native prelude handles share the same opener allocation.
+#[must_use]
+pub fn same_native_prelude(a: &NativePrelude, b: &NativePrelude) -> bool {
+    Arc::ptr_eq(&a.0, &b.0)
+}
+
 /// Runs `opener` against `frame` and `env` for `pack_id`.
 ///
 /// Kept as a free function rather than a method on [`NativePrelude`] so
