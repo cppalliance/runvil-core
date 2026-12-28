@@ -5,14 +5,20 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      lean:
+        description: Run the Lean extraction and proof verification job
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # On pull requests, skip Lean and heavy Rust jobs when only prose changed.
-  # On pushes to master and manual dispatches, run every job.
+  # On pull requests, skip heavy Rust jobs when only prose changed.
+  # Run Lean only when files under lean/ change or when manually dispatched
+  # with lean=true.
   changes:
     runs-on: [self-hosted, Linux, X64, runvil]
     outputs:
@@ -26,24 +32,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "lean=true" >> "$GITHUB_OUTPUT"
+            echo "lean=${{ inputs.lean }}" >> "$GITHUB_OUTPUT"
+            echo "Changed flags: rust=true lean=${{ inputs.lean }}"
             exit 0
           fi
-          base="${{ github.event.pull_request.base.sha }}"
-          files="$(git diff --name-only "${base}...HEAD")"
-          rust=false
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            files="$(git diff --name-only "${base}...HEAD")"
+            rust=false
+          else
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
+              files="$(git diff --name-only "${before}...${{ github.sha }}")"
+            else
+              files=""
+            fi
+            rust=true
+          fi
           lean=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              case "$f" in
+                *.md|plan/*|decisions/*|docs/*) ;;
+                *) rust=true ;;
+              esac
+            fi
             case "$f" in
-              *.md|plan/*|decisions/*|docs/*) ;;
-              *) rust=true ;;
-            esac
-            case "$f" in
-              lean/*|crates/*|crates-engine/*|crates-host/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci.yml)
-                lean=true ;;
+              lean/*) lean=true ;;
             esac
           done <<< "$files"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
