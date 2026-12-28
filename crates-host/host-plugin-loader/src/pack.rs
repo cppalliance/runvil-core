@@ -594,6 +594,7 @@ impl EntryPack {
             .collect();
         let resource_text = match cx.resources() {
             Some(text) => text.to_owned(),
+            None if self.handle.restored => "{}".to_owned(),
             None => read_resources(&self.handle.run.resources)?,
         };
         let mut call = RvCall {
