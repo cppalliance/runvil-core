@@ -35,8 +35,7 @@ METHODS = {
     "request_file": ("""  (self : execute.run.Run) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :
   RustM ((core.result.Result (core.option.Option execute.run.EffectId)
-    runvil_vfs.error.VfsError) ×
-    execute.run.Run)
+    runvil_vfs.error.VfsError) × execute.run.Run)
   := do""",
                      """def requestFile (h : FileRequest.Hooks A P VfsOp S E)
     (self : Run (FileRequest.State A P VfsOp S E)) (call : UInt64) (op : VfsOp) :

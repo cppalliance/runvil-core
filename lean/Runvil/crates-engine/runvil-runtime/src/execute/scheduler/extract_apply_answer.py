@@ -38,9 +38,9 @@ def specialize(folder: Path) -> str:
     for payload, constructor in (("String", "Infer"), ("ToolCallOutcome", "ToolCallResult"),
                                  ("VfsOutcome", "Store")):
         callee = (r"core\.result\.Result\.map\s+runvil_lua\.P\.Insts\.CoreOpsFunctionFnOnceTuple"
-                  + payload + r"Answer\s+r\s+\(runvil_lua\.protocol\.answer\.Answer\."
+                  + payload + r"Answer\s+(r\d*)\s+\(runvil_lua\.protocol\.answer\.Answer\."
                   + constructor + r"\.constructor\)")
-        body, count = re.subn(callee, f"mapResult r Value.{constructor}", body)
+        body, count = re.subn(callee, rf"mapResult \1 Value.{constructor}", body)
         if not count:
             raise ValueError(f"review {constructor} result mapping")
     for old, new in {
@@ -55,6 +55,9 @@ def specialize(folder: Path) -> str:
         "self.chains": "self.rest",
         "execute.context.ChainState.reporting": "h.reporting",
         "execute.scheduler.chain.Chain.section_name": "h.sectionName",
+        """core.result.Result.map
+          execute.scheduler.Scheduler.apply_answer.closure.Insts.CoreOpsFunctionFnOnceTuplePairBoxInferenceResponseBoxModelDescriptorBoxInferenceResponse
+          result ()""": "h.dropModel result",
         "execute.scheduler.chat.accept_infer": "h.infer",
         "execute.scheduler.Scheduler.answer_inline": "h.deliver",
         "execute.scheduler.tool_call.Scheduler.fill_batch_slot": "h.fill",

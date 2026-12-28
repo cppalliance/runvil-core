@@ -133,8 +133,8 @@ def specialize(folder: Path) -> str:
         "globals new into_iter loop(next None0,Some1[return|] pack create_table map_err ? into_iter loop(next "
         "None0,Some1[read_only_var ? Some0[raw_set map_err ?|] create_table map_err ? raw_set map_err ? "
         "create_table map_err ? set_metatable map_err ? native_opener Some0["
-        f"run_open map_err ?|] has_lua false1[|{check}] load new_display new "
-        f"format must_use set_name set_mode clone set_environment to_string call map_err ? {check}|] "
+        f"run_open map_err ?|] has_lua false1[source load new_display new "
+        f"format must_use set_name set_mode clone set_environment to_string call map_err ?|] {check}|] "
         "raw_get map_err ? raw_set map_err ? next0) break0) return"
     )
     for key, expected in {

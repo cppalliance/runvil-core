@@ -128,7 +128,9 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
     | Phase.Ending _ => ok (self.phase, false)
     | Phase.Done => ok (Phase.Done, true)
   if b
-  then ok (Except.ok none, { self with phase := p })
+  then
+    ok (Except.ok none,
+      { self with phase := p })
   else
     let a ← EffectTable.asking self.effects call
     match a with
@@ -139,14 +141,13 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
           issue { self with phase := p } chain
             (Effect.Vfs (Asker.Tool call) access op)
             Continuation.ToolVfs
-        let b1 ← missing o
-        if b1
-        then
+        match o with
+        | none =>
           let e ← ok hooks.stampLimit
           let self2 ←
             hooks.finish self1 (Except.error e)
           ok (Except.ok none, self2)
-        else ok (Except.ok o, self1)
+        | some _ => ok (Except.ok o, self1)
       else
         let b1 ← is_mutating op
         if b1
@@ -164,16 +165,16 @@ def request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
             issue { self with phase := p } chain
               (Effect.Vfs (Asker.Tool call) access
               op) Continuation.ToolVfs
-          let b2 ← missing o
-          if b2
-          then
+          match o with
+          | none =>
             let e ← ok hooks.stampLimit
             let self2 ←
               hooks.finish self1 (Except.error e)
             ok (Except.ok none, self2)
-          else ok (Except.ok o, self1)
+          | some _ => ok (Except.ok o, self1)
     | Asking.Orphaned =>
-      ok (Except.ok none, { self with phase := p })
+      ok (Except.ok none,
+        { self with phase := p })
     | Asking.NotACall =>
       let e ←
         hooks.internal (
@@ -242,10 +243,11 @@ private theorem permitted (h : Hooks A P VfsOp S E) (s : State A P VfsOp S E) (i
     (allowed : Allowed changes op) :
     request h s i op = (do
       let (id, next) ← issue s chain (.Vfs (.Tool i) access op) .ToolVfs
-      if ← missing id then
+      match id with
+      | none =>
         let ended ← h.finish next (.error h.stampLimit)
         ok (.ok none, ended)
-      else ok (.ok id, next)) := by
+      | some _ => ok (.ok id, next)) := by
   unfold request
   rw [openCall, (classification op).1]
   cases s with

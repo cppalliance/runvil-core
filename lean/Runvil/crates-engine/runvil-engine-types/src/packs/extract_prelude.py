@@ -85,7 +85,7 @@ def specialize(folder: Path) -> str:
         for name, _, _ in calls:
             if name == "arc.new":
                 trace.append(".newCode")
-            elif name == "arc.clone":
+            elif name in ("arc.clone", "runvil_prelude.clone"):
                 trace.append(clone)
             elif name not in ("Into", "option.as_ref", "option.map", "option.as_deref", "option.unwrap_or"):
                 raise ValueError(f"unexpected prelude work {name}")
@@ -100,10 +100,10 @@ def specialize(folder: Path) -> str:
                and names(types[v["Aggregate"][0]["Adt"][0]["id"]])[-1:] == ["Option"]]
     code_dst, code_args = aggregate(init, "PreludeCode")
     prelude_dst, prelude_args = aggregate(init, "Prelude")
-    if (moves.get("5") != "1" or moves.get("7") != "2"
-            or create != [("Into", "6", ["7"]), ("arc.new", "3", ["4"])]
+    if (moves.get("5") != "1" or moves.get("8") != "2"
+            or create != [("Into", "7", ["8"]), ("arc.new", "3", ["4"])]
             or len(options) != 2
-            or options[0][1] != ["6"] or options[1][1] != []
+            or options[0][1] != ["7"] or options[1][1] != []
             or (code_dst, code_args) != ("4", ["5", options[0][0]])
             or (prelude_dst, prelude_args) != ("0", ["3", options[1][0]])):
         raise ValueError("review pack and owned source transfer")
@@ -113,16 +113,16 @@ def specialize(folder: Path) -> str:
             or copy != [("arc.clone", "2", ["3"]), ("option.as_ref", "6", ["7"]),
                         ("option.map", "5", ["6", "8"])]
             or aggregate(body, "Prelude") != ("0", ["2", "5"])
-            or retain != [("clone", "5", ["6"])]
+            or retain != [("runvil_prelude.clone", "5", ["6"])]
             or aggregate(native, "AssertUnwindSafe") != ("0", ["5"])):
         raise ValueError("review prelude clone and native capture")
     pack, pack_ops = function(["pack"], None)
     text, text_ops = function(["source"], None)
     if (pack_ops != [("arc.deref", "3", ["4"])]
             or refs(pack) != {"4": "1.*.0", "2": "3.*.0", "0": "2.*"}
-            or text_ops != [("arc.deref", "5", ["6"]), ("option.as_deref", "2", ["3"]),
-                            ("option.unwrap_or", "0", ["2", "4"])]):
-        raise ValueError("review prelude getters")
+            or text_ops != [("arc.deref", "5", ["6"]), ("option.as_deref", "3", ["4"]),
+                            ("option.unwrap_or", "2", ["3", "7"])]):
+        raise ValueError(f"review prelude getters: {text_ops}")
 
     return f"""def create (code : Code) : Prelude × List Action :=
   (⟨code, none⟩, {actions(create, '.retainCode')})

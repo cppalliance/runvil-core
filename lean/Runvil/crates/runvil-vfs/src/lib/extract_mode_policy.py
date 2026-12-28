@@ -82,11 +82,14 @@ def specialize(folder: Path) -> str:
         return result
 
     policy = body("check")
-    mutation, mode = switches(policy)
+    mutation, = switches(policy)
     (false_test, index), = mutation["data"]["branches"]
     false_id, value = false_test["Value"]
     if (value[0], index, mutation["data"]["fallback"]) != ({"Bool": False}, 1, 0):
         raise ValueError("review early read exit")
+    fast = mutation["branches"][0]
+    rest = mutation["branches"][1]
+    mode, = switches(rest)
 
     def boolean(b):
         ret, = [k["Assign"][1]["Use"][0]["Const"] for k in rows(b)
@@ -176,11 +179,11 @@ def specialize(folder: Path) -> str:
     verify(body("handle"), "clone")
     verify(body("set"), "deref lock deref_mut")
     verify(body("lock"), "lock unwrap_or_else")
-    verify(policy, "is_read_only deref lock deref")
-    fast = mutation["branches"][0]
+    verify(policy, "is_read_only")
+    verify(rest, "deref lock deref")
     verify(fast, "")
-    if rows(fast)[-1] != "Return" or variants(fast) != ["Allow"]:
-        raise ValueError("read path must return before locking")
+    if variants(policy) != ["Allow"]:
+        raise ValueError("read path must return Allow before locking")
     cases = arms(mode)
     plan = cases["Plan"]
     verify(plan, "as_str ends_with")
@@ -222,7 +225,7 @@ def mutates : Op → Bool
 {rows_lean}
 
 def check (mode : Mode) (op : Op) (path : String) : Except Refusal Unit :=
-  if !mutates op then {outcome(fast)} else
+  if !mutates op then {outcome(policy)} else
   match mode with
   | .Ask => {outcome(cases["Ask"])}
   | .Plan => if path.endsWith {json.dumps(suffix)} then {outcome(yes)} else {outcome(no)}

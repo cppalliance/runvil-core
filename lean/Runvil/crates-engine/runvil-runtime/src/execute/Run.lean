@@ -28,9 +28,9 @@ def resume (k : Hooks A I S E R) (self : Run (Scheduler A I S E))
 def deliver {m : Type → Type} [Monad m] {T X Events Event : Type}
     (queue : T → X → m ((Events × Option Event) × T)) (self : Run T) (text : X) :
     m ((Events × Option Event) × Run T) := do
-  let (v, s) ←
+  let (p, s) ←
     queue self.scheduler text
-  pure (v, { scheduler := s })
+  pure (p, { scheduler := s })
 
 def requestFile (h : FileRequest.Hooks A P VfsOp S E)
     (self : Run (FileRequest.State A P VfsOp S E)) (call : UInt64) (op : VfsOp) :

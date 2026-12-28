@@ -31,8 +31,7 @@ REQUEST = """def execute.scheduler.Scheduler.request_file
   (self : execute.scheduler.Scheduler) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :
   RustM ((core.result.Result (core.option.Option execute.run.EffectId)
-    runvil_vfs.error.VfsError) ×
-    execute.scheduler.Scheduler)
+    runvil_vfs.error.VfsError) × execute.scheduler.Scheduler)
   := do"""
 
 
@@ -70,7 +69,7 @@ def specialize(folder: Path) -> str:
             "Lib.fromResidual",
         "execute.run.EffectId": "UInt64",
         "core.option.Option.Some": "some",
-        "core.option.Option.is_none": "missing",
+        "core.option.Option.None": "none",
         "error.make_stamp_limit_error": "ok hooks.stampLimit",
         "runvil_vfs.vfs_op.VfsOp.": "VfsOp.",
         "runvil_vfs.error.VfsError.PermissionDenied": "VfsError.PermissionDenied",

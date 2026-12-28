@@ -1,4 +1,5 @@
-"""Extract the complete version check and the scheduler's startup loop."""
+"""Extract Scheduler::check_start and pin Prompt::check_version."""
+import hashlib
 from pathlib import Path
 import re
 
@@ -18,75 +19,36 @@ ARGS = (
     " --opaque runvil_runtime::error::make_internal_error"
     " --opaque runvil_runtime::execute::context::_::prompt"
     " --opaque runvil_runtime::execute::context::_::refusal"
-    " --start-from runvil_runtime::execute::scheduler::check_version"
-    " --opaque runvil_runtime::error::make_unsupported_version_error"
-    " --opaque runvil_runtime::error::make_failure_error"
-    " --opaque runvil_runtime::error::place"
+    " --opaque runvil_prompt::prompt::_::check_version"
 )
-
-ARC = "(alloc.rcs.arc.Arc runvil_prompt.prompt.Prompt)"
-VALUES = f"alloc.collections.btree.map.Values alloc.string.String {ARC}"
-ONCE = f"(core.iter.sources.once.Once.Insts.CoreIterTraitsIteratorIterator {ARC})"
-LINKS = ("(alloc.collections.btree.map.Values.Insts.CoreIterTraitsIteratorIteratorSharedAV "
-         f"alloc.string.String {ARC})")
-CHAIN = f"core.iter.adapters.chain.Chain (core.iter.sources.once.Once {ARC}) ({VALUES})"
 RESULT = "(core.result.Result Unit runvil_types.error.Error)"
+CHECK_VERSION_SHA256 = "8b2f7620fe1bcb64a04811caac9e1aa2cd3fc19c7bf40d4ad487226436cdd746"
 
 
 def specialize(folder: Path) -> str:
+    # Prompt::check_version moved into runvil-prompt (outside runvil-runtime's
+    # Aeneas extraction). Pin its full Rust body here so changes require
+    # re-reviewing the Lean model in Start.lean.
+    root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
+    prompt_rs = (root / "crates-engine/runvil-prompt/src/prompt.rs").read_text(encoding="utf-8")
+    start = prompt_rs.index("    pub fn check_version(&self)")
+    end = prompt_rs.index("\n    }", start) + 6
+    digest = hashlib.sha256(" ".join(prompt_rs[start:end].split()).encode()).hexdigest()
+    if digest != CHECK_VERSION_SHA256:
+        raise ValueError(f"review Prompt::check_version model against prompt.rs ({digest})")
+
     funs = (folder / "Funs.lean").read_text(encoding="utf-8")
     _, result = funs.split("namespace runvil_runtime\n")
     result, _ = result.split("end runvil_runtime")
     result = re.sub(r"/--.*?-\/\s*", "", result, flags=re.S)
-    # Project away the formatting of the missing-version diagnostic only.
-    formatting = (r"    let a ←\s+core\.fmt\.rt\.Argument\.new_display .*?"
-                  r"    let s3 ← core\.hint\.must_use s2\n")
-    result, n = re.subn(formatting, "", result, flags=re.S)
-    if n != 1:
-        raise ValueError("review diagnostic formatting")
-    # Model the iterator by the remaining values. Lean checks the decrease
-    # of the extracted loop body rather than assuming loop termination.
-    recursion = """match _h : check_start_loop.body cs iter with
-  | .done r => pure r
-  | .cont rest => check_start_loop rest cs
-termination_by iter.length
-decreasing_by
-  cases iter with
-  | nil =>
-    cases hr : cs.refusal <;> simp [check_start_loop.body, nextItem, refusalOf, hr, ok] at _h
-  | cons p ps =>
-    change (match check_version p with
-      | Except.ok _ => cont ps
-      | Except.error e => done (.error e)) = cont rest at _h
-    split at _h <;> simp_all"""
     for source, target in {
-        "@[rust_loop_body]": "",
-        "@[rust_loop]": "",
         "execute.scheduler.Scheduler.": "",
         "execute.scheduler.": "",
-        "loop (fun iter1 => check_start_loop.body cs iter1) iter": recursion,
-        f"core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.next {ONCE} {LINKS}": "nextItem",
-        f"core.iter.traits.iterator.Iterator.chain.default {ONCE} (core.iter.traits.collect.IntoIterator.Blanket {LINKS})": "chain",
-        f"(ControlFlow ({CHAIN}) {RESULT})": "Flow",
-        CHAIN: "List Prompt",
         "execute.context.ChainState.prompt": "rootOf",
         "execute.context.ChainState.refusal": "refusalOf",
-        "execute.context.ChainState": "Context",
-        "core.iter.sources.once.once": "onceRoot",
         "alloc.rcs.arc.Arc.Insts.CoreOpsDerefDeref.deref": "ok",
-        "runvil_prompt.prompt.Prompt.linked": "linksOf",
-        "runvil_prompt.prompt.Prompt.frontmatter": "ok",
-        "runvil_prompt.prompt.Prompt.file": "fileOf",
-        "runvil_prompt.prompt.Prompt": "Prompt",
-        "runvil_prompt.frontmatter.Frontmatter.runvil": "versionOf",
-        "runvil_prompt.frontmatter.Frontmatter.name": "nameOf",
-        "runvil_types.error.make_failure_error (core.convert.Into.Blanket alloc.string.String.Insts.CoreConvertFromShared0Str) runvil_types.error.ErrorCode.StructureInvalid": "invalid",
-        "error.make_unsupported_version_error": "unsupported",
-        "runvil_prompt.detail.key_line": "keyLine",
-        "runvil_types.error.place": "located",
-        "runvil_prompt.detail.with_prompt_context": "contextual",
+        "runvil_prompt.prompt.Prompt.check_version": "checkPromptVersion",
         "runvil_types.error.Error.Insts.CoreCloneClone.clone": "ok",
-        "{ error1 with prose := s3 }": "error1",
         "core.result.Result.Insts.CoreOpsTry_traitTry.branch": "ok",
         "core.ops.control_flow.ControlFlow.Continue": "Except.ok",
         "core.ops.control_flow.ControlFlow.Break": "Except.error",
@@ -96,7 +58,6 @@ decreasing_by
         "core.result.Result.Err": "Except.error",
         "core.option.Option.Some": "some",
         "core.option.Option.None": "none",
-        "0#uscalar": "0",
         "RustM": "Id",
     }.items():
         result, n = re.subn(r"\s+".join(map(re.escape, source.split())), lambda _: target, result)

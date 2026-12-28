@@ -20,6 +20,7 @@ structure Data (A : Type) where
 inductive Reply (A : Type) where
   | Chat (result : A)
   | Render (result : A)
+  | RenderFailed (error : Failure A)
   | ToolCall (result : A)
   | Vfs (result : A)
   | VfsReceipt (receipt : A)
@@ -53,6 +54,7 @@ structure Handlers (A I S : Type) where
   chain : S → UInt32 → M (Chain A)
   reporting : A → M A
   sectionName : Chain A → M String
+  dropModel : A → M A
   infer : A → UInt64 → Option (Data A) → A → String → M (Result A A)
   deliver : State A I S → UInt32 → Result A (Value A) → Outcome A I S
   fill : State A I S → UInt32 → UInt64 → Result A (Value A) → Outcome A I S
@@ -115,12 +117,13 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
       let chain_ref ←
         h.chain
           self.rest parked.chain
+      let r ←
+        h.dropModel result
       let rh ← h.reporting chain_ref.ctx
       let s ← h.sectionName chain_ref
-      let r ←
-        h.infer result round debug_request rh s
+      let r1 ← h.infer r round debug_request rh s
       let answer1 ←
-        mapResult r Value.Infer
+        mapResult r1 Value.Infer
       match slot with
       | none =>
         h.deliver self parked.chain answer1
@@ -128,6 +131,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
         h.fill self parked.chain
           slot1 answer1
     | Reply.Render _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
       let e ←
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
@@ -185,6 +193,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
       ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
     | Reply.ToolCall _ =>
       let e ←
         internal h (
@@ -234,6 +247,8 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
       | Except.error error =>
         h.deliver self parked.chain
           (Except.error error)
+    | Reply.RenderFailed error =>
+      ok (Except.error error, self)
     | Reply.ToolCall _ =>
       let e ←
         internal h (
@@ -271,6 +286,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
           "an effect\'s answer must be of the effect\'s own kind")
       ok (Except.error e, self)
     | Reply.Render _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
       let e ←
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
@@ -319,6 +339,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
           "an effect\'s answer must be of the effect\'s own kind")
       ok (Except.error e, self)
     | Reply.Render _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
       let e ←
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
@@ -387,6 +412,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
       ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
     | Reply.ToolCall _ =>
       let e ←
         internal h (
@@ -417,6 +447,11 @@ def applyAnswer (h : Handlers A I S) (self : State A I S)
         internal h (
           "an effect\'s answer must be of the effect\'s own kind")
       ok (Except.error e, self)
+    | Reply.RenderFailed _ =>
+      let e ←
+        internal h (
+          "an effect\'s answer must be of the effect\'s own kind")
+      ok (Except.error e, self)
     | Reply.ToolCall _ =>
       let e ←
         internal h (
@@ -443,6 +478,7 @@ def compatible (k : Continuation (Data A)) (a : Reply A) : Bool :=
   | _, .Dropped
   | .Infer .., .Chat _ | .Chat .., .Chat _
   | .Render _, .Render _
+  | .Render _, .RenderFailed _
   | .ToolCall _, .ToolCall _
   | .Vfs _, .Vfs _
   | .ToolVfs, .VfsReceipt _
@@ -540,13 +576,14 @@ theorem chat_result (round : UInt64) (debug : Option (Data A)) (response : A)
 /-- A nested inference uses the waiting chain's reporting context and
     section, even if other chains issued rounds in the meantime. -/
 theorem infer_result (round : UInt64) (debug : Option (Data A)) (response : A)
-    (chain : Chain A) (reporting : A) (name : String) (result : Result A A)
+    (chain : Chain A) (dropped : A) (reporting : A) (name : String) (result : Result A A)
     (owner : h.chain s.rest c = ok chain)
+    (stripped : h.dropModel response = ok dropped)
     (sink : h.reporting chain.ctx = ok reporting) (sectionName : h.sectionName chain = ok name)
-    (accepted : h.infer response round debug reporting name = ok result) :
+    (accepted : h.infer dropped round debug reporting name = ok result) :
     applyAnswer h s ⟨c, .Infer round debug⟩ (.Chat response) =
       h.deliver s c (result.map Value.Infer) := by
-  simp [applyAnswer, owner, sink, sectionName, accepted, mapResult, bind, Except.bind]
+  simp [applyAnswer, owner, stripped, sink, sectionName, accepted, mapResult, bind, Except.bind]
 
 /-- Wire the extracted answer body into the extracted scheduler. The
     implementation of end remains a parameter. -/

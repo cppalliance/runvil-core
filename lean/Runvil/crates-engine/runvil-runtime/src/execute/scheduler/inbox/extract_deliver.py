@@ -46,6 +46,7 @@ def specialize(folder: Path) -> str:
         "execute.scheduler.Scheduler.end": "finishRun",
         "execute.scheduler.Scheduler": "Scheduler",
         "alloc.vec.Vec runvil_engine_types.event.Event": "List Event",
+        "alloc.vec.Vec.push": "push",
         "core.option.Option runvil_engine_types.event.Event": "Option Event",
         "execute.scheduler.inbox.main_task": "mainTask",
         "execute.scheduler.chain.ChainArena.leaf_of": "leafOf",

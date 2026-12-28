@@ -62,8 +62,8 @@ def specialize(folder: Path) -> str:
             "deployment is_none")
     checked("call_mut", "aaaa3c308264c71ada71078862965beaf03446bb773c3db0113c95a8afaac544",
             "trait branch from_residual to_value checked")
-    checked("call_once", "a33e7ea1f0ca5d2c4a1c2f41e0f73f2bf17a25804a07df192dbc39bbf6903378",
-            "deref trait")
+    checked("call_once", "8a37b08a52b568ed549b3582406dbf933aa8e844d3e9c5e9853b13d04634216c",
+            "deref trait deref interrupt")
     ops = checked("decide", "38be62db4ec17b815fba80be5fdd2d1e0a9597cd8a1507e0aec3a0d858dd0f10",
                   "and_then map to_value checked branch and_then and_then map "
                   "into into into into into into into into into into trait branch from_iter "

@@ -272,8 +272,8 @@ def specialize(folder: Path) -> str:
                 source = "deliver_message"
                 granted, _ = flow.unique_call("stamp_effect")
                 owned, _ = flow.unique_call("to_owned")
-                flow.require(key == (granted, (1, 0)) and label == (owned,)
-                             and any(op == "push" and flow.arg(a[-1]) == (dest,) for op, _, a in flow.calls))
+                flow.require(key == (granted, (1, 0)) and label == (owned,))
+                flow.require(any(ty2 == ty and a2 == args for _, ty2, a2 in flow.aggregates))
             else:
                 source = flow.path[-3]
                 parent, = [Flow(g, functions, caller=True) for g in methods if name(g) == flow.path[:-2]]

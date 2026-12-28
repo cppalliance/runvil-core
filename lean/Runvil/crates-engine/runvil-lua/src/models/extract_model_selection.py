@@ -110,17 +110,26 @@ def specialize(folder: Path) -> str:
     done = ["from_binding", "Ok", "return"]
     # The clone count measures model bindings. make_mut additionally copies
     # the old sys object if another reader holds its snapshot.
-    publish = ["clone", "Some", "deref_mut", "write", "deref_mut", "deployment",
-               "map", "set_live_model", *done]
-    use = ["deref", "configure", *checked(lock(lock(publish))), "return"]
+    publish = ["clone", "Some", "deref_mut", "write",
+               {"1": ["deref_mut", "as_deref", "set_live_model"], "_": []}, *done]
+    use = ["deref", "configure", *checked([
+        "deref", "lock", "map_err", *checked([
+            "deref", "deref", "get", "is_some", {
+                "_": ["model_checks", "observe_sys_model", "map_err", *checked(["Some", *lock(lock(publish))])],
+                "False": ["None", *lock(lock(publish))],
+            },
+        ]),
+    ]), "return"]
     get = ["deref", "configure", "map", "return"]
     decision = ["model_checks", "Some", "decide", "map_err", *checked(done)]
     current = [*lock(["deref", "clone", "ok_or_else", *checked(decision)]), "return"]
     again = {"Continue": 0}
-    push = ["catalog_binding", "from_binding", "raw_set", *checked(["add_with_overflow", "assert", again], True)]
-    loop = ["next", {"0": [{"Break": 0}], "1": [], "_": ["UB"]}, "is_some_and", {"_": [again], "False": push}]
-    build = ["deref", "models", "len", "create_table_with_capacity",
-             *checked(["into_iter", loop, "Ok", "return"])]
+    push = ["catalog_binding", "from_binding", "add_with_overflow", "assert", "raw_set", *checked([again], True)]
+    loop = ["next", {"0": [{"Break": 0}], "1": [], "_": ["UB"]}, *push]
+    build = ["model_checks", "None", "decide", "map_err", *checked([
+        "len", "create_table_with_capacity",
+        *checked(["deref", "iter", "enumerate", "into_iter", loop, "Ok", "return"]),
+    ])]
     available = ["parse_kind_filter", *checked(build), "return"]
     graph = project(data["translated"])
     update, = [ops for path, ops in graph if path == ("set_live_model",)]
@@ -130,7 +139,7 @@ def specialize(folder: Path) -> str:
         raise ValueError(f"review live model mutation: {update}")
     calls = [ops for path, ops in graph if path == ("install_models", "call")]
     once = [ops for path, ops in graph if path == ("install_models", "call_once")]
-    if calls != [use, get, current, available] or ["Some", "ne", "return"] not in once:
+    if calls != [use, get, current, available] or ["Some", "eq", "return"] not in once:
         raise ValueError(f"review model publications: {calls}")
     return """def setLiveModel (slot : Option (Option String)) (model : Option String) :
     Option (Option String) × Bool :=
