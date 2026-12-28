@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use runvil_engine_types::event::Event;
@@ -583,10 +583,6 @@ impl Scheduler {
             let spawner_section = chain.section_name().to_owned();
             let spawn_line = chain.frame()?.vm().call_line();
             let has_own_args = args.is_some();
-            let child_ctx = match args {
-                Some(args) => chain.ctx.with_args(args),
-                None => chain.ctx.clone(),
-            };
             let child_concurrency = chain.concurrency;
             let model = chain.current_model()?;
             let spawner_access = Arc::clone(chain.access()?);
@@ -602,9 +598,10 @@ impl Scheduler {
                 .spawn(&spawner_access, origin)
                 .map_err(|cause| error::make_files_error(&cause))?;
             let exec = access.id();
-            let lineage = self.chains[id].next_child_id()?;
+            let parent = &mut self.chains[id];
+            let lineage = parent.next_child_id()?;
             let task = TaskId::from(lineage.clone());
-            let child_ctx = child_ctx.with_task(task.clone(), Arc::new(AtomicU32::new(0)));
+            let child_ctx = parent.ctx.with_task(task.clone(), args);
             let child = self.start_chain(
                 lineage,
                 child_ctx,

@@ -59,7 +59,7 @@ def specialize(folder: Path) -> str:
     cut, = [i for i, (op, _, _) in enumerate(ops) if op == "next_child_id"]
     suffix = ops[cut-1:]
     expect([op for op, _, _ in suffix], [
-        "index_mut", "next_child_id", "branch", "clone", "from", "clone", "new", "new",
+        "index_mut", "next_child_id", "branch", "clone", "from", "clone",
         "with_task", "new", "start_chain", "branch", "index_mut", "clone", "insert",
     ] + ["from_residual"] * 10)
     args = [a for _, a, _ in suffix]
@@ -71,20 +71,30 @@ def specialize(folder: Path) -> str:
     path = (dest[2], [[0, 0]])
     expect(source(bind, args[3][0]), path)
     expect(args[4], [dest[3]])
-    for i in (5, 13):
+    for i in (5, 11):
         expect(source(bind, args[i][0]), (dest[4], []))
-    expect(args[8][1], dest[5])
-    expect(source(bind, args[10][1]), path)
-    expect(source(bind, args[10][2]), (dest[8], []))
-    expect(bind[args[10][6]]["Aggregate"][0]["Adt"][1], 2)  # ChainKind::Task
-    expect(args[11], [dest[10]])
-    child = (dest[11], [[0, 0]])
-    expect(source(bind, args[12][1]), child)
-    expect(args[14][1], dest[13])
-    backing, parts = bind[args[14][2]]["Aggregate"]
+    # Only access is cloned before reservation. No intermediate context
+    # or argument wrapper. Move the captured Option directly into with_task.
+    earlier = [n for n, _, _ in ops[:cut] if n in ("clone", "with_args", "chain_args", "with_task")]
+    expect(earlier, ["clone"])
+    chain, = [t for t in crate["type_decls"] if t and name(t) == (*queue["S"].split("::"), "chain", "Chain")]
+    fields = [field["name"] for field in chain["kind"]["Struct"]]
+    expect(source(bind, args[6][0]), (dest[0], [[None, fields.index("ctx")]]))
+    expect(args[6][1], dest[5])
+    supplied, = [i for i, x in enumerate(captured) if x.get("Move", {}).get("kind") == {"Local": 4}]
+    moved = bind[args[6][2]]["Use"][0]["Move"]
+    expect((local(moved), list(values(moved, "Field"))), (1, [[None, supplied]]))
+    expect(source(bind, args[8][1]), path)
+    expect(source(bind, args[8][2]), (dest[6], []))
+    expect(bind[args[8][6]]["Aggregate"][0]["Adt"][1], 2)  # ChainKind::Task
+    expect(args[9], [dest[8]])
+    child = (dest[9], [[0, 0]])
+    expect(source(bind, args[10][1]), child)
+    expect(args[12][1], dest[11])
+    backing, parts = bind[args[12][2]]["Aggregate"]
     expect(backing["Adt"][1], 0)  # TaskBacking::Chain
     expect(source(bind, local(parts[0])), child)
-    expect(source(bind, args[14][3]), owner)
+    expect(source(bind, args[12][3]), owner)
     result = bind[local(bind[0]["Aggregate"][1])]["Aggregate"][1]
     expect([source(bind, local(x)) for x in result[:2]], [(dest[4], []), child])
 
@@ -103,8 +113,7 @@ def specialize(folder: Path) -> str:
     # The task seed moves into the closure and then into the child
     # reached through the successful push, before enqueue. Count neither
     # move as a copy of the item held by the seed's Arc.
-    chain, = [t for t in crate["type_decls"] if t and name(t) == (*queue["S"].split("::"), "chain", "Chain")]
-    slot = [field["name"] for field in chain["kind"]["Struct"]].index("seed")
+    slot = fields.index("seed")
     defaults, = [c for c in values(start, "Call") if local(c["dest"]) == local(pushed[slot]["Move"])]
     expect(name(fs[defaults["call"]["func"]["Regular"]["kind"]["Fun"]]),
            ("runvil_runtime", "execute", "section_context", None, "default"))
@@ -121,7 +130,7 @@ def specialize(folder: Path) -> str:
     for d, r in stores:
         alias = bind[local(d)]["Ref"]
         expect(alias["kind"], "Mut")
-        expect(local(alias["place"]), dest[12])
+        expect(local(alias["place"]), dest[10])
         src = bind[r["Use"][0]["Move"]["kind"]["Local"]]["Use"][0]["Move"]
         expect((local(src), list(values(src, "Field"))), (1, [[None, capture]]))
     return """abbrev Seeds := UInt32 → ClearEnded.TaskSeed

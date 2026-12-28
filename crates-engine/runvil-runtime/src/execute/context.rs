@@ -199,9 +199,8 @@ impl ChainStore {
 /// this chain's store, and its reporting handles, so it advances the same
 /// turn counter.
 /// The three sanctioned forks: [`with_task`](Self::with_task) giving a
-/// spawned chain its own task emitter and turn counter,
-/// [`with_args`](Self::with_args) giving the chain of a `call` or a
-/// `tasks.spawn` the arguments it was passed, and
+/// spawned chain its own task emitter, turn counter and any supplied arguments,
+/// [`with_args`](Self::with_args) giving a `call` the arguments it was passed, and
 /// [`with_prompt`](Self::with_prompt) giving the chain of an `execute`
 /// another of the run's prompts to run, with its arguments and a store of
 /// its own.
@@ -521,8 +520,7 @@ impl ChainState {
         self.shared.refusal.as_ref()
     }
 
-    /// The context a contained chain runs under when a `call` or a
-    /// `tasks.spawn` passed it arguments: `args` in place of the caller's.
+    /// The context a `call` runs under with `args` in place of the caller's.
     /// An object is the chain's arguments as given, and a string is the
     /// one field `text` of them. The prompt's `args` declaration describes
     /// what a caller passes a chain that starts the prompt, so nothing
@@ -561,21 +559,22 @@ impl ChainState {
         })
     }
 
-    /// The context a spawned task chain runs under: an emitter stamping
-    /// the chain's own `task` on every report, and `turns` in place of the
-    /// run's counter, so its turn numbers, and `tasks.status`'s `turns`,
-    /// count only its own rounds.
+    /// A spawned chain reports under its own task and counts only its own
+    /// rounds. It shares the parent's arguments unless given its own.
     #[must_use]
-    pub(super) fn with_task(&self, task: TaskId, turns: Arc<AtomicU32>) -> Self {
+    pub(super) fn with_task(&self, task: TaskId, args: Option<serde_json::Value>) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
             prompt: Arc::clone(&self.prompt),
             store: self.store.as_ref().map(Arc::clone),
             reporting: ReportingHandles {
                 emitter: Arc::new(self.reporting.emitter.for_task(task)),
-                turns,
+                turns: Arc::new(AtomicU32::new(0)),
             },
-            args: Arc::clone(&self.args),
+            args: match args {
+                Some(args) => Arc::new(chain_args(args)),
+                None => Arc::clone(&self.args),
+            },
         }
     }
 }

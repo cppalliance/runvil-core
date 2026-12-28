@@ -412,7 +412,7 @@ run_cmd do
       ``Teardown.payloads,
       ``ClearEnded.cleared, ``ClearEnded.idempotent,
       ``ForkContext.reporting, ``ForkContext.stopped, ``ForkContext.spawn_text,
-      ``ForkContext.release_counts,
+      ``ForkContext.release_counts, ``ForkContext.spawn_references,
       ``ForTask.lineage, ``ForTask.inherits_closure,
       ``ChainArgs.text, ``ChainArgs.unchanged, ``ChainArgs.once,
       ``GrowingArena.snapshot, ``GrowingArena.closed_after_growth, ``GrowingArena.room,

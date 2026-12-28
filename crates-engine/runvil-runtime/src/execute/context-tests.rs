@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use runvil_engine_types::ids::{ChainId, TaskId};
 use runvil_engine_types::packs::Prelude;
@@ -185,13 +185,31 @@ fn forks_swap_only_their_own_fields() {
     assert!(Arc::ptr_eq(&ctx.shared, &chain.shared));
     assert_eq!(**ctx.args(), json!({}));
 
-    let turns = Arc::new(AtomicU32::new(7));
+    ctx.turns().store(7, Ordering::Relaxed);
     let task: TaskId = "0.4".parse().expect("a task id parses");
-    let arm = ctx.with_task(task.clone(), Arc::clone(&turns));
-    assert!(Arc::ptr_eq(arm.turns(), &turns));
+    let arm = ctx.with_task(task.clone(), None);
+    assert!(Arc::ptr_eq(ctx.args(), arm.args()));
+    assert_eq!(arm.turns().load(Ordering::Relaxed), 0);
+    assert_eq!(ctx.turns().load(Ordering::Relaxed), 7);
     assert!(Arc::ptr_eq(&ctx.shared, &arm.shared));
     assert_eq!(arm.emitter().task(), &task);
     assert_eq!(ctx.emitter().task(), &TaskId::from(ChainId::root()));
+}
+
+#[test]
+fn a_task_moves_supplied_text_and_leaves_the_parent_arguments_alone() {
+    let parent = test_state(&test_prompt()).with_args(json!({ "n": 1 }));
+    let before = Arc::strong_count(parent.args());
+    let text = "worker input".to_owned();
+    let buffer = text.as_ptr();
+    let task = "0.1".parse().expect("a task id parses");
+    let worker = parent.with_task(task, Some(serde_json::Value::String(text)));
+    let stored = worker.args()["text"].as_str().expect("a text argument");
+    assert_eq!(stored, "worker input");
+    assert_eq!(stored.as_ptr(), buffer);
+    assert_eq!(Arc::strong_count(worker.args()), 1);
+    assert_eq!(Arc::strong_count(parent.args()), before);
+    assert_eq!(**parent.args(), json!({ "n": 1 }));
 }
 
 #[test]
@@ -294,10 +312,7 @@ fn a_prompt_fork_swaps_the_prompt_the_arguments_and_the_store_and_keeps_the_rest
 
     // The other forks keep the prompt and the store.
     let task: TaskId = "0.3.1".parse().expect("a task id parses");
-    for fork in [
-        child.with_args(json!("text")),
-        child.with_task(task, Arc::new(AtomicU32::new(0))),
-    ] {
+    for fork in [child.with_args(json!("text")), child.with_task(task, None)] {
         assert_eq!(fork.prompt().file(), "review.md");
         assert!(std::ptr::eq(held(&fork), held(&child)));
     }
@@ -385,7 +400,7 @@ fn a_test_model_set_replaces_the_set_of_the_runs_own_prompt_alone() {
 fn a_task_fork_reports_into_the_shared_buffer_under_its_own_task() {
     let ctx = test_state(&test_prompt());
     let task: TaskId = "0.1".parse().expect("a task id parses");
-    let arm = ctx.with_task(task.clone(), Arc::new(AtomicU32::new(0)));
+    let arm = ctx.with_task(task.clone(), None);
     ctx.emitter().report(
         "Only",
         runvil_engine_types::event_lifecycle::SECTION_STARTED,

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — spawning built a temporary chain context
+
+[Spawn preparation](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) used to clone or replace arguments in a temporary context before checking the model, target, access and child ID. [The task constructor](../crates-engine/runvil-runtime/src/execute/context.rs) then copied the handles again. With a store, the old path acquired nine references with supplied arguments or ten with inherited arguments. The single fork takes three or four respectively. The JSON payload was already moved or shared. [ForkContext](Runvil/crates-engine/runvil-runtime/src/execute/context/ForkContext.lean) counts direct Arc operations separately from the emitter's sink. A duplicate reference breaks the proof. [Tests](../crates-engine/runvil-runtime/src/execute/context-tests.rs) check text buffer identity, inherited arguments and independent turns. Arena rejection can still follow construction.
+
 ## Proof coverage — spawn index and catchable errors
 
 Two temporary mutations compiled without changing the projections tested. Dropping `opts.index` in [tasks.spawn](../crates-engine/runvil-lua/src/__impl_tasks.lua) escaped the join, wait-list and argument checks. Changing [call_error](../crates-engine/runvil-lua/src/protocol/parse.rs) to return `Malformed` instead of `Argument` escaped the argument, join-key and initial index checks. [SpawnIndex](Runvil/crates-engine/runvil-lua/src/protocol/parse/SpawnIndex.lean) now guards the embedded script and follows both Rust item paths. The [argument adapter](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_call_args.py) checks the helper's constructor. These were verification gaps found with deliberate changes. No shipping defect was observed.

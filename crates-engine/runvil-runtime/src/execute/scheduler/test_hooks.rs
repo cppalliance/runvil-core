@@ -51,9 +51,7 @@ impl Scheduler {
                 )
                 .expect("the wedged chain's access forks");
             let exec = access.id();
-            let child_ctx = self
-                .ctx
-                .with_task(task.clone(), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+            let child_ctx = self.ctx.with_task(task.clone(), None);
             let wedge = self
                 .start_chain(
                     lineage,

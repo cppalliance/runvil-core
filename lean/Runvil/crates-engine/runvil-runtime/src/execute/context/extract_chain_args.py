@@ -10,7 +10,7 @@ ARGS = "--start-from runvil_runtime::execute::context::chain_args"
 
 def specialize(folder: Path) -> str:
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    # execute is checked in extract_children. Calls and spawns share with_args.
+    # Execute is checked in extract_children and spawn in extract_fork_context.
     ctx = (root / "crates-engine/runvil-runtime/src/execute/context.rs").read_text("utf8")
     constructor, = re.findall(r"pub\(super\) fn with_args\(.*?\n    }", ctx, flags=re.S)
     if constructor.count("args") != 5 or "args: Arc::new(chain_args(args))," not in constructor:

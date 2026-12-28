@@ -67,9 +67,9 @@ def specialize(folder: Path) -> str:
     start = body(("chain", None, "start_chain"),
                  "b96e4ca43f6299f3ed96b591200a1ddb9a868678c0df2d125090836160c4f995")
     path = ("tasks", None, "dispatch_spawn")
-    dispatch = body(path, "b7fb3f526a328242f4d4e13501886827e4670c33255bd77d1f59dfc81f32b82a")
+    dispatch = body(path, "3ae2e0194fb674448657bc1f0a6631740c024b50fa6e2147c213204f16adfe22")
     prepare = body((*path, None, "call_once"),
-                   "54710bcb1d76433fcaa538f5c424d199cd25e55ebe6b6ec34e74ac9012ec2eb4")
+                   "1786ea554efc5085ac44f35f96c743675bdd12681585bf7c25cd4649a7c627a6")
     push, _, returned = calls(start)[-1]
     ops = calls(prepare)
     i, = [i for i, (n, _, _) in enumerate(ops) if n == "start_chain"]
