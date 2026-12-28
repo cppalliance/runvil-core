@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.run.ReceiptReply
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Resume
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.ResumeDelay
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Focus
@@ -126,6 +127,47 @@ open Suspended Tasks Tasks.Delivery
 open DispatchReply (State Payload)
 variable {E : Type}
 
+/-- The receipt proof keeps tool call sites in the effect payload.
+    The routing proof uses opaque payloads for these fields. Map the
+    pending entries with the same projection before and after the reply.
+    This map is a mathematical view, never a scheduler operation. -/
+private def entry {A : Type} (project : Apply.Data A → Payload E)
+    (w : Extracted.Waiting (Apply.Data A)) : Extracted.Waiting (Payload E) :=
+  ⟨w.chain, match w.resume with
+    | .Infer r d => .Infer r (d.map project)
+    | .Chat r d => .Chat r (d.map project)
+    | .Render x => .Render (project x)
+    | .ToolCall t => .ToolCall ⟨project t.metadata, ⟨project t.access.value, t.access.id⟩, t.changes_files⟩
+    | .Vfs x => .Vfs (project x)
+    | .ToolVfs => .ToolVfs
+    | .Timer x => .Timer (project x)⟩
+
+def fileView {A : Type}
+    (project : Apply.Data A → Payload E)
+    (s : Apply.State A (Payload E) (State E)) : State E :=
+  {s.rest with effects := ⟨s.effects.outstanding.map (fun _ => Option.map (entry project)),
+    s.effects.issued, s.effects.withdrawn, s.effects.next_effect, s.effects.next_round⟩}
+
+/-- File results, including errors and drops, leave every suspended
+    caller unchanged. The table loses just this file ID in both views. -/
+theorem file_reply {A : Type}
+    (project : Apply.Data A → Payload E)
+    (h : Apply.Handlers A (Payload E) (State E))
+    (finish : Receipts.Finish A (Payload E) (State E))
+    (s : Apply.State A (Payload E) (State E)) (k : UInt64) (chain : UInt32)
+    (reply : Receipts.Payment A) (active : s.phase = .Running)
+    (file : s.effects.outstanding[k]? = some (some ⟨chain, .ToolVfs⟩)) :
+    (fileView project s).effects.outstanding[k]? = some (some ⟨chain, .ToolVfs⟩) ∧
+    ∃ next, Public.resume (Apply.router h finish) ⟨s⟩ k reply.reply = .ok ⟨next⟩ ∧
+      (∀ i, Routing.watch (fileView project next) i = Routing.watch (fileView project s) i) ∧
+      ∀ j : UInt64, (fileView project next).effects.outstanding[j]? =
+        if k = j then none else (fileView project s).effects.outstanding[j]? := by
+  refine ⟨by simp [fileView, file, entry], _, Receipts.paid h finish s k chain reply (by simp [active]) file, fun _ => rfl, ?_⟩
+  intro j
+  by_cases eq : k = j
+  · subst j; simp [fileView, Router.paid]
+  · simp [fileView, Router.paid, Std.HashMap.getElem?_erase, eq]
+
 /-- An interval between scheduler turns. The state entering a child
     notification already has the child's new status. The cost counts
     task-path elements copied by timer recovery and child notification,
@@ -144,6 +186,16 @@ inductive Notifications (i : UInt32) (allowed : Timers.Hooks E → Prop) : State
       Notifications i allowed s m n → m.effects.outstanding[k]? = some none →
       Router.resume h ⟨m.effects, .Running, m⟩ k answer = .ok next →
       Notifications i allowed s {next.rest with effects := next.effects} n
+  | receipt {s n} {A : Type}
+      (project : Apply.Data A → Payload E)
+      (h : Apply.Handlers A (Payload E) (State E))
+      (finish : Receipts.Finish A (Payload E) (State E))
+      (m next : Apply.State A (Payload E) (State E)) (k : UInt64) (chain : UInt32)
+      (reply : Receipts.Payment A) :
+      Notifications i allowed s (fileView project m) n → m.phase = .Running →
+      m.effects.outstanding[k]? = some (some ⟨chain, .ToolVfs⟩) →
+      Public.resume (Apply.router h finish) ⟨m⟩ k reply.reply = .ok ⟨next⟩ →
+      Notifications i allowed s (fileView project next) n
   | child {s m out n} (h : DispatchReply.Hooks E) (tasks : Delivery.Arena E) (child verdict copies) :
       Notifications i allowed s m n →
       DispatchReply.metered h { m with tasks } i child = .ok ((verdict, out), copies) →
@@ -184,6 +236,18 @@ private theorem unchanged {i : UInt32} {s out : State E} {n : Nat}
       · simpa [Router.paid, Std.HashMap.getElem?_erase, same] using live
     · intro id absent
       simp [Router.paid, Std.HashMap.getElem?_erase, ih.2.2.2 id absent]
+  | @receipt n A project h finish m next k chain reply _ active file run ih =>
+    obtain ⟨_, actual, paid, same, erased⟩ := file_reply project h finish m k chain reply active file
+    rw [paid] at run
+    cases run
+    refine ⟨(same i).trans ih.1, ih.2.1, ⟨?_, ?_⟩⟩
+    · intro id w live
+      rw [erased] at live
+      split at live
+      · contradiction
+      · exact ih.2.2.1 id w live
+    · intro id missing
+      rw [erased, ih.2.2.2 id missing, ite_self]
   | @child m out n h tasks child verdict copies _ run ih =>
     have same : m.chains.states i = s.chains.states i := congrArg Prod.fst ih.1
     rw [DispatchReply.skip_notify h { m with tasks } child i

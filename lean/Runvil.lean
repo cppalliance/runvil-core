@@ -18,6 +18,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Inbox
 import Runvil.«crates-engine».«runvil-engine-types».src.Emitter
 import Runvil.crates.«runvil-vfs».src.handle.Claims
+import Runvil.«crates-engine».«runvil-runtime».src.execute.run.ReceiptReply
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.RequestFile
 import Runvil.crates.«runvil-vfs».src.Handle
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
@@ -1078,6 +1079,8 @@ run_cmd do
       ``Requests.consumes, ``Admit.resume_head,
       ``Admit.Waiting.survives, ``Admit.Waiting.service, ``Admit.Waiting.unopened,
       ``Admit.Waiting.Slots.protected_slot, ``Admit.Waiting.dispatched,
+      ``Receipts.compact, ``Receipts.range, ``Receipts.paid, ``Receipts.round_trip,
+      ``Receipts.range_reply, ``Deferred.file_reply,
       ``Suspended.Routing.message, ``Deferred.duplicate, ``Deferred.preserved,
       ``Deferred.parent, ``Deferred.return_once, ``Deferred.parent_plan, ``Deferred.dispatch_next,
       ``Status.status_at_dispatch, ``Status.initially_unarmed, ``Status.answered,
