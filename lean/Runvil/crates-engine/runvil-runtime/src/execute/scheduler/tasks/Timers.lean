@@ -467,6 +467,29 @@ theorem unrelated_join (fired : Bool) (found : s.tasks.entries t = some e)
   simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
     ↓reduceIte, samePut, indexAt, parked]
 
+/-- A timer that settles while its owner is waiting for a synchronous
+    child or a deferred request must not consume a resumption ticket. -/
+theorem protected_wait (fired : Bool) (found : s.tasks.entries t = some e)
+    (live : e.state.is_live = ok true)
+    (p : Payload E) (parked : (s.chains.states e.owner).parked = some (.Deferred p) ∨
+      ((s.chains.states e.owner).parked = some (.Simple p) ∧ h.blocked e.owner p = .Call)) :
+    resolve h s t fired = pure (ok (), settled s t e fired) := by
+  by_cases recover : fired = false → h.cancelRead = false
+  · have skip : DispatchReply.endWait (s.chains.states e.owner) t =
+        ok (false, s.chains.states e.owner) := by
+      unfold DispatchReply.endWait
+      rcases parked with saved | ⟨saved, _⟩ <;> rw [saved]
+    rw [live_timer h s t e fired found live recover]
+    rcases parked with saved | ⟨saved, cause⟩
+    · simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
+        ↓reduceIte, samePut, indexAt, saved]
+    · simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
+        ↓reduceIte, samePut, indexAt, saved, cause]
+  · have dropped : fired = false := by cases fired <;> simp_all
+    have canceled : h.cancelRead = true := by cases eq : h.cancelRead <;> simp_all
+    subst fired
+    exact canceled_run h s t e found live canceled
+
 /-- A deferred operation and an answered join can both appear queued.
     Only the latter may bypass admission on timeout. A live timer of
     the deferred chain settles without consuming its place in line,
@@ -476,17 +499,6 @@ theorem deferred (fired : Bool) (found : s.tasks.entries t = some e)
     (live : e.state.is_live = ok true)
     (p : Payload E) (parked : (s.chains.states e.owner).parked = some (.Deferred p)) :
     resolve h s t fired = pure (ok (), settled s t e fired) := by
-  by_cases recover : fired = false → h.cancelRead = false
-  · have skip : DispatchReply.endWait (s.chains.states e.owner) t =
-        ok (false, s.chains.states e.owner) := by
-      unfold DispatchReply.endWait
-      rw [parked]
-    rw [live_timer h s t e fired found live recover]
-    simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
-      ↓reduceIte, samePut, indexAt, parked]
-  · have dropped : fired = false := by cases fired <;> simp_all
-    have canceled : h.cancelRead = true := by cases eq : h.cancelRead <;> simp_all
-    subst fired
-    exact canceled_run h s t e found live canceled
+  exact protected_wait h s t e fired found live p (.inl parked)
 
 end Runvil.Timers

@@ -126,15 +126,16 @@ theorem back {A E : Type} (order : Earlier a) (trace : History a live)
     Release.recipient a i = some j ∧
     History a (handoff live i j) ∧ handoff live i j j ∧ ¬handoff live i j i ∧
     ∃ c, c.suspended = some {r with answer := some response} ∧
+      c.parked = (s.chains.states j).parked ∧
       Routing.inlineAnswer internal s j response =
         .ok (.ok (), {s with chains := s.chains.put j c, ready := s.ready ++ [j]}) := by
   intro response
   have sent : Release.recipient a i = some j := by rw [Release.recipient, link]; rfl
   have earlier := below order (i := i) (j := j) (by rw [link]; rfl)
   have ne : i ≠ j := by intro eq; subst j; omega
-  obtain ⟨c, ok, saved, _⟩ := accepts_once internal _ r waiting free response response
+  obtain ⟨c, ok, saved, parked, _⟩ := accepts_once internal _ r waiting free response response
   exact ⟨sent, .resume trace active sent, .inl rfl, by simp [handoff, ne],
-    c, saved, Children.inline_spec internal s j response _ c ok⟩
+    c, saved, parked, Children.inline_spec internal s j response _ c ok⟩
 
 /-- Earlier heads can be observed at different times. All that is
     needed is a current-chain history at each observation. -/

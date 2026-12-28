@@ -86,6 +86,33 @@ theorem success (s : Board R) (plan : List Action) (h : (applyPlan s plan).1 = t
       simp [good.1, ih good.2]
   rw [(exact_prefix s plan).2, all]
 
+/-- Neither a successful plan nor an aborted prefix can schedule an
+    unselected chain or clear its pause. -/
+theorem untouched (s : Board R) (plan : List Action) (i : UInt32)
+    (skip : i ∉ plan.map Action.id) (absent : i ∉ s.ready)
+    {p : Pause R} (paused : s.parked i = some p) :
+    i ∉ (applyPlan s plan).2.ready ∧ (applyPlan s plan).2.parked i = some p := by
+  induction plan generalizing s with
+  | nil => exact ⟨absent, paused⟩
+  | cons act rest ih =>
+    simp only [List.map_cons, List.mem_cons, not_or] at skip
+    have tail := skip.2
+    cases act with
+    | resumed j =>
+      have other : i ≠ j := skip.1
+      rw [applyPlan]
+      apply ih _ tail
+      · simp [enqueue, write, absent, other]
+      · simp [enqueue, write, other, paused]
+    | started j ok =>
+      have other : i ≠ j := skip.1
+      cases ok
+      · simp [applyPlan, write, other, absent, paused]
+      · simp only [applyPlan, ↓reduceIte]
+        apply ih _ tail
+        · simp [enqueue, write, absent, other]
+        · simp [enqueue, write, other, paused]
+
 /-- Resumption clears the Queued marker only. In particular, an already
 parked request survives admission, even if the remaining plan fails. -/
 theorem deferred (s : Board R) (plan : List Action) (i : UInt32) (r : R)
