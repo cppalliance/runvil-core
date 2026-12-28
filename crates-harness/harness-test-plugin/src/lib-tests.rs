@@ -586,7 +586,12 @@ fn delete_pack(call: &mut RvCall) -> RvStatus {
 /// instance that `call` holds, a step that follows no file request and
 /// is lent the resources `resources`.
 fn step_lent(call: &mut RvCall, tool: &str, arguments: &str, resources: &str) -> RvStatus {
-    let args = step_args(size_of_u32::<RvToolCallArgs>(), tool, arguments, ptr::null());
+    let args = step_args(
+        size_of_u32::<RvToolCallArgs>(),
+        tool,
+        arguments,
+        ptr::null(),
+    );
     call.verb = RV_TOOL_CALL;
     call.args = (&raw const args).cast();
     call.resources = rv_str(resources);
@@ -1471,12 +1476,7 @@ fn step_later(call: &mut RvCall, wake: unsafe extern "C" fn(*mut c_void)) -> RvS
             ctx: waker_ctx(),
             wake,
         },
-        ..step_args(
-            size_of_u32::<RvToolCallArgs>(),
-            "later",
-            "{}",
-            ptr::null(),
-        )
+        ..step_args(size_of_u32::<RvToolCallArgs>(), "later", "{}", ptr::null())
     };
     call.verb = RV_TOOL_CALL;
     call.args = (&raw const args).cast();
