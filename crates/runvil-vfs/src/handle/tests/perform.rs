@@ -322,6 +322,57 @@ fn a_read_refuses_invalid_line_bounds_with_the_reason() -> Result<(), VfsError> 
 }
 
 #[test]
+fn invalid_start_and_missing_start_fail_before_reading_a_missing_file() -> Result<(), VfsError> {
+    let access = access(&VfsRef::default())?;
+    let at = |reason| ("/missing.txt".to_owned(), reason);
+    for op in [
+        read("/missing.txt", None, Some(2)),
+        read_numbered("/missing.txt", None, Some(2)),
+    ] {
+        assert_eq!(
+            range_refusal(&access, &op),
+            at("start is required when end is given")
+        );
+    }
+    for op in [
+        read("/missing.txt", Some(0), None),
+        read("/missing.txt", Some(-3), Some(2)),
+        read_numbered("/missing.txt", Some(0), None),
+        read_numbered("/missing.txt", Some(-1), Some(4)),
+    ] {
+        assert_eq!(range_refusal(&access, &op), at("start must be at least 1"));
+    }
+    assert!(matches!(
+        access.perform(&read("/missing.txt", Some(3), Some(2))),
+        Err(VfsError::NotFound { path }) if path == "/missing.txt"
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_read_preserves_trailing_crlf_whole_file_and_strips_it_when_bounded() -> Result<(), VfsError> {
+    let access = access(&VfsRef::default())?;
+    access.write("/crlf.txt", b"first\r\nsecond\r\n")?;
+    assert_eq!(
+        text_of(&access, &read("/crlf.txt", None, None))?,
+        "first\r\nsecond\r\n"
+    );
+    assert_eq!(
+        text_of(&access, &read("/crlf.txt", Some(1), None))?,
+        "first\r\nsecond"
+    );
+    assert_eq!(
+        text_of(&access, &read("/crlf.txt", Some(1), Some(1)))?,
+        "first"
+    );
+    assert_eq!(
+        text_of(&access, &read_numbered("/crlf.txt", None, None))?,
+        "1| first\n2| second"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_numbered_read_prefixes_each_line_with_its_number_in_the_file() -> Result<(), VfsError> {
     let access = access(&VfsRef::default())?;
     let lines: Vec<String> = (1..=11).map(|line| format!("line {line}")).collect();

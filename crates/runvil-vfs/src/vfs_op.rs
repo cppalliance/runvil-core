@@ -49,10 +49,13 @@ pub enum VfsOp {
     },
     /// Reads the file at `path` as text.
     ///
-    /// With both bounds omitted, it reads the whole file. With `start`, it
-    /// reads a 1-based inclusive range of lines. An `end` given alone is
-    /// an error. A `start` past the last line reads as empty text,
-    /// whatever `end` is.
+    /// With both bounds omitted, it reads the whole file verbatim, preserving
+    /// any trailing newline. With `start`, it reads a 1-based inclusive range
+    /// of lines and strips one trailing `\r\n` or `\n` from the selected
+    /// range. An `end` given alone or a `start` below 1 fails with
+    /// [`VfsError::InvalidRange`] before reading the file. A `start` past the
+    /// last line reads as empty text, whatever `end` is, so `end < start` is
+    /// checked only after reading the file when `start` is within the file.
     Read {
         /// The path of the file.
         path: String,
@@ -62,7 +65,8 @@ pub enum VfsOp {
         end: Option<i64>,
     },
     /// Reads like `Read` and prefixes each line with its line number in
-    /// the file. The bounds work the same way.
+    /// the file. The bounds and validation order work the same way; every
+    /// line has one trailing `\r\n` or `\n` stripped before joining with `\n`.
     ReadNumbered {
         /// The path of the file.
         path: String,

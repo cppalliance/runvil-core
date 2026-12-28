@@ -18,7 +18,7 @@ def specialize(folder: Path) -> str:
     source = (root / "crates/runvil-vfs/src/handle.rs").read_text("utf8")
     parts = re.findall(r"(?ms)^fn (?:read_lines|strip_line_ending|plain_lines)\(.*?^}", source)
     if len(parts) != 3 or hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-            "26dc0e5063dc751093c8afb1ee00062fa9e287020e9a252c8c9382e88bf0a69c"):
+            "3145735d8445dc0c14c9c448c40795e8d37e8d0d7d3a09ebd7da5fc796bd5f98"):
         raise ValueError("review bounded read and selection operands")
     constants = {}
 

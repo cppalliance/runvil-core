@@ -987,13 +987,13 @@ fn read_lines(
         None => (1, None),
         Some(start) => (line_bound(start), end.map(line_bound)),
     };
-    let contents = access.read_string(path)?;
     if start == 0 {
         return Err(VfsError::InvalidRange {
             path: path.to_owned(),
             reason: START_TOO_LOW,
         });
     }
+    let contents = access.read_string(path)?;
     let mut line_count = 0usize;
     let mut offset = 0usize;
     let mut start_byte = 0usize;
