@@ -52,11 +52,14 @@ impl PluginSet {
     /// Plugin's Packs.
     #[must_use]
     pub fn attach_with(self: &Arc<Self>, resources: &HostResources) -> AttachedPlugins {
-        let entries: Vec<_> = self
-            .plugins
-            .iter()
-            .map(|plugin| plugin.attach_with(resources))
-            .collect();
+        let entries: Vec<_> = match host_plugin_loader::read_resources(resources) {
+            Ok(snapshot) => self
+                .plugins
+                .iter()
+                .map(|plugin| plugin.attach_snapshot(&snapshot))
+                .collect(),
+            Err(error) => self.plugins.iter().map(|_| Err(error.clone())).collect(),
+        };
         AttachedPlugins {
             set: Arc::clone(self),
             attachments: entries.into(),
@@ -80,10 +83,11 @@ impl PluginSet {
         resources: &HostResources,
     ) -> Result<AttachedPlugins, Error> {
         let selected_set = self.selected_view(plugins)?;
+        let snapshot = host_plugin_loader::read_resources(resources)?;
         let mut entries = Vec::with_capacity(selected_set.plugins.len());
         for plugin in &selected_set.plugins {
             if plugins.iter().any(|name| name == plugin.name()) {
-                entries.push(Ok(plugin.attach_with(resources)?));
+                entries.push(Ok(plugin.attach_snapshot(&snapshot)?));
             } else {
                 entries.push(Err(Error::setup(
                     "plugins",
@@ -138,6 +142,7 @@ impl AttachedPlugins {
             attached: self.clone(),
             resources,
             runs: vec![None; count],
+            restore_runs: vec![None; count],
         }
     }
 }
@@ -145,13 +150,15 @@ impl AttachedPlugins {
 /// One execution scope across [`AttachedPlugins`].
 ///
 /// Sibling Packs belonging to the same C Plugin share one lazily started
-/// [`RunHandle`] within a [`PluginRun`]. Dropping the [`PluginRun`] and all
-/// [`Pack`]s opened from it ends every started Plugin run before releasing the
+/// [`RunHandle`] within a [`PluginRun`]. Restored Packs use separate empty-resource
+/// runs so replay never reads live `HostResources`. Dropping the [`PluginRun`] and
+/// all [`Pack`]s opened from it ends every started Plugin run before releasing the
 /// Host attachments.
 pub struct PluginRun {
     attached: AttachedPlugins,
     resources: HostResources,
     runs: Vec<Option<Result<Arc<RunHandle>, Error>>>,
+    restore_runs: Vec<Option<Result<Arc<RunHandle>, Error>>>,
 }
 
 impl fmt::Debug for PluginRun {
@@ -261,6 +268,19 @@ impl PluginRun {
             .map_err(Clone::clone)
     }
 
+    fn restore_run_for_slot(
+        &mut self,
+        PluginSlot(index): PluginSlot,
+    ) -> Result<&Arc<RunHandle>, Error> {
+        let attachment = self.attached.attachments[index]
+            .as_ref()
+            .map_err(Clone::clone)?;
+        self.restore_runs[index]
+            .get_or_insert_with(|| attachment.begin_run(HostResources::new()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn create_installed(
         &mut self,
         installed: &Installed,
@@ -284,6 +304,14 @@ impl PluginRun {
                 }
             }
             Ok(PackBinding::Plugin(slot)) => {
+                if let CreateMode::Restore {
+                    recorded_tools,
+                    metadata,
+                } = mode
+                {
+                    let run = Arc::clone(self.restore_run_for_slot(*slot)?);
+                    return run.restore_pack(&installed.info.fqn, recorded_tools, metadata);
+                }
                 let run = Arc::clone(self.run_for_slot(*slot)?);
                 match (mode, override_resources) {
                     (CreateMode::Live { required: true }, Some(res)) => {
@@ -298,13 +326,7 @@ impl PluginRun {
                     (CreateMode::Live { required: false }, None) => {
                         run.extra_pack(&installed.info.fqn)
                     }
-                    (
-                        CreateMode::Restore {
-                            recorded_tools,
-                            metadata,
-                        },
-                        _,
-                    ) => run.restore_pack(&installed.info.fqn, recorded_tools, metadata),
+                    (CreateMode::Restore { .. }, _) => unreachable!(),
                 }
             }
         }

@@ -81,8 +81,20 @@ impl Plugin {
         resources: &HostResources,
     ) -> Result<Arc<Attachment>, Error> {
         let resource_text = read_resources(resources)?;
+        self.attach_snapshot(&resource_text)
+    }
+
+    /// Attaches a new Host using a pre-read JSON object snapshot so multiple
+    /// Plugins attached together observe the exact same environment.
+    ///
+    /// # Errors
+    /// Returns the Plugin's refusal, callback misuse or failing status.
+    pub fn attach_snapshot(
+        self: &Arc<Self>,
+        resource_text: &str,
+    ) -> Result<Arc<Attachment>, Error> {
         let mut call = RvCall {
-            resources: session::rv_str(&resource_text),
+            resources: session::rv_str(resource_text),
             ..new_call(RV_HOST_ATTACH, self.instance.plugin)
         };
         let (status, session) = session::open(RV_HOST_ATTACH, |ctx| {

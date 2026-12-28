@@ -648,3 +648,50 @@ async fn preloaded_plugin_keeps_its_load_env_and_readiness_failures_are_isolated
         .expect("ready panic caught");
     assert_eq!(boom_err.message, "the Pack panicked in ready");
 }
+
+#[tokio::test]
+async fn attach_reads_resources_once_and_restore_never_calls_live_readers() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (set, _) = PluginSet::builder()
+        .with_plugin(runvil_plugin_sdk::entry::<SiblingPlugin>)
+        .with_plugin(runvil_plugin_sdk::entry::<UnusedPlugin>)
+        .build();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&reads);
+    let mut res = HostResources::new();
+    res.provide("acme/res", move || {
+        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+        Some(json!(format!("snap-{n}")))
+    })
+    .unwrap();
+    let _attached = set.attach_with(&res);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Restore on a run backed by a panicking reader must succeed without calling it.
+    let mut panic_res = HostResources::new();
+    panic_res
+        .provide("acme/res", || -> Option<Value> {
+            panic!("restore must never read live resources");
+        })
+        .unwrap();
+    let attached = set.attach();
+    let mut run = attached.begin_run(panic_res);
+    let restored = run.restore_pack("acme/alpha", &[], &json!({}));
+    let restored_pack = match restored {
+        Ok(pack) => pack,
+        Err(error) => panic!("restore must not call live readers: {error}"),
+    };
+    assert!(restored_pack.ready().await.is_ok());
+
+    // A panicking reader during attach_with fails every slot without calling Plugins.
+    let mut panic_attach = HostResources::new();
+    panic_attach
+        .provide("acme/res", || -> Option<Value> {
+            panic!("attach reader exploded");
+        })
+        .unwrap();
+    let failed_attach = set.attach_with(&panic_attach);
+    assert!(failed_attach.pack_state("acme/alpha").unwrap().is_err());
+    assert!(failed_attach.pack_state("acme/beta").unwrap().is_err());
+}

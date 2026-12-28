@@ -83,7 +83,12 @@ pub(crate) const fn zero_str() -> runvil_plugin_sys::RvStr {
 
 /// Reads `resources` once before invoking a Plugin, turning a panicking
 /// reader into a `ToolOther` error without quoting any resource value.
-pub(crate) fn read_resources(resources: &HostResources) -> Result<String, Error> {
+/// Read `resources` into a JSON object snapshot, catching panicking readers
+/// without quoting resource values.
+///
+/// # Errors
+/// Returns [`ErrorCode::ToolOther`] if a reader fails or panics.
+pub fn read_resources(resources: &HostResources) -> Result<String, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         host_resources::resource_text(resources)
     }))

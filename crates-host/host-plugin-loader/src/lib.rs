@@ -139,5 +139,6 @@ pub use plugin::{
     HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
     insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_dir_with,
     load_plugin_file, load_plugin_file_with, load_plugin_with, make_report, pack_failure,
+    read_resources,
 };
 pub use scope::{Attachment, RunHandle};

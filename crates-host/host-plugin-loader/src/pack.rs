@@ -102,7 +102,7 @@ impl RunHandle {
         resources: &HostResources,
     ) -> Result<Arc<dyn Pack>, Error> {
         let resource_text = read_resources(resources)?;
-        self.make_pack(fqn, "\"required\"", resource_text)
+        self.make_pack(fqn, "\"required\"", resource_text, false)
     }
 
     /// Create an undeclared Pack. Its catalog may omit servers still starting.
@@ -125,7 +125,7 @@ impl RunHandle {
         resources: &HostResources,
     ) -> Result<Arc<dyn Pack>, Error> {
         let resource_text = read_resources(resources)?;
-        self.make_pack(fqn, "\"extra\"", resource_text)
+        self.make_pack(fqn, "\"extra\"", resource_text, false)
     }
 
     /// Restore one Pack using its recorded tools and public metadata. The caller
@@ -157,7 +157,7 @@ impl RunHandle {
         if input.len() > 16 * 1024 * 1024 {
             return Err(invalid_catalog("recorded catalog exceeds 16 MiB"));
         }
-        self.make_pack(fqn, &input, "{}".to_owned())
+        self.make_pack(fqn, &input, "{}".to_owned(), true)
     }
 
     fn make_pack(
@@ -165,12 +165,14 @@ impl RunHandle {
         fqn: &str,
         mode: &str,
         resource_text: String,
+        restored: bool,
     ) -> Result<Arc<dyn Pack>, Error> {
         let id = self.plugin().offered_id(fqn)?;
         let (instance, added, pending) = send_pack_new(self, fqn, mode, &resource_text)?;
         let handle = Arc::new(PackHandle {
             run: Arc::clone(self),
             instance,
+            restored,
         });
         let catalog = OnceLock::new();
         if !pending {
@@ -199,22 +201,14 @@ fn invalid_catalog(reason: impl Into<String>) -> Error {
     Error::from_text(ErrorCode::ToolOther, reason.into())
 }
 
-/// Return the waker slot and free the preparation resource snapshot on
-/// normal completion and cancellation alike.
-struct PreparationSlot<'a>(
-    &'a RunHandle,
-    Arc<crate::call::Parked>,
-    &'a AtomicBool,
-    &'a std::sync::Mutex<Option<String>>,
-);
+/// Return the waker slot on normal completion and cancellation alike.
+/// Keep the `RV_PACK_NEW` resource snapshot until preparation completes or the
+/// Pack drops, so retrying a cancelled `ready()` polls the same snapshot.
+struct PreparationSlot<'a>(&'a RunHandle, Arc<crate::call::Parked>, &'a AtomicBool);
 impl Drop for PreparationSlot<'_> {
     fn drop(&mut self) {
         self.0.plugin().slots.give_back(&self.1);
         self.2.store(false, Ordering::Release);
-        *self
-            .3
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -288,7 +282,6 @@ impl EntryPack {
             &self.handle.run,
             self.handle.run.plugin().slots.take(),
             &self.preparing,
-            &self.prep_resources,
         );
         if let Some(result) = self.catalog.get() {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -313,6 +306,10 @@ impl EntryPack {
             }
         })
         .await;
+        *self
+            .prep_resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let status = result.as_ref().map(|_| ()).map_err(Clone::clone);
         let _ = self.catalog.set(result);
         status
@@ -344,6 +341,8 @@ pub(crate) struct PackHandle {
     /// The pointer `RV_PACK_NEW` set, which each of the instance's calls
     /// passes back and the loader never reads through.
     instance: *mut c_void,
+    /// True for restored/replayed Packs so prelude opening never calls live readers.
+    pub(crate) restored: bool,
 }
 
 impl PackHandle {
