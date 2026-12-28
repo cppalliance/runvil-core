@@ -185,6 +185,22 @@ def specialize(folder: Path) -> str:
     check(calls["next"], [["into_iter"], ["into_iter"]])
     check(calls["abort_subtree"], [["1", "next.0"]])
     check(calls["abandon_owned_tasks"], [["1", "2", "OwnerAborted()"]])
+    # The retain callback must reject the captured chain ID. Merely
+    # checking the queue and capture would also accept an equality test.
+    check(calls["retain"], [["1." + str(sched.index("ready")), "closure(2)"]])
+    pred, = [f for f in funcs if f and path(f) == S + "::chain::abort_subtree::call_mut"]
+    check(project(pred), ["ne", "return"])
+    check(args["call_mut"], {"ne": [["2.0", "1.0"]]})
+    check(outputs["call_mut"], "ne")
+    op, = [s["kind"]["Call"] for s in pred["body"]["Structured"]["body"]["statements"]
+           if "Call" in s["kind"]]
+    check(path(funcs[op["call"]["func"]["Regular"]["kind"]["Fun"]]), "core::cmp::PartialEq::ne")
+    index, = [t for t in types if t and path(t) == S + "::chain::ChainIndex"]
+    check(index["item_meta"]["source_text"], "pub(in crate::execute::scheduler) struct ChainIndex(u32);")
+    root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
+    chain_rs = (root / "crates-engine/runvil-runtime/src/execute/scheduler/chain.rs").read_text("utf8")
+    derived = "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n" + index["item_meta"]["source_text"]
+    check(chain_rs.count(derived), 1)
     check(calls["index_mut"], [[chains, "2"]])
     check(calls["clear_ended"], [["index_mut"]])
     check(calls["take"], [[access]])
@@ -213,4 +229,7 @@ def children (a : Arena) (ids : List UInt32) (id : UInt32) :=
 
 def cleanup (abandon : UInt32 → State → State) (s : State) (id : UInt32) : State :=
   total ((abandon id s).{drop} id)
+
+def removeReady (ready : List UInt32) (id : UInt32) :=
+  ready.filter fun i => i != id
 """

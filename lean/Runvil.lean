@@ -1185,7 +1185,7 @@ run_cmd do
       ``Inbox.Messages.batch_exact, ``Inbox.Messages.receive_oldest,
       ``Inbox.Messages.receive_empty,
       ``Admission.retain_exact, ``Admission.drop_aborted_exact,
-      ``Admission.aborted_not_planned, ``Admission.clear_resets,
+      ``Admission.planned_queued, ``Admission.aborted_not_planned, ``Admission.clear_resets,
       ``Start.accepts_iff, ``Start.first_invalid, ``Start.refusal_preserved,
       ``Navigation.nesting_limit, ``Navigation.return_to_parent,
       ``Navigation.root_exhaustion,

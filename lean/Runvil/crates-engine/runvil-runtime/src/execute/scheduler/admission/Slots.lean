@@ -243,6 +243,21 @@ theorem drop_aborted_exact (s : State) (id : UInt32) :
 def Candidate.chain : Candidate → Nat
   | .resume id _ | .spawn id _ => id
 
+/-- Admission has no source of work outside the two pending queues. -/
+theorem planned_queued (s : State) (t : Tree) (c : Candidate) (admitted : c ∈ s.planned t) :
+    ∃ i : UInt32, c.chain = i.toNat ∧
+      (i ∈ s.resuming.map Prod.fst ∨ i ∈ s.spawned.map Prod.fst) := by
+  unfold State.planned at admitted
+  have queued := (plan_order _ _ _ _).1.subset admitted
+  rw [queue, List.mem_append, List.mem_mergeSort] at queued
+  rcases queued with resume | spawn
+  · obtain ⟨p, mem, rfl⟩ := List.mem_map.mp resume
+    obtain ⟨entry, live, rfl⟩ := List.mem_map.mp mem
+    exact ⟨entry.1, rfl, .inl (List.mem_map_of_mem live)⟩
+  · obtain ⟨⟨task, index⟩, mem, rfl⟩ := List.mem_map.mp spawn
+    obtain ⟨entry, live, eq⟩ := List.mem_map.mp (List.fst_mem_of_mem_zipIdx mem)
+    exact ⟨entry.1, eq.symm, .inr (List.mem_map_of_mem live)⟩
+
 /-- From the two cleaned queues the admission model cannot select the
     aborted chain, regardless of the tree or available capacity. -/
 theorem aborted_not_planned (s cleaned : State) (id : UInt32)
@@ -253,20 +268,11 @@ theorem aborted_not_planned (s cleaned : State) (id : UInt32)
   rw [drop_aborted_exact] at dropped
   cases dropped
   refine ⟨by simp [Std.HashSet.mem_erase], by simp, by simp, ?_⟩
-  intro t c admitted
-  unfold State.planned at admitted
-  have queued := (plan_order _ _ _ _).1.subset admitted
-  rw [queue, List.mem_append, List.mem_mergeSort] at queued
-  rcases queued with resume | spawn
-  · obtain ⟨p, mem, rfl⟩ := List.mem_map.mp resume
-    obtain ⟨entry, live, rfl⟩ := List.mem_map.mp mem
-    simpa [Candidate.chain, UInt32.toNat_inj] using (List.mem_filter.mp live).2
-  · obtain ⟨⟨task, index⟩, mem, rfl⟩ := List.mem_map.mp spawn
-    have queuedTask := List.fst_mem_of_mem_zipIdx mem
-    obtain ⟨entry, live, eq⟩ := List.mem_map.mp queuedTask
-    change entry.1.toNat = task at eq
-    subst task
-    simpa [Candidate.chain, UInt32.toNat_inj] using (List.mem_filter.mp live).2
+  intro t c admitted eq
+  obtain ⟨i, same, queued⟩ := planned_queued _ t c admitted
+  have : i = id := UInt32.toNat_inj.mp (same.symm.trans eq)
+  subst i
+  simp at queued
 
 /-- A teardown releases every holder and leaves no request to admit. -/
 theorem clear_resets (s : State) :

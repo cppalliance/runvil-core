@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, based on `e6946f12`. Use Windows Git on 
 
 ## Evidence and limits
 
-At `804cd6ec`, `cargo xtask verify --full` passed. All 323 extraction comparisons matched and 4,893 Rust tests passed with 52 skipped. The subsequent deferred request work passed targeted `step_chain` extraction, the Lean build with 1,923 registered claims and all 27 traces. Fresh kernel replay passed for Runvil through 1,922 claims and separately for the final Redispatch module. See [findings](lean/Findings.md) for two changes the previous checks missed.
+Through recursive cancellation, `cargo xtask verify --full` passed. All 323 extraction comparisons matched and 4,893 Rust tests passed with 52 skipped. Lean built 1,930 registered claims, ran 27 traces and passed fresh kernel replay. Inverting the ready predicate in a temporary Rust copy failed extraction. Dropping all ready entries failed the proof that live chains keep their turns.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers timers, child notifications and inbox routing through admission when selected first. Check the ready queue retain predicate on cancellation and link it to frame and ticket cleanup. Track unrelated ready turns. Check whether the scheduler can share a frame's section name while preserving the previous name on failed entry and releasing it at chain end.
+The [deferred request proof](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Deferred.lean) covers notifications through admission when selected first. [Recursive cancellation](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/ReleaseTree.lean) also excludes canceled descendants from the next plan. Connect unrelated scheduler turns to these guarantees. Check whether the scheduler can share the frame's section name, retain it on failed entry and release it at chain end.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

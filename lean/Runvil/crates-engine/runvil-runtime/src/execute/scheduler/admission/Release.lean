@@ -3,8 +3,8 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admissi
 /-! Slot release from finish and task cancellation. Charon checks release
     before any finish return, and the child iterator, recursion and handoff
     to drop_aborted on the chain-backed path. We project stable arena IDs
-    and call links, and assume successful library operations. Effects,
-    ready-queue changes and VFS joins are outside the admission state. -/
+    and call links, derived ChainIndex equality and successful library
+    operations. Effects and VFS joins are outside this projection. -/
 namespace Runvil.Admission.Release
 
 private def total (r : RustM α) : α :=
@@ -21,6 +21,9 @@ def children (a : Arena) (ids : List UInt32) (id : UInt32) :=
 
 def cleanup (abandon : UInt32 → State → State) (s : State) (id : UInt32) : State :=
   total ((abandon id s).drop_aborted id)
+
+def removeReady (ready : List UInt32) (id : UInt32) :=
+  ready.filter fun i => i != id
 -- END generated
 
 /-- This state is after settling owned tasks and immediately before the
