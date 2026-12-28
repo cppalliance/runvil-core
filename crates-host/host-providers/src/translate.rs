@@ -6,11 +6,11 @@ use crate::{responses, responses_reply};
 use std::sync::Arc;
 
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceOptions,
-    InferenceRequest, InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole,
-    ModelDescriptor, ModelId, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent,
-    ThinkingRequest, TokenUsage, ToolOffer, chat_has_tools, classify_http_failure, escape_controls,
-    is_active_effort_name, validate_history, validate_tool_offers, with_fact,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceRequest,
+    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor,
+    ModelId, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, ThinkingRequest,
+    TokenUsage, ToolOffer, chat_has_tools, classify_http_failure, escape_controls,
+    is_active_effort_name, validate_history, validate_tool_offers,
 };
 use serde_json::Value;
 
@@ -480,11 +480,7 @@ impl NativeStream {
             } else {
                 // A normal empty stop can finish a round after a tool result.
                 // Only the conversation owner knows whether a tool ran.
-                with_fact(
-                    Error::empty_reply(false),
-                    ErrorFact::FinishReason,
-                    stop.as_str(),
-                )
+                Error::empty_reply_for(false, Some(stop.as_str()))
             });
         }
         let output = vec![Message::new(MessageRole::Assistant, self.turn.blocks)];

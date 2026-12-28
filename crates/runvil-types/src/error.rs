@@ -24,6 +24,11 @@ mod tests;
 /// reasoning side channel that it could not use as answer text.
 const REASONING_IGNORED: &str = "reasoning content was present but ignored";
 
+/// The specific an empty reply adds to its phrase when the model hit the
+/// output token limit while reasoning before producing any reply or tool call.
+const REASONING_EXHAUSTED: &str =
+    "hit max_tokens during reasoning; raise max_tokens or lower the reasoning effort or budget";
+
 /// The fixed phrase for a request whose messages could not be serialized as
 /// chat messages.
 const INVALID_REQUEST_PHRASE: &str = "the request messages could not be sent as chat messages";
@@ -237,11 +242,31 @@ impl Error {
     /// `reasoning_present` indicates a reasoning side channel was ignored.
     #[must_use]
     pub fn empty_reply(reasoning_present: bool) -> Error {
-        if reasoning_present {
+        Self::empty_reply_for(reasoning_present, None)
+    }
+
+    /// Builds an [`ErrorCode::EmptyReply`] failure and records
+    /// `finish_reason` under [`ErrorFact::FinishReason`] when present.
+    ///
+    /// When `reasoning_present` is true and `finish_reason` is `"length"`, the
+    /// message and prose explain that the reply hit `max_tokens` during
+    /// reasoning and suggest raising `max_tokens` or lowering the reasoning
+    /// effort or budget.
+    #[must_use]
+    pub fn empty_reply_for(reasoning_present: bool, finish_reason: Option<&str>) -> Error {
+        let mut error = if reasoning_present && finish_reason == Some("length") {
+            Error::specific(ErrorCode::EmptyReply, REASONING_EXHAUSTED)
+        } else if reasoning_present {
             Error::specific(ErrorCode::EmptyReply, REASONING_IGNORED)
         } else {
             Error::phrased(ErrorCode::EmptyReply)
+        };
+        if let Some(reason) = finish_reason {
+            error
+                .facts
+                .insert(ErrorFact::FinishReason, Value::from(reason));
         }
+        error
     }
 
     /// Builds an [`ErrorCode::InvalidValue`] setup failure with `reason`

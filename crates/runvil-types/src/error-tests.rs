@@ -1304,4 +1304,26 @@ fn completion_error_builders_set_phrases_specifics_causes_and_facts() {
         (expected.as_str(), expected.as_str())
     );
     assert!(reasoned.facts.is_empty());
+
+    let exhausted = Error::empty_reply_for(true, Some("length"));
+    let expected_exhausted = format!(
+        "{}: hit max_tokens during reasoning; raise max_tokens or lower the reasoning effort or budget",
+        phrase(ErrorCode::EmptyReply)
+    );
+    assert_eq!(exhausted.code, ErrorCode::EmptyReply);
+    assert_eq!(
+        (exhausted.message.as_str(), exhausted.prose.as_str()),
+        (expected_exhausted.as_str(), expected_exhausted.as_str())
+    );
+    assert_eq!(
+        exhausted.facts.get(&ErrorFact::FinishReason),
+        Some(&Value::from("length"))
+    );
+
+    let plain_length = Error::empty_reply_for(false, Some("length"));
+    assert_eq!(plain_length.message, phrase(ErrorCode::EmptyReply));
+    assert_eq!(
+        plain_length.facts.get(&ErrorFact::FinishReason),
+        Some(&Value::from("length"))
+    );
 }

@@ -203,6 +203,12 @@ fn invalid_terminals_never_authorize_work() {
             let err = ep.decode_reply("m", &data).unwrap_err();
             assert_eq!(err.code, ErrorCode::EmptyReply);
             assert_eq!(err.facts[&ErrorFact::FinishReason], reason);
+            if data["output"].as_array().is_some_and(|a| !a.is_empty()) && reason == "length" {
+                assert!(
+                    err.message.contains("hit max_tokens during reasoning"),
+                    "{err}"
+                );
+            }
         }
     }
     let mut stream = NativeStream::for_endpoint(&ep, "m").unwrap();

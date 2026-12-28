@@ -2,9 +2,9 @@
 use crate::responses::{Item, Metadata, Origin};
 use crate::translate::{capture_model, count, string};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse,
-    InferenceStopReason, Message, MessageBlock, MessageRole, StreamBlockKind, StreamBlockPosition,
-    StreamDelta, StreamEvent, TextCitation, TokenUsage, ToolCall, classify_http_failure, with_fact,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceResponse, InferenceStopReason,
+    Message, MessageBlock, MessageRole, StreamBlockKind, StreamBlockPosition, StreamDelta,
+    StreamEvent, TextCitation, TokenUsage, ToolCall, classify_http_failure,
 };
 use serde_json::Value;
 
@@ -197,10 +197,9 @@ pub(crate) fn decode(
         if stop == InferenceStopReason::ContentFilter {
             return Err(Error::phrased(ErrorCode::Refused));
         }
-        return Err(with_fact(
-            Error::empty_reply(!output.is_empty()),
-            ErrorFact::FinishReason,
-            stop.as_str(),
+        return Err(Error::empty_reply_for(
+            !output.is_empty(),
+            Some(stop.as_str()),
         ));
     }
     let mut reply = InferenceResponse::new(model, output, stop).map_err(|_| malformed())?;

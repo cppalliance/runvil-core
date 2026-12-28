@@ -257,6 +257,25 @@ reasoning content was present but ignored",
         "the ignored-reasoning note extends the message"
     );
     assert_eq!(error.message, error.prose);
+
+    let truncated = accumulate(&[
+        serde_json::json!({ "choices": [{ "index": 0,
+            "delta": { "reasoning_content": "still thinking" } }] }),
+        serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }] }),
+    ])
+    .finish("m".into(), None)
+    .expect_err("truncated reasoning must fail");
+    assert_eq!(truncated.code, ErrorCode::EmptyReply);
+    assert_eq!(
+        truncated.facts.get(&ErrorFact::FinishReason),
+        Some(&Value::from("length"))
+    );
+    assert_eq!(
+        truncated.to_string(),
+        "the model replied with no text and no tool calls: \
+hit max_tokens during reasoning; raise max_tokens or lower the reasoning effort or budget"
+    );
+    assert_eq!(truncated.message, truncated.prose);
 }
 
 #[test]

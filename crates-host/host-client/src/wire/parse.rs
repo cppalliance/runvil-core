@@ -4,7 +4,7 @@
 //! rest of the crate can stay protocol-agnostic. A normalized turn must yield
 //! non-empty tool calls or non-empty visible text; anything else is an
 //! `EmptyReply` failure, holding the choice's `finish_reason` under
-//! [`ErrorFact::FinishReason`] so the caller can classify the empty turn.
+//! [`runvil_types::ErrorFact::FinishReason`] so the caller can classify the empty turn.
 //! Reasoning stays on its own block, separate from the answer.
 //!
 //! Each parsed call is built with [`ToolCall::from_parts`], so the neutral
@@ -21,9 +21,9 @@
 use std::ops::Range;
 
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceResponse, InferenceStopReason,
-    LlamaCppMetrics, Message, MessageBlock, MessageRole, ProviderReplayData, TokenUsage, ToolCall,
-    VllmMetrics, phrase,
+    BlockContent, Error, ErrorCode, InferenceResponse, InferenceStopReason, LlamaCppMetrics,
+    Message, MessageBlock, MessageRole, ProviderReplayData, TokenUsage, ToolCall, VllmMetrics,
+    phrase,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -193,13 +193,10 @@ pub(super) fn normalize(
         && (stop == InferenceStopReason::ToolCalls
             || (content.trim().is_empty() && refusal.trim().is_empty()))
     {
-        let mut error = Error::empty_reply(!reasoning.trim().is_empty());
-        if let Some(reason) = finish_reason {
-            error
-                .facts
-                .insert(ErrorFact::FinishReason, Value::from(reason));
-        }
-        return Err(error);
+        return Err(Error::empty_reply_for(
+            !reasoning.trim().is_empty(),
+            finish_reason,
+        ));
     }
     // A buffered choice groups the fields. A streamed choice also tells
     // us where text runs began relative to each other and to the calls.
@@ -495,6 +492,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use runvil_types::ErrorFact;
 
     fn normalize(body: &Value) -> Result<InferenceResponse, Error> {
         super::normalize(body, "model".into(), Vec::new())

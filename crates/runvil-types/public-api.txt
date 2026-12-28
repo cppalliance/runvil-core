@@ -552,6 +552,7 @@ pub runvil_types::Error::prose: alloc::string::String
 impl runvil_types::Error
 pub fn runvil_types::Error::canceled() -> runvil_types::Error
 pub fn runvil_types::Error::empty_reply(bool) -> runvil_types::Error
+pub fn runvil_types::Error::empty_reply_for(bool, core::option::Option<&str>) -> runvil_types::Error
 pub fn runvil_types::Error::from_text(runvil_types::ErrorCode, impl core::convert::Into<alloc::string::String>) -> runvil_types::Error
 pub fn runvil_types::Error::invalid_request(impl core::fmt::Display) -> runvil_types::Error
 pub fn runvil_types::Error::is_canceled(&self) -> bool

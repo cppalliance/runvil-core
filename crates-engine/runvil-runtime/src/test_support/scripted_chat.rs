@@ -19,9 +19,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceOptions,
-    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelBinding,
-    ModelBindingOptions, ModelId, ToolCall, ToolDescriptor, chat_has_tools, phrase,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceResponse,
+    InferenceStopReason, Message, MessageBlock, MessageRole, ModelBinding, ModelBindingOptions,
+    ModelId, ToolCall, ToolDescriptor, chat_has_tools, phrase,
 };
 use serde_json::Value;
 
@@ -146,13 +146,10 @@ impl ScriptedReply {
             } => {
                 let reasoning = reasoning.as_deref().filter(|text| !text.trim().is_empty());
                 if content.trim().is_empty() {
-                    let mut error = Error::empty_reply(reasoning.is_some());
-                    if let Some(reason) = finish_reason {
-                        error
-                            .facts
-                            .insert(ErrorFact::FinishReason, Value::from(reason.as_str()));
-                    }
-                    return Err(error);
+                    return Err(Error::empty_reply_for(
+                        reasoning.is_some(),
+                        finish_reason.as_deref(),
+                    ));
                 }
                 let stop = match finish_reason.as_deref() {
                     Some("stop") | None => InferenceStopReason::Stop,
