@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 runvil-types.workspace = true
+runvil-tools.workspace = true
 runvil-lua.workspace = true
 runvil-markdown.workspace = true
 runvil-prompt.workspace = true

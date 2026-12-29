@@ -13,6 +13,7 @@ repository = "https://github.com/cppalliance/runvil-core"
 
 [workspace.dependencies]
 runvil-types = { path = "crates/runvil-types" }
+runvil-tools = { path = "crates/runvil-tools" }
 runvil-engine-types = { path = "crates-engine/runvil-engine-types" }
 runvil-engine = { path = "crates-engine/runvil-engine" }
 runvil-runtime = { path = "crates-engine/runvil-runtime" }

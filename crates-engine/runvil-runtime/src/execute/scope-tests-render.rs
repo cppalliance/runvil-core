@@ -33,9 +33,9 @@ fn grouping_and_layout_distinguish_pack_prefixes_in_both_sets() {
     let frozen = merge_tool_sets(&offers, asked, &tools).expect("both Packs validate");
     let mut expected = vec!["kit_read=kit/read", "kitten_read=kitten/read"];
     expected.extend(DISCOVERY);
-    assert_eq!(sited(&frozen.static_set), expected);
+    assert_eq!(sited(frozen.static_set()), expected);
     assert_eq!(
-        sited(&frozen.dynamic_set),
+        sited(frozen.dynamic_set()),
         ["kitten_list=kitten/list", "kit_list=kit/list"]
     );
 }
@@ -232,7 +232,7 @@ fn rule_one_accepts_an_offered_tool_renamed_and_described_anew_beside_a_tool_wit
     let frozen = merge_tool_sets(&offers, web(vec![renamed, lite], Vec::new()), &tools)
         .expect("a new name and description, and a tool only the model sees, are allowed");
     assert_eq!(
-        sited(&frozen.static_set),
+        sited(frozen.static_set()),
         ["Fetch=web/fetch", "web_fetch_lite=web/fetch_lite"]
     );
 }
@@ -253,7 +253,7 @@ fn rule_one_keeps_the_first_copy_of_a_tool_a_render_repeats_within_a_set() {
     let frozen =
         merge_tool_sets(&offers, rendered, &tools).expect("a repeat is dropped, not refused");
     assert_eq!(
-        sited(&frozen.static_set),
+        sited(frozen.static_set()),
         ["first=web/fetch", "web_only=web/only"]
     );
 }
@@ -284,12 +284,12 @@ fn each_set_keeps_offer_order_around_a_render_that_reorders_and_adds_model_only_
     ];
     expected.extend(DISCOVERY);
     assert_eq!(
-        sited(&frozen.static_set),
+        sited(frozen.static_set()),
         expected,
         "the kit block sits where kit/b was first offered, in the render's order"
     );
     assert_eq!(
-        sited(&frozen.dynamic_set),
+        sited(frozen.dynamic_set()),
         ["late=adhoc/late", "gh_one=gh/one", "gh_added=gh/added"]
     );
 }

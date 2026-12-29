@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
 use regex::RegexBuilder;
+use runvil_tools::REGEX_SIZE_LIMIT;
 use serde_json::{Map, Number, Value};
 
 /// Maximum recursion depth for schema and value traversal.
@@ -28,10 +29,6 @@ const MAX_ENUM_SHOWN: usize = 16;
 
 /// Maximum source characters shown for a string choice or an undeclared key.
 const MAX_STRING_SHOWN: usize = 40;
-
-/// Compiled NFA and DFA size ceiling for Engine-compiled regexes (schema
-/// `pattern` checks and `GetDynamicTools` pattern searches).
-pub(crate) const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 
 /// 2^63, one past the largest signed 64-bit integer.
 const ABOVE_INTEGERS: f64 = 9_223_372_036_854_775_808.0;
@@ -665,8 +662,8 @@ fn summarize_value(value: &Value) -> String {
     }
 }
 
-/// The JSON type name of `value` for validation error messages and refusals.
-pub(crate) fn json_kind(value: &Value) -> &'static str {
+/// The JSON type name of `value` for validation error messages.
+fn json_kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",

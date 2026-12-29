@@ -24,9 +24,7 @@ use super::chain::Chain;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
-use crate::execute::scope::{
-    SectionOffers, freeze_tool_sets, frozen_tools, offered_packs, validate_binding_schema,
-};
+use crate::execute::scope::{SectionOffers, freeze_tool_sets, frozen_tools, offered_packs};
 use crate::{Result, error};
 
 /// Builds a JSON summary of an outbound model request when `emitter` has
@@ -401,13 +399,10 @@ impl Scheduler {
             let frozen = freeze_tool_sets(&offers, offered, tool_set.catalog(), emitter, section)?;
             list.attach_rendered_tools(frozen)
         };
-        for binding in &rendered.static_set {
-            validate_binding_schema(binding)?;
-        }
         let tools: Vec<Arc<ToolDescriptor>> = rendered
-            .static_set
+            .static_set()
             .iter()
-            .map(|binding| Arc::clone(binding.info()))
+            .map(|bound| Arc::clone(bound.descriptor()))
             .collect();
         let conversation = match list.project() {
             Ok(conversation) => conversation,
@@ -563,7 +558,10 @@ impl Scheduler {
                     calls
                         .by_ref()
                         .map(|call| {
-                            let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
+                            let tool = frozen
+                                .tools()
+                                .binding(call.name())
+                                .map(|(bound, _)| bound.id());
                             if tool.is_none() && rogue.is_none() {
                                 rogue = Some(call);
                             }
@@ -587,16 +585,16 @@ impl Scheduler {
                 );
                 // A closed sink skips the builder. Check any calls it did
                 // not consume so reporting never decides authorization.
-                if let Some(rogue) =
-                    rogue.or_else(|| calls.find(|call| frozen.binding(call.name()).is_none()))
+                if let Some(rogue) = rogue
+                    .or_else(|| calls.find(|call| frozen.tools().binding(call.name()).is_none()))
                 {
                     reporting
                         .emitter
                         .report(section, event_lifecycle::TOOL_CALL_FAILED);
                     let static_aliases: Vec<&str> = frozen
-                        .static_set
+                        .static_set()
                         .iter()
-                        .map(runvil_lua::ToolBinding::alias)
+                        .map(runvil_tools::BoundTool::wire_name)
                         .collect();
                     let global_exists = tool_set
                         .catalog()
@@ -607,7 +605,7 @@ impl Scheduler {
                         rogue.name(),
                         global_exists,
                         &static_aliases,
-                        !frozen.dynamic_set.is_empty(),
+                        !frozen.dynamic_set().is_empty(),
                     );
                     self.chains[id].anchor.settle(None, None);
                     return Ok(Err(error));

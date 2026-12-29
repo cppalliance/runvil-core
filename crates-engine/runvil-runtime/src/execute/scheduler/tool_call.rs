@@ -3,30 +3,28 @@
 //! model's `call_id`), plus the `adhoc_tool_done` arm that closes an adhoc
 //! tool call.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use regex::{Regex, RegexBuilder};
 use runvil_engine_types::event_lifecycle;
 use runvil_lua::{
-    AdhocToolOutcome, Answer, DiscoveryTool, ModelCall, OfferMode, RenderedTools, ScriptReport,
-    ToolBinding, ToolCallCounts, ToolCallOutcome, ToolCallRecord, ToolSet, prepare_dispatch,
+    AdhocToolOutcome, Answer, DiscoveryTool, ModelCall, OfferMode, ScriptReport, ToolBinding,
+    ToolCallCounts, ToolCallOutcome, ToolCallRecord, ToolSet, prepare_dispatch,
     prepare_model_dispatch,
 };
 use runvil_prompt::Section;
+use runvil_tools::Resolution;
 use runvil_types::{
-    Error, ErrorCode, ToolCallOrigin, ToolCaller, ToolId, ToolOutput, ToolOutputTrust,
+    Error, ErrorCode, ToolCall, ToolCallOrigin, ToolCaller, ToolExecutor, ToolId, ToolOutput,
+    ToolOutputTrust,
 };
-use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::chain::{Chain, Parked};
 use super::{CallSite, ChainIndex, Continuation, Scheduler, ToolCallContinuation, prompt_origin};
 use crate::execute::run::Effect;
-use crate::execute::scope::PATTERN_LIMIT;
 use crate::execute::section_context::AdhocCall;
-use crate::schema::{REGEX_SIZE_LIMIT, json_kind, validate_arguments};
+use crate::schema::validate_arguments;
 use crate::{Result, error};
 
 /// The error for a name that resolves to no tool in the run: the name and
@@ -65,30 +63,6 @@ impl ToolRoute {
             | ToolRoute::Discovery(binding) => binding,
         }
     }
-}
-
-/// The longest description a search result keeps whole, in characters.
-const DESCRIPTION_LIMIT: usize = 200;
-
-/// What one discovery call comes to.
-#[derive(Debug)]
-enum Discovered {
-    /// A listing, answered as untrusted text.
-    Listing(String),
-    /// A refusal, answered as trusted text.
-    Refused(String),
-    /// A `CallDynamicTool` call that reaches the Dynamic Set tool it names,
-    /// with the inner arguments.
-    Reached(ToolBinding, Value),
-}
-
-/// One Dynamic Set tool as a `GetDynamicTools` answer shows it.
-#[derive(Debug, Serialize)]
-struct Listed<'a> {
-    tool: &'a str,
-    description: Cow<'a, str>,
-    #[serde(rename = "inputSchema", skip_serializing_if = "Option::is_none")]
-    input_schema: Option<&'a Value>,
 }
 
 impl Chain {
@@ -152,7 +126,7 @@ impl Chain {
             if let Some((target, OfferMode::Dynamic)) = frozen.binding(name)
                 && target.stop()
             {
-                return Ok(Some(target.clone()));
+                return Ok(Some(target));
             }
         }
         Ok(None)
@@ -174,9 +148,10 @@ impl Chain {
         let vm = frame.vm();
         if let Some(frozen) = vm.messages().rendered_tools() {
             // Finish all fallible lookups before installing or updating counts.
-            let mut ids = Vec::with_capacity(frozen.static_set.len() + frozen.dynamic_set.len());
-            for binding in frozen.static_set.iter().chain(&frozen.dynamic_set) {
-                let id = binding.id();
+            let mut ids =
+                Vec::with_capacity(frozen.static_set().len() + frozen.dynamic_set().len());
+            for bound in frozen.static_set().iter().chain(frozen.dynamic_set()) {
+                let id = bound.id();
                 if DiscoveryTool::of(id).is_some()
                     || self.ctx.tool_set().catalog().get(id).is_some()
                     || vm.adhoc_tools().contains_id(id)?
@@ -701,7 +676,6 @@ impl Scheduler {
         args: Value,
         site: CallSite,
     ) -> Result<Option<Answer>> {
-        let tool = DiscoveryTool::of(binding.id());
         let frozen = self.chains[id]
             .frame()?
             .vm()
@@ -710,47 +684,52 @@ impl Scheduler {
             .ok_or_else(|| {
                 error::make_internal_error("a model call's section holds its frozen sets")
             })?;
-        let discovered = match tool {
-            Some(DiscoveryTool::Search) => search(&frozen, &args)?,
-            Some(DiscoveryTool::Call) => reach(&frozen, args),
-            None => Discovered::Refused(format!(
-                "{name:?} is a dynamic tool; call it through {call} with toolName {name:?}",
-                name = binding.alias(),
-                call = DiscoveryTool::Call.wire_name(),
-            )),
+        let Value::Object(arguments) = args else {
+            return Err(error::make_internal_error(
+                "a model call's arguments must be a JSON object",
+            ));
         };
-        let is_error = matches!(discovered, Discovered::Refused(_));
-        let (text, trust, boundary) = match discovered {
-            Discovered::Reached(target, args) => {
+        let call = ToolCall {
+            id: site.call_id().unwrap_or_default().to_owned(),
+            name: binding.alias().to_owned(),
+            arguments,
+            executor: ToolExecutor::Client,
+        };
+        let reply = match frozen.tools().resolve(call)? {
+            Resolution::Invoke(inv) => {
+                let target = frozen.to_binding(&inv.binding);
+                let inner_args = Value::Object(inv.call.arguments);
                 if let Some(adhoc) = self.chains[id]
                     .frame()?
                     .vm()
                     .adhoc_tools()
                     .by_id(target.id())?
                 {
-                    return self.prepare_adhoc_call(id, &adhoc, args, site);
+                    return self.prepare_adhoc_call(id, &adhoc, inner_args, site);
                 }
-                self.prepare_catalog_call(id, target, args, site)?;
+                self.prepare_catalog_call(id, target, inner_args, site)?;
                 return Ok(None);
             }
-            Discovered::Listing(listing) => (
-                listing,
-                ToolOutputTrust::Untrusted,
-                event_lifecycle::TOOL_CALL_SUCCEEDED,
-            ),
-            Discovered::Refused(refusal) => (
-                refusal,
-                ToolOutputTrust::Trusted,
-                event_lifecycle::TOOL_CALL_FAILED,
-            ),
+            Resolution::Reply(reply) => reply,
+            Resolution::Unbound(_) => {
+                return Err(error::make_internal_error(
+                    "a discovery call's binding must exist in the frozen tool set",
+                ));
+            }
+        };
+        let is_error = reply.is_error;
+        let trust = reply.output.trust();
+        let boundary = if is_error {
+            event_lifecycle::TOOL_CALL_FAILED
+        } else {
+            event_lifecycle::TOOL_CALL_SUCCEEDED
         };
         let chain = &mut self.chains[id];
-        let counted = tool.unwrap_or(DiscoveryTool::Call).id();
-        chain.section_call_counts()?.increment(counted)?;
+        chain.section_call_counts()?.increment(reply.counted_id)?;
         let turn = chain.call_turn(&site);
         let text = match trust {
-            ToolOutputTrust::Trusted => text,
-            _ => chain.ctx.nonce().wrap(&text),
+            ToolOutputTrust::Trusted => reply.output.into_text(),
+            _ => chain.ctx.nonce().wrap(reply.output.text()),
         };
         let emitter = chain.ctx.emitter();
         let section = chain.section_name();
@@ -759,9 +738,9 @@ impl Scheduler {
             section,
             turn,
             site.call_id().unwrap_or_default(),
-            binding.alias(),
-            binding.id(),
-            chain.ctx.tool_set().vendor_for(binding.id()),
+            reply.binding.wire_name(),
+            reply.binding.id(),
+            chain.ctx.tool_set().vendor_for(reply.binding.id()),
             &text,
             trust,
         );
@@ -833,156 +812,4 @@ impl Scheduler {
             .ok_or_else(error::make_stamp_limit_error)?;
         Ok(())
     }
-}
-
-/// What a `GetDynamicTools` call with `args` comes to.
-fn search(frozen: &RenderedTools, args: &Value) -> Result<Discovered> {
-    let tool = DiscoveryTool::Search.wire_name();
-    let refused = |refusal| Ok(Discovered::Refused(refusal));
-    match text_arg(tool, args, "toolName") {
-        Err(refusal) => return refused(refusal),
-        Ok(Some(name)) => {
-            return match dynamic_target(tool, frozen, name) {
-                Ok(binding) => listing(&Listed {
-                    tool: binding.alias(),
-                    description: Cow::Borrowed(binding.description()),
-                    input_schema: Some(binding.schema()),
-                }),
-                Err(refusal) => refused(refusal),
-            };
-        }
-        Ok(None) => {}
-    }
-    let pattern = match text_arg(tool, args, "pattern") {
-        Err(refusal) => return refused(refusal),
-        Ok(None) => None,
-        Ok(Some(pattern)) => match compiled(pattern) {
-            Ok(regex) => Some(regex),
-            Err(refusal) => return refused(refusal),
-        },
-    };
-    let found: Vec<Listed<'_>> = frozen
-        .dynamic_set
-        .iter()
-        .filter(|binding| {
-            pattern
-                .as_ref()
-                .is_none_or(|pattern| pattern.is_match(binding.alias()))
-        })
-        .map(|binding| Listed {
-            tool: binding.alias(),
-            description: cut(binding.description()),
-            input_schema: None,
-        })
-        .collect();
-    listing(&found)
-}
-
-/// What a `CallDynamicTool` call with `args` comes to.
-fn reach(frozen: &RenderedTools, mut args: Value) -> Discovered {
-    let tool = DiscoveryTool::Call.wire_name();
-    let target = match text_arg(tool, &args, "toolName") {
-        Ok(Some(name)) => dynamic_target(tool, frozen, name).cloned(),
-        Ok(None) => Err(format!(
-            "{tool}: toolName is required; pass a name from {search}",
-            search = DiscoveryTool::Search.wire_name(),
-        )),
-        Err(refusal) => Err(refusal),
-    };
-    let target = match target {
-        Ok(target) => target,
-        Err(refusal) => return Discovered::Refused(refusal),
-    };
-    match args.get_mut("arguments").map(Value::take) {
-        None => Discovered::Reached(target, Value::Object(Map::new())),
-        Some(inner @ Value::Object(_)) => Discovered::Reached(target, inner),
-        Some(other) => Discovered::Refused(format!(
-            "{tool}: arguments must be an object of the tool's arguments, got {}",
-            json_kind(&other)
-        )),
-    }
-}
-
-/// Reads the string `key` of `args`, a call to `tool`: `None` when absent,
-/// and the refusal when present as anything but a string.
-fn text_arg<'a>(
-    tool: &str,
-    args: &'a Value,
-    key: &str,
-) -> std::result::Result<Option<&'a str>, String> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text)),
-        Some(other) => Err(format!(
-            "{tool}: {key} must be a string, got {}",
-            json_kind(other)
-        )),
-    }
-}
-
-/// Resolves `name`, the `toolName` of a call to `tool`, in the Dynamic
-/// Set, or the refusal for a Static Set name or a name neither set holds.
-fn dynamic_target<'a>(
-    tool: &str,
-    frozen: &'a RenderedTools,
-    name: &str,
-) -> std::result::Result<&'a ToolBinding, String> {
-    match frozen.binding(name) {
-        Some((binding, OfferMode::Dynamic)) => Ok(binding),
-        Some((_, OfferMode::Static)) => Err(format!(
-            "{tool}: {name:?} is in your tool list, not a dynamic tool; call it directly"
-        )),
-        None => Err(format!(
-            "{tool}: no dynamic tool is named {name:?}; call {search} with a pattern or \
-             no arguments to find the names",
-            search = DiscoveryTool::Search.wire_name(),
-        )),
-    }
-}
-
-/// Compiles a search's `pattern`, or the refusal for one past
-/// [`PATTERN_LIMIT`] characters, past [`REGEX_SIZE_LIMIT`], or that is no
-/// regex.
-fn compiled(pattern: &str) -> std::result::Result<Regex, String> {
-    let tool = DiscoveryTool::Search.wire_name();
-    let length = pattern.chars().count();
-    if length > PATTERN_LIMIT {
-        return Err(format!(
-            "{tool}: pattern is {length} characters, over the limit of \
-             {PATTERN_LIMIT}; shorten it"
-        ));
-    }
-    RegexBuilder::new(pattern)
-        .size_limit(REGEX_SIZE_LIMIT)
-        .dfa_size_limit(REGEX_SIZE_LIMIT)
-        .build()
-        // lint-allow(flattened-error): formats a concise single-line regex error string for the model
-        .map_err(|error| {
-            let report = error.to_string();
-            let reason = report.lines().next_back().unwrap_or_default().trim();
-            let reason = reason
-                .strip_prefix("error: ")
-                .unwrap_or(reason)
-                .trim_end_matches('.');
-            format!(
-                "{tool}: pattern {pattern:?} is not a valid regex: {reason}; fix it, or \
-                 omit it to list every tool"
-            )
-        })
-}
-
-/// `description` whole, or its first [`DESCRIPTION_LIMIT`] characters and
-/// `... [truncated]` when it is longer.
-fn cut(description: &str) -> Cow<'_, str> {
-    match description.char_indices().nth(DESCRIPTION_LIMIT) {
-        Some((end, _)) => Cow::Owned(format!("{}... [truncated]", &description[..end])),
-        None => Cow::Borrowed(description),
-    }
-}
-
-/// A listing's text: `listed` as compact JSON.
-fn listing(listed: &impl Serialize) -> Result<Discovered> {
-    serde_json::to_string(listed)
-        .map(Discovered::Listing)
-        .map_err(|_| error::make_internal_error("a discovery listing serializes"))
 }

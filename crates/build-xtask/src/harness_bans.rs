@@ -180,6 +180,12 @@ pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
             "Journal",
         ));
     }
+    let tools_dir = root.join("crates").join("runvil-tools");
+    for forbidden in [FORBIDDEN_PROMPT_DEPS, FORBIDDEN_HARNESS_GRAPH] {
+        violations.extend(check_resolved_graph(
+            root, &workspace, &tools_dir, forbidden, "Tools",
+        ));
+    }
     violations
 }
 

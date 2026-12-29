@@ -4,14 +4,12 @@
 //! under their arrival line, and the loop reads its inbox once more before
 //! it returns, unless its round cap is spent.
 
-use std::sync::Arc;
-
 use runvil_types::{ErrorFact, InferenceResponse, ToolCall, ToolId, ToolReply, ToolReplyPart};
 use serde_json::json;
 
 use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
 use super::round;
-use crate::bindings::{RenderedTools, ToolBinding};
+use crate::bindings::RenderedTools;
 use crate::compactors::OverflowReason;
 use crate::error;
 use crate::error_value::error_kind;
@@ -722,21 +720,18 @@ fn a_tool_call_id_repeated_across_rounds_is_disambiguated_on_storage() {
 }
 
 fn attach_stop_tools(list: &MessageList, names: &[&str]) {
-    let static_set = names
-        .iter()
-        .map(|name| {
-            let id = ToolId::parse(&format!("adhoc/{}", name.to_ascii_lowercase())).unwrap();
-            let info = id
-                .clone()
-                .into_tool_info("stop tool", json!({ "type": "object" }))
-                .with_wire_name(*name);
-            ToolBinding::new(*name, id, Arc::new(info)).with_stop(true)
-        })
-        .collect();
-    let _ = list.attach_rendered_tools(RenderedTools {
-        static_set,
-        dynamic_set: Vec::new(),
-    });
+    let mut builder = runvil_tools::ToolSet::builder();
+    let mut stop_ids = std::collections::BTreeSet::new();
+    for name in names {
+        let id = ToolId::parse(&format!("adhoc/{}", name.to_ascii_lowercase())).unwrap();
+        let info = id
+            .clone()
+            .into_tool_info("stop tool", json!({ "type": "object" }))
+            .with_wire_name(*name);
+        stop_ids.insert(id);
+        builder.offer(info, crate::bindings::OfferMode::Static);
+    }
+    let _ = list.attach_rendered_tools(RenderedTools::new(builder.build().unwrap(), stop_ids));
 }
 
 #[test]

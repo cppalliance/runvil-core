@@ -2,10 +2,12 @@
 //! and shared tool set, the Engine's discovery tools, the wire name a
 //! model calls a tool by, adhoc tools, call counts, and section offers.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use runvil_engine_types::tools::ToolCatalog;
+use runvil_tools::BoundTool;
+pub use runvil_tools::{DiscoveryTool, OfferMode};
 use runvil_types::{PackId, ToolDescriptor, ToolId};
 use serde_json::Value as Json;
 
@@ -250,59 +252,6 @@ impl ToolSet {
     }
 }
 
-/// One of the Engine's two discovery tools, which join the end of a
-/// section entry's Static Set when its Dynamic Set holds a tool: the model
-/// finds Dynamic Set tools with the first and calls them with the second.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiscoveryTool {
-    /// `dynamic/search`, which the model calls as `GetDynamicTools`.
-    Search,
-    /// `dynamic/call`, which the model calls as `CallDynamicTool`.
-    Call,
-}
-
-impl DiscoveryTool {
-    /// Both discovery tools, in the order they join the Static Set.
-    pub const ALL: [DiscoveryTool; 2] = [DiscoveryTool::Search, DiscoveryTool::Call];
-
-    /// The vendor both discovery tools report.
-    pub const VENDOR: &'static str = "runvil";
-
-    /// The tool's id, under the reserved Pack id `dynamic`.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            DiscoveryTool::Search => "dynamic/search",
-            DiscoveryTool::Call => "dynamic/call",
-        }
-    }
-
-    /// The wire name the model calls the tool by.
-    #[must_use]
-    pub fn wire_name(self) -> &'static str {
-        match self {
-            DiscoveryTool::Search => "GetDynamicTools",
-            DiscoveryTool::Call => "CallDynamicTool",
-        }
-    }
-
-    /// The discovery tool whose id is `id`, if it is one.
-    #[must_use]
-    pub fn of(id: &ToolId) -> Option<DiscoveryTool> {
-        static SEARCH_ID: LazyLock<ToolId> =
-            LazyLock::new(|| ToolId::parse("dynamic/search").unwrap_or_else(|_| unreachable!()));
-        static CALL_ID: LazyLock<ToolId> =
-            LazyLock::new(|| ToolId::parse("dynamic/call").unwrap_or_else(|_| unreachable!()));
-        if id == &*SEARCH_ID {
-            Some(DiscoveryTool::Search)
-        } else if id == &*CALL_ID {
-            Some(DiscoveryTool::Call)
-        } else {
-            None
-        }
-    }
-}
-
 /// The adhoc tools `tools.adhoc` defined on a section VM, in definition
 /// order.
 #[derive(Debug, Default, Clone)]
@@ -479,25 +428,6 @@ pub(crate) enum OfferTarget {
     Pack(PackId),
 }
 
-/// Which of a section's two sets an offer feeds, or a frozen binding sits
-/// in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OfferMode {
-    /// The Static Set, which every round of the section sends.
-    Static,
-    /// The Dynamic Set, frozen beside the Static Set.
-    Dynamic,
-}
-
-impl std::fmt::Display for OfferMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            OfferMode::Static => "Static Set",
-            OfferMode::Dynamic => "Dynamic Set",
-        })
-    }
-}
-
 /// One tool a section's offers name, as the merge takes it: a catalog
 /// tool as the run catalog describes it, or an adhoc tool under its
 /// binding.
@@ -527,42 +457,75 @@ pub(crate) const OFFERS_POISONED: &str = "section offers lock was poisoned";
 pub(crate) type Offers = Arc<Mutex<Vec<(OfferTarget, OfferMode)>>>;
 
 /// The two sets a section entry froze at its first loop round
-/// (`models.loop`): the one record of what its model
-/// was shown.
+/// (`models.loop`): the one record of what its model was shown, backed by
+/// [`runvil_tools::ToolSet`] plus the section's `stop = true` tool IDs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedTools {
-    /// The Static Set: the tools every round of the section advertises.
-    pub static_set: Vec<ToolBinding>,
-    /// The Dynamic Set: the tools the section offered dynamically, which
-    /// no round advertises.
-    pub dynamic_set: Vec<ToolBinding>,
+    tools: runvil_tools::ToolSet,
+    stop_ids: BTreeSet<ToolId>,
 }
 
 impl RenderedTools {
+    /// Wraps a frozen [`runvil_tools::ToolSet`] alongside the IDs of adhoc
+    /// tools declared with `stop = true`.
+    #[must_use]
+    pub fn new(tools: runvil_tools::ToolSet, stop_ids: BTreeSet<ToolId>) -> Self {
+        Self { tools, stop_ids }
+    }
+
+    /// Returns the underlying [`runvil_tools::ToolSet`].
+    #[must_use]
+    pub fn tools(&self) -> &runvil_tools::ToolSet {
+        &self.tools
+    }
+
+    /// Returns the Static Set bindings in advertised order.
+    #[must_use]
+    pub fn static_set(&self) -> &[BoundTool] {
+        self.tools.static_set()
+    }
+
+    /// Returns the Dynamic Set bindings in offer order.
+    #[must_use]
+    pub fn dynamic_set(&self) -> &[BoundTool] {
+        self.tools.dynamic_set()
+    }
+
+    /// Returns whether `id` was offered as a `stop = true` adhoc tool.
+    #[must_use]
+    pub fn is_stop(&self, id: &ToolId) -> bool {
+        self.stop_ids.contains(id)
+    }
+
+    /// Projects `bound` into an Engine [`ToolBinding`], preserving its `stop`
+    /// flag.
+    #[must_use]
+    pub fn to_binding(&self, bound: &BoundTool) -> ToolBinding {
+        ToolBinding::new(
+            bound.wire_name(),
+            bound.id().clone(),
+            Arc::clone(bound.descriptor()),
+        )
+        .with_stop(self.is_stop(bound.id()))
+    }
+
     /// Returns the binding either set holds under `wire_name`, with the set
     /// that holds it.
     #[must_use]
-    pub fn binding(&self, wire_name: &str) -> Option<(&ToolBinding, OfferMode)> {
-        [
-            (&self.static_set, OfferMode::Static),
-            (&self.dynamic_set, OfferMode::Dynamic),
-        ]
-        .into_iter()
-        .find_map(|(set, mode)| {
-            set.iter()
-                .find(|binding| binding.alias() == wire_name)
-                .map(|binding| (binding, mode))
-        })
+    pub fn binding(&self, wire_name: &str) -> Option<(ToolBinding, OfferMode)> {
+        let (bound, mode) = self.tools.binding(wire_name)?;
+        Some((self.to_binding(bound), mode))
     }
 
     /// Returns the wire names of the `stop = true` tools in the Static Set, in
     /// Static Set order.
     #[must_use]
     pub(crate) fn stop_tool_names(&self) -> Vec<&str> {
-        self.static_set
+        self.tools
+            .static_set()
             .iter()
-            .filter(|binding| binding.stop())
-            .map(ToolBinding::alias)
+            .filter(|bound| self.stop_ids.contains(bound.id()))
+            .map(BoundTool::wire_name)
             .collect()
     }
 }

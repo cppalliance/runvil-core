@@ -207,6 +207,7 @@ fn make_refusal_error(code: ErrorCode, text: String, name: &str) -> Error {
 /// the `Name` fact is the alias, the `Reason` fact is the schema refusal's
 /// own, and the message ends with the refusal's text. Constructed only by
 /// the tool-scope preparation.
+#[cfg(test)]
 pub(crate) fn make_bind_schema_error(alias: &str, cause: &Error) -> Error {
     let mut error = with_fact(
         make_failure_error(

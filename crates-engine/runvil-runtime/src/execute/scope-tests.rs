@@ -58,9 +58,9 @@ fn merged(
 }
 
 /// Each binding of `set` as `<wire name>=<id>`, in order.
-fn sited(set: &[ToolBinding]) -> Vec<String> {
+fn sited(set: &[BoundTool]) -> Vec<String> {
     set.iter()
-        .map(|binding| format!("{}={}", binding.alias(), binding.id()))
+        .map(|bound| format!("{}={}", bound.wire_name(), bound.id()))
         .collect()
 }
 
@@ -120,11 +120,12 @@ fn rule_one_binds_each_tool_under_its_wire_name_and_keeps_a_catalog_ids_flags() 
     let offers = SectionOffers::static_first(&offers, &[]);
     let frozen = merge_tool_sets(&offers, rendered, &tools).expect("the sets merge");
     let bound: Vec<(&str, String, ToolOutputKind, [bool; 3])> = frozen
-        .static_set
+        .static_set()
         .iter()
-        .map(|binding| {
+        .map(|bound| {
+            let binding = frozen.to_binding(bound);
             (
-                binding.alias(),
+                bound.wire_name(),
                 binding.id().to_string(),
                 binding.output_kind(),
                 [
@@ -177,9 +178,9 @@ fn rule_two_drops_a_pack_tool_whose_wire_name_an_adhoc_tool_of_its_set_takes() {
     ] {
         let frozen = merged(&static_tools, &dynamic_tools, &tools).expect("the sets merge");
         let held = if static_tools.is_empty() {
-            &frozen.dynamic_set
+            frozen.dynamic_set()
         } else {
-            &frozen.static_set
+            frozen.static_set()
         };
         assert_eq!(sited(held), kept, "{set}: the adhoc tool stays in place");
     }
@@ -194,7 +195,7 @@ fn rule_two_drops_a_pack_tool_whose_wire_name_an_adhoc_tool_of_its_set_takes() {
         SectionOffers::static_first(&[listed("web/fetch"), adhoc("grab"), adhoc("extra")], &[]);
     let frozen = merge_tool_sets(&offers, renamed, &tools).expect("the sets merge");
     assert_eq!(
-        sited(&frozen.static_set),
+        sited(frozen.static_set()),
         ["grab=adhoc/grab", "extra=adhoc/extra"],
         "a renamed tool and a model-only tool are dropped the same way"
     );
@@ -212,11 +213,11 @@ fn rule_three_drops_a_dynamic_set_tool_whose_id_the_static_set_holds() {
         merge_tool_sets(&offers, both, &tools).expect("the dropped tool clashes with nothing");
     let mut expected = vec!["web_search=web/search", "web_only=web/only"];
     expected.extend(DISCOVERY);
-    assert_eq!(sited(&frozen.static_set), expected);
-    assert_eq!(sited(&frozen.dynamic_set), ["web_fetch=web/fetch"]);
+    assert_eq!(sited(frozen.static_set()), expected);
+    assert_eq!(sited(frozen.dynamic_set()), ["web_fetch=web/fetch"]);
     let frozen = merged(&[adhoc("grab")], &[adhoc("grab")], &tools).expect("the sets merge");
-    assert_eq!(sited(&frozen.static_set), ["grab=adhoc/grab"]);
-    assert!(frozen.dynamic_set.is_empty(), "the adhoc tool sits once");
+    assert_eq!(sited(frozen.static_set()), ["grab=adhoc/grab"]);
+    assert!(frozen.dynamic_set().is_empty(), "the adhoc tool sits once");
 }
 
 /// The two discovery tools as [`sited`] shows them, in the order they
@@ -230,11 +231,11 @@ const DISCOVERY: [&str; 2] = [
 fn rule_four_adds_both_discovery_tools_last_only_when_the_dynamic_set_keeps_a_tool() {
     let tools = catalog([info("web/fetch"), info("web/search"), info("gh/one")]);
     let none = merged(&[listed("web/fetch")], &[], &tools).expect("the sets merge");
-    assert_eq!(sited(&none.static_set), ["web_fetch=web/fetch"]);
+    assert_eq!(sited(none.static_set()), ["web_fetch=web/fetch"]);
     let emptied =
         merged(&[listed("web/fetch")], &[listed("web/fetch")], &tools).expect("the sets merge");
     assert_eq!(
-        sited(&emptied.static_set),
+        sited(emptied.static_set()),
         ["web_fetch=web/fetch"],
         "a Dynamic Set that rule three empties adds nothing"
     );
@@ -246,8 +247,8 @@ fn rule_four_adds_both_discovery_tools_last_only_when_the_dynamic_set_keeps_a_to
     .expect("the sets merge");
     let mut expected = vec!["web_fetch=web/fetch", "grab=adhoc/grab"];
     expected.extend(DISCOVERY);
-    assert_eq!(sited(&frozen.static_set), expected);
-    let search = &frozen.static_set[2];
+    assert_eq!(sited(frozen.static_set()), expected);
+    let search = &frozen.static_set()[2];
     assert!(
         search
             .description()
@@ -255,18 +256,18 @@ fn rule_four_adds_both_discovery_tools_last_only_when_the_dynamic_set_keeps_a_to
         "the search tool lists the Dynamic Set's wire names, sorted: {}",
         search.description()
     );
-    let call = &frozen.static_set[3];
-    for (binding, keys) in [
+    let call = &frozen.static_set()[3];
+    for (bound, keys) in [
         (search, ["pattern", "toolName"]),
         (call, ["arguments", "toolName"]),
     ] {
-        let mut declared: Vec<&String> = binding.schema()["properties"]
+        let mut declared: Vec<&String> = bound.schema()["properties"]
             .as_object()
             .expect("a discovery tool declares its parameters")
             .keys()
             .collect();
         declared.sort();
-        assert_eq!(declared, keys, "{}", binding.alias());
+        assert_eq!(declared, keys, "{}", bound.wire_name());
     }
     assert_eq!(call.schema()["required"], json!(["toolName"]));
     assert!(
@@ -281,7 +282,7 @@ fn the_search_tools_description_lists_at_most_one_hundred_names_then_counts_the_
     let described = |count: usize| {
         let offers: Vec<OfferedTool> = names(count).iter().rev().map(|name| adhoc(name)).collect();
         let frozen = merged(&[], &offers, &catalog([])).expect("the sets merge");
-        frozen.static_set[0].description().to_owned()
+        frozen.static_set()[0].description().to_owned()
     };
     let hundred = described(100);
     assert!(
@@ -409,9 +410,9 @@ fn each_set_keeps_offer_order_with_each_packs_tools_where_it_was_first_offered()
         "grab=adhoc/grab",
     ];
     expected.extend(DISCOVERY);
-    assert_eq!(sited(&frozen.static_set), expected);
+    assert_eq!(sited(frozen.static_set()), expected);
     assert_eq!(
-        sited(&frozen.dynamic_set),
+        sited(frozen.dynamic_set()),
         [
             "gh_one=gh/one",
             "gh_two=gh/two",

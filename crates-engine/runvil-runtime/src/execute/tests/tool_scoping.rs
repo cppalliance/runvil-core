@@ -10,9 +10,7 @@ use runvil_types::ToolDescriptor;
 use super::fixtures::scoped_tool;
 use super::models_loop::{LOOP_TO_TEXT, loop_scenario};
 use super::*;
-use crate::execute::scope::{
-    SectionOffers, merge_tool_sets, offered_packs, validate_binding_schema,
-};
+use crate::execute::scope::{SectionOffers, merge_tool_sets, offered_packs};
 use crate::test_support::scenario::TEST_SEED;
 
 /// The schemas a section advertises after running its offer statements.
@@ -57,12 +55,9 @@ fn advertised(
     let frozen =
         merge_tool_sets(&offers, offered_packs(&offers), tools.catalog()).expect("the sets merge");
     frozen
-        .static_set
+        .static_set()
         .iter()
-        .map(|binding| {
-            validate_binding_schema(binding).expect("the schema validates");
-            Arc::clone(binding.info())
-        })
+        .map(|bound| Arc::clone(bound.descriptor()))
         .collect()
 }
 

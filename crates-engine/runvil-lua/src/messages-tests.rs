@@ -67,10 +67,17 @@ fn adhoc(name: &str) -> ToolBinding {
 /// Frozen sets holding each of `static_names` as an adhoc tool in the
 /// Static Set and each of `dynamic_names` in the Dynamic Set.
 fn rendered(static_names: &[&str], dynamic_names: &[&str]) -> RenderedTools {
-    RenderedTools {
-        static_set: static_names.iter().map(|name| adhoc(name)).collect(),
-        dynamic_set: dynamic_names.iter().map(|name| adhoc(name)).collect(),
+    let mut builder = runvil_tools::ToolSet::builder();
+    for name in static_names {
+        builder.offer((**adhoc(name).info()).clone(), OfferMode::Static);
     }
+    for name in dynamic_names {
+        builder.offer((**adhoc(name).info()).clone(), OfferMode::Dynamic);
+    }
+    RenderedTools::new(
+        builder.build().expect("fixture rendered tools"),
+        std::collections::BTreeSet::new(),
+    )
 }
 
 #[test]

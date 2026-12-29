@@ -260,8 +260,7 @@ impl MessageList {
     #[must_use]
     pub(crate) fn rendered_target(&self, wire_name: &str) -> Option<(ToolBinding, OfferMode)> {
         let state = self.state();
-        let (binding, set) = state.rendered.as_ref()?.binding(wire_name)?;
-        Some((binding.clone(), set))
+        state.rendered.as_ref()?.binding(wire_name)
     }
 
     /// Attaches `tools` as the section's frozen sets and returns the sets

@@ -2045,6 +2045,7 @@ dependencies = [
  "runvil-engine-types",
  "runvil-markdown",
  "runvil-prelude",
+ "runvil-tools",
  "runvil-types",
  "runvil-vfs",
  "serde",
@@ -2120,6 +2121,7 @@ dependencies = [
  "runvil-lua",
  "runvil-markdown",
  "runvil-prompt",
+ "runvil-tools",
  "runvil-types",
  "runvil-vfs",
  "serde",
@@ -2145,6 +2147,16 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "runvil-tools"
+version = "0.3.0"
+dependencies = [
+ "regex",
+ "runvil-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
