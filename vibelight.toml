@@ -3,7 +3,7 @@
 workspace = true
 follow = ["**"]
 exclude = [
-    "crates/build-xtask",  # run by the cargo alias `xtask`
+    "crates-build/build-xtask",  # run by the cargo alias `xtask`
     "crates/harness-internal/test-plugin",  # a test fixture or helper
 ]
 out = ".vibelight"

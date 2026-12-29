@@ -12,6 +12,7 @@
 mod api;
 mod debug_spelling;
 mod doc_hidden;
+mod docs_claims;
 mod engine_clippy;
 mod engine_deps;
 mod engine_guards;

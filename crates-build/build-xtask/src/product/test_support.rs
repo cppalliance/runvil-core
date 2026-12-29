@@ -6,7 +6,7 @@ pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("build-xtask lives at <root>/crates/build-xtask")
+        .expect("build-xtask lives at <root>/crates-build/build-xtask")
         .to_path_buf()
 }
 

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, develop, main]
   pull_request:
   workflow_dispatch:
 
@@ -11,11 +11,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # On pull requests, skip heavy Rust jobs when only prose changed.
+  # Decide which workspaces need to build.
   changes:
     runs-on: [self-hosted, Linux, X64, runvil]
     outputs:
-      rust: ${{ steps.detect.outputs.rust }}
+      rust: ${{ steps.detect.outputs.core }}
+      plugin_api: ${{ steps.detect.outputs.plugin_api }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,33 +25,44 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          core=false
+          plugin_api=false
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-            files="$(git diff --name-only "${base}...HEAD")"
-            rust=false
+            core=true
+            plugin_api=true
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            files="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
           else
             before="${{ github.event.before }}"
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
               files="$(git diff --name-only "${before}...${{ github.sha }}")"
             else
               files=""
+              core=true
+              plugin_api=true
             fi
-            rust=true
           fi
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            if [ "${{ github.event_name }}" = "pull_request" ]; then
-              case "$f" in
-                *.md|plan/*|decisions/*|docs/*) ;;
-                *) rust=true ;;
-              esac
-            fi
-          done <<< "$files"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+            case "$f" in
+              .github/workflows/ci.yml)
+                core=true
+                plugin_api=true
+                ;;
+              crates-plugin-api/*.md) ;;
+              crates-plugin-api/*)
+                plugin_api=true
+                core=true
+                ;;
+              crates-build/*) ;;
+              *.md|plan/*|decisions/*|docs/*) ;;
+              *)
+                core=true
+                ;;
+            esac
+          done <<< "${files:-}"
+          echo "core=$core" >> "$GITHUB_OUTPUT"
+          echo "plugin_api=$plugin_api" >> "$GITHUB_OUTPUT"
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -159,19 +171,20 @@ jobs:
       - name: Engine docs (private items)
         run: cargo doc --locked --no-deps --all-features -p runvil-runtime --document-private-items
 
-  # The wording scan reads the rulebooks and the Engine crates with Node's
-  # own modules, so it needs no install.
+  # Wording and structural checks live in the standalone `crates-build/` workspace.
   wording:
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          node-version: 22
+          workspaces: crates-build
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
-      - name: Wording
-        run: node --test tools/docs-claims.mjs
+      - name: Build-xtask checks (including wording)
+        run: cargo test --locked --manifest-path crates-build/Cargo.toml
 
   supply-chain:
     needs: changes
@@ -215,7 +228,7 @@ jobs:
           fi
 
   # `cargo xtask api` reads rustdoc JSON, which only a nightly emits, so this
-  # job runs on the nightly pinned in crates/build-xtask/src/api/toolchain.rs.
+  # job runs on the nightly pinned in crates-build/build-xtask/src/api/toolchain.rs.
   # The date is read from that constant, never repeated here, so the two
   # cannot drift; exporting it as RUSTUP_TOOLCHAIN puts every cargo below on it.
   api-surface:
@@ -230,11 +243,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          nightly="$(sed -n 's/^ *nightly: "\(nightly-[0-9-]*\)",.*$/\1/p' crates/build-xtask/src/api/toolchain.rs)"
+          nightly="$(sed -n 's/^ *nightly: "\(nightly-[0-9-]*\)",.*$/\1/p' crates-build/build-xtask/src/api/toolchain.rs)"
           case "$nightly" in
             nightly-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
             *)
-              echo "expected one pinned nightly in crates/build-xtask/src/api/toolchain.rs, found: '$nightly'"
+              echo "expected one pinned nightly in crates-build/build-xtask/src/api/toolchain.rs, found: '$nightly'"
               exit 1
               ;;
           esac
@@ -256,7 +269,7 @@ jobs:
         run: cargo xtask api --check
 
       - name: Nightly-only fixtures
-        run: cargo nextest run --locked -p build-xtask --run-ignored only
+        run: cargo nextest run --locked --manifest-path crates-build/Cargo.toml -p build-xtask --run-ignored only
 
   # The custom lints, the dylint library in cppalliance/dylints at the
   # rev the root Cargo.toml's [workspace.metadata.dylint] pins. `cargo
@@ -401,13 +414,88 @@ jobs:
       - name: Deslopfy
         run: cargo deslopfy --format github
 
+  # Standalone Plugin API workspace: runs only when crates-plugin-api/ changes.
+  plugin-api:
+    needs: changes
+    if: needs.changes.outputs.plugin_api == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: [self-hosted, Linux, X64, runvil]
+          - os: windows-latest
+            runner: [self-hosted, Windows, X64, runvil]
+          - os: macos-latest
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates-plugin-api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates-plugin-api
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        if: runner.os == 'Linux'
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --locked --workspace --all-targets --all-features
+
+      - name: Test
+        run: cargo test --locked --workspace --all-features
+
+      - name: Build example library Plugin
+        run: cargo build --locked -p hello-plugin --release
+
+      - name: Docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps --all-features
+
+      - name: Clean tree
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "the build dirtied the repository:"
+            git status --porcelain
+            exit 1
+          fi
+
+  plugin-api-msrv:
+    needs: changes
+    if: needs.changes.outputs.plugin_api == 'true'
+    runs-on: [self-hosted, Linux, X64, runvil]
+    defaults:
+      run:
+        working-directory: crates-plugin-api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 1.85
+        run: rustup toolchain install 1.85 --profile minimal
+
+      - name: Check
+        run: cargo +1.85 check --locked -p runvil-plugin-sys -p runvil-plugin-sdk --all-features
+
   # Single required status check for branch protection: it fails when any
   # job fails or is cancelled, so a cancelled job cannot read as green.
   # needs: is a static list, so every newly added job must be added to it
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
+    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy, plugin-api, plugin-api-msrv]
     if: always()
     steps:
       - name: Verify every job succeeded

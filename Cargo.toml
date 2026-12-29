@@ -87,19 +87,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time",
 axum = "0.8"
 futures-util = "0.3"
 mlua = { version = "0.12", features = ["lua55", "vendored", "serialize", "send"] }
-# Reads each crate's manifest for build-xtask's structural checks.
+# Reads each crate's manifest for structural checks.
 toml = "1"
-# Parses the facades' source for build-xtask's shape check;
-# `full` is the feature that parses items and `use` trees. 3 is the newest
-# major the lockfile already carries.
-syn = { version = "3", features = ["full"] }
-# `span-locations` makes a span parsed outside a proc macro report its line,
-# which the shape check prints with every violation.
-proc-macro2 = { version = "1", features = ["span-locations"] }
-# The rustdoc JSON model `cargo xtask api` reads. Exact pin: each release
-# matches one `format_version`, so it moves only together with the pinned
-# nightly in build-xtask's `api/toolchain.rs`.
-rustdoc-types = "=0.61.0"
 tracing = "0.1"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting"] }

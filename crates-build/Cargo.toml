@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["build-xtask"]
+
+[workspace.package]
+edition = "2024"
+license = "BSL-1.0"
+repository = "https://github.com/cppalliance/runvil-core"
+
+[workspace.dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+pulldown-cmark = { version = "0.12", default-features = false }
+regex = "1"
+rustdoc-types = "=0.61.0"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+syn = { version = "3", features = ["full"] }
+tempfile = "3"
+toml = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+future_incompatible = { level = "warn", priority = -1 }
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+unescaped_backticks = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "warn"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+exit = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"
+doc_markdown = "allow"
+assert_is_empty = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"

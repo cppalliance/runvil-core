@@ -1,4 +1,4 @@
-/target
+target/
 /lean/.lake/
 /lean/.tools/
 /lean/**/__pycache__/

@@ -38,6 +38,7 @@ pub(crate) fn all_violations(root: &Path) -> Vec<String> {
     violations.extend(crate::doc_hidden::doc_hidden_violations(root));
     violations.extend(crate::no_doctests::no_doctests_violations(root));
     violations.extend(crate::debug_spelling::debug_spelling_violations(root));
+    violations.extend(crate::docs_claims::docs_claims_violations(root));
     violations.extend(crate::tool_info_sync::tool_info_sync_violations(root));
     violations
 }

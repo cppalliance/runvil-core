@@ -21,7 +21,7 @@ Capitalize these terms in comments, docs, rules and plans:
 - **Plugin**: an entry point which installs zero or more Packs.
 - **Static Set**: tools rendered into the model's list. **Dynamic Set**: tools found and called through the Engine's two discovery tools. Both freeze at the section entry's first `models.loop` round.
 
-Reserve Host in any case for the application. Qualify unrelated lowercase senses of Engine, Harness and Plugin. Preserve external names, crate spellings and verbatim quotes. In Engine crates and `runvil-vfs`, say “the caller”, never Host; mention Harness only to assign responsibility, not describe internals. Say Packs are installed and instantiated per run. `tools/docs-claims.mjs` checks selected wording.
+Reserve Host in any case for the application. Qualify unrelated lowercase senses of Engine, Harness and Plugin. Preserve external names, crate spellings and verbatim quotes. In Engine crates and `runvil-vfs`, say “the caller”, never Host; mention Harness only to assign responsibility, not describe internals. Say Packs are installed and instantiated per run. `cargo xtask tidy` checks selected wording.
 
 ## Principles
 
@@ -60,11 +60,10 @@ Run focused checks locally. The commands below describe integration checks; leav
 - Lint: `cargo clippy --workspace --all-targets --all-features`, with `CARGO_BUILD_WARNINGS=deny`. Clippy covers `cargo check`, so never run a standalone `cargo check --workspace`.
 - Format: `cargo fmt --all --check`.
 - Docs: `cargo doc --workspace --no-deps --all-features` and `cargo doc -p runvil-engine --no-deps`, `cargo doc -p runvil-harness --no-deps`, and `cargo doc -p runvil-host --no-deps` (default features), all with `RUSTDOCFLAGS="-D warnings"`. Clippy does not run rustdoc lints, so never skip these.
-- Facade surface: `cargo +<nightly> xtask api --check`, with the nightly named in `crates/build-xtask/src/api/toolchain.rs` and `CARGO_BUILD_WARNINGS` unset (`Remove-Item Env:CARGO_BUILD_WARNINGS` in PowerShell). It checks all three facades for references to private items, re-exports of shared items, and differences from their listings, `crates-engine/runvil-engine/public-api.txt`, `crates-harness/runvil-harness/public-api.txt`, and `crates-host/runvil-host/public-api.txt`.
+- Facade surface: `cargo +<nightly> xtask api --check`, with the nightly named in `crates-build/build-xtask/src/api/toolchain.rs` and `CARGO_BUILD_WARNINGS` unset (`Remove-Item Env:CARGO_BUILD_WARNINGS` in PowerShell). It checks all three facades for references to private items, re-exports of shared items, and differences from their listings, `crates-engine/runvil-engine/public-api.txt`, `crates-harness/runvil-harness/public-api.txt`, and `crates-host/runvil-host/public-api.txt`.
 - Custom lints: `cargo dylint --all -- --locked --workspace --all-targets --all-features`, with `cargo-dylint` and `dylint-link` installed. The lints and their UI tests live in `cppalliance/dylints`, at the `rev` the root `Cargo.toml`'s `[workspace.metadata.dylint]` pins; a new lint lands there first.
-- Structural checks: `cargo test -p build-xtask`.
+- Structural and wording checks: `cargo test --manifest-path crates-build/Cargo.toml` (or `cargo xtask tidy`).
 - Deslopfy: `cargo deslopfy` (rules and exclusions live in `deslopfy.toml`).
-- Wording: `node --test tools/docs-claims.mjs` from the repository root.
 
 ## Structural Rules
 

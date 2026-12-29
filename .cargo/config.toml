@@ -7,7 +7,7 @@ linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [alias]
-xtask = "run -p build-xtask --"
+xtask = "run --manifest-path crates-build/Cargo.toml -p build-xtask --"
 # Outlines the workspace with the vibelight checkout next to this repo. Cargo
 # builds it in release mode on first use and rebuilds it when its source
 # changes. Run it from the repo root: the path is relative to the cwd.
