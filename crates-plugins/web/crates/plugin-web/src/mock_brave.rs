@@ -5,12 +5,12 @@ use std::net::SocketAddr;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use crate::host_client::WebSearchClient;
 use axum::Router;
 use axum::extract::Query;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
-use crate::host_client::WebSearchClient;
 use runvil_plugin_sdk::{ToolError, ToolOutput};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;

@@ -3,9 +3,9 @@
 
 use std::sync::mpsc;
 
+use crate::host_client::WebSearchClient;
 use axum::Json;
 use axum::response::IntoResponse;
-use crate::host_client::WebSearchClient;
 use runvil_plugin_sdk::{ToolError, ToolErrorKind};
 use serde_json::Value;
 

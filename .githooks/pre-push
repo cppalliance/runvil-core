@@ -2,8 +2,8 @@
 # Pre-push hook: Comprehensive validation before pushing to remote.
 set -e
 
-echo "==> Running docs-claims wording scan..."
-node --test tools/docs-claims.mjs
+echo "==> Running build-xtask structural and wording checks..."
+cargo test --locked --manifest-path crates-build/Cargo.toml
 
 echo "==> Running Clippy on workspace..."
 CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features

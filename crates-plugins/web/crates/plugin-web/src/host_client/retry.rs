@@ -158,7 +158,9 @@ fn parse_leading_duration_secs(text: &str) -> Option<f64> {
             break;
         };
         let after_ws = after_num.trim_start();
-        let (scale, tail) = if let Some(t) = match_unit(after_ws, &["milliseconds", "millisecond", "ms"]) {
+        let (scale, tail) = if let Some(t) =
+            match_unit(after_ws, &["milliseconds", "millisecond", "ms"])
+        {
             (1e-3, t)
         } else if let Some(t) = match_unit(after_ws, &["seconds", "second", "secs", "sec", "s"]) {
             (1.0, t)

@@ -73,8 +73,7 @@ fn rulebook_violations(root: &Path) -> Vec<String> {
                 "{where_} (lowercase \"engine\" or \"harness\": required \"Engine\" or \"Harness\" for the defined term)"
             ));
         }
-        if has_standalone_word(&entry.text, "plugin")
-            || has_standalone_word(&entry.text, "plugins")
+        if has_standalone_word(&entry.text, "plugin") || has_standalone_word(&entry.text, "plugins")
         {
             offenders.push(format!(
                 "{where_} (lowercase \"plugin\": required \"Plugin\" for the defined term)"
@@ -199,7 +198,8 @@ fn rulebook_lines(root: &Path, inline_code_re: &Regex) -> Vec<RulebookLine> {
             continue;
         };
         let is_rulebook_md = base == "AGENTS.md"
-            || (file.starts_with(".cursor/rules/") && Path::new(base).extension().is_some_and(|ext| ext == "mdc"));
+            || (file.starts_with(".cursor/rules/")
+                && Path::new(base).extension().is_some_and(|ext| ext == "mdc"));
         let Ok(content) = fs::read_to_string(&full) else {
             continue;
         };

@@ -4,6 +4,8 @@ NEVER name specific things in any AGENTS.md which can go stale.
 
 Keep all Rust code inside top-level directories named `crates/` or `crates-<family>/`.
 
+Keep local checks aligned with CI: if it passes locally, it should pass remotely.
+
 ---
 
 <!-- Stuff below here is old, stuff above is the new stuff -->

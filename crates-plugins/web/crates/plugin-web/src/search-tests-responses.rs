@@ -9,10 +9,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::host_client::WebSearchClient;
 use axum::Json;
 use axum::Router;
 use axum::routing::get;
-use crate::host_client::WebSearchClient;
 use runvil_plugin_sdk::{ToolError, ToolErrorKind, ToolOutput};
 use serde_json::Value;
 

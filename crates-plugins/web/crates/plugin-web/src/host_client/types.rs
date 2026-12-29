@@ -34,7 +34,11 @@ pub(crate) struct Error {
 }
 
 impl Error {
-    pub(crate) fn new(code: ErrorCode, message: impl Into<String>, prose: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        code: ErrorCode,
+        message: impl Into<String>,
+        prose: impl Into<String>,
+    ) -> Self {
         Self {
             code,
             message: message.into(),
