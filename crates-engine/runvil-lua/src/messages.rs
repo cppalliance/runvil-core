@@ -120,10 +120,9 @@ impl MessageList {
     }
 
     pub(crate) fn apply(&self, rewrite: Rewrite) -> Result<()> {
-        self.state()
-            .conversation
-            .apply(rewrite)
-            .map_err(|error| make_lua_runtime_error(error.to_string()))
+        self.state().conversation.apply(rewrite).map_err(|error| {
+            make_lua_runtime_error("cannot apply a stale compaction plan").with_cause(&error)
+        })
     }
 
     #[cfg(test)]

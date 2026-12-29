@@ -37,7 +37,7 @@ pub(crate) fn request(
     json.raw(r#","max_tokens":"#);
     json.value(&max);
     json.raw(r#","stream":true,"messages":["#);
-    let checkpoints = cache_checkpoints(messages_in);
+    let checkpoints = cache_checkpoints(messages_in)?;
     let mut previous = None;
     for (index, (role, block)) in dialogue(messages_in).enumerate() {
         if previous == Some(role) {
@@ -287,7 +287,7 @@ fn dialogue(messages: &[SharedItem]) -> impl Iterator<Item = (&'static str, &Mes
 
 /// The penultimate turn uses the size of all completed turns, but its
 /// target must belong to that turn. The final turn excludes its last block.
-fn cache_checkpoints(messages: &[SharedItem]) -> [Option<usize>; 2] {
+fn cache_checkpoints(messages: &[SharedItem]) -> Result<[Option<usize>; 2], Error> {
     let mut blocks = dialogue(messages).enumerate().peekable();
     let mut history_bytes = 0_usize;
     let mut turn_bytes = 0_usize;
@@ -298,7 +298,7 @@ fn cache_checkpoints(messages: &[SharedItem]) -> [Option<usize>; 2] {
             break;
         };
         if turn_bytes < CACHE_CHECKPOINT_MIN_BYTES {
-            turn_bytes = turn_bytes.saturating_add(block_content_bytes(&block.kind));
+            turn_bytes = turn_bytes.saturating_add(block_content_bytes(&block.kind)?);
         }
         if is_cacheable(&block.kind) {
             turn_target = Some(index);
@@ -309,10 +309,10 @@ fn cache_checkpoints(messages: &[SharedItem]) -> [Option<usize>; 2] {
             turn_bytes = 0;
         }
     }
-    [
+    Ok([
         history_target.filter(|_| history_bytes >= CACHE_CHECKPOINT_MIN_BYTES),
         turn_target.filter(|_| turn_bytes >= CACHE_CHECKPOINT_MIN_BYTES),
-    ]
+    ])
 }
 
 fn is_cacheable(kind: &BlockContent) -> bool {
@@ -324,31 +324,29 @@ fn is_cacheable(kind: &BlockContent) -> bool {
     }
 }
 
-fn image_bytes(url: &str) -> usize {
-    // Encoding reports malformed media in block order.
-    inline_data(url)
-        .ok()
-        .flatten()
-        .map_or(url.len(), |(_, data)| data.len())
+fn image_bytes(url: &str) -> Result<usize, Error> {
+    Ok(inline_data(url)?.map_or(url.len(), |(_, data)| data.len()))
 }
 
-fn block_content_bytes(kind: &BlockContent) -> usize {
-    match kind {
+fn block_content_bytes(kind: &BlockContent) -> Result<usize, Error> {
+    Ok(match kind {
         BlockContent::Text { text, .. } | BlockContent::Refusal { text } => text.len(),
         BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
             call.name().len().saturating_add(json_len(&call.arguments))
         }
-        BlockContent::ToolReply(result) => result
-            .content
-            .iter()
-            .map(|part| match part {
-                ToolReplyPart::Text { text } => text.len(),
-                ToolReplyPart::Image(image) => image_bytes(&image.url),
-            })
-            .fold(0_usize, usize::saturating_add),
-        BlockContent::Image(image) => image_bytes(&image.url),
+        BlockContent::ToolReply(result) => {
+            let mut size = 0_usize;
+            for part in &result.content {
+                size = size.saturating_add(match part {
+                    ToolReplyPart::Text { text } => text.len(),
+                    ToolReplyPart::Image(image) => image_bytes(&image.url)?,
+                });
+            }
+            size
+        }
+        BlockContent::Image(image) => image_bytes(&image.url)?,
         _ => 0,
-    }
+    })
 }
 
 #[cfg(test)]
