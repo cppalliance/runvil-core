@@ -17,6 +17,8 @@ jobs:
     outputs:
       rust: ${{ steps.detect.outputs.core }}
       plugin_api: ${{ steps.detect.outputs.plugin_api }}
+      plugins: ${{ steps.detect.outputs.plugins }}
+      has_plugins: ${{ steps.detect.outputs.has_plugins }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,9 +29,17 @@ jobs:
           set -euo pipefail
           core=false
           plugin_api=false
+          all_plugins=false
+          plugins_file="$(mktemp)"
+          trap 'rm -f "$plugins_file"' EXIT
+          add_plugin() {
+            local name="$1"
+            [ -n "$name" ] && [ -d "crates-plugins/$name" ] && echo "$name" >> "$plugins_file"
+          }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             core=true
             plugin_api=true
+            all_plugins=true
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
             files="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
           else
@@ -40,6 +50,7 @@ jobs:
               files=""
               core=true
               plugin_api=true
+              all_plugins=true
             fi
           fi
           while IFS= read -r f; do
@@ -48,11 +59,18 @@ jobs:
               .github/workflows/ci.yml)
                 core=true
                 plugin_api=true
+                all_plugins=true
                 ;;
               crates-plugin-api/*.md) ;;
               crates-plugin-api/*)
                 plugin_api=true
                 core=true
+                all_plugins=true
+                ;;
+              crates-plugins/*/*.md) ;;
+              crates-plugins/*)
+                rest="${f#crates-plugins/}"
+                add_plugin "${rest%%/*}"
                 ;;
               crates-build/*) ;;
               *.md|plan/*|decisions/*|docs/*) ;;
@@ -61,8 +79,22 @@ jobs:
                 ;;
             esac
           done <<< "${files:-}"
+          if [ "$all_plugins" = "true" ] && [ -d crates-plugins ]; then
+            for d in crates-plugins/*/; do
+              [ -d "$d" ] && basename "$d" >> "$plugins_file"
+            done
+          fi
+          if [ -s "$plugins_file" ]; then
+            plugins_json="$(sort -u "$plugins_file" | awk 'BEGIN{printf "["} {if(NR>1)printf ","; printf "\"%s\"",$0} END{printf "]"}')"
+            has_plugins=true
+          else
+            plugins_json='[]'
+            has_plugins=false
+          fi
           echo "core=$core" >> "$GITHUB_OUTPUT"
           echo "plugin_api=$plugin_api" >> "$GITHUB_OUTPUT"
+          echo "plugins=$plugins_json" >> "$GITHUB_OUTPUT"
+          echo "has_plugins=$has_plugins" >> "$GITHUB_OUTPUT"
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -489,13 +521,52 @@ jobs:
       - name: Check
         run: cargo +1.85 check --locked -p runvil-plugin-sys -p runvil-plugin-sdk --all-features
 
+  # Standalone Plugin workspaces: runs only for Plugins that changed
+  # (or all of them when crates-plugin-api/ or this workflow changes).
+  plugins:
+    needs: changes
+    if: needs.changes.outputs.has_plugins == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.changes.outputs.plugins) }}
+    runs-on: [self-hosted, Linux, X64, runvil]
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates-plugins/${{ matrix.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates-plugins/${{ matrix.plugin }}
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --locked --workspace --all-targets --all-features
+
+      - name: Test
+        run: cargo test --locked --workspace --all-features
+
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps --all-features
+
   # Single required status check for branch protection: it fails when any
   # job fails or is cancelled, so a cancelled job cannot read as green.
   # needs: is a static list, so every newly added job must be added to it
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy, plugin-api, plugin-api-msrv]
+    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy, plugin-api, plugin-api-msrv, plugins]
     if: always()
     steps:
       - name: Verify every job succeeded

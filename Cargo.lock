@@ -1636,17 +1636,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plugin-lexical"
-version = "0.3.0"
-dependencies = [
- "runvil-context",
- "runvil-harness",
- "runvil-plugin-sdk",
- "runvil-types",
- "tokio",
-]
-
-[[package]]
 name = "potential_utf"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -20,6 +20,7 @@ mod facade_shape;
 mod harness_bans;
 mod manifest;
 mod no_doctests;
+mod plugin_isolation;
 mod product;
 mod test_support_leak;
 mod tidy;

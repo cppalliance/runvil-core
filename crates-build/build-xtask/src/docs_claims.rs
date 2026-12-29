@@ -27,13 +27,12 @@ const ENGINE_ROOTS: [&str; 7] = [
     "crates/runvil-vfs",
 ];
 
-const PLUGIN_DOC_DIRS: [&str; 6] = [
+const PLUGIN_DOC_DIRS: [&str; 5] = [
     "crates-engine",
     "crates-harness",
     "crates-host",
     "crates/runvil-plugin",
     "crates/runvil-prelude",
-    "crates/plugin-lexical",
 ];
 
 /// Runs all three wording checks against `root`.
