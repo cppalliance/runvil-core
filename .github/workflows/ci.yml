@@ -20,7 +20,7 @@ jobs:
       plugins: ${{ steps.detect.outputs.plugins }}
       has_plugins: ${{ steps.detect.outputs.has_plugins }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: detect
@@ -104,7 +104,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Format
         run: cargo fmt --all --check
@@ -114,7 +114,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -131,7 +131,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
@@ -163,7 +163,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Windows, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
@@ -183,7 +183,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -211,7 +211,7 @@ jobs:
   wording:
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -227,7 +227,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -272,7 +272,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Read the pinned nightly
         id: pin
@@ -319,7 +319,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Compute dylint cache key
         id: dylint-meta
@@ -373,7 +373,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Read the declared floor
         id: floor
@@ -406,7 +406,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
@@ -454,7 +454,7 @@ jobs:
       run:
         working-directory: crates-plugin-api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -501,7 +501,7 @@ jobs:
       run:
         working-directory: crates-plugin-api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install 1.85
         run: rustup toolchain install 1.85 --profile minimal
@@ -524,7 +524,7 @@ jobs:
       run:
         working-directory: crates-plugins/${{ matrix.plugin }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2

@@ -19,13 +19,13 @@ jobs:
     runs-on: [self-hosted, Linux, X64, runvil]
     steps:
       - name: Check out runvil-core
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: core
           persist-credentials: false
 
       - name: Check out runvil-plugin-api
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: cppalliance/runvil-plugin-api
           ref: master

@@ -8,6 +8,8 @@ Each independent component is its own Cargo workspace to isolate lockfiles, feat
 
 Keep local checks aligned with CI: if it passes locally, it should pass remotely.
 
+Fix warnings and surplus output at the source so tool output stays quiet and cheap.
+
 ---
 
 <!-- Stuff below here is old, stuff above is the new stuff -->
