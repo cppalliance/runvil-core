@@ -172,7 +172,7 @@ fn messages_that_are_not_a_list_are_a_malformed_yield() {
     }
     let other = lua_table_with(
         &lua,
-        "local messages = ...\nreturn { op = 'chat', messages = context }",
+        "local messages = ...\nreturn { op = 'chat', messages = messages }",
         handle_userdata(&lua),
     );
     assert_direct_yield(Request::from_yield(&lua, &Value::Table(other)));

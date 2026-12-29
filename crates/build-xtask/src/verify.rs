@@ -48,7 +48,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
             eprintln!("{HELP}");
             return ExitCode::from(2);
         }
-    };
+    }
     match execute(&mut workspace_tests(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -123,11 +123,7 @@ fn summary_encoding_stops_storing_bytes_at_the_last_complete_character() {
     use super::super::SUMMARY_RECORD_MAX_BYTES;
 
     for padding in 1_494..=1_500 {
-        let text = format!(
-            "{}🦀{}",
-            "x".repeat(padding),
-            "🦀".repeat(1_000)
-        );
+        let text = format!("{}🦀{}", "x".repeat(padding), "🦀".repeat(1_000));
         let full = serde_json::to_string(&text).expect("text encodes");
         let excerpt = encode_summary_record(&user(&text));
         assert_eq!(
