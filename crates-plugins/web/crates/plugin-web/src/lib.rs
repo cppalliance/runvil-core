@@ -43,7 +43,7 @@
 //!
 //! The answer is trusted output: header lines, then a blank line,
 //! then the text. The header lines are `url:`, the final URL after
-//! redirects cleaned by [`host_client::clean_web_url`] (which removes
+//! redirects cleaned by `host_client::clean_web_url` (which removes
 //! `#fragment`, default `http:80` and `https:443` ports, and tracking
 //! query parameters while keeping other query parameters); `truncated:`;
 //! `extraction:`, how the text was made (adding
@@ -104,7 +104,7 @@
 //! hostnames, which keep and drop the results from those hosts. The tool
 //! refuses an argument it does not know.
 //!
-//! The tool calls [`host_client::WebSearchClient::search_filtered`], which sends
+//! The tool calls `host_client::WebSearchClient::search_filtered`, which sends
 //! the validated search to Brave Web Search (`GET {base_url}/web/search`)
 //! using the Host's `runvil/web-search` resource entry.
 //! The client validates two-letter ASCII country codes, two- or
@@ -115,7 +115,7 @@
 //! each (truncating cleanly at sentence or word boundaries with `"..."`),
 //! omits `site_name` when redundant with the host group, its first DNS
 //! label, or the title suffix, canonicalizes result URLs with
-//! [`host_client::clean_web_url`]
+//! `host_client::clean_web_url`
 //! (removing `#fragment`, default ports, and tracking query parameters
 //! such as `utm_*`, `fbclid`, `gclid`, and `srsltid`), and filters domains.
 //! The Plugin rejects links that identify PDFs by path or download
@@ -178,7 +178,7 @@
 //! daemon to apply key changes or removals across runs.
 //!
 //! The search tool reads the selected `runvil/web-search` entry via
-//! [`host_client::WebSearchResource::from_resources_json`]. Version 1
+//! `host_client::WebSearchResource::from_resources_json`. Version 1
 //! configures Brave Web Search directly. Every Plugin receiving
 //! these resources can read the key, so the Host must trust each one:
 //!
@@ -192,7 +192,7 @@
 //!   `https://api.search.brave.com/res/v1`.
 //! - `max_rps` is optional and defaults to `1.0` request per second.
 //!
-//! Each loaded [`Web`] owns one [`host_client::WebSearchClient`].
+//! Each loaded [`Web`] owns one `host_client::WebSearchClient`.
 //! Packs across Hosts and prompts share its connection pools and one
 //! limiter per Brave key. Every attempt, including a retry, respects the
 //! key's spacing and cooldown. A new URL or rate preserves a wait already
@@ -257,7 +257,7 @@
 //! - A search validates the version 1 `runvil/web-search` entry before
 //!   sending a request. Only an empty startup object enables per-call
 //!   search resources.
-//! - [`Web`] owns one [`host_client::WebSearchClient`], cloned into
+//! - [`Web`] owns one `host_client::WebSearchClient`, cloned into
 //!   every Pack instance, so concurrent searches share its HTTP
 //!   connection pools and one limiter per Brave key.
 //! - Keys are never printed. `host-client` keeps `api_key` in
