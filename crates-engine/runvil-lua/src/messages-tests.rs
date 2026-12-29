@@ -1,10 +1,10 @@
-//! Tests for the section's `messages` list and its parse through the
+//! Tests for the section's `context` list and its parse through the
 //! protocol.
 
 use std::sync::Arc;
 
-use mlua::{Lua, LuaSerdeExt, Value};
-use runvil_types::{ErrorCode, ToolId};
+use mlua::{Lua, Value};
+use runvil_types::ToolId;
 use serde_json::json;
 
 use super::MessageList;
@@ -44,28 +44,14 @@ fn replay_input_keeps_shared_records_in_order_including_repeats() {
     );
 }
 
-/// Parses `messages` through the chat protocol boundary, as a
+/// Parses `context` through the chat protocol boundary, as a
 /// `models.loop` round's yield would.
-fn chat_parse(lua: &Lua, messages: Value) -> YieldParse {
+fn chat_parse(lua: &Lua, context: Value) -> YieldParse {
     let request: mlua::Table = lua
         .load("return { op = 'chat', messages = ... }")
-        .call(messages)
+        .call(context)
         .expect("the chat request table builds around any messages value");
     Request::from_yield(lua, &Value::Table(request))
-}
-
-#[test]
-fn messages_is_the_vms_one_empty_list_and_lua_reaches_no_other() {
-    let vm = TestVm::new().build();
-    let (kind, len, first_nil, same, new_nil): (String, i64, bool, bool, bool) = vm.eval(
-        "local first = messages\n\
-         return type(messages), #messages, messages[1] == nil, first == messages,\n\
-           messages['new'] == nil",
-    );
-    assert_eq!((kind.as_str(), len), ("userdata", 0));
-    assert!(first_nil && same && new_nil);
-    vm.exec("messages:user('u')");
-    assert_eq!(vm.messages().to_records(), vec![user("u")]);
 }
 
 /// The binding of the adhoc tool named `name`.
@@ -127,13 +113,12 @@ fn a_list_is_rendered_only_once_sets_are_attached_and_keeps_the_first() {
 #[test]
 fn a_chat_request_whose_messages_is_not_a_list_is_a_malformed_yield() {
     let vm = TestVm::new().build();
-    vm.exec("messages:user('u')");
+    vm.exec("context:user('u')");
     for source in [
         "return { { role = 'system', content = 'be terse' }, { role = 'user', content = 'hi' } }",
         "return {}",
         "return 'messages'",
         "return nil",
-        "return messages[1]",
     ] {
         let messages = vm.eval(source);
         assert!(
@@ -147,7 +132,7 @@ fn a_chat_request_whose_messages_is_not_a_list_is_a_malformed_yield() {
 fn a_non_empty_list_parses_to_a_chat_request_holding_that_list() {
     let vm = TestVm::new().build();
     let lua = vm.lua();
-    let built = vm.eval("messages:system('be terse'):user('hi') return messages");
+    let built = vm.eval("context:system('be terse'); context:user('hi') return context");
     let list = match chat_parse(lua, built) {
         YieldParse::Request(Request::Chat { list, binding }) => {
             assert!(binding.is_none(), "a round without a handle has no binding");
@@ -157,80 +142,12 @@ fn a_non_empty_list_parses_to_a_chat_request_holding_that_list() {
     };
     assert_eq!(list.to_records(), vm.messages().to_records());
     assert_eq!(list.to_records(), vec![system("be terse"), user("hi")]);
-    vm.exec("messages:user('more')");
+    vm.exec("context:user('more')");
     assert_eq!(
         list.to_records().len(),
         3,
         "the request holds the section's list, not a copy"
     );
-}
-
-#[test]
-fn a_list_or_a_record_view_is_refused_by_the_var_and_prose_guards() {
-    let vm = TestVm::new().build();
-    vm.install_lazy_prose(|state| {
-        let refusals = ["messages", "record"].map(|name| match (state.globals)(&[name]) {
-            Err(error) if error.code == ErrorCode::LuaRuntime => error.message,
-            other => format!("{name} was not refused: {other:?}"),
-        });
-        Ok(refusals.join("|"))
-    })
-    .expect("the prose guard installs");
-    let (writes, prose): (String, String) = vm.eval(
-        "messages:user('u')\n\
-         record = messages[1]\n\
-         local out = {}\n\
-         for _, write in ipairs({\n\
-           function() var.list = messages end,\n\
-           function() var.record = record end,\n\
-         }) do\n\
-           local ok, err = pcall(write)\n\
-           out[#out + 1] = ok and 'stored' or tostring(err):match('var%.%a+ must be JSON data, got %a+')\n\
-         end\n\
-         return table.concat(out, '|'), prose",
-    );
-    assert_eq!(
-        writes,
-        "var.list must be JSON data, got userdata|var.record must be JSON data, got userdata"
-    );
-    assert_eq!(
-        prose,
-        "global `messages` is a userdata; bare globals in prose must be JSON data|\
-         global `record` is a userdata; bare globals in prose must be JSON data"
-    );
-}
-
-#[test]
-fn the_list_runs_under_the_hardened_section_sandbox() {
-    let vm = TestVm::new().build();
-    let views: Value = vm.eval(
-        "messages:system('s'):user('u')\n\
-         return { messages[1], messages[2] }",
-    );
-    let json: serde_json::Value = vm
-        .lua()
-        .from_value(views)
-        .expect("record views convert under the hardened sandbox");
-    assert_eq!(
-        json,
-        json!([{ "role": "system", "content": "s" }, { "role": "user", "content": "u" }])
-    );
-}
-
-#[test]
-fn dot_call_on_messages_with_wrong_userdata_classifies_as_lua_not_internal() {
-    let vm = TestVm::new().shims().build();
-    let (ok, kind): (bool, String) = vm.eval(
-        "messages:user('hi')\n\
-         local ok, err = pcall(function() messages.append(messages[1]) end)\n\
-         return ok, err.kind",
-    );
-    assert!(!ok, "dot-call with a record view must fail");
-    assert_eq!(
-        kind, "lua",
-        "UserDataTypeMismatch from dot-vs-colon mistake must classify as lua, not internal"
-    );
-    vm.teardown();
 }
 
 #[test]
@@ -241,12 +158,12 @@ fn memory_error_during_messages_append_is_not_wrapped_as_json_validation() {
     let append: mlua::Function = vm
         .lua()
         .load(
-            "local big = { role = 'user', content = 'x', meta = {} }\n\
-             for i = 1, 50 do big.meta['k' .. i] = { a = i, b = 'val' } end\n\
+            "local big = {}\n\
+             for i = 1, 50 do big[i] = { type = 'text', text = 'val' } end\n\
              var.big = big\n\
              local view = var.big\n\
-             local fn = messages.append\n\
-             return function() fn(messages, view) end",
+             local fn = context.user\n\
+             return function() fn(context, view) end",
         )
         .eval()
         .expect("append closure builds");
@@ -263,7 +180,7 @@ fn memory_error_during_messages_append_is_not_wrapped_as_json_validation() {
             Ok(()) => break,
             Err(err) => {
                 let text = err.to_string();
-                if text.contains("must be a JSON-representable message table") {
+                if text.contains("content must be JSON-representable") {
                     wrapped = true;
                     break;
                 }
@@ -279,7 +196,7 @@ fn memory_error_during_messages_append_is_not_wrapped_as_json_validation() {
     );
     assert!(
         saw_memory,
-        "tight heap headroom should trigger a MemoryError during messages:append"
+        "tight heap headroom should trigger a MemoryError during context:user"
     );
     vm.teardown();
 }

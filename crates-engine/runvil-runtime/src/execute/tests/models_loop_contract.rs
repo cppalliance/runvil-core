@@ -1,6 +1,6 @@
 //! Contract tests for `models.loop`: the behaviors the loop's other
 //! suites leave unpinned, each driven through the public Lua surface over
-//! the section's `messages` list and asserting only what an author or the
+//! the section's context and asserting only what an author or the
 //! caller sees. The handle argument check, the empty-list check, an
 //! uncaught argument error, and the single return value sit here; the exit
 //! rules, the batch rule, tool results, and the event trace sit in `rounds`.
@@ -35,10 +35,10 @@ fn a_light_userdata_argument_is_named_userdata_as_lua_names_it() {
     let source = one_section(
         "tools.offer('tools/structured')
          local null = tools.call('tools/structured', {}).none
-         messages:user('hello')
+         context:user('hello')
          local ok, err = pcall(models.loop, null)
          assert(not ok, 'a light userdata model argument is refused')
-         return type(null) .. '|' .. err.kind .. '|' .. tostring(err) .. '|' .. #messages",
+         return type(null) .. '|' .. err.kind .. '|' .. tostring(err)",
     );
     let trace = loop_scenario(source)
         .offer("structured", structured_tool("{\"none\":null}", true))
@@ -47,7 +47,7 @@ fn a_light_userdata_argument_is_named_userdata_as_lua_names_it() {
     assert_eq!(
         trace.text(),
         format!(
-            "userdata|lua|{}|1",
+            "userdata|lua|{}",
             refused(13, "model must be a model handle, got userdata")
         )
     );
@@ -63,7 +63,7 @@ fn the_arity_error_still_raises_when_the_author_has_rebound_error() {
     let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "error = function() end
-         messages:user('hello')
+         context:user('hello')
          local ok, err = pcall(models.loop, nil, nil)
          return tostring(err)",
     );
@@ -108,7 +108,7 @@ fn an_uncaught_loop_arity_error_fails_the_run_naming_the_authors_prompt_line() {
     // The loop block opens at prompt line 10, so its second line is 11.
     let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
-        "messages:user('hello')
+        "context:user('hello')
          models.loop(nil, nil)
          return 'unreachable'",
     );
@@ -135,29 +135,29 @@ fn an_uncaught_loop_arity_error_fails_the_run_naming_the_authors_prompt_line() {
 fn each_loop_entry_returns_exactly_one_value() {
     let scripted = ScriptedChat::new(vec![text("one"), text("two")]);
     let source = one_section(
-        "messages:user('first')
+        "context:user('first')
          local n = select('#', models.loop())
-         messages:user('second')
+         context:user('second')
          local other = models.get('strong')
          local m = select('#', models.loop(other))
-         return n .. '|' .. m .. '|' .. #messages",
+         return n .. '|' .. m",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "1|1|4");
+    assert_eq!(trace.text(), "1|1");
 }
 
 #[test]
 fn an_uncompactable_overflow_raises_the_exact_exhaustion_text() {
     let (trace, rounds) = run_overflowing(one_section(
-        "messages:user('a small prompt')
+        "context:user('a small prompt')
          local ok, err = pcall(models.loop)
          assert(not ok, 'an uncompactable overflow raises')
-         return err.kind .. '|' .. tostring(err) .. '|' .. #messages",
+         return err.kind .. '|' .. tostring(err)",
     ));
     assert_eq!(
         trace.text(),
         format!(
-            "context_exhausted|prompt:11: {}|1",
+            "context_exhausted|prompt:11: {}",
             ErrorCode::ContextExhausted.prose()
         )
     );

@@ -103,9 +103,8 @@ fn grab_block(setup: &str, handler: &str) -> String {
          tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value', parameters = {{ value = 'string' }} }}, function(args)\n\
            {handler}\n\
          end))\n\
-         messages:user('Use the tools.')\n\
-         models.loop()\n\
-         return messages[#messages].content"
+         context:user('Use the tools.')\n\
+         return models.loop()"
     )
 }
 
@@ -125,9 +124,8 @@ const LOOP_RUNNING: &str = "a loop or a compaction is already running in this se
 fn with_run_loop(body: &str) -> String {
     format!(
         "local function run_loop(text)\n\
-           messages:user(text)\n\
-           models.loop()\n\
-           return messages[#messages].content\n\
+           context:user(text)\n\
+           return models.loop()\n\
          end\n\
          {body}"
     )
@@ -190,7 +188,7 @@ fn a_handlers_loop_during_a_loop_raises_loop_running_as_a_lua_error() {
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
-        format!("false|lua|{}|final answer", refused(17, LOOP_RUNNING))
+        format!("false|lua|{}|final answer", refused(16, LOOP_RUNNING))
     );
     assert_eq!(
         scripted.call_count(),

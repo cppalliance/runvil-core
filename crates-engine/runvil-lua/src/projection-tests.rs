@@ -39,11 +39,7 @@ fn projection_error(records: &[MessageRecord]) -> String {
 /// round's yield would, so the projection sees the same records dispatch
 /// sees.
 fn lua_parse(lua: &Lua, messages: &str) -> Vec<MessageRecord> {
-    let list = lua.create_userdata(crate::MessageList::default());
-    let list = list.expect("userdata creation cannot fail");
-    let source = format!("local l = ...\nfor _, r in ipairs({messages}) do l:append(r) end");
-    let appended: mlua::Result<()> = lua.load(source).call(list.clone());
-    appended.expect("the test records build a list");
+    let list = crate::protocol::fixture_list(lua, messages);
     let request: mlua::Table = lua
         .load("return { op = 'chat', messages = ... }")
         .call(list)

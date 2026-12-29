@@ -2,7 +2,7 @@
 //!
 //! Two things hold. A library's code sees the VM's globals exactly as a
 //! section's own block does, through the `_G` guard: plain globals both
-//! ways, `args`, `messages`, `prose`, and a metatable the author set on
+//! ways, `args`, `context`, `prose`, and a metatable the author set on
 //! `_G`. And the suspending calls and the prompt reads that a library's
 //! code makes say which library made them, while the library loads and
 //! from a function called after the load, a tail call included.
@@ -92,24 +92,23 @@ fn library_code_reaches_every_engine_global_it_does_not_bind() {
 }
 
 #[test]
-fn library_code_reads_args_and_messages_and_cannot_assign_args_messages_or_prose() {
+fn library_code_reads_args_and_context_and_cannot_assign_args_context_or_prose() {
     let args = json!({ "topic": "x" });
     let vm = TestVm::new()
         .args(&args)
         .with_libraries(kit(&["topic_at_load = args.topic\n\
              function assign_args() args = { topic = 'y' } end\n\
-             function assign_messages() messages = {} end\n\
+             function assign_context() context = {} end\n\
              function assign_prose() prose = 'mine' end\n\
-             function same_messages() return messages == _G.messages end\n\
-             function add_message() messages:user('from the library') return #messages end"]))
+             function same_context() return context == _G.context end\n\
+             function add_message() return select('#', context:user('from the library')) end"]))
         .build();
     vm.exec("require '/kit'");
     vm.assert_values(&[
         ("topic_at_load", r#""x""#),
         ("args.topic", r#""x""#),
-        ("same_messages()", "true"),
-        ("add_message()", "1"),
-        ("#messages", "1"),
+        ("same_context()", "true"),
+        ("add_message()", "0"),
     ]);
     vm.assert_raises(&[
         (
@@ -117,7 +116,7 @@ fn library_code_reads_args_and_messages_and_cannot_assign_args_messages_or_prose
             &format!("prompt:101: {}", crate::globals::ARGS_ASSIGNMENT_REFUSAL),
         ),
         (
-            "assign_messages()",
+            "assign_context()",
             &format!("prompt:102: {}", crate::messages::ASSIGNMENT_REFUSAL),
         ),
         (

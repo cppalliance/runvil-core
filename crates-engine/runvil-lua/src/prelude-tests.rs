@@ -253,7 +253,7 @@ fn reserved_engine_globals_are_refused_and_leave_namespaces_in_place() {
     let vm = section_vm();
     vm.install_lazy_prose(|_| Ok("the block's prose".to_owned()))
         .expect("the prose guard installs");
-    for name in ["item", "args", "prose", "messages"] {
+    for name in ["item", "args", "prose", "context"] {
         let message = install_failure(&vm, &[prelude("kit", &format!("{name} = 1"))]);
         assert!(
             message.contains("Pack `kit`")

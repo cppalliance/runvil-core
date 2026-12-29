@@ -23,21 +23,21 @@ fn an_empty_answer_with_no_empty_detail_raises_the_fallback_message() {
     for (finish_reason, expected) in [
         (
             Some("length"),
-            "empty_model_reply|the model replied with no text and no tool calls|length|1",
+            "empty_model_reply|the model replied with no text and no tool calls|length",
         ),
         (
             None,
-            "empty_model_reply|the model replied with no text and no tool calls|nil|1",
+            "empty_model_reply|the model replied with no text and no tool calls|nil",
         ),
     ] {
         let vm = scheduler_vm(&test_models(), None);
         let (thread, yielded) = start(
             &vm,
-            "messages:user('hi')\n\
+            "context:user('hi')\n\
              local ok, err = pcall(models.loop)\n\
              assert(not ok, 'an empty round raises')\n\
              return err.kind .. '|' .. tostring(err) .. '|' .. tostring(err.finish_reason) \
-             .. '|' .. #messages",
+            ",
         );
         assert!(
             matches!(parse_request(&vm, yielded), Request::Chat { .. }),

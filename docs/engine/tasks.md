@@ -30,6 +30,10 @@ After a timeout, you can immediately inspect, message, cancel or join children a
 
 ## Exchanging messages
 
+The Host sends text to the main task through `RunControl::send` or `Run::deliver`. Declare `uses: [user]` when a human is required. Each task has one inbox across section changes. Explicit reads and automatic `models.loop` steering consume the same queue. Use `context:user(tasks.receive())` to add a message you read explicitly.
+
+`call` and `execute` suspend the caller and share its task inbox with the child, which starts with fresh history. Pass initial input as arguments. For an independent inbox, use `tasks.spawn` with `args` and send later instructions to the returned handle.
+
 `tasks.reply(value)` gives the owner an intermediate result and waits for a message. The owner can join again for the next reply or final return.
 
 ````markdown
@@ -53,8 +57,9 @@ return message:upper()
 ```
 ````
 
-- `tasks.send(task, text) -> bool` queues text, wakes a waiting child, or steers a running model loop.
+- `tasks.send(task, text) -> bool` queues text, wakes a waiting child, or steers a running model loop. Success confirms queuing or delivery. Use a reply or final return to confirm processing.
 - `tasks.receive() -> string` takes the oldest message or waits. The main chain receives operator messages. Pass no arguments.
+- `tasks.try_receive() -> string | nil` takes the oldest raw string immediately or returns `nil` if the inbox is empty. It never waits and takes no arguments.
 - `tasks.reply([value]) -> string` publishes a scalar (omitted or nil becomes empty text) and returns the next message. Only child tasks can reply.
 
 ## Managing work

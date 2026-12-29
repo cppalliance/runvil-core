@@ -153,7 +153,7 @@ fn debug_capture_none_changes_nothing() {
 fn debug_capture_emits_request_and_response_for_empty_reply_in_models_loop() {
     let scripted = ScriptedChat::new(vec![text_finish("", "length")]);
     let source = one_section(
-        "messages:user('diagnose me')
+        "context:user('diagnose me')
          models.loop()
          return 'unreachable'",
     );
@@ -253,9 +253,9 @@ fn tool_calls_count_increments_even_when_tool_errors() {
     ]);
     let source = one_section(
         "tools.offer('tools/failing')
-         messages:user('ask the model')
-         models.loop()
-         return messages[#messages].content .. '|' .. tostring(tools.stats.tools['tools/failing']) .. '|' .. tools.stats.total",
+         context:user('ask the model')
+         local answer = models.loop()
+         return answer .. '|' .. tostring(tools.stats.tools['tools/failing']) .. '|' .. tools.stats.total",
     );
     let trace = loop_scenario(source)
         .offer("echo", failing_tool())
@@ -299,7 +299,7 @@ fn freezing_a_live_count_map_preserves_calls_and_seeds_both_sets() {
         "tools.offer('tools/echo')
          tools.call('tools/echo', { value = 'before' })
          tools.offer_dynamic(tools.adhoc({ name = 'grab', description = 'Grab' }, function() end))
-         messages:user('echo')
+         context:user('echo')
          models.loop()
          tools.call('tools/echo', { value = 'after' })
          return tools.stats.tools['tools/echo'] .. '|' .. tools.stats.tools['adhoc/grab']
@@ -324,7 +324,7 @@ fn a_model_call_a_script_call_and_an_adhoc_tool_each_count_under_the_id() {
     let source = one_section(
         "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args) return 'got ' .. args.value end))
-         messages:user('ask the model')
+         context:user('ask the model')
          models.loop()
          tools.call('tools/echo', { value = 'script' })
          local ok = pcall(function() return tools.stats.tools['echo'] end)
@@ -350,7 +350,7 @@ fn an_adhoc_tool_defined_after_the_render_has_no_seeded_count() {
     let source = one_section(
         "local grab = tools.adhoc({ name = 'grab', description = 'Grab' }, function() return 'got' end)
          tools.offer(tools.packs.get('adhoc'))
-         messages:user('ask the model')
+         context:user('ask the model')
          models.loop()
          tools.adhoc({ name = 'late', description = 'Late' }, function() return 'late' end)
          tools.call(grab, {})

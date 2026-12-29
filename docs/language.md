@@ -68,7 +68,7 @@ Query `engine/<name>` for full signatures, rules, and examples:
 - `engine/jump` - control-flow transfer (`jump(target)`)
 - `engine/log` - structured run checkpoint logging (`log(msg)`)
 - `engine/markdown` - CommonMark block parser, section selector, and renderer
-- `engine/messages` - section conversation list and editing methods
+- `engine/messages` - append instructions and dialogue with `context`
 - `engine/models` - roles, reasoning options, limits, `models.infer`, `models.loop`, compaction and recovery
 - `engine/prompt` - read sections or blocks of the running prompt
 - `engine/prose` - pending Markdown above the `lua` block with lazy `{{ }}` substitution

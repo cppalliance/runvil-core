@@ -9,9 +9,9 @@
 -- read-only table of the chain's arguments, `item` once a spawned task
 -- chain installs its read-only item, `prose` once a block installs its
 -- render,
--- `messages` once injection installs the section's list, and `author` for
+-- `context` once injection installs the section's list, and `author` for
 -- the metatable author code set on `_G`), `refuse_args()`,
--- `refuse_item()`, `refuse_prose()`, and `refuse_messages()` raise the
+-- `refuse_item()`, `refuse_prose()`, and `refuse_context()` raise the
 -- Engine's assignment
 -- refusals, and `argument_error(level, function, argument, reason)`
 -- returns the text stock Lua refuses an argument with, with the name that
@@ -24,7 +24,7 @@
 -- handler of the author's that it cannot index fails in Lua's words
 -- alone, `attempt to index a number value`, with no variable of this
 -- chunk after them.
-local globals, state, refuse_args, refuse_item, refuse_prose, refuse_messages, argument_error, ud_type_name = ...
+local globals, state, refuse_args, refuse_item, refuse_prose, refuse_context, argument_error, ud_type_name = ...
 
 local base_setmetatable, base_getmetatable = setmetatable, getmetatable
 local rawequal, rawget, rawset = rawequal, rawget, rawset
@@ -42,9 +42,9 @@ local guard = { __metatable = "_G is guarded" }
 -- author's other metamethods.
 local own = { __index = true, __newindex = true, __metatable = true }
 
--- `args`, `item`, `prose`, and `messages` never reach the author: `args`
+-- `args`, `item`, `prose`, and `context` never reach the author: `args`
 -- always serves the table injection installed, `item` serves a spawned
--- task chain's item (or nil when none is seeded), and `messages` always
+-- task chain's item (or nil when none is seeded), and `context` always
 -- serves the section's one list. Every other key goes to the author's
 -- handler, read raw from the author's metatable on each access the way
 -- Lua reads a metamethod, and tail-called so the handler's error levels
@@ -61,8 +61,8 @@ function guard.__index(t, key)
     if render == nil then return nil end
     return render()
   end
-  if key == "messages" then
-    return state.messages
+  if key == "context" then
+    return state.context
   end
   local author = state.author
   local handler = author and rawget(author, "__index")
@@ -81,8 +81,8 @@ function guard.__newindex(t, key, value)
   if key == "prose" then
     return refuse_prose()
   end
-  if key == "messages" then
-    return refuse_messages()
+  if key == "context" then
+    return refuse_context()
   end
   local author = state.author
   local handler = author and rawget(author, "__newindex")

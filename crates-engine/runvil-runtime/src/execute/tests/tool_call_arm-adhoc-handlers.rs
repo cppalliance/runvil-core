@@ -11,7 +11,7 @@ const ADD_ADHOC_GRAB: &str = "tools.offer(tools.adhoc({ name = 'grab', descripti
      value', parameters = { value = 'string' } }, function(args) return 'got ' .. args.value \
      end))\n";
 
-const RENDER: &str = "messages:user('go')\nmodels.loop()\n";
+const RENDER: &str = "context:user('go')\nmodels.loop()\n";
 
 fn rendered_scenario(source: impl Into<String>) -> (Scenario, ScriptedChat) {
     let scripted = ScriptedChat::new(vec![text("rendered")]);

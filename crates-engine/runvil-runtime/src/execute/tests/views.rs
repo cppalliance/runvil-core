@@ -184,23 +184,19 @@ fn an_args_table_written_to_var_is_its_data_which_var_can_then_change() {
 }
 
 #[test]
-fn an_args_table_as_a_message_records_meta_arrives_as_its_data() {
+fn context_rejects_args_as_extra_metadata() {
     let source = prompt(
         ANY_FIELDS,
         &[(
             "Only",
-            "messages:user('look', args)\n\
-             messages:append({ role = 'user', content = 'go on', meta = { tags = args.tags } })\n\
-             return json.encode(messages[1].meta) .. ' ' .. json.encode(messages[2].meta)",
+            "assert(not pcall(function() context:user('look', args) end))
+             return json.encode(args)",
         )],
     );
     let trace = Scenario::new(source)
         .args(r#"{"value":"hi","tags":["a","b"]}"#)
         .run();
-    assert_eq!(
-        trace.text(),
-        r#"{"tags":["a","b"],"value":"hi"} {"tags":["a","b"]}"#
-    );
+    assert_eq!(trace.text(), r#"{"tags":["a","b"],"value":"hi"}"#);
 }
 
 #[test]

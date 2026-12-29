@@ -9,7 +9,7 @@
 //! `models.current` returns the handle for the current model. A handle has
 //! no methods, so the `models` namespace functions, which take it as their
 //! leading argument, are the one way to run a model. The suspending
-//! `models.infer`, `models.loop`, and `models.compact` are coroutine shims
+//! `models.infer` and `models.loop` are coroutine shims
 //! added to this table afterward, because yield cannot cross the Rust
 //! callback boundary.
 use std::num::NonZeroU32;

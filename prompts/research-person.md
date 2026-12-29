@@ -38,7 +38,6 @@ Do this:
 Cover, when known: who the person is and why they are notable, their background, their major work or contributions, and any widely reported recent developments. State plainly when something is uncertain or could not be verified.
 
 ```lua
-messages:user(prose)
-models.loop()
-return messages[#messages].content
+context:user(prose)
+return models.loop()
 ```

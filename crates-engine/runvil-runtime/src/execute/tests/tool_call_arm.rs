@@ -49,7 +49,7 @@ fn a_failing_bound_tool_with_a_call_id_resumes_with_untrusted_failure_text() {
     let scripted = ScriptedChat::new(vec![text("rendered")]);
     let source = one_section(
         "tools.offer('tools/failing')
-         messages:user('go')
+         context:user('go')
          models.loop()
          local out = tools.call_as_model('call_1', 'fail', {}, 1)
          assert(type(out) == 'string', 'a model-issued call always resumes with content')

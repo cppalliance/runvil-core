@@ -109,7 +109,15 @@ fn tool_messages(effect: &Effect) -> Vec<String> {
     messages
         .iter()
         .filter(|message| message.role() == MessageRole::Tool)
-        .map(|message| message.content().to_owned())
+        .enumerate()
+        .map(|(i, message)| {
+            let id = format!("c{}", i + 1);
+            assert_eq!(
+                message,
+                &runvil_types::Message::tool(&id, message.content())
+            );
+            message.content().to_owned()
+        })
         .collect()
 }
 
@@ -117,10 +125,8 @@ fn tool_messages(effect: &Effect) -> Vec<String> {
 fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
     let md = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('echo twice')\n\
-         models.loop()\n\
-         return messages[3].tool_call_id .. '=' .. messages[3].content \
-         .. '|' .. messages[4].tool_call_id .. '=' .. messages[4].content",
+         context:user('echo twice')\n\
+         return models.loop()",
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
     let mut events = Vec::new();
@@ -163,7 +169,7 @@ fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => panic!("the reply ends the section: {other:?}"),
     };
-    assert_eq!(text_of(result), "c1=first|c2=second");
+    assert_eq!(text_of(result), "done");
     let batch_turn = events
         .iter()
         .find_map(|event| match event {
@@ -188,10 +194,10 @@ fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
 fn a_failed_batch_waits_for_the_earlier_call() {
     let md = one_section(
         "tools.offer('tools/echo')
-         messages:user('two calls')
+         context:user('two calls')
          local ok, err = pcall(models.loop)
          assert(not ok)
-         return err.code .. '|' .. #messages",
+         return err.code",
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
     let (render, effect) = only_effect(run.step());
@@ -213,7 +219,7 @@ fn a_failed_batch_waits_for_the_earlier_call() {
     let Step::Done { result, .. } = run.step() else {
         panic!("the failed slot needs no further reply");
     };
-    assert_eq!(text_of(result), "internal|1");
+    assert_eq!(text_of(result), "internal");
 }
 
 #[test]
@@ -223,11 +229,8 @@ fn adhoc_calls_run_alone_between_their_neighbors() {
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)\n\
            return 'grabbed ' .. args.value\n\
          end))\n\
-         messages:user('use them all')\n\
-         models.loop()\n\
-         local ids = {}\n\
-         for i = 3, 6 do ids[#ids + 1] = messages[i].tool_call_id end\n\
-         return table.concat(ids, ',') .. '|' .. messages[4].content",
+         context:user('use them all')\n\
+         return models.loop()",
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
     let (render, effect) = only_effect(run.step());
@@ -258,8 +261,8 @@ fn adhoc_calls_run_alone_between_their_neighbors() {
     run.resume(last, tool_text("echoed d"));
     let (next, effect) = only_effect(run.step());
     assert_eq!(
-        tool_messages(&effect).len(),
-        4,
+        tool_messages(&effect),
+        ["echoed a", "grabbed b", "grabbed c", "echoed d"],
         "all four results reach the round"
     );
     run.resume(next, chat_answer(&text("done")));
@@ -267,7 +270,7 @@ fn adhoc_calls_run_alone_between_their_neighbors() {
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => panic!("the reply ends the section: {other:?}"),
     };
-    assert_eq!(text_of(result), "c1,c2,c3,c4|grabbed b");
+    assert_eq!(text_of(result), "done");
 }
 
 #[test]
@@ -281,7 +284,7 @@ fn canceling_a_task_parked_on_a_batch_orphans_every_call() {
               return 'canceled'\n```\n\n\
               ## Child\n\n```lua\n\
               tools.offer('tools/echo')\n\
-              messages:user('go')\n\
+              context:user('go')\n\
               models.loop()\n\
               return 'child done'\n```\n";
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();

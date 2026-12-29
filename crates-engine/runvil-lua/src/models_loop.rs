@@ -1,14 +1,10 @@
-//! The rules of `models.loop` and `models.compact`, run in Rust behind the
-//! loop shim.
+//! The rules of `models.loop`, run in Rust behind the loop shim.
 //!
 //! `models.loop` is a one-line entry over a Lua trampoline in
 //! `__impl_coro.lua` over `loop_begin`, which this module builds, and the
 //! step closure each call returns, which owns that call's machine.
 //! `models.loop` takes an optional leading model handle, which runs every
-//! round on that handle's frozen binding. `models.compact` is a second
-//! entry over the same trampoline and `compact_begin`, running one
-//! compaction pass over the section's `messages` list on the given model
-//! handle or the section's current model. Adhoc tools declared with
+//! round on that handle's frozen binding. Adhoc tools declared with
 //! `stop = true` end `models.loop` cleanly once their turn commits and
 //! return their accepted scalar value (or `nil` on a bare `return`), while
 //! `(nil, reason)` or `(false, reason)` sends `reason` back to the model and
@@ -61,9 +57,7 @@ const MAIN_ARRIVAL: &str = "This message arrived while you were working:";
 const TASK_ARRIVAL: &str = "The task that started you sent this message while you were working:";
 
 /// Tracks the active `models.loop` call's monotonic generation on one
-/// section VM, separate from `loop_running` (which `models.compact` also
-/// holds), so per-loop invalid-argument retry counters reset on each new
-/// loop and stay inactive during `models.compact`.
+/// section VM so invalid-argument retries reset on each new loop.
 #[derive(Debug, Default)]
 pub(crate) struct LoopGeneration {
     active: AtomicBool,
@@ -82,16 +76,14 @@ impl LoopGeneration {
         self.active.store(false, Ordering::Relaxed);
     }
 
-    /// Whether a `models.loop` call (not `models.compact`) is currently
-    /// running on this section VM.
+    /// Whether a loop is running on this section VM.
     #[cfg(test)]
     pub(crate) fn is_active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
     }
 
     /// Returns the active `models.loop` call's generation while a loop is
-    /// running, or `None` outside `models.loop` (including during
-    /// `models.compact`).
+    /// running, or `None` otherwise.
     pub(crate) fn active_generation(&self) -> Option<u64> {
         self.active
             .load(Ordering::Relaxed)
@@ -99,22 +91,18 @@ impl LoopGeneration {
     }
 }
 
-/// To-be-closed guard returned by `loop_begin` and `compact_begin` ahead of
-/// the step closure. Clears `loop_running` (and `generation` for
-/// `models.loop`) when `drive` exits via return, Lua error, or C-boundary
+/// The guard clears the running flag and generation on return, Lua error, or C-boundary
 /// yield error (such as inside `string.gsub`), and also on Rust `Drop`.
 struct LoopGuard {
     running: Arc<AtomicBool>,
-    generation: Option<Arc<LoopGeneration>>,
+    generation: Arc<LoopGeneration>,
     active: AtomicBool,
 }
 
 impl LoopGuard {
     fn clear(&self) {
         if self.active.swap(false, Ordering::Relaxed) {
-            if let Some(generation) = &self.generation {
-                generation.leave();
-            }
+            self.generation.leave();
             self.running.store(false, Ordering::Relaxed);
         }
     }
@@ -143,15 +131,7 @@ const LOOP_ARITY: &str = "models.loop takes () or (model)";
 const LOOP_RUNNING: &str = "a loop or a compaction is already running in this section; \
                             ask a side question with models.infer(prompt)";
 
-/// `models.compact`'s refusal past one argument.
-const COMPACT_ARITY: &str = "models.compact takes () or (model)";
-
-/// `models.compact` called while a loop or a compaction runs in the same
-/// section.
-const COMPACT_RUNNING: &str =
-    "models.compact cannot start while a loop or a compaction is already running in this section";
-
-/// Builds `loop_begin`, the shim chunk's argument before `compact_begin`.
+/// Builds the loop entry for the coroutine shim.
 pub(crate) fn loop_begin(
     lua: &Lua,
     max_tool_iterations: usize,
@@ -178,14 +158,10 @@ pub(crate) fn loop_begin(
     .map_err(error::make_lua_error)
 }
 
-/// Validates the optional leading `model` handle argument of `models.loop`
-/// or `models.compact`.
-fn parse_optional_handle(
-    mut args: MultiValue,
-    arity_error: &'static str,
-) -> std::result::Result<Option<Value>, String> {
+/// Validates the optional model handle.
+fn parse_optional_handle(mut args: MultiValue) -> std::result::Result<Option<Value>, String> {
     if args.len() > 1 {
-        return Err(arity_error.to_owned());
+        return Err(LOOP_ARITY.to_owned());
     }
     match args.pop_front() {
         None | Some(Value::Nil) => Ok(None),
@@ -268,7 +244,7 @@ fn begin(
     generation: &Arc<LoopGeneration>,
     hook: &CancelHook,
 ) -> mlua::Result<MultiValue> {
-    let handle = match parse_optional_handle(args, LOOP_ARITY) {
+    let handle = match parse_optional_handle(args) {
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
@@ -291,7 +267,7 @@ fn begin(
     let guard = if started {
         let guard = lua.create_userdata(LoopGuard {
             running: Arc::clone(running),
-            generation: Some(Arc::clone(generation)),
+            generation: Arc::clone(generation),
             active: AtomicBool::new(true),
         })?;
         Value::UserData(guard)
@@ -323,102 +299,7 @@ fn begin(
     Ok(action)
 }
 
-/// Builds `compact_begin`, the shim chunk's argument after `loop_begin`.
-pub(crate) fn compact_begin(
-    lua: &Lua,
-    selection: &Arc<Mutex<Option<ModelBinding>>>,
-    loop_running: &Arc<AtomicBool>,
-) -> Result<Function> {
-    let selection = Arc::clone(selection);
-    let running = Arc::clone(loop_running);
-    lua.create_function(move |lua, args: MultiValue| compact(lua, args, &selection, &running))
-        .map_err(error::make_lua_error)
-}
-
-/// `compact_begin`'s body.
-fn compact(
-    lua: &Lua,
-    args: MultiValue,
-    selection: &Arc<Mutex<Option<ModelBinding>>>,
-    running: &Arc<AtomicBool>,
-) -> mlua::Result<MultiValue> {
-    let handle = match parse_optional_handle(args, COMPACT_ARITY) {
-        Ok(handle) => handle,
-        Err(message) => return refuse(lua, &message),
-    };
-    let (handle, compaction) = resolve_model(lua, handle, selection)?;
-    let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
-    let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
-    if running.load(Ordering::Relaxed) {
-        return refuse(lua, COMPACT_RUNNING);
-    }
-    let snapshot = list.snapshot();
-    match compaction
-        .plan(&list, None)
-        .map_err(mlua::Error::external)?
-    {
-        CompactionPlan::Unchanged => {
-            let mut action = act(lua, Then::Return(None))?;
-            action.push_front(Value::Nil);
-            action.push_front(Value::Nil);
-            Ok(action)
-        }
-        CompactionPlan::Rewrite(records) => {
-            list.set_records(records);
-            let mut action = act(lua, Then::Return(None))?;
-            action.push_front(Value::Nil);
-            action.push_front(Value::Nil);
-            Ok(action)
-        }
-        CompactionPlan::Summarize(plan) => {
-            let prompt = plan.prompt.clone();
-            let mut pending = Some((snapshot, plan));
-            let cleared = Arc::clone(running);
-            let step = lua.create_function_mut(move |lua, (ok, value): (Value, Value)| {
-                cleared.store(false, Ordering::Relaxed);
-                let Some((snapshot, plan)) = pending.take() else {
-                    return Err(malformed(
-                        "the models.compact step ran after its compaction ended",
-                    ));
-                };
-                let then = match answer(lua, truthy(&ok), value, text)? {
-                    Ok(summary) => {
-                        if let Some(compacted) = plan.try_into_records(&summary) {
-                            list.set_records(compacted);
-                            match check(&list, &snapshot, None) {
-                                Ok(()) => Then::Return(None),
-                                Err(refused) => {
-                                    list.restore(snapshot);
-                                    Then::RaiseNew(refused)
-                                }
-                            }
-                        } else {
-                            list.restore(snapshot);
-                            Then::RaiseNew(Error::empty_reply(true))
-                        }
-                    }
-                    Err(failure) => {
-                        list.restore(snapshot);
-                        Then::Raise(failure)
-                    }
-                };
-                act(lua, then)
-            })?;
-            let guard = lua.create_userdata(LoopGuard {
-                running: Arc::clone(running),
-                generation: None,
-                active: AtomicBool::new(true),
-            })?;
-            let mut action = act(lua, Then::Infer { prompt, handle })?;
-            action.push_front(Value::Function(step));
-            action.push_front(Value::UserData(guard));
-            running.store(true, Ordering::Relaxed);
-            Ok(action)
-        }
-    }
-}
-
-/// The answer of `loop_begin` or `compact_begin` to a refused call.
+/// The answer to a refused loop call.
 fn refuse(lua: &Lua, message: &str) -> mlua::Result<MultiValue> {
     let mut action = act(lua, Then::RaiseNew(make_lua_runtime_error(message)))?;
     action.push_front(Value::Nil);
@@ -504,7 +385,13 @@ fn act(lua: &Lua, then: Then<Value>) -> mlua::Result<MultiValue> {
             ("yield", vec![request(lua, "adhoc_tool_done", fields)?])
         }
         Then::Arrivals => ("yield", vec![request(lua, "arrivals", [])?]),
-        Then::Return(returned) => ("return", returned.into_iter().collect()),
+        Then::ReturnText(reply) => {
+            let MessageContent::Text(content) = &reply.content else {
+                return Err(malformed("expected a text reply"));
+            };
+            ("return", vec![Value::String(lua.create_string(content)?)])
+        }
+        Then::Return(returned) => ("return", vec![returned.unwrap_or(Value::Nil)]),
         Then::Raise(value) => ("raise", vec![value]),
         Then::RaiseNew(failure) => {
             let table = error_table(lua, &authored(lua, failure))?;
@@ -678,7 +565,9 @@ pub(super) enum Phase<V> {
         stop: bool,
     },
     Reporting(Option<V>),
-    Checking,
+    Checking {
+        reply: Arc<MessageRecord>,
+    },
     Done,
 }
 
@@ -707,6 +596,7 @@ pub(super) enum Then<V> {
     },
     Report(ReportKind<V>),
     Arrivals,
+    ReturnText(Arc<MessageRecord>),
     Return(Option<V>),
     Raise(V),
     RaiseNew(Error),
@@ -735,8 +625,8 @@ impl Machine<Value> {
                     Err(failure) => Then::Raise(failure),
                 })
             }
-            Phase::Checking if ok => Ok(self.on_checked(texts(value)?)),
-            Phase::Checking => Err(malformed("the loop's inbox read failed")),
+            Phase::Checking { reply } if ok => Ok(self.on_checked(reply, texts(value)?)),
+            Phase::Checking { .. } => Err(malformed("the loop's inbox read failed")),
             Phase::Compacting {
                 reason,
                 snapshot,
@@ -833,9 +723,9 @@ impl<V: Clone> Machine<V> {
         self.push_shared(records, |machine| machine.chat(compacted))
     }
 
-    fn on_checked(&mut self, texts: Vec<String>) -> Then<V> {
+    fn on_checked(&mut self, reply: Arc<MessageRecord>, texts: Vec<String>) -> Then<V> {
         if texts.is_empty() {
-            Then::Return(None)
+            Then::ReturnText(reply)
         } else {
             let records = self.arrivals(texts);
             self.push(records, Self::next_round)
@@ -966,7 +856,8 @@ impl<V: Clone> Machine<V> {
     fn finish_reply(&mut self, reply: MessageRecord) -> Then<V> {
         let stop_tools = self.stop_tools();
         if stop_tools.is_empty() {
-            return self.push(vec![reply], Self::check);
+            let reply = Arc::new(reply);
+            return self.push_shared(vec![Arc::clone(&reply)], |machine| machine.check(reply));
         }
         let mut records = vec![reply];
         if self.rounds < self.max_rounds {
@@ -1031,11 +922,11 @@ impl<V: Clone> Machine<V> {
     }
 
     /// Reads the chain's inbox once more after the final reply.
-    fn check(&mut self) -> Then<V> {
+    fn check(&mut self, reply: Arc<MessageRecord>) -> Then<V> {
         if self.rounds >= self.max_rounds {
-            return Then::Return(None);
+            return Then::ReturnText(reply);
         }
-        self.phase = Phase::Checking;
+        self.phase = Phase::Checking { reply };
         Then::Arrivals
     }
 

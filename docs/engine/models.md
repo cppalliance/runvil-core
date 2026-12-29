@@ -6,9 +6,8 @@ Use `models.get` for one job and `models.use` to switch the chain. This review a
 
 ```lua
 local review = models.get("strong", { effort = "highest", max_tokens = 32768 })
-messages:user(prose)
-models.loop(review)
-return messages[#messages].content
+context:user(prose)
+return models.loop(review)
 ```
 
 ## Choose a handle
@@ -84,15 +83,15 @@ After the recorded work and stops match, the next live `fast` request uses today
 
 ## Inference and conversation
 
-`models.infer([handle,] prompt) -> string` sends one user message without tools and returns the visible answer, excluding reasoning. It checks settings but sends input as written. Only `models.loop` prechecks and compacts history. A request to run a local tool fails this round. The call leaves `messages` and tool offers alone and works inside `tools.adhoc` handlers.
+`models.infer([handle,] prompt) -> string` sends one user message without tools and returns the visible answer, excluding reasoning. It checks settings but sends input as written. Only `models.loop` prechecks and compacts history. A request to run a local tool fails this round. The call leaves history, inbox and tool offers alone and works inside `tools.adhoc` handlers.
 
-`models.loop([handle]) -> scalar | nil` runs the conversation in `messages` with the same role or catalog handle and requested settings for every round. The first round freezes both tool sets for this section entry. The Engine checks tool compatibility before sending the request. File-changing, adhoc and discovery calls run sequentially. Other calls can run in parallel.
+`models.loop([handle]) -> scalar | nil` runs the section conversation with the same role or catalog handle and requested settings for every round. Omit the handle to use the current model. The first round freezes both tool sets for this section entry. The Engine checks tool compatibility before sending the request. File-changing, adhoc and discovery calls run sequentially. Other calls can run in parallel.
 
 A turn can include text and tool calls together. The loop waits for the complete reply and checks all local calls against the frozen tools before running any. A truncated or filtered batch fails even if its arguments look complete. The loop stores the assistant turn and results together in call order, then continues. Calls that the provider already ran stay in the conversation and never run locally.
 
-- **Without a stop tool**, a plain reply ends the loop. The return value is `nil`. Read `messages[#messages].content`.
+- **Without a stop tool**, the loop returns the final answer string, including `""` for accepted empty text. After appending a plain reply it checks the inbox. New input keeps that reply in history and starts another round. At the round cap it returns the reply immediately and leaves late input queued.
 - **With a stop tool offered**, plain text triggers a reminder to call one. A successful stop call returns the handler's accepted value. Exhausting `max_tool_iterations` (default 24) raises `tool_loop_exhausted`. See `engine/tools` for retry rules.
 
-`models.compact([handle]) -> nil` compacts `messages` once outside the loop. Use the same handle as the next loop so both plan for the same limits. Omit the handle on any of these calls to use the current model.
+Before dispatch the loop takes queued messages in order and labels each as incoming user text. Input during a pending chat withdraws and reissues the same round with the new text. During tool execution the batch finishes first. An accepted stop skips the final inbox check.
 
 On a shared 32768-token window, a cap of 8192 leaves at most 24576 for input. A cap above `max_output` or filling a shared window raises. Independent limits keep the full input window. When moving to a smaller deployment, lower the cap or omit it and shorten the input. See `engine/messages` for automatic compaction.

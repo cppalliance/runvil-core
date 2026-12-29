@@ -390,7 +390,7 @@ fn a_search_and_every_refusal_count_under_the_dynamic_pack_and_a_reach_under_its
     let (rig, _) = looped(
         &format!(
             "{OFFERS}\n\
-             messages:user('find a tool')\n\
+             context:user('find a tool')\n\
              models.loop()\n\
              {WALK}\n\
              return tools.stats.total .. ' | ' .. walk(tools.stats.packs) .. ' | ' .. walk(tools.stats.tools)"
@@ -426,7 +426,7 @@ fn once_the_discovery_tools_render_packs_starts_with_dynamic_and_tools_with_each
     let (rig, _) = looped(
         &format!(
             "{OFFERS}\n\
-             messages:user('echo')\n\
+             context:user('echo')\n\
              models.loop()\n\
              {WALK}\n\
              return walk(tools.stats.packs) .. ' | ' .. walk(tools.stats.tools)"
@@ -445,7 +445,7 @@ fn a_scripts_call_of_a_discovery_tools_id_fails_as_an_unknown_id() {
     let (rig, _) = looped(
         &format!(
             "{OFFERS}\n\
-             messages:user('go')\n\
+             context:user('go')\n\
              models.loop()\n\
              return tools.call('dynamic/call', {{ toolName = 'tools_lookup', arguments = {{ value = 'x' }} }})"
         ),

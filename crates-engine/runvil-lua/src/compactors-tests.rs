@@ -216,12 +216,10 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
 }
 
 #[test]
-fn plan_compaction_honors_pin_and_discard_hints_and_truncates_long_records_on_char_boundaries() {
+fn plan_compaction_truncates_long_records_on_char_boundaries() {
     let long = "é".repeat(2_000);
     let records = vec![
         Arc::new(system("rules")),
-        with_meta(user("ephemeral"), json!({ "compact": "discard" })),
-        with_meta(user("pinned fact"), json!({ "compact": "pin" })),
         Arc::new(user(&long)),
         Arc::new(assistant("a1")),
         Arc::new(user("q2")),
@@ -231,14 +229,6 @@ fn plan_compaction_honors_pin_and_discard_hints_and_truncates_long_records_on_ch
     let CompactionPlan::Summarize(plan) = plan_compaction(&records) else {
         panic!("expected Summarize");
     };
-    assert!(
-        !plan.prompt.contains("ephemeral"),
-        "discarded records stay out of the summary prompt"
-    );
-    assert!(
-        !plan.prompt.contains("pinned fact"),
-        "pinned records stay out of the summary prompt"
-    );
     for line in plan.prompt.lines().skip(1) {
         assert!(
             line.chars().count() <= 1_515,
@@ -247,54 +237,25 @@ fn plan_compaction_honors_pin_and_discard_hints_and_truncates_long_records_on_ch
         );
     }
     let out = plan.into_records("sum");
-    assert_eq!(out.len(), 6);
+    assert_eq!(out.len(), 5);
     assert_eq!(out[0].as_ref(), &system("rules"));
     assert_eq!(
         out[1].content,
         MessageContent::Text("Summary of the earlier conversation: sum".to_owned())
     );
-    assert_eq!(
-        out[2].as_ref(),
-        with_meta(user("pinned fact"), json!({ "compact": "pin" })).as_ref()
-    );
-    assert_eq!(out[3].as_ref(), &user("q2"));
-    assert_eq!(out[4].as_ref(), &assistant("a2"));
-    assert_eq!(out[5].as_ref(), &user("q3"));
+    assert_eq!(out[2].as_ref(), &user("q2"));
+    assert_eq!(out[3].as_ref(), &assistant("a2"));
+    assert_eq!(out[4].as_ref(), &user("q3"));
 }
 
 #[test]
-fn plan_compaction_returns_discard_only_or_unchanged_when_nothing_is_summarizable() {
+fn plan_compaction_returns_unchanged_when_nothing_is_summarizable() {
     let only_two_turns = vec![
         Arc::new(user("q1")),
         Arc::new(assistant("a1")),
         Arc::new(user("q2")),
     ];
     assert_eq!(plan_compaction(&only_two_turns), CompactionPlan::Unchanged);
-
-    let all_pinned = vec![
-        with_meta(user("q1"), json!({ "compact": "pin" })),
-        with_meta(
-            MessageRecord {
-                tool_calls: vec![ToolCallRecord::new("c1", "echo", json!({}))],
-                ..assistant("")
-            },
-            json!({ "compact": "pin" }),
-        ),
-        Arc::new(tool_result("c1", "r1")),
-        Arc::new(user("q2")),
-        Arc::new(user("q3")),
-    ];
-    assert_eq!(plan_compaction(&all_pinned), CompactionPlan::Unchanged);
-
-    let discard_only = vec![
-        with_meta(user("drop"), json!({ "compact": "discard" })),
-        Arc::new(user("q1")),
-        Arc::new(user("q2")),
-    ];
-    assert_eq!(
-        plan_compaction(&discard_only),
-        CompactionPlan::Rewrite(vec![Arc::new(user("q1")), Arc::new(user("q2"))])
-    );
 
     // 1,000 forty-character user records plus two kept user turns: the
     // complete prompt (prefix and newline separators included) must never

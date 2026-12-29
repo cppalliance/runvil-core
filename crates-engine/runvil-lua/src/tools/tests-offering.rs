@@ -174,7 +174,7 @@ fn each_refusal_names_its_verb_and_a_refused_call_records_nothing() {
             ("42", format!("{shape} integer")),
             ("nil", format!("{shape} nil")),
             ("tools.get('web/serch')", format!("{shape} nil")),
-            ("messages", format!("{shape} userdata")),
+            ("context", format!("{shape} userdata")),
             (
                 "{ 'web', nil, 'mcp' }",
                 format!("{verb} takes an array, got a table with the key 3"),

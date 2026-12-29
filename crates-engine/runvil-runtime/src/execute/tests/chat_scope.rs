@@ -19,10 +19,8 @@ fn a_round_advertises_the_section_scope_with_adhoc_tools() {
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
-         messages:user('use the adhoc tool')
+         context:user('use the adhoc tool')
          models.loop()
-         assert(messages[2].tool_calls[1].name == 'grab', 'an adhoc tool is in the advertised scope')
-         assert(messages[3].role == 'tool', 'the shim dispatched the adhoc tool')
          return 'ok'",
     );
     let trace = loop_scenario(source)

@@ -173,7 +173,7 @@ async fn replay_twice(
     Ok(())
 }
 
-const CHAT: &str = "messages:user('hi')\nmodels.loop()\nreturn messages[#messages].content";
+const CHAT: &str = "context:user('hi')\nreturn models.loop()";
 
 #[tokio::test]
 async fn a_send_taken_beside_a_ready_reply_steers_the_next_round_on_replay() -> TestResult<()> {
@@ -236,7 +236,8 @@ async fn cancellation_replays_while_waiting_on_an_empty_inbox_or_a_model() -> Te
 
 #[tokio::test]
 async fn a_stop_drops_the_round_before_cancellation_ends_the_inbox_wait() -> TestResult<()> {
-    let script = "messages:user('hi')\nlocal ok = pcall(models.loop)\nassert(not ok)\nreturn tasks.receive()";
+    let script =
+        "context:user('hi')\nlocal ok = pcall(models.loop)\nassert(not ok)\nreturn tasks.receive()";
     let (journal, report, gate) = recorded(script, Input::StopThenCancel).await?;
     assert!(report.result.as_ref().is_err_and(Error::is_canceled));
     assert_eq!(gate.calls.load(Ordering::SeqCst), 1);

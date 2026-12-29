@@ -230,6 +230,7 @@ impl Request {
             "pending" => YieldParse::Request(Request::Pending),
             "note" => classify(parse_note(table)),
             "receive" => YieldParse::Request(Request::Receive),
+            "try_receive" => YieldParse::Request(Request::TryReceive),
             "send" => classify(parse_send(table)),
             "reply" => classify(parse_reply(table)),
             "arrivals" => YieldParse::Request(Request::Arrivals),

@@ -55,7 +55,7 @@ const MAIN_JOINS: &str = "## Main\n\n```lua\n\
 fn looping(section: &str, user: &str, result: &str) -> String {
     format!(
         "## {section}\n\n```lua\ntools.offer('{TOOL}')\n\
-         messages:user('{user}')\nmodels.loop()\nreturn '{result}'\n```\n\n"
+         context:user('{user}')\nmodels.loop()\nreturn '{result}'\n```\n\n"
     )
 }
 

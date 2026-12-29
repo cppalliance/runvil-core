@@ -34,9 +34,7 @@ A section starts fresh so that crossing a section boundary cannot silently discl
 
 Yield each round from Lua so waiting on one model does not stall other fanout arms. Keep the rules in Rust for typed tests.
 
-The Engine refuses the nested loop or compaction because its records would interleave with the outer loop's in-flight batch of tool calls.
-
-`replace`, `prune`, and `clear` are refused while a loop runs so that an adhoc tool handler cannot mutate the conversation underneath an in-flight batch of tool calls.
+The Engine refuses nested loops and author appends because their records would interleave with the outer loop's in-flight batch of tool calls.
 
 A stop tool commits its batch before returning. Otherwise the next request could see a call without its result. The prompt owns the surrounding chat loop so it can decide when to wait for more input.
 
@@ -74,23 +72,17 @@ When the Engine delivers a message to a chain whose loop waits on a model reques
 
 The cap skips the withdrawn request because the request ended before it produced a round. The Engine delivers a message the same way every time: it always steers the loop that is running. A stop is a separate signal ([The Harness and the Host API](harness-and-host.md)).
 
-## Views and request boundaries
+## Context and request boundaries
 
-### Lua reads a record as a read-only view
+### Lua appends and the Engine owns history
 
-`#messages` is the record count. `messages[i]`, `pairs`, and `ipairs` return each record as a view, a userdata with the fields `role`, `content`, `tool_calls`, `tool_call_id`, and `meta`. A write to a view raises an error. A model turn exposes visible text and client calls. Copying the view directly within `messages` preserves the private output. Converting it to JSON exposes only the Lua fields, so a tool cannot read or forge provider replay data.
-
-The view is a userdata because a proxy table in its place would convert to JSON as an empty table.
+`context:system(content)`, `context:user(content)` and `context:assistant(content)` each validate exactly one argument before appending and return no values. Only the Engine appends during an active loop, including while adhoc handlers run. Every exit releases the guard. This keeps tool batches and private provider output under Engine control.
 
 The owner's reason: "Because of prefix cache invalidation, changes to the prefix of the messages should be visible and explicit". A list that accepted a system record at any position, and merged the system records at the front for each request, would rewrite the prefix implicitly and discard the provider's prompt cache.
 
-Check a complete authored record at insertion: fields that fit separately can exceed the conversion budget together, leaving Lua unable to append what it just read. Check pairing at projection because only the whole conversation can establish that every call has an answer. A provider's original output may exceed Lua conversion limits; preserve it for replay rather than silently truncating it.
+The loop holds the accepted assistant record across the final inbox check. Arrivals keep that record in history and enter once in order. Only the eventual final answer reaches Lua as normalized text, including an accepted empty string. At the cap the loop skips the check.
 
-### A record can have `meta`, which Lua reads and the projection omits
-
-`meta` is any JSON value of at most 8192 bytes as compact JSON. JSON null counts as absent. Lua sets it as the last argument of a builder or as a field of an appended record, and reads it from a view. When `meta` is an object with a `compact` field, the list checks at the builder call that `meta.compact` is `"pin"` or `"discard"` (or `null`). The field stays local to Lua. Model replies retain their own replay data separately.
-
-The field exists so that a prompt can attach metadata and compaction hints (`meta.compact`) that survive in the list, while each read of a record returns a new view. Although the provider never sees `meta`, replay checks it because it can change which messages survive compaction.
+An accepted stop returns its scalar or `nil` for a bare return after the batch commits, leaving queued input untouched. `nil, reason` and `false, reason` continue with a string reason. `false` alone raises.
 
 ### A Chat record logs the messages that are new since the list's previous send
 
@@ -108,13 +100,13 @@ The estimate includes reasoning and private replay data. Cached input still coun
 
 ### Replay checks the exact input before reusing a compaction budget
 
-The journal records whether a loop round fit, needed early compaction or exceeded the allowance. It checks the original records and tool definitions before replaying that decision. For automatic and explicit compaction it matches the trigger and a digest of the full records, including metadata, tool ids, result status and private output. This checks the input without saving another copy of the conversation at every round.
+The journal records whether a loop round fit, needed early compaction or exceeded the allowance. It checks the original records and tool definitions before replaying that decision. Automatic compaction matches the trigger and a digest of the full records, including tool ids, result status and private output. This checks the input without saving another copy of the conversation at every round.
 
 The Engine runs the same compactor with the saved input allowance. It can reproduce pruning alone or build the same summary prompt and splice in the saved summary reply, even when today's window would fit the whole conversation. A new round in the same loop uses current limits and ignores usage from replayed replies. A loop request already issued at the cutoff must fit the current deployment as issued. If it exceeds the known allowance, the Harness returns `context_exhausted` before sending it.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 
-When the precheck or the near-limit gate triggers, or when the provider rejects a request as too large, the loop takes a snapshot of the records and runs the built-in Rust compactor over `messages`. The compactor keeps the leading `system` block in place and groups each `assistant` tool-call record with its `tool` result records as an atomic unit. It climbs a deterministic pruning ladder before calling the model: first dropping any record or unit outside the leading `system` block marked `meta.compact = "discard"` (unless a member of the unit is marked `meta.compact = "pin"`), then eliding oversized string argument leaves on completed tool calls outside the recent tool batches while keeping file path and identifier keys, and finally clipping oversized `tool` result texts on those older batches to head and tail excerpts on UTF-8 character boundaries. Whenever a deterministic step frees at least 15 percent of the usable input budget and brings the estimated conversation to or below 75 percent of that budget (or leaves nothing summarizable before the kept tail), the Engine rewrites `messages` in place and retries the round without issuing an `infer` call.
+When the precheck or the near-limit gate triggers, or when the provider rejects a request as too large, the loop takes a snapshot and runs the built-in Rust compactor. It keeps the leading system block and recent history and treats tool calls and their results as one unit. On older completed batches it first elides oversized string arguments while keeping file paths and identifiers, then clips oversized tool results to head and tail excerpts at UTF-8 boundaries. If a step frees at least 15 percent of the usable input budget and brings the estimate to 75 percent or less (or leaves nothing summarizable before the kept tail), the Engine retries without a summary call.
 
 An exchange with provider replay data or opaque blocks stays intact until the compactor summarizes or discards the whole unit. Trimming an argument or result inside it could invalidate a signature.
 

@@ -110,15 +110,14 @@ fn sys_cannot_be_read_and_debug_mode_names_its_label() {
 }
 
 #[test]
-fn a_message_record_view_is_not_json_data() {
+fn section_context_is_not_json_data() {
     let vm = json_vm();
-    vm.exec("messages:user('u')\nrecord = messages[1]");
     vm.assert_raises(&[(
-        "json.encode(record)",
+        "json.encode(context)",
         "json.encode: value must be JSON data, got userdata",
     )]);
     assert_eq!(
-        encoded(&vm, "json.encode(record, { debug = true })"),
+        encoded(&vm, "json.encode(context, { debug = true })"),
         r#""[userdata]""#
     );
 }

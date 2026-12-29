@@ -175,23 +175,10 @@ fn table_sort_and_table_concat_fail_on_the_callers_line_in_stock_luas_words() {
             "bad argument #2 to 'sort' (function expected, got number)",
         ),
         // A refused list is named as stock Lua names it, by the `__name`
-        // of its metatable. A record has no `__len`.
+        // of its metatable. The context has no `__len`.
         (
-            "messages:user('a') table.sort(messages[1])",
-            "bad argument #1 to 'sort' (table expected, got RecordView)",
-        ),
-        // The message list has `__index`, `__newindex`, and `__len`, so it
-        // is a list to the sort, as it is to the stock one. The sort then
-        // fails at what it does with the records.
-        (
-            "messages:user('a') messages:user('b') table.sort(messages)",
-            "attempt to compare two RecordView values",
-        ),
-        (
-            "messages:user('a') messages:user('b') \
-             table.sort(messages, function() return true end)",
-            "messages cannot be assigned to by index; add records with append(record), or \
-             rewrite history with replace, prune, or clear",
+            "table.sort(context)",
+            "bad argument #1 to 'sort' (table expected, got MessageList)",
         ),
         // A `__len` that cannot be called fails where the sort takes the
         // list's length. One that is a userdata is named by the `__name`
@@ -201,7 +188,7 @@ fn table_sort_and_table_concat_fail_on_the_callers_line_in_stock_luas_words() {
             "attempt to call a boolean value",
         ),
         (
-            "table.concat(setmetatable({}, { __len = messages }))",
+            "table.concat(setmetatable({}, { __len = context }))",
             "attempt to call a MessageList value",
         ),
         // A failure Lua raises in the sort's own read of the list, which a
@@ -259,7 +246,7 @@ fn tostring_and_string_format_print_no_address() {
         "local named = setmetatable({}, { __name = 'Named' })\n\
          local rendered = setmetatable({}, { __tostring = function() return 'rendered' end })\n\
          return table.concat({\n\
-           tostring({}), tostring(log), tostring(json.null), tostring(messages),\n\
+           tostring({}), tostring(log), tostring(json.null), tostring(context),\n\
            tostring(named), tostring(rendered), tostring(nil), tostring(1.5),\n\
            string.format('%s %8s %-4s| %d%%', {}, log, rendered, 7),\n\
            ('%s'):format(named),\n\

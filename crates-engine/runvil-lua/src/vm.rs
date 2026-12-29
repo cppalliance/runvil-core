@@ -358,7 +358,7 @@ impl<S> SectionVm<S> {
         &self.adhoc_tools
     }
 
-    /// The section's one conversation, which the `messages` global holds
+    /// The section's one conversation, which the `context` global holds
     /// from Engine injection until the VM drops.
     #[must_use]
     pub fn messages(&self) -> &MessageList {

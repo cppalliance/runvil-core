@@ -205,7 +205,7 @@ fn models_use_get_and_current_reject_unknown_roles_missing_bindings_and_bad_targ
             "models.use takes a model role name or a model handle, got number",
         ),
         (
-            "models.use(messages)",
+            "models.use(context)",
             "models.use takes a model role name or a model handle, got userdata",
         ),
     ]);

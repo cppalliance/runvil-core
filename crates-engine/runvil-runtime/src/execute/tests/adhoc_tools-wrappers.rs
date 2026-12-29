@@ -23,7 +23,7 @@ fn called(offer: &str, name: &str) -> (Trace, Vec<ScriptedCall>) {
     ]);
     let source = one_section(&format!(
         "{offer}
-         messages:user('search')
+         context:user('search')
          models.loop()
          return 'ok'"
     ));

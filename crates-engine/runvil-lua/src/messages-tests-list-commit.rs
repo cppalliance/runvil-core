@@ -23,7 +23,7 @@ fn model(name: &str) -> ModelDescriptor {
 fn the_first_commit_extends_nothing() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:system('s'):user('u')");
+    vm.exec("context:system('s'); context:user('u')");
     assert_eq!(
         list.commit(
             InferenceRoundId::new(0),
@@ -38,7 +38,7 @@ fn the_first_commit_extends_nothing() {
 fn a_resend_with_no_changes_keeps_every_message() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:system('s'):user('u')");
+    vm.exec("context:system('s'); context:user('u')");
     let sent = request(list);
     let _ = list.commit(InferenceRoundId::new(0), model("test-model"), &sent);
     assert_eq!(
@@ -88,13 +88,13 @@ fn private_replay_and_tool_error_status_both_change_the_request_delta() {
 fn appends_keep_the_whole_previous_request() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:system('s'):user('u1')");
+    vm.exec("context:system('s'); context:user('u1')");
     let _ = list.commit(
         InferenceRoundId::new(0),
         model("test-model"),
         &request(list),
     );
-    vm.exec("messages:assistant('a1'):user('u2')");
+    vm.exec("context:assistant('a1'); context:user('u2')");
     let next = request(list);
     assert_eq!(next.len(), 4);
     assert_eq!(
@@ -108,14 +108,16 @@ fn a_replace_in_the_middle_keeps_the_messages_before_the_first_change() {
     let vm = TestVm::new().build();
     let list = vm.messages();
     vm.exec(
-        "messages:system('s'):user('u1'):assistant('a1'):user('u2'):assistant('a2'):user('u3')",
+        "context:system('s'); context:user('u1'); context:assistant('a1'); context:user('u2'); context:assistant('a2'); context:user('u3')",
     );
     let _ = list.commit(
         InferenceRoundId::new(0),
         model("test-model"),
         &request(list),
     );
-    vm.exec("messages:replace(4, 4, { role = 'user', content = 'changed' })");
+    let mut records = list.to_records();
+    records[3].content = crate::protocol::MessageContent::Text("changed".into());
+    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),
@@ -130,13 +132,15 @@ fn a_replace_in_the_middle_keeps_the_messages_before_the_first_change() {
 fn a_system_edit_keeps_nothing() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:system('s'):user('u1'):assistant('a1'):user('u2')");
+    vm.exec("context:system('s'); context:user('u1'); context:assistant('a1'); context:user('u2')");
     let _ = list.commit(
         InferenceRoundId::new(0),
         model("test-model"),
         &request(list),
     );
-    vm.exec("messages:replace(1, 1, { role = 'system', content = 'other' })");
+    let mut records = list.to_records();
+    records[0].content = crate::protocol::MessageContent::Text("other".into());
+    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),
@@ -151,11 +155,13 @@ fn a_system_edit_keeps_nothing() {
 fn removing_the_terminal_reply_keeps_all_but_the_last_message() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:system('s'):user('u'):assistant('a')");
+    vm.exec("context:system('s'); context:user('u'); context:assistant('a')");
     let sent = request(list);
     assert_eq!(sent.len(), 3);
     let _ = list.commit(InferenceRoundId::new(0), model("test-model"), &sent);
-    vm.exec("messages:replace(#messages, #messages)");
+    let mut records = list.to_records();
+    records.pop();
+    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),
@@ -170,7 +176,7 @@ fn removing_the_terminal_reply_keeps_all_but_the_last_message() {
 fn each_commit_records_its_round_for_the_next_one() {
     let vm = TestVm::new().build();
     let list = vm.messages();
-    vm.exec("messages:user('u')");
+    vm.exec("context:user('u')");
     assert_eq!(
         list.commit(
             InferenceRoundId::new(3),
@@ -179,7 +185,7 @@ fn each_commit_records_its_round_for_the_next_one() {
         ),
         None
     );
-    vm.exec("messages:assistant('a'):user('again')");
+    vm.exec("context:assistant('a'); context:user('again')");
     assert_eq!(
         list.commit(
             InferenceRoundId::new(7),
@@ -207,7 +213,7 @@ fn each_commit_records_the_model_its_send_went_to() {
         None,
         "a list that never sent names no model"
     );
-    vm.exec("messages:user('u')");
+    vm.exec("context:user('u')");
     let first = model("first-model").with_provider("acme");
     let _ = list.commit(InferenceRoundId::new(0), first.clone(), &request(list));
     assert_eq!(list.last_model(), Some(first));

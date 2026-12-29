@@ -46,7 +46,7 @@ fn loops_offering(tools: &[&str]) -> String {
     format!(
         "---\nname: loops\ndescription: d\nrunvil: 0\nuses:\n{packs}\
          ---\n\n\
-         ## Only\n\n```lua\n{offers}messages:user('hold')\n\
+         ## Only\n\n```lua\n{offers}context:user('hold')\n\
          local ok, err = pcall(models.loop)\n\
          return tostring(ok) .. ':' .. err.kind\n```\n"
     )

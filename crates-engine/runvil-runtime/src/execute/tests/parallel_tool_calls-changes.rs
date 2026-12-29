@@ -25,11 +25,8 @@ fn a_call_that_changes_files_is_issued_alone_between_the_calls_listed_around_it(
     let md = one_section(
         "tools.offer('tools/echo')\n\
          tools.offer('tools/edit')\n\
-         messages:user('use them all')\n\
-         models.loop()\n\
-         local ids = {}\n\
-         for i = 3, 8 do ids[#ids + 1] = messages[i].tool_call_id end\n\
-         return table.concat(ids, ',')",
+         context:user('use them all')\n\
+         return models.loop()",
     );
     let mut run = loop_scenario(md)
         .offer("echo", echo_tool())
@@ -97,7 +94,7 @@ fn a_call_that_changes_files_is_issued_alone_between_the_calls_listed_around_it(
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => panic!("the reply ends the section: {other:?}"),
     };
-    assert_eq!(text_of(result), "c1,c2,c3,c4,c5,c6");
+    assert_eq!(text_of(result), "done");
 }
 
 #[test]

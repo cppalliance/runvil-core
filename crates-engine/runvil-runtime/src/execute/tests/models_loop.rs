@@ -1,16 +1,5 @@
-//! Tests for the section-visible `models.loop`: the shim-driven model-tool
-//! loop over the section's `messages` list. One terminal turn with no
-//! tools, repeated model-tool rounds with automatic assistant and
-//! tool-result appends, the nil return, explicit terminal removal through
-//! `models.compact`, adhoc and bound tools, the tool list the first loop
-//! round renders, explicit-handle calls on a
-//! frozen binding, and the atomic append of a tool-call batch. The shared
-//! loop fixtures (`loop_models`, `loop_model_name`, `loop_scenario`,
-//! `loop_scenario`, `LOOP_TO_TEXT`, and the `loop_events` filter) sit
-//! here for every loop-driven sibling.
-//! The compactor argument's tests sit in `models_loop_compactors`; the
-//! loop's exit rules in `exit_rules`; its cap, scope gate, and
-//! result-record trust in `tool_loop`.
+//! Model loops return terminal text and preserve tool exchanges across rounds.
+//! These fixtures are shared with the compaction, exit and tool tests.
 
 use runvil_prompt::test_support::one_section;
 
@@ -59,22 +48,16 @@ pub(super) fn loop_scenario(source: impl Into<String>) -> Scenario {
 /// The section body the cap, trust, scoping, exit-rule, and observation
 /// tests run: one loop over a single user message, then the terminal
 /// record's text.
-pub(super) const LOOP_TO_TEXT: &str = "messages:user('ask the model')\n\
-     models.loop()\n\
-     return messages[#messages].content";
+pub(super) const LOOP_TO_TEXT: &str = "context:user('ask the model')\n\
+     return models.loop()";
 
 #[test]
-fn models_loop_appends_the_terminal_assistant_record_and_returns_nil() {
+fn models_loop_returns_terminal_text() {
     let scripted = ScriptedChat::new(vec![text("final answer")]);
     let source = one_section(
-        "messages:user('hello')
+        "context:user('hello')
          local result = models.loop()
-         assert(result == nil, 'models.loop returns nil')
-         assert(#messages == 2, 'the loop appended exactly the terminal record')
-         assert(messages[2].role == 'assistant', 'the terminal record is an assistant message')
-         assert(messages[2].content == 'final answer', 'the terminal record holds the reply text')
-         messages:replace(#messages, #messages)
-         assert(#messages == 1, 'explicit terminal removal shrinks the list')
+         assert(result == 'final answer')
          return 'ok'",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
@@ -98,19 +81,8 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
     ]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('echo twice')
-         models.loop()
-         assert(#messages == 6, 'user plus two exchanges plus the terminal record')
-         assert(messages[2].role == 'assistant', 'round one appends the assistant call')
-         assert(messages[2].tool_calls[1].id == 'call_1', 'the assistant record holds the normalized call')
-         assert(messages[2].tool_calls[1].name == 'echo', 'the call keeps its wire name')
-         assert(messages[2].tool_calls[1].arguments.value == 'one', 'the call arguments stay parsed')
-         assert(messages[3].role == 'tool', 'the correlated result follows its call')
-         assert(messages[3].tool_call_id == 'call_1', 'the result answers call_1')
-         assert(messages[3].content == 'echoed: one', 'the trusted result appends verbatim')
-         assert(messages[4].tool_calls[1].id == 'call_2', 'round two appends its own call')
-         assert(messages[5].tool_call_id == 'call_2', 'round two appends its own result')
-         assert(messages[6].role == 'assistant' and messages[6].content == 'both done', 'terminal text is the final record')
+         context:user('echo twice')
+         assert(models.loop() == 'both done')
          return 'ok'",
     );
     let trace = loop_scenario(source)
@@ -141,9 +113,8 @@ fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
     ]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('echo once')
-         models.loop()
-         return messages[#messages].content",
+         context:user('echo once')
+         return models.loop()",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
@@ -180,12 +151,8 @@ fn models_loop_dispatches_adhoc_and_bound_tools() {
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
-         messages:user('use both tools')
+         context:user('use both tools')
          models.loop()
-         assert(#messages == 6, 'both exchanges and the terminal record appended')
-         assert(messages[3].content == 'grabbed x', 'the adhoc handler ran on the section VM')
-         assert(messages[3].tool_call_id == 'call_1', 'the adhoc result correlates its call')
-         assert(messages[5].content == 'echoed: y', 'the bound tool ran through dispatch')
          return 'ok'",
     );
     let trace = loop_scenario(source)
@@ -205,13 +172,12 @@ fn models_loop_dispatches_adhoc_and_bound_tools() {
 fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty_list() {
     let scripted = ScriptedChat::new(vec![text("no tools"), text("still none")]);
     let source = one_section(
-        "messages:user('first')
+        "context:user('first')
          models.loop()
          local ok, err = pcall(tools.offer, 'tools/echo')
          assert(not ok, 'the first loop fixed the empty list')
-         messages:user('second')
-         models.loop()
-         assert(messages[#messages].content == 'still none', 'the second loop converged')
+         context:user('second')
+         assert(models.loop() == 'still none')
          return tostring(err)",
     );
     let trace = loop_scenario(source)
@@ -239,12 +205,10 @@ fn a_handles_loop_runs_on_its_frozen_binding() {
     let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
     let source = one_section(
         "local other = models.get('strong')
-         messages:user('one')
-         models.loop(other)
-         messages:user('two')
-         models.loop(other)
-         assert(#messages == 4, 'each call appends its terminal record')
-         return messages[2].content .. '|' .. messages[4].content",
+         context:user('one')
+         local first = models.loop(other)
+         context:user('two')
+         return first .. '|' .. models.loop(other)",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "first|second");
@@ -260,11 +224,7 @@ fn a_handles_loop_runs_on_its_frozen_binding() {
 }
 
 #[test]
-fn the_author_list_never_shows_a_half_answered_tool_batch() {
-    // Two calls in one round: each handler runs while its sibling is
-    // unanswered, and the list it reads must not yet hold the batch's
-    // assistant record. After the round the assistant record and both
-    // results land together, in call order, ahead of the terminal text.
+fn adhoc_handlers_cannot_write_context_during_a_batch() {
     let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "grab", "{\"value\":\"a\"}"),
@@ -273,33 +233,22 @@ fn the_author_list_never_shows_a_half_answered_tool_batch() {
         text("done"),
     ]);
     let source = one_section(
-        "messages:user('grab twice')
+        "context:user('grab twice')
          local seen = {}
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
-           seen[#seen + 1] = #messages
-           for _, m in ipairs(messages) do
-             assert(m.tool_calls == nil, 'no assistant call record is visible mid-batch')
-             assert(m.role ~= 'tool', 'no tool record is visible mid-batch')
-           end
+           seen[#seen + 1] = not pcall(function() context:user('illegal') end)
            return 'grabbed ' .. args.value
          end))
-         models.loop()
+         assert(models.loop() == 'done')
          assert(#seen == 2, 'both calls in the batch ran')
-         assert(seen[1] == 1 and seen[2] == 1, 'each handler saw only the user message')
-         assert(#messages == 5, 'user, the batch record, two results, and the terminal text')
-         assert(messages[2].role == 'assistant' and #messages[2].tool_calls == 2, 'one record holds the whole batch')
-         assert(messages[2].tool_calls[1].id == 'c1' and messages[2].tool_calls[2].id == 'c2', 'calls keep their order')
-         assert(messages[3].tool_call_id == 'c1' and messages[3].content == 'grabbed a', 'the first result follows')
-         assert(messages[4].tool_call_id == 'c2' and messages[4].content == 'grabbed b', 'the second result follows')
-         assert(messages[5].role == 'assistant' and messages[5].content == 'done', 'the terminal text is last')
+         assert(seen[1] and seen[2])
          return 'ok'",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "ok");
-    let tool_turns = scripted.requests()[1]
-        .messages
-        .iter()
-        .filter(|message| message.role() == MessageRole::Tool)
-        .count();
-    assert_eq!(tool_turns, 2, "both results appear in the terminal round");
+    assert_eq!(
+        scripted.requests()[1].tool_contents(),
+        ["grabbed a", "grabbed b"]
+    );
+    assert_eq!(scripted.requests()[1].messages.len(), 4);
 }

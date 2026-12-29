@@ -47,9 +47,9 @@ fn a_library_the_preamble_requires_sets_state_in_var_that_the_next_section_sees(
             "Main",
             "
             require '/offers'
-            messages:user('ping')
-            models.loop()
-            return var.tag .. ':' .. messages[#messages].content",
+            context:user('ping')
+            local answer = models.loop()
+            return var.tag .. ':' .. answer",
         )
         .section("setup", "var.tag = 'ready'")
         .section("offers", "tools.offer('tools/echo')");

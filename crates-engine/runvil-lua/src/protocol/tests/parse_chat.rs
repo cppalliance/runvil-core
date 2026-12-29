@@ -7,19 +7,12 @@ use mlua::IntoLua;
 use runvil_types::MessageRole;
 
 use super::*;
-use crate::{MessageList, NonEmpty};
+use crate::NonEmpty;
 
 /// A list holding the records of the Lua array `records`.
 fn record_list(lua: &Lua, records: &str) -> AnyUserData {
-    let list = lua
-        .create_userdata(MessageList::default())
-        .expect("userdata creation cannot fail");
-    lua.load(format!(
-        "local list = ...\nfor _, record in ipairs({records}) do list:append(record) end"
-    ))
-    .call::<()>(list.clone())
-    .expect("the test records build a list");
-    list
+    lua.create_userdata(crate::protocol::fixture_list(lua, records))
+        .unwrap()
 }
 
 /// A `chat` request over a list holding the records of the Lua array
@@ -33,8 +26,8 @@ fn chat_request(lua: &Lua, records: &str) -> mlua::Table {
 fn chat_request_with_handle(lua: &Lua, records: &str, handle: impl IntoLua) -> mlua::Table {
     lua_table_with(
         lua,
-        "local messages, handle = ...\n\
-         return { op = 'chat', messages = messages, handle = handle }",
+        "local context, handle = ...\n\
+         return { op = 'chat', messages = context, handle = handle }",
         (record_list(lua, records), handle),
     )
 }
@@ -179,7 +172,7 @@ fn messages_that_are_not_a_list_are_a_malformed_yield() {
     }
     let other = lua_table_with(
         &lua,
-        "local messages = ...\nreturn { op = 'chat', messages = messages }",
+        "local messages = ...\nreturn { op = 'chat', messages = context }",
         handle_userdata(&lua),
     );
     assert_direct_yield(Request::from_yield(&lua, &Value::Table(other)));

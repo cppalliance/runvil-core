@@ -261,9 +261,11 @@ pub enum Answer {
     Concurrency(usize),
     /// A `note` request recorded its text.
     Note,
-    /// The message a `receive` request took from the chain's inbox, as
+    /// The message `receive` or `try_receive` took from the chain's inbox, as
     /// sent.
     Receive(String),
+    /// `try_receive` found the inbox empty.
+    EmptyInbox,
     /// Whether a `send` request queued its text: false
     /// once the task has ended.
     Send(bool),

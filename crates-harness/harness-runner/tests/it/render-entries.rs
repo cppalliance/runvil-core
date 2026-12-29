@@ -15,11 +15,11 @@ async fn each_section_entry_renders_once_with_its_entry_and_its_first_rounds_mod
     let source = prompt(&[
         (
             "First",
-            "tools.offer('render/echo')\nmessages:user('echo')\nmodels.loop()\nvar.first = sys.id",
+            "tools.offer('render/echo')\ncontext:user('echo')\nmodels.loop()\nvar.first = sys.id",
         ),
         (
             "Second",
-            "tools.offer('render/echo')\nmessages:user('reply')\nmodels.loop()\n\
+            "tools.offer('render/echo')\ncontext:user('reply')\nmodels.loop()\n\
              return var.first .. ' ' .. sys.id",
         ),
     ]);
@@ -58,7 +58,7 @@ async fn a_panicking_render_answers_dropped_and_the_log_holds_the_render_and_its
     let seen = Seen::new();
     let source = prompt(&[(
         "Only",
-        "tools.offer('render/echo')\nmessages:user('go')\n\
+        "tools.offer('render/echo')\ncontext:user('go')\n\
          local ok, err = pcall(models.loop)\n\
          return sys.id .. ' ' .. tostring(ok) .. ':' .. err.kind",
     )]);
@@ -96,7 +96,7 @@ async fn a_failing_render_answers_dropped_like_a_panicking_one_and_the_log_holds
     let seen = Seen::new();
     let source = prompt(&[(
         "Only",
-        "tools.offer('render/echo')\nmessages:user('go')\n\
+        "tools.offer('render/echo')\ncontext:user('go')\n\
          local ok, err = pcall(models.loop)\n\
          return sys.id .. ' ' .. tostring(ok) .. ':' .. err.kind",
     )]);
@@ -146,7 +146,7 @@ async fn the_model_calls_both_rendered_tools_and_each_origin_names_the_entry_and
     )]);
     let source = prompt(&[(
         "Only",
-        "tools.offer('render/echo')\nmessages:user('call both')\nmodels.loop()\nreturn sys.id",
+        "tools.offer('render/echo')\ncontext:user('call both')\nmodels.loop()\nreturn sys.id",
     )]);
     let (entry, records) = run(&source, broker, &seen, &Value::Null).await;
     assert_eq!(

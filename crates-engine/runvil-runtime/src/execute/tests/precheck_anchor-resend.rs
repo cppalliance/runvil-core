@@ -1,6 +1,4 @@
-//! A send the context precheck refuses is not a send: it writes no Chat
-//! record and leaves the list's last send in place, so the resend after an
-//! edit extends the last round that was issued.
+//! A refused send leaves the last issued request in place.
 
 use runvil_types::InferenceRoundId;
 
@@ -9,25 +7,21 @@ use crate::execute::tests::models_loop::loop_scenario;
 use crate::test_support::rig::Rig;
 
 #[test]
-fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round() {
+fn a_refused_send_writes_no_chat_record() {
     // The loop models' 4096-token window holds the first round, which
     // anchors at 3500 tokens, so 400 characters of new text and the
-    // 512-token reserve refuse the second request before it leaves. The
-    // author compacts, swapping that message for a short one, and sends
-    // again, which fits.
-    let section = "messages:user('xxxxx')\n\
+    // 512-token reserve refuse the second request before it leaves.
+    let section = "context:user('xxxxx')\n\
          models.loop()\n\
-         messages:user(string.rep('y', 400))\n\
+         context:user(string.rep('y', 400))\n\
          local ok, err = pcall(models.loop)\n\
          assert(not ok and err.reason == 'precheck', 'the precheck refuses the send')\n\
-         messages:replace(#messages, #messages, { role = 'user', content = 'zz' })\n\
-         models.loop()\n\
-         return messages[#messages].content";
-    let scripted = ScriptedChat::new(vec![reply_with_usage("ok", 3400, 100, None), text("done")]);
+         return err.reason";
+    let scripted = ScriptedChat::new(vec![reply_with_usage("ok", 3400, 100, None)]);
     let rig = Rig::run(loop_scenario(one_section(section)).chat(&scripted));
     assert_eq!(
         rig.trace().text(),
-        "done",
+        "precheck",
         "the section catches its own overflow"
     );
     let chats: Vec<(InferenceRoundId, Option<InferenceRoundId>, u64, &[Value])> = rig
@@ -46,7 +40,7 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
         .collect();
     assert_eq!(
         chats.len(),
-        2,
+        1,
         "the refused send is not recorded: {chats:?}"
     );
     assert_eq!(
@@ -57,19 +51,5 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
             0,
             &[json!({ "role": "user", "blocks": [{"type":"text", "text":"xxxxx"}] })][..]
         )
-    );
-    assert_eq!(
-        chats[1],
-        (
-            InferenceRoundId::new(1),
-            Some(InferenceRoundId::new(0)),
-            1,
-            &[
-                json!({ "role": "assistant", "blocks": [{"type":"text", "text":"ok"}] }),
-                json!({ "role": "user", "blocks": [{"type":"text", "text":"zz"}] }),
-            ][..]
-        ),
-        "the resend extends round 0, and keep counts against round 0's one-message \
-         request, not the refused one's"
     );
 }

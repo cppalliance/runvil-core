@@ -69,18 +69,6 @@ impl From<&ToolCall> for ToolCallRecord {
     }
 }
 
-/// How compaction treats a message record, from its `meta.compact` field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CompactHint {
-    /// No `meta.compact` hint: eligible for summarization.
-    #[default]
-    Default,
-    /// `meta.compact = "pin"`: kept verbatim across compaction.
-    Pin,
-    /// `meta.compact = "discard"`: dropped without summarization.
-    Discard,
-}
-
 /// One validated message record: the plain-message contract every later
 /// component (projection, `models.loop`, the message builders) consumes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -110,16 +98,7 @@ impl AsRef<MessageRecord> for MessageRecord {
 }
 
 impl MessageRecord {
-    /// How compaction treats this record, read from `meta.compact`.
-    #[must_use]
-    pub fn compact_hint(&self) -> CompactHint {
-        match self.meta.as_ref().and_then(|meta| meta.get("compact")) {
-            Some(serde_json::Value::String(hint)) if hint == "pin" => CompactHint::Pin,
-            Some(serde_json::Value::String(hint)) if hint == "discard" => CompactHint::Discard,
-            _ => CompactHint::Default,
-        }
-    }
-
+    #[cfg(test)]
     /// The record's JSON form: `role`, `content`, and `tool_calls`,
     /// `tool_call_id`, and `meta` when present, in the shapes the record
     /// parse accepts, so the parse turns it back into an equal record.
@@ -132,12 +111,6 @@ impl MessageRecord {
     /// building the form.
     pub(crate) fn json_size(&self) -> JsonSize {
         self.form()
-    }
-
-    /// The `tool_calls` field's JSON form: an array of `{id, name,
-    /// arguments}` objects, or `None` when the record holds no calls.
-    pub(crate) fn tool_calls_json(&self) -> Option<serde_json::Value> {
-        self.calls_form()
     }
 
     /// The record's JSON form, made as `F`.
@@ -478,17 +451,6 @@ pub(crate) fn parse_record(
     let meta = match entry.get("meta") {
         None | Some(serde_json::Value::Null) => None,
         Some(meta) => {
-            if let Some(compact) = meta.get("compact") {
-                match compact {
-                    serde_json::Value::Null => {}
-                    serde_json::Value::String(hint) if hint == "pin" || hint == "discard" => {}
-                    _ => {
-                        return Err(format!(
-                            "messages[{index}] meta.compact must be \"pin\" or \"discard\""
-                        ));
-                    }
-                }
-            }
             let mut counter = ByteCounter(0);
             let _ = serde_json::to_writer(&mut counter, meta);
             let size = usize::try_from(counter.0).unwrap_or(usize::MAX);

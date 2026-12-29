@@ -131,6 +131,7 @@ fn parked_on(request: &Request) -> Option<Parked> {
         }),
         Request::Store { .. } => Some(Parked::Simple(Blocked::Store)),
         Request::Spawn { .. }
+        | Request::TryReceive
         | Request::Timer { .. }
         | Request::Ready { .. }
         | Request::Status { .. }
@@ -747,6 +748,7 @@ impl Scheduler {
                 self.answer_inline(id, Ok(Answer::Note))
             }
             Request::Receive => self.dispatch_receive(id),
+            Request::TryReceive => self.dispatch_try_receive(id),
             Request::Send { task, text } => self.dispatch_send(id, &task, text),
             Request::Reply { text } => self.dispatch_reply(id, text),
             Request::Arrivals => {

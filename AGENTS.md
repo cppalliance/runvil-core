@@ -48,7 +48,7 @@ State the observable rule briefly, then why. Keep quotes verbatim or remove thei
 
 Run focused checks locally. The commands below describe integration checks; leave configuration variants to [CI](.github/workflows/ci.yml), including private runtime docs and nightly fixtures.
 
-- Run `cargo xtask verify` for workspace tests (`cargo nextest run --locked --workspace --all-features`), the Lean build and shared traces. Use `cargo xtask verify --full` for Rust extraction and fresh kernel replay as well. See [setup](lean/README.md#run-the-checks).
+- Run `cargo xtask verify` for Rust workspace tests, including the shared trace regression. Lean proof maintenance is paused. Revisit verification once the context crate stabilizes.
 - Lint: `cargo clippy --workspace --all-targets --all-features`, with `CARGO_BUILD_WARNINGS=deny`. Clippy covers `cargo check`, so never run a standalone `cargo check --workspace`.
 - Format: `cargo fmt --all --check`.
 - Docs: `cargo doc --workspace --no-deps --all-features` and `cargo doc -p runvil-engine --no-deps`, `cargo doc -p runvil-harness --no-deps`, and `cargo doc -p runvil-host --no-deps` (default features), all with `RUSTDOCFLAGS="-D warnings"`. Clippy does not run rustdoc lints, so never skip these.

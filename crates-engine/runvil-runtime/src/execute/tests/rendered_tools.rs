@@ -43,7 +43,7 @@ fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
     let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user(string.rep('x', 20000))
+         context:user(string.rep('x', 20000))
          local ok, err = pcall(models.loop)
          assert(not ok and err.reason == 'precheck', 'the narrow window refuses the round')
          local offered, refusal = pcall(tools.offer, tools.adhoc({ name = 'grab', description = 'Local grab' }, function()
@@ -85,11 +85,10 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
-         messages:user('one')
+         context:user('one')
          models.loop()
-         messages:user('two')
-         models.loop(models.get('strong'))
-         return messages[#messages].content",
+         context:user('two')
+         return models.loop(models.get('strong'))",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
@@ -124,9 +123,9 @@ fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_stil
                    local _, err = pcall(tools.offer, 'tools/echo')
                    return err.kind .. ':' .. tostring(err)
                  end))
-                 messages:user('go')
+                 context:user('go')
                  models.loop()
-                 local out = { messages[3].content }
+                 local out = {}
                  for _, offer in ipairs({
                    function() tools.offer('tools/echo') end,
                    function() tools.offer('tools') end,
@@ -147,7 +146,9 @@ fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_stil
         .tool(echo_tool())
         .chat(&scripted)
         .run();
-    let lines: Vec<&str> = trace.text().lines().collect();
+    let requests = scripted.requests();
+    let mut lines = vec![requests[1].messages[2].content()];
+    lines.extend(trace.text().lines());
     let offer = |line| format!("lua:{}", refused(line, &format!("tools.offer: {FIXED}")));
     assert_eq!(
         lines[..5],
@@ -184,7 +185,7 @@ fn dynamic_offers_add_exactly_the_two_discovery_schemas_at_the_end_of_the_list()
         let source = one_section(&format!(
             "{dynamic}tools.offer('tools/echo')
              tools.offer(tools.adhoc({{ name = 'grab', description = 'Local grab' }}, function() return '' end))
-             messages:user('go')
+             context:user('go')
              models.loop()"
         ));
         loop_scenario(source)
@@ -220,7 +221,7 @@ fn a_first_round_refused_over_an_empty_list_renders_nothing() {
         "local ok, err = pcall(models.loop)
          assert(not ok, 'an empty list is refused')
          tools.offer('tools/echo')
-         messages:user('go')
+         context:user('go')
          models.loop()
          return tostring(err)",
     );
@@ -242,7 +243,7 @@ fn a_first_round_refused_over_an_empty_list_renders_nothing() {
 fn a_first_round_refused_for_a_missing_model_renders_nothing() {
     let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
-        "messages:user('go')
+        "context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok, 'a section with no model is refused')
          tools.offer('tools/echo')
@@ -285,7 +286,7 @@ fn a_first_round_whose_tool_build_fails_renders_nothing() {
     let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/shape')
-         messages:user('go')
+         context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok, 'the scalar schema fails the build')
          tools.offer('tools/echo')
@@ -321,13 +322,12 @@ fn one_sections_render_never_reaches_another() {
     let source = prompt(
         "",
         &[
-            ("First", "messages:user('one')\nmodels.loop()"),
+            ("First", "context:user('one')\nmodels.loop()"),
             (
                 "Second",
                 "tools.offer('tools/echo')\n\
-                 messages:user('two')\n\
-                 models.loop()\n\
-                 return messages[1].content .. '|' .. #messages",
+                 context:user('two')\n\
+                 return models.loop()",
             ),
         ],
     );
@@ -335,7 +335,8 @@ fn one_sections_render_never_reaches_another() {
         .offer("echo", echo_tool())
         .chat(&scripted)
         .run();
-    assert_eq!(trace.text(), "two|2", "the second section has its own list");
+    assert_eq!(trace.text(), "second");
+    assert_eq!(scripted.requests()[1].messages, [Message::user("two")]);
     let bodies = scripted.requests();
     assert!(
         bodies[0].tools.is_empty(),
@@ -352,14 +353,12 @@ fn one_sections_render_never_reaches_another() {
 fn models_infer_sends_no_tools_and_leaves_messages_untouched_either_side_of_the_render() {
     let scripted = ScriptedChat::new(vec![text("before"), text("looped"), text("after")]);
     let source = one_section(
-        "messages:user('go')
+        "context:user('go')
          local before = models.infer('ask before')
-         assert(#messages == 1, 'an infer before the render leaves messages alone')
          tools.offer('tools/echo')
-         models.loop()
+         local reply = models.loop()
          local after = models.infer('ask after')
-         assert(#messages == 2, 'an infer after the render leaves messages alone')
-         return before .. '|' .. messages[2].content .. '|' .. after",
+         return before .. '|' .. reply .. '|' .. after",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())

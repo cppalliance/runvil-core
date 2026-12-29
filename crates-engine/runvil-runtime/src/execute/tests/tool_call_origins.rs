@@ -64,9 +64,8 @@ fn grab_then_loop(handler: &str) -> String {
          tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value', parameters = {{ value = 'string' }} }}, function()\n\
            {handler}\n\
          end))\n\
-         messages:user('Use the tools.')\n\
-         models.loop()\n\
-         return messages[#messages].content"
+         context:user('Use the tools.')\n\
+         return models.loop()"
     ))
 }
 
@@ -83,7 +82,7 @@ fn grab_then_echo() -> ScriptedReply {
 fn a_model_calls_origin_names_its_rounds_model_and_a_script_calls_names_none() {
     let source = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('hello')\n\
+         context:user('hello')\n\
          models.loop()\n\
          return tools.call('tools/echo', { value = 'script' })",
     );
@@ -122,12 +121,11 @@ fn a_model_calls_origin_names_its_rounds_model_and_a_script_calls_names_none() {
 fn a_section_that_switches_models_between_rounds_reports_each_rounds_model() {
     let source = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('first')\n\
+         context:user('first')\n\
          models.loop()\n\
          models.use('strong')\n\
-         messages:user('second')\n\
-         models.loop()\n\
-         return messages[#messages].content",
+         context:user('second')\n\
+         return models.loop()",
     );
     let (rig, _) = run_echo(
         &source,
@@ -244,10 +242,10 @@ fn two_fanout_arms_of_one_section_name_different_entries() {
 fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carries_none() {
     let source = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('first')\n\
+         context:user('first')\n\
          models.loop()\n\
          models.use('strong')\n\
-         messages:user('second')\n\
+         context:user('second')\n\
          models.loop()\n\
          return tools.call('tools/echo', { value = 'script' })",
     );

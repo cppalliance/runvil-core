@@ -341,9 +341,9 @@ prompts: [draft.md]
 
 ```lua
 tools.offer('blobs/change')
-messages:user('Append and read')
-models.loop(models.get('strong'))
-store.write('saved', messages[#messages].content)
+context:user('Append and read')
+local answer = models.loop(models.get('strong'))
+store.write('saved', answer)
 ```
 
 ## Draft
@@ -602,7 +602,7 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     let mut finder = PromptSet::new();
     let edited = SIGNED.replace(
         "local text = models.infer",
-        "tools.offer('blobs/change')\nmessages:user('Again')\npcall(models.loop, models.get('strong'))\nlocal text = models.infer",
+        "tools.offer('blobs/change')\ncontext:user('Again')\npcall(models.loop, models.get('strong'))\nlocal text = models.infer",
     );
     finder.insert("archive.md", &edited);
     finder.insert("draft.md", DRAFT);

@@ -25,10 +25,10 @@ fn models_stop_is_nil_outside_and_inside_models_loop() {
            inside_is_nil = (models.stop == nil)
            return 'checked'
          end))
-         messages:user('check')
+         context:user('check')
          local r = models.loop()
-         assert(r == nil and models.stop == nil)
-         return tostring(inside_is_nil) .. '|' .. messages[#messages].content",
+         assert(models.stop == nil)
+         return tostring(inside_is_nil) .. '|' .. r",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "true|done");
@@ -56,19 +56,14 @@ fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() 
              end)
              assert(intake.stop == true)
              tools.offer(intake)
-             messages:user('extract intake')
+             context:user('extract intake')
              local n, val = (function(...) return select('#', ...), ... end)(models.loop())
              assert(n == 1, 'models.loop returns one value')
-             assert(#messages == 3, 'user, assistant(tool_calls), tool')
-             assert(messages[1].role == 'user' and messages[1].content == 'extract intake')
-             assert(messages[2].role == 'assistant' and #messages[2].tool_calls == 1)
-             assert(messages[2].tool_calls[1].id == 'c1' and messages[2].tool_calls[1].name == 'set_intake')
-             assert(messages[3].role == 'tool' and messages[3].tool_call_id == 'c1' and messages[3].content == 'recorded:ready')
-             return val .. '|' .. #messages",
+             return val",
         )
         .build();
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "recorded:ready|3");
+    assert_eq!(trace.text(), "recorded:ready");
     assert_eq!(scripted.call_count(), 1);
 
     // Bare `return` -> wire content `""`, `models.loop()` returns `nil`.
@@ -84,14 +79,14 @@ fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() 
              }, function()
                return
              end))
-             messages:user('go')
+             context:user('go')
              local n, val = (function(...) return select('#', ...), ... end)(models.loop())
              assert(n == 1 and val == nil)
-             return '[' .. messages[3].content .. ']|' .. tostring(val)",
+             return tostring(val)",
         )
         .build();
     let bare_trace = loop_scenario(bare_src).chat(&bare_gw).run();
-    assert_eq!(bare_trace.text(), "[]|nil");
+    assert_eq!(bare_trace.text(), "nil");
 
     // Integer scalar return -> wire content `"42"`, `models.loop()` returns integer `42`.
     let int_gw = ScriptedChat::new(vec![calls(&[("c1", "count_done", "{}")])]);
@@ -103,12 +98,12 @@ fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() 
          }, function()
            return 42
          end))
-         messages:user('count')
+         context:user('count')
          local val = models.loop()
-         return math.type(val) .. ':' .. tostring(val) .. '|' .. messages[3].content",
+         return math.type(val) .. ':' .. tostring(val)",
     );
     let int_trace = loop_scenario(int_src).chat(&int_gw).run();
-    assert_eq!(int_trace.text(), "integer:42|42");
+    assert_eq!(int_trace.text(), "integer:42");
 }
 
 #[test]
@@ -134,7 +129,7 @@ fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_ac
            return 'all searches done'
          end)
          tools.offer(finish)
-         messages:user('finish when ready')
+         context:user('finish when ready')
          local out = models.loop()
          -- Also verify script tools.call outside models.loop preserves rejection tuple vs accepted string:
          attempts = 0
@@ -144,12 +139,13 @@ fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_ac
          assert(r1 == nil and why1 == 'need 3 searches')
          assert(r2 == false and why2 == 'still need 1 search')
          assert(r3 == 'all searches done' and why3 == nil)
-         return out .. '|' .. #messages .. '|' .. messages[3].content .. '|' .. messages[5].content .. '|' .. messages[7].content",
+         return out",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
+    assert_eq!(trace.text(), "all searches done");
     assert_eq!(
-        trace.text(),
-        "all searches done|7|need 3 searches|still need 1 search|all searches done"
+        scripted.requests()[2].tool_contents(),
+        ["need 3 searches", "still need 1 search"]
     );
     assert_eq!(scripted.call_count(), 3);
 
@@ -163,7 +159,7 @@ fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_ac
          }, function()
            return false
          end))
-         messages:user('go')
+         context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok)
          return err.kind .. '|' .. tostring(err)",
@@ -196,12 +192,12 @@ fn invalid_schema_args_on_stop_tool_skip_handler_and_stop_on_valid_retry() {
            runs = runs + 1
            return 'count=' .. tostring(math.tointeger(args.count) or args.count)
          end))
-         messages:user('record count')
+         context:user('record count')
          local res = models.loop()
-         return runs .. '|' .. res .. '|' .. #messages .. '|' .. messages[5].content",
+         return runs .. '|' .. res",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "1|count=7|5|count=7");
+    assert_eq!(trace.text(), "1|count=7");
     assert_eq!(scripted.call_count(), 2);
     assert!(
         scripted.requests()[1].tool_contents()[0]
@@ -237,18 +233,15 @@ fn multi_item_batch_runs_siblings_in_order_then_stop_tool_and_returns_its_value(
            log_order[#log_order + 1] = 'finish'
            return 'finished:' .. table.concat(log_order, ',')
          end))
-         messages:user('record facts and finish')
+         context:user('record facts and finish')
          local res = models.loop()
-         return res .. '|' .. #messages .. '|' .. messages[3].content .. '|' .. messages[4].content .. '|' .. messages[5].content .. '|' .. messages[6].content",
+         return res",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
         .chat(&scripted)
         .run();
-    assert_eq!(
-        trace.text(),
-        "finished:a,b,finish|6|echoed: pre|fact:a|fact:b|finished:a,b,finish"
-    );
+    assert_eq!(trace.text(), "finished:a,b,finish");
     assert_eq!(scripted.call_count(), 1);
 }
 
@@ -280,15 +273,13 @@ fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_valida
            finishes = finishes + 1
            return 'done:' .. table.concat(items, ',')
          end))
-         messages:user('record and finish')
+         context:user('record and finish')
          local res = models.loop()
-         return res .. '|' .. finishes .. '|' .. messages[4].content",
+         return res .. '|' .. finishes",
     );
     let trace_adhoc = loop_scenario(source_adhoc).chat(&scripted_adhoc).run();
-    assert_eq!(
-        trace_adhoc.text(),
-        "done:fixed|1|Skipped 'finish' because an earlier tool call in this turn failed argument validation; fix the failed call and call 'finish' again."
-    );
+    assert_eq!(trace_adhoc.text(), "done:fixed|1");
+    assert!(scripted_adhoc.requests()[1].tool_contents()[1].starts_with("Skipped 'finish'"));
     assert_eq!(scripted_adhoc.call_count(), 3);
 
     // Case B: earlier catalog sibling returns ToolInvalidArguments -> finish handler does not run.
@@ -310,22 +301,16 @@ fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_valida
            finishes = finishes + 1
            return 'finished'
          end))
-         messages:user('echo and finish')
+         context:user('echo and finish')
          local res = models.loop()
-         return res .. '|' .. finishes .. '|' .. messages[4].content .. '|' .. messages[6].content .. '|' .. messages[7].content",
+         return res .. '|' .. finishes",
     );
     let trace_cat = loop_scenario(source_cat)
         .offer("echo", echo_tool())
         .chat(&scripted_cat)
         .run();
-    assert!(
-        trace_cat
-            .text()
-            .starts_with("finished|1|Skipped 'finish' because an earlier tool call")
-            && trace_cat.text().ends_with("|echoed: fixed|finished"),
-        "got: {}",
-        trace_cat.text()
-    );
+    assert_eq!(trace_cat.text(), "finished|1");
+    assert!(scripted_cat.requests()[1].tool_contents()[1].starts_with("Skipped 'finish'"));
     assert_eq!(scripted_cat.call_count(), 2);
 }
 
@@ -354,15 +339,16 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
            ran[#ran + 1] = 'flag'
            return 'flagged'
          end))
-         messages:user('audit')
+         context:user('audit')
          local res = models.loop()
-         return table.concat(ran, ',') .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['adhoc/pass_test'] .. ':' .. tools.stats.tools['adhoc/flag_finding'] .. '|' .. res .. '|' .. messages[3].content .. '|' .. messages[4].content",
+         return table.concat(ran, ',') .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['adhoc/pass_test'] .. ':' .. tools.stats.tools['adhoc/flag_finding'] .. '|' .. res",
     );
     let conflict_trace = loop_scenario(conflict_src).chat(&conflict_gw).run();
     let expected_conflict = "Conflicting stop tool calls in one turn (pass_test, flag_finding); call at most one stop tool as the final call of the turn.";
+    assert_eq!(conflict_trace.text(), "pass|1:1:0|passed");
     assert_eq!(
-        conflict_trace.text(),
-        format!("pass|1:1:0|passed|{expected_conflict}|{expected_conflict}")
+        conflict_gw.requests()[1].tool_contents(),
+        [expected_conflict, expected_conflict]
     );
     assert_eq!(conflict_gw.call_count(), 2);
 
@@ -382,17 +368,18 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
            finishes = finishes + 1
            return 'done'
          end))
-         messages:user('work')
+         context:user('work')
          local res = models.loop()
-         return finishes .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['tools/echo'] .. ':' .. tools.stats.tools['adhoc/finish'] .. '|' .. res .. '|' .. messages[3].content",
+         return finishes .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['tools/echo'] .. ':' .. tools.stats.tools['adhoc/finish'] .. '|' .. res",
     );
     let order_trace = loop_scenario(order_src)
         .offer("echo", echo_tool())
         .chat(&order_gw)
         .run();
-    assert_eq!(
-        order_trace.text(),
-        "1|2:1:1|done|Stop tool 'finish' must be the final tool call of the turn; call at most one stop tool as the final call of the turn."
+    assert_eq!(order_trace.text(), "1|2:1:1|done");
+    assert!(
+        order_gw.requests()[1].tool_contents()[0]
+            .starts_with("Stop tool 'finish' must be the final tool call")
     );
     assert_eq!(order_gw.call_count(), 2);
 
@@ -407,14 +394,14 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
         "local runs = 0
          tools.offer(tools.adhoc({ name = 'pass_test', description = 'Pass', stop = true }, function() runs = runs + 1 return 'pass' end))
          tools.offer(tools.adhoc({ name = 'flag_finding', description = 'Flag', stop = true }, function() runs = runs + 1 return 'flag' end))
-         messages:user('conflict forever')
+         context:user('conflict forever')
          local ok, err = pcall(models.loop)
          assert(not ok)
-         return runs .. '|' .. tostring(tools.stats) .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages",
+         return runs .. '|' .. tostring(tools.stats) .. '|' .. err.kind .. '|' .. err.code",
     );
     let exhaust_trace = loop_scenario(exhaust_src).chat(&exhaust_gw).run();
     // 1 user + 3 committed turns (assistant + 2 tool records each = 9) = 10 records; turn 4 stays uncommitted.
-    assert_eq!(exhaust_trace.text(), "0|nil|tool|tool_invalid_arguments|10");
+    assert_eq!(exhaust_trace.text(), "0|nil|tool|tool_invalid_arguments");
     let uncaught_gw = ScriptedChat::new(vec![
         calls(&[("c1", "finish", "{}"), ("e1", "echo", r#"{"value":"x"}"#)]),
         calls(&[("c2", "finish", "{}"), ("e2", "echo", r#"{"value":"x"}"#)]),
@@ -424,7 +411,7 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
     let uncaught_src = one_section(
         "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'finish', description = 'Finish', stop = true }, function() return 'done' end))
-         messages:user('bad order forever')
+         context:user('bad order forever')
          models.loop()",
     );
     let uncaught_trace = loop_scenario(uncaught_src)
@@ -445,13 +432,13 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
            finishes = finishes + 1
            return 'done'
          end))
-         messages:user('bad tail')
+         context:user('bad tail')
          local ok, err = pcall(models.loop)
          assert(not ok)
-         return finishes .. '|' .. err.code .. '|' .. #messages",
+         return finishes .. '|' .. err.code",
     );
     let unbound_trace = loop_scenario(unbound_src).chat(&unbound_gw).run();
-    assert_eq!(unbound_trace.text(), "0|out_of_scope_tool|1");
+    assert_eq!(unbound_trace.text(), "0|out_of_scope_tool");
 }
 
 #[test]
@@ -469,15 +456,15 @@ fn plain_text_reply_when_stop_tool_offered_nudges_and_exhausts_in_fanout_at_max_
          }, function()
            return 'completed'
          end))
-         messages:user('do work')
+         context:user('do work')
          local res = models.loop()
-         return res .. '|' .. #messages .. '|' .. messages[2].role .. ':' .. messages[2].content
-           .. '|' .. messages[3].role .. ':' .. messages[3].content",
+         return res",
     );
     let single_trace = loop_scenario(single_src).chat(&single_gw).run();
+    assert_eq!(single_trace.text(), "completed");
     assert_eq!(
-        single_trace.text(),
-        "completed|5|assistant:I think I am finished.|user:You must call finish to finish."
+        single_gw.requests()[1].messages[2].content(),
+        "You must call finish to finish."
     );
     assert_eq!(single_gw.call_count(), 2);
 
@@ -491,17 +478,18 @@ fn plain_text_reply_when_stop_tool_offered_nudges_and_exhausts_in_fanout_at_max_
         "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'pass_test', description = 'Pass', stop = true }, function() return 'passed' end))
          tools.offer(tools.adhoc({ name = 'flag_finding', description = 'Flag', stop = true }, function() return 'flagged' end))
-         messages:user('check')
+         context:user('check')
          local res = models.loop()
-         return res .. '|' .. messages[5].role .. ':' .. messages[5].content",
+         return res",
     );
     let multi_trace = loop_scenario(multi_src)
         .offer("echo", echo_tool())
         .chat(&multi_gw)
         .run();
+    assert_eq!(multi_trace.text(), "flagged");
     assert_eq!(
-        multi_trace.text(),
-        "flagged|user:You must call one of: pass_test, flag_finding to finish."
+        multi_gw.requests()[2].messages[4].content(),
+        "You must call one of: pass_test, flag_finding to finish."
     );
 
     // 3. Exhaustion in tasks.fanout when model keeps replying in plain text up to max_tool_iterations.
@@ -518,7 +506,7 @@ fn plain_text_reply_when_stop_tool_offered_nudges_and_exhausts_in_fanout_at_max_
         .section(
             "Worker",
             "tools.offer(tools.adhoc({ name = 'finish', description = 'Finish', stop = true }, function() return 'done' end))
-             messages:user('work on ' .. item)
+             context:user('work on ' .. item)
              models.loop()
              return 'unreachable'",
         )
@@ -546,20 +534,19 @@ fn handler_raising_inside_stop_tool_aborts_uncommitted_and_follow_up_loop_recove
            end
            return 'recovered cleanly'
          end))
-         messages:user('first attempt')
+         context:user('first attempt')
          local ok, err = pcall(models.loop)
          assert(not ok, 'handler error must propagate')
-         assert(#messages == 1, 'aborted round must remain uncommitted')
          local res = models.loop()
-         return tostring(err) .. '|' .. #messages .. '|' .. res",
+         return tostring(err) .. '|' .. res",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     let out = trace.text();
     assert!(
-        out.contains("boom inside stop tool") && out.ends_with("|3|recovered cleanly"),
+        out.contains("boom inside stop tool") && out.ends_with("|recovered cleanly"),
         "expected clean reset and normal follow-up loop, got: {out}"
     );
-    assert_eq!(scripted.call_count(), 2);
+    assert_eq!(scripted.requests()[1].messages.len(), 1);
 }
 
 #[test]
@@ -582,26 +569,22 @@ fn follow_up_models_loop_and_next_section_run_cleanly_after_stop_tool() {
                  }, function(args)
                    return 'topic=' .. args.topic
                  end))
-                 messages:user('first turn')
+                 context:user('first turn')
                  local r1 = models.loop()
-                 messages:user('second turn')
+                 context:user('second turn')
                  local r2 = models.loop()
-                 var.first = r1 .. ',' .. r2 .. '|' .. #messages",
+                 var.first = r1 .. ',' .. r2",
             ),
             (
                 "Second",
-                "messages:user('plain turn')
+                "context:user('plain turn')
                  local r3 = models.loop()
-                 assert(r3 == nil)
-                 return var.first .. '|' .. messages[#messages].content",
+                 return var.first .. '|' .. r3",
             ),
         ],
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(
-        trace.text(),
-        "topic=rust,topic=cargo|6|plain section answer"
-    );
+    assert_eq!(trace.text(), "topic=rust,topic=cargo|plain section answer");
     assert_eq!(scripted.call_count(), 3);
 
     let second_messages = &scripted.requests()[1].messages;

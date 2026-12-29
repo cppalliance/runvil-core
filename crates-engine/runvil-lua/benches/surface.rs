@@ -1,5 +1,5 @@
 //! Benchmarks for the active unified-surface leaf paths in the Lua boundary:
-//! building the section's `messages` list and per-dispatch projection.
+//! building the section's context and per-dispatch projection.
 //!
 //! Run with `cargo bench -p runvil-lua --features test-support`.
 
@@ -31,8 +31,7 @@ fn emitter() -> Emitter {
     Emitter::root(EventSink::default(), false)
 }
 
-/// A section VM with Engine values injected, so the section's `messages`
-/// list is installed as the executor installs it.
+/// A section VM with the same context injection as the executor.
 #[expect(
     clippy::expect_used,
     reason = "bench setup panics on construction failure, which is the desired behavior"
@@ -47,11 +46,11 @@ fn builder_vm() -> SectionVm {
     )
     .expect("the bench VM builds")
     .inject_test_values(&json!({}), &json!({}))
-    .expect("value injection installs the messages list")
+    .expect("value injection installs the context")
 }
 
-/// Builds one conversation in the section's Rust-backed `messages` list:
-/// the chainable builder calls, each validating the record it adds. Each
+/// Builds one conversation through the section context. Each append
+/// validates its content before adding a record. Each
 /// iteration runs on a fresh VM, built and dropped outside the measured
 /// time, so every run starts from an empty list.
 #[expect(
@@ -60,11 +59,10 @@ fn builder_vm() -> SectionVm {
 )]
 fn message_building(c: &mut Criterion) {
     let program = LuaProgram::compile(
-        "messages:system('you are careful')\n\
-         messages:user('summarize this')\n\
-         messages:assistant('a summary')\n\
-         messages:user('now shorter')\n\
-         return #messages",
+        "context:system('you are careful')\n\
+         context:user('summarize this')\n\
+         context:assistant('a summary')\n\
+         context:user('now shorter')",
         "prompt",
         "bench",
         NonZeroU32::MIN,

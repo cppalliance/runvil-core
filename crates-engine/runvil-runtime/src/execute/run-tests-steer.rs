@@ -12,9 +12,12 @@ use crate::test_support::scripted_chat::text;
 const MAIN_LINE: &str = "This message arrived while you were working:";
 const TASK_LINE: &str = "The task that started you sent this message while you were working:";
 
-const RECORDS: &str = "local out = {}\n\
-     for i = 1, #messages do out[i] = messages[i].role .. ':' .. messages[i].content end\n\
-     return table.concat(out, '|')";
+fn sent(effect: &Effect) -> Vec<&str> {
+    let Effect::Chat { messages, .. } = effect else {
+        panic!("expected chat")
+    };
+    messages.iter().map(|m| m.content()).collect()
+}
 
 fn arrived(line: &str, text: &str) -> String {
     format!("{line}\n\n{text}")
@@ -67,61 +70,42 @@ fn position(events: &[Event], what: &str, wanted: impl Fn(&Event) -> bool) -> us
 
 #[test]
 fn a_message_queued_before_the_first_request_is_appended_before_it_under_the_main_chains_line() {
-    let mut run = loop_run(
-        "",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
-    );
+    let mut run = loop_run("", "context:user('hi')\nreturn models.loop()");
     let _ = run.deliver("queued early".to_owned());
     let pending = run.step_past_renders();
     let (round, effect) = pending.only_round();
-    assert!(
-        last_sent(effect).ends_with(&arrived(MAIN_LINE, "queued early")),
-        "the first request holds the message: {effect:?}"
+    assert_eq!(
+        last_sent(effect),
+        format!("hi\n\n{}", arrived(MAIN_LINE, "queued early"))
     );
     run.resume(round, chat_answer(&text("ok")));
-    assert_eq!(
-        run.finished().expect("the loop returns"),
-        format!(
-            "user:hi|user:{}|assistant:ok",
-            arrived(MAIN_LINE, "queued early")
-        )
-    );
+    assert_eq!(run.finished().expect("the loop returns"), "ok");
 }
 
 #[test]
 fn two_messages_queued_before_one_request_become_two_user_records_each_with_its_arrival_line() {
-    let mut run = loop_run(
-        "",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
-    );
+    let mut run = loop_run("", "context:user('hi')\nreturn models.loop()");
     let _ = run.deliver("one".to_owned());
     let _ = run.deliver("two".to_owned());
     let pending = run.step_past_renders();
     let (round, effect) = pending.only_round();
-    assert!(
-        last_sent(effect).ends_with(&format!(
-            "{}\n\n{}",
-            arrived(MAIN_LINE, "one"),
-            arrived(MAIN_LINE, "two")
-        )),
-        "the projection joins the records, each keeping its line: {effect:?}"
-    );
-    run.resume(round, chat_answer(&text("ok")));
     assert_eq!(
-        run.finished().expect("the loop returns"),
+        last_sent(effect),
         format!(
-            "user:hi|user:{}|user:{}|assistant:ok",
+            "hi\n\n{}\n\n{}",
             arrived(MAIN_LINE, "one"),
             arrived(MAIN_LINE, "two")
         )
     );
+    run.resume(round, chat_answer(&text("ok")));
+    assert_eq!(run.finished().expect("the loop returns"), "ok");
 }
 
 #[test]
 fn a_message_while_a_request_has_no_answer_withdraws_it_and_the_loop_sends_it_again_holding_it() {
     let mut run = loop_run(
         "max_tool_iterations: 1",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
+        "context:user('hi')\nreturn models.loop()",
     );
     let first = run.step_past_renders();
     let (withdrawn, _) = first.only_round();
@@ -133,20 +117,16 @@ fn a_message_while_a_request_has_no_answer_withdraws_it_and_the_loop_sends_it_ag
         "the message withdraws the request"
     );
     let (reissued, effect) = second.only_round();
-    assert!(
-        last_sent(effect).ends_with(&arrived(MAIN_LINE, "steer")),
-        "the request goes out again holding the message: {effect:?}"
+    assert_eq!(
+        last_sent(effect),
+        format!("hi\n\n{}", arrived(MAIN_LINE, "steer"))
     );
     run.resume(withdrawn, EffectAnswer::Dropped);
     run.resume(reissued, chat_answer(&text("done")));
     let (result, events) = run.finish();
     assert_eq!(
         result.expect("nothing raises, and a cap of 1 is not spent"),
-        format!(
-            "user:hi|user:{}|assistant:done",
-            arrived(MAIN_LINE, "steer")
-        ),
-        "nothing of the withdrawn request is in `messages`"
+        "done"
     );
     assert_eq!(
         reply_turns_in(&events),
@@ -157,35 +137,29 @@ fn a_message_while_a_request_has_no_answer_withdraws_it_and_the_loop_sends_it_ag
 
 #[test]
 fn a_message_while_the_final_request_has_no_answer_keeps_the_loop_going() {
-    let mut run = loop_run(
-        "",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
-    );
+    let mut run = loop_run("", "context:user('hi')\nreturn models.loop()");
     let first = run.step_past_renders();
     let (stale, _) = first.only_round();
     let _ = run.deliver("one more thing".to_owned());
     let second = run.step_past_renders();
-    let (fresh, _) = second.only_round();
+    let (fresh, effect) = second.only_round();
+    assert_eq!(
+        last_sent(effect),
+        format!("hi\n\n{}", arrived(MAIN_LINE, "one more thing"))
+    );
     run.resume(stale, chat_answer(&text("stale reply")));
     run.resume(fresh, chat_answer(&text("fresh reply")));
     let (result, events) = run.finish();
     assert_eq!(
         result.expect("the loop returns after the request it sent again"),
-        format!(
-            "user:hi|user:{}|assistant:fresh reply",
-            arrived(MAIN_LINE, "one more thing")
-        ),
-        "the reply to the withdrawn request is discarded"
+        "fresh reply",
     );
     assert_eq!(reply_turns_in(&events), [1]);
 }
 
 #[test]
 fn a_message_that_lands_as_the_final_request_answers_makes_the_loop_go_on() {
-    let mut run = loop_run(
-        "",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
-    );
+    let mut run = loop_run("", "context:user('hi')\nreturn models.loop()");
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
     run.resume(round, chat_answer(&text("first")));
@@ -198,19 +172,10 @@ fn a_message_that_lands_as_the_final_request_answers_makes_the_loop_go_on() {
         second.withdrawn
     );
     let (next, effect) = second.only_round();
-    assert!(
-        last_sent(effect).ends_with(&arrived(MAIN_LINE, "late")),
-        "the loop reads its inbox before it returns and goes on: {effect:?}"
-    );
+    assert_eq!(sent(effect), ["hi", "first", &arrived(MAIN_LINE, "late")]);
     run.resume(next, chat_answer(&text("second")));
     let (result, events) = run.finish();
-    assert_eq!(
-        result.expect("the loop returns"),
-        format!(
-            "user:hi|assistant:first|user:{}|assistant:second",
-            arrived(MAIN_LINE, "late")
-        )
-    );
+    assert_eq!(result.expect("the loop returns"), "second");
     assert_eq!(
         [
             reply_turns_in(&delivered),
@@ -225,10 +190,7 @@ fn a_message_that_lands_as_the_final_request_answers_makes_the_loop_go_on() {
 
 #[test]
 fn deliver_returns_the_events_a_resumed_answer_produced_ahead_of_the_message() {
-    let mut run = loop_run(
-        "",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
-    );
+    let mut run = loop_run("", "context:user('hi')\nreturn models.loop()");
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
     run.resume(round, chat_answer(&text("first")));
@@ -272,34 +234,30 @@ fn deliver_returns_the_events_a_resumed_answer_produced_ahead_of_the_message() {
 fn at_a_spent_round_cap_a_message_that_lands_with_the_final_reply_stays_queued() {
     let mut run = loop_run(
         "max_tool_iterations: 1",
-        &format!("messages:user('hi')\nmodels.loop()\n{RECORDS}"),
+        "context:user('hi')\nreturn models.loop()",
     );
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
-    run.resume(round, chat_answer(&text("reply")));
+    run.resume(round, chat_answer(&text("first")));
     let _ = run.deliver("late".to_owned());
     let (result, unread) = run.done();
-    assert_eq!(
-        result.expect("the loop returns its reply, and nothing raises"),
-        "user:hi|assistant:reply",
-        "the spent cap leaves the message out of `messages`"
-    );
+    assert_eq!(result.expect("the loop returns its reply"), "first");
     assert_eq!(unread, ["late"], "the message stays queued, unread");
 
     let mut run = loop_run(
         "max_tool_iterations: 1",
-        "messages:user('hi')\n\
-         local ok = pcall(models.loop)\n\
-         return tostring(ok) .. '|' .. messages[#messages].content .. '|' .. tasks.receive()",
+        "context:user('hi')\n\
+         local answer = models.loop()\n\
+         return answer .. '|' .. tasks.receive()",
     );
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
-    run.resume(round, chat_answer(&text("reply")));
+    run.resume(round, chat_answer(&text("first")));
     let _ = run.deliver("late".to_owned());
     let (result, unread) = run.done();
     assert_eq!(
         result.expect("the next read returns the message at once"),
-        "true|reply|late"
+        "first|late"
     );
     assert!(unread.is_empty(), "{unread:?}");
 }
@@ -309,7 +267,7 @@ fn a_message_while_tool_calls_have_no_answer_withdraws_nothing_and_is_appended_b
  {
     let mut run = loop_run(
         "",
-        &format!("tools.offer('tools/echo')\nmessages:user('hi')\nmodels.loop()\n{RECORDS}"),
+        "tools.offer('tools/echo')\ncontext:user('hi')\nreturn models.loop()",
     );
     let first = run.step_past_renders();
     let (round, _) = first.only_round();
@@ -334,26 +292,19 @@ fn a_message_while_tool_calls_have_no_answer_withdraws_nothing_and_is_appended_b
     let next = run.step_past_renders();
     assert!(next.withdrawn.is_empty(), "{:?}", next.withdrawn);
     let (round, effect) = next.only_round();
-    assert!(
-        last_sent(effect).ends_with(&arrived(MAIN_LINE, "mid-tool")),
-        "the next request holds the message after the call's result: {effect:?}"
+    assert_eq!(
+        sent(effect),
+        ["hi", "", "echoed", &arrived(MAIN_LINE, "mid-tool")]
     );
     run.resume(round, chat_answer(&text("done")));
-    assert_eq!(
-        run.finished().expect("the loop returns"),
-        format!(
-            "user:hi|assistant:|tool:echoed|user:{}|assistant:done",
-            arrived(MAIN_LINE, "mid-tool")
-        ),
-        "the call kept its real result"
-    );
+    assert_eq!(run.finished().expect("the loop returns"), "done");
 }
 
 #[test]
 fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_request_holds_it() {
     let mut run = loop_run(
         "",
-        &format!("tools.offer('tools/echo')\nmessages:user('hi')\nmodels.loop()\n{RECORDS}"),
+        "tools.offer('tools/echo')\ncontext:user('hi')\nreturn models.loop()",
     );
     let (render, effect) = only_effect(run.step());
     assert!(
@@ -371,17 +322,28 @@ fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_requ
     run.resume(render, pass_through(&effect));
     let next = run.step_past_renders();
     let (round, effect) = next.only_round();
-    assert!(
-        last_sent(effect).ends_with(&arrived(MAIN_LINE, "mid-render")),
-        "the round the render held goes out holding the message: {effect:?}"
+    assert_eq!(
+        last_sent(effect),
+        format!("hi\n\n{}", arrived(MAIN_LINE, "mid-render"))
     );
     run.resume(round, chat_answer(&text("done")));
+    assert_eq!(run.finished().expect("the loop returns"), "done");
+}
+
+#[test]
+fn accepted_stop_leaves_queued_input_for_the_next_reader() {
+    use crate::test_support::scripted_chat::calls;
+    let mut run = loop_run("", "tools.offer(tools.adhoc({ name = 'finish', description = 'Finish', stop = true }, function() return 'accepted' end))
+        context:user('hi')
+        local answer = models.loop()
+        return answer .. '|' .. tasks.receive()");
+    let first = run.step_past_renders();
+    let (round, _) = first.only_round();
+    run.resume(round, chat_answer(&calls(&[("c1", "finish", "{}")])));
+    let _ = run.deliver("late".to_owned());
     assert_eq!(
-        run.finished().expect("the loop returns"),
-        format!(
-            "user:hi|user:{}|assistant:done",
-            arrived(MAIN_LINE, "mid-render")
-        )
+        run.finished().expect("stop leaves input queued"),
+        "accepted|late"
     );
 }
 
@@ -395,10 +357,7 @@ const STEERED_TASK: &[(&str, &str)] = &[
          local _, _, result = tasks.join_any({ t })\n\
          return result",
     ),
-    (
-        "Worker",
-        "messages:user('write')\nmodels.loop()\nreturn messages[2].content",
-    ),
+    ("Worker", "context:user('write')\nreturn models.loop()"),
 ];
 
 #[test]
@@ -419,7 +378,10 @@ fn on_a_task_the_arrival_line_is_the_tasks() {
         "the send withdraws Worker's request"
     );
     let (reissued, effect) = second.only_round();
-    assert!(last_sent(effect).ends_with(&arrived(TASK_LINE, "shorter please")));
+    assert_eq!(
+        last_sent(effect),
+        format!("write\n\n{}", arrived(TASK_LINE, "shorter please"))
+    );
     let worker = spawned(0);
     assert!(
         second.events.iter().any(|event| matches!(
@@ -432,11 +394,7 @@ fn on_a_task_the_arrival_line_is_the_tasks() {
     );
     run.resume(round, EffectAnswer::Dropped);
     run.resume(reissued, chat_answer(&text("done")));
-    assert_eq!(
-        run.finished()
-            .expect("Worker returns the record it appended"),
-        arrived(TASK_LINE, "shorter please")
-    );
+    assert_eq!(run.finished().expect("Worker returns its answer"), "done");
 }
 
 #[test]
@@ -454,14 +412,8 @@ fn a_message_to_one_task_does_not_withdraw_another_chains_request() {
                  local results = tasks.join({ a, b })\n\
                  return results[1].result .. '|' .. results[2].result",
             ),
-            (
-                "A",
-                "messages:user('a')\nmodels.loop()\nreturn #messages .. ''",
-            ),
-            (
-                "B",
-                "messages:user('b')\nmodels.loop()\nreturn #messages .. ''",
-            ),
+            ("A", "context:user('a')\nreturn models.loop()"),
+            ("B", "context:user('b')\nreturn models.loop()"),
         ],
         &CancelHandle::new(),
     );
@@ -484,14 +436,18 @@ fn a_message_to_one_task_does_not_withdraw_another_chains_request() {
     run.resume(*store, EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))));
     let second = run.step_past_renders();
     assert_eq!(second.withdrawn, [a], "only A's request is withdrawn");
-    let (again, _) = second.only_round();
+    let (again, effect) = second.only_round();
+    assert_eq!(
+        last_sent(effect),
+        format!("a\n\n{}", arrived(TASK_LINE, "for a"))
+    );
     run.resume(a, EffectAnswer::Dropped);
     run.resume(again, chat_answer(&text("a done")));
     run.resume(b, chat_answer(&text("b done")));
     let (result, unread) = run.done();
     assert_eq!(
         result.expect("both tasks return"),
-        "3|2",
+        "a done|b done",
         "A appended the message, and B's request ran untouched"
     );
     assert_eq!(
@@ -506,7 +462,7 @@ fn a_tool_call_answered_dropped_raises_canceled_and_leaves_the_queued_message_in
     let mut run = loop_run(
         "",
         "tools.offer('tools/echo')\n\
-         messages:user('hi')\n\
+         context:user('hi')\n\
          local ok, err = pcall(models.loop)\n\
          return tostring(ok) .. ':' .. err.kind .. '|' .. tasks.receive()",
     );
@@ -531,9 +487,9 @@ fn a_dropped_request_and_a_message_applied_in_the_same_step_raise_canceled_and_l
     for deliver_first in [true, false] {
         let mut run = loop_run(
             "",
-            "messages:user('hi')\n\
+            "context:user('hi')\n\
              local ok, err = pcall(models.loop)\n\
-             return tostring(ok) .. ':' .. err.kind .. '|' .. #messages .. '|' .. tasks.receive()",
+             return tostring(ok) .. ':' .. err.kind .. '|' .. tasks.receive()",
         );
         let first = run.step_past_renders();
         let (round, _) = first.only_round();
@@ -546,7 +502,7 @@ fn a_dropped_request_and_a_message_applied_in_the_same_step_raise_canceled_and_l
         }
         assert_eq!(
             run.finished().expect("the pcall catches the stop"),
-            "false:canceled|1|kept",
+            "false:canceled|kept",
             "deliver first: {deliver_first}: the stop wins, and the message waits unappended"
         );
     }
@@ -559,7 +515,7 @@ fn a_canceled_run_hands_back_the_messages_its_steered_loop_never_resumed_with() 
         "",
         &[(
             "Only",
-            "models.use('default')\nmessages:user('hi')\nmodels.loop()",
+            "models.use('default')\ncontext:user('hi')\nmodels.loop()",
         )],
         &cancel,
     );

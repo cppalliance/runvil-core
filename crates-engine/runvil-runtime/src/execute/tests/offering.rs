@@ -43,7 +43,7 @@ fn the_run_catalog_keeps_its_order_and_a_pack_offer_expands_in_id_order() {
             "Only",
             "tools.offer('gh')\n\
              tools.offer('alpha')\n\
-             messages:user('go')\n\
+             context:user('go')\n\
              models.loop()\n\
              return tools.get('alpha/fetch').description",
         )],
@@ -103,7 +103,7 @@ fn a_script_offers_the_extras_and_the_model_calls_an_offered_tool_by_its_wire_na
     ]);
     let source = one_section(
         "tools.offer(tools.packs.extras())\n\
-         messages:user('go')\n\
+         context:user('go')\n\
          models.loop()\n\
          return 'ok'",
     );
@@ -144,7 +144,7 @@ fn a_model_only_tool_is_advertised_and_called_by_the_model() {
     ]);
     let source = one_section(
         "tools.offer('tools/replace')\n\
-         messages:user('go')\n\
+         context:user('go')\n\
          models.loop()\n\
          return 'ok'",
     );
@@ -179,7 +179,7 @@ fn a_section_tools_table_holds_only_its_api_and_its_round_advertises_only_the_of
          for key, value in pairs(tools) do keys[#keys + 1] = key .. ':' .. type(value) end\n\
          table.sort(keys)\n\
          tools.offer(tools.packs.extras())\n\
-         messages:user('go')\n\
+         context:user('go')\n\
          models.loop()\n\
          return table.concat(keys, ',')",
     );
@@ -270,7 +270,7 @@ fn a_script_offers_a_declared_packs_tools_and_the_model_calls_one_by_its_wire_na
         &[(
             "Only",
             "tools.offer(tools.packs.get('tools').tools)\n\
-             messages:user('go')\n\
+             context:user('go')\n\
              models.loop()\n\
              return 'ok'",
         )],
@@ -301,7 +301,7 @@ fn a_script_offers_an_extra_packs_tools_after_checking_packs_get() {
         "assert(tools.packs.get('missing') == nil, 'an unknown Pack reads nil')\n\
          local gh = tools.packs.get('gh')\n\
          if gh then tools.offer(gh.tools) end\n\
-         messages:user('go')\n\
+         context:user('go')\n\
          models.loop()\n\
          return 'ok'",
     );

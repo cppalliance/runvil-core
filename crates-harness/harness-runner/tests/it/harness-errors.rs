@@ -207,7 +207,7 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
 
     // Panicking streaming callback
     let catches_loop = lua_prompt(
-        "messages:user('asked')\n\
+        "context:user('asked')\n\
          local ok, err = pcall(models.loop)\n\
          return tostring(ok) .. ':' .. err.kind",
     );

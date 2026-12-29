@@ -308,11 +308,11 @@ end
 -- and return its text as sent; queued messages return at once, oldest
 -- first. The main chain's messages are the operator's, and a `call` child
 -- reads its caller's inbox. Any argument, nil included, is refused.
-local function tasks_receive(...)
+local function read_inbox(op, ...)
   if select("#", ...) > 0 then
-    raise("lua", { message = "tasks.receive takes no arguments, got " .. engine_type((...)) })
+    raise("lua", { message = "tasks." .. op .. " takes no arguments, got " .. engine_type((...)) })
   end
-  local ok, result = yield({ op = "receive" })
+  local ok, result = yield({ op = op })
   if not ok then fail(result) end
   return result
 end
@@ -376,7 +376,8 @@ return {
   status = tasks_status,
   pending = tasks_pending,
   note = tasks_note,
-  receive = tasks_receive,
+  receive = function(...) return read_inbox("receive", ...) end,
+  try_receive = function(...) return read_inbox("try_receive", ...) end,
   send = tasks_send,
   reply = tasks_reply,
   cancel = tasks_cancel,

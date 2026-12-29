@@ -25,7 +25,7 @@ async fn each_calls_events_name_the_vendor_of_its_tool_ids_pack_and_an_adhoc_cal
          function() return 'grabbed' end))\n\
          tools.offer_dynamic(tools.adhoc({ name = 'later', description = 'A later tool' }, \
          function() return 'later' end))\n\
-         messages:user('call every kind')\nmodels.loop()\nreturn 'done'",
+         context:user('call every kind')\nmodels.loop()\nreturn 'done'",
     )]);
     let (_, records) = run(&source, broker, &seen, &Value::Null).await;
     let named = |id: &str, call: &Value| {
@@ -72,17 +72,24 @@ async fn call_dynamic_tool_runs_a_model_only_tool_the_render_put_in_the_dynamic_
     )]);
     let source = prompt(&[(
         "Only",
-        "tools.offer_dynamic('render/echo')\nmessages:user('call it dynamically')\n\
-         models.loop()\nreturn sys.id .. ' ' .. messages[#messages - 1].content",
+        "tools.offer_dynamic('render/echo')\ncontext:user('call it dynamically')\n\
+         models.loop()\nreturn sys.id",
     )]);
     let (text, records) = run(&source, broker, &seen, &Value::Null).await;
-    let (entry, result) = text.split_once(' ').expect("the run returns its entry");
-    assert_eq!(
-        result, "render/secret x on m",
-        "the model reads the model-only tool's answer"
-    );
+    let entry = text.as_str();
+    let chats = answered(&records, "Chat");
+    let result: runvil_types::Message = serde_json::from_value(
+        chats[1].0["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(result.content(), "render/secret x on m");
     assert_eq!(seen.calls(), [Called::new(SECRET, entry, MODEL)]);
-    let sent: Vec<Value> = answered(&records, "Chat")
+    let sent: Vec<Value> = chats
         .into_iter()
         .map(|(effect, _)| effect["tools"].clone())
         .collect();
@@ -106,9 +113,9 @@ async fn call_dynamic_tool_runs_a_model_only_tool_the_render_put_in_the_dynamic_
 /// the model-only tool, and reports how its loop ended.
 const HOLDS_THE_SECRET: [(&str, &str); 1] = [(
     "Only",
-    "tools.offer('render/echo')\nmessages:user('hold it')\n\
-     local ok, err = pcall(models.loop)\n\
-     return tostring(ok) .. ':' .. (ok and messages[#messages].content or err.kind)",
+    "tools.offer('render/echo')\ncontext:user('hold it')\n\
+     local ok, result = pcall(models.loop)\n\
+     return tostring(ok) .. ':' .. (ok and result or result.kind)",
 )];
 
 #[tokio::test]

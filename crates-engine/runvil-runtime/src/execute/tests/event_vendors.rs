@@ -18,7 +18,7 @@ const BOTH_CALLERS: &str = "tools.offer('tools/echo')
      tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
        return 'grabbed ' .. args.value
      end))
-     messages:user('use both tools')
+     context:user('use both tools')
      models.loop()
      return tools.call('tools/echo', { value = 'script' })";
 

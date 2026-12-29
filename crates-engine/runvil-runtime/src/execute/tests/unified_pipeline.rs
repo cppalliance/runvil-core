@@ -1,6 +1,6 @@
 //! One finite pipeline end to end through the unified prompt model: explicit
 //! lazy `prose`, `models.infer`, the Rust-backed `models.loop` with tool
-//! dispatch, the section's `messages` list and its builders, and
+//! dispatch, the section's append-only context, and
 //! synchronous `call`, driven
 //! through a run against a scripted model at `runvil: 0`.
 
@@ -17,7 +17,8 @@ fn finite_pipeline_runs_the_unified_surface_end_to_end() {
         text("refined text"),
     ]);
 
-    let source = PromptSource::new().front("uses: [tools]")
+    let source = PromptSource::new()
+        .front("uses: [tools]")
         .prose(
             "Draft",
             "
@@ -31,11 +32,9 @@ fn finite_pipeline_runs_the_unified_surface_end_to_end() {
             "Refine",
             "
             tools.offer('tools/echo')
-            messages:system('You refine drafts.')
-            messages:user(var.draft)
-            assert(models.loop() == nil, 'models.loop returns nil')
-            assert(messages[#messages].role == 'assistant', 'the terminal record is the assistant reply')
-            return call('../Deliver', messages[#messages].content)",
+            context:system('You refine drafts.')
+            context:user(var.draft)
+            return call('../Deliver', models.loop())",
         )
         .section("Deliver", "return 'delivered: ' .. args.text");
     let trace = Scenario::new(source.build())

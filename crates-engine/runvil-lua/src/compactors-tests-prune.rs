@@ -1,5 +1,5 @@
 //! Tests for `binding_output_reserve`, `CompactionBudget`, `WindowTier`,
-//! deterministic pruning (`prune_discard`, `elide_completed_tool_args`,
+//! deterministic pruning (`elide_completed_tool_args`,
 //! `clip_old_tool_outputs`), stepped `CompactionPlan::Rewrite`, and
 //! `near_limit`.
 
@@ -13,39 +13,10 @@ use super::super::{
     CompactionPlan, ELIDE_ARG_MIN_BYTES, WindowTier, binding_output_reserve, clip_old_tool_outputs,
     elide_completed_tool_args, flatten_units, group_units, near_limit, plan_compaction_with_budget,
 };
-use super::{tool_batch, window, with_meta};
+use super::{tool_batch, window};
 use crate::projection::project_messages;
 use crate::protocol::MessageContent;
 use crate::tests::{assistant, system, user};
-
-#[test]
-fn discarding_borrows_original_units_and_preserves_regrouping() {
-    use super::super::prune::{prune_discard, pruned_units};
-    let mut retained = tool_batch("a", "read", json!({}), "kept");
-    Arc::make_mut(&mut retained[0]).meta = Some(json!({"compact":"discard"}));
-    Arc::make_mut(&mut retained[1]).meta = Some(json!({"compact":"pin"}));
-    let mut removed = tool_batch("b", "read", json!({}), "gone");
-    Arc::make_mut(&mut removed[1]).meta = Some(json!({"compact":"discard"}));
-    let mut records = retained;
-    records.extend(removed);
-    records.push(with_meta(user("separator"), json!({"compact":"discard"})));
-    records.push(Arc::new(crate::tests::tool_result("orphan", "trailing")));
-    let (units, changed) = pruned_units(&records);
-    assert!(changed);
-    assert_eq!(units.len(), 1);
-    assert!(units[0].is_tool_batch());
-    assert_eq!(units[0].records().len(), 3);
-    for (i, record) in records.iter().enumerate() {
-        let kept = matches!(i, 0 | 1 | 5);
-        assert_eq!(Arc::strong_count(record), 1 + usize::from(kept));
-    }
-    let flat = prune_discard(&records);
-    assert_eq!(units, group_units(&flat));
-    for (record, index) in flat.iter().zip([0, 1, 5]) {
-        assert!(Arc::ptr_eq(record, &records[index]));
-    }
-    assert!(!pruned_units(&flat).1);
-}
 
 #[test]
 fn only_estimated_reserves_are_clamped() {
@@ -278,8 +249,6 @@ fn signed_output_and_its_results_compact_as_one_unit() {
         ]
     );
     assert_eq!(kept[0].role, MessageRole::Assistant);
-    Arc::make_mut(&mut records[1]).meta = Some(json!({"compact":"discard"}));
-    assert!(super::super::prune_discard(&records).is_empty());
 }
 
 #[test]
@@ -305,13 +274,10 @@ fn clipping_preserves_the_result_envelope_and_counts_whole_utf8_bytes() {
 }
 
 #[test]
-fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_respects_pin_hints() {
+fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_keeps_recent_batches() {
     let multibyte = "é".repeat(CLIP_OUTPUT_MIN_BYTES);
     let mut records = Vec::new();
     records.extend(tool_batch("c1", "read", json!({}), &multibyte));
-    let mut pinned = tool_batch("c2", "read", json!({}), &multibyte);
-    pinned[1] = with_meta((*pinned[1]).clone(), json!({ "compact": "pin" }));
-    records.extend(pinned);
     records.extend(tool_batch("c3", "read", json!({}), &multibyte));
 
     let mut clipped = group_units(&records);
@@ -330,10 +296,7 @@ fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_respects_pin_hints() {
         "clipped length is bounded: {}",
         first_out.len()
     );
-    // Batch 2 has a pinned tool result so it stays intact.
-    assert_eq!(flat[3].content, MessageContent::Text(multibyte.clone()));
-    // Batch 3 is within keep_recent_batches = 1 so it stays intact.
-    assert_eq!(flat[5].content, MessageContent::Text(multibyte));
+    assert_eq!(flat[3].content, MessageContent::Text(multibyte));
 }
 
 #[test]

@@ -1,9 +1,7 @@
 //! Tests for the machine's built-in Rust compaction after an overflow:
-//! summarizing through `infer`, discarding without `infer`, the uncounted
+//! summarizing through `infer`, the uncounted
 //! retry, the one compaction a round gets, and the messages a retry
 //! appends, which its restore keeps.
-
-use serde_json::json;
 
 use super::{
     Input, answered, arrived, batch, batched, chatting, from_operator, records, reply, settle, show,
@@ -72,7 +70,7 @@ fn a_compaction_that_shrank_retries_without_counting_and_keeps_its_records() {
     );
     assert_eq!(
         show(&machine.step(reply("done"))),
-        "return",
+        "text done",
         "the round spent the cap, so the loop returns without the last read"
     );
     assert_eq!(
@@ -185,22 +183,4 @@ fn a_summary_that_does_not_shrink_the_list_restores_the_snapshot_and_raises() {
         "a summary larger than what it replaced fails the shrink check"
     );
     assert_eq!(records(&list), before);
-}
-
-#[test]
-fn discard_only_compaction_retries_without_yielding_infer() {
-    let list = MessageList::default();
-    let mut discard = user(&"d".repeat(400));
-    discard.meta = Some(json!({ "compact": "discard" }));
-    list.push(discard).unwrap();
-    list.push(user("q1")).unwrap();
-    list.push(user("q2")).unwrap();
-
-    let mut machine = chatting(1, &list);
-    assert_eq!(
-        show(&machine.step(overflow(OverflowReason::Precheck))),
-        "chat list -",
-        "discarding the oversized record retries chat directly with no infer yield"
-    );
-    assert_eq!(records(&list), ["user q1||", "user q2||"]);
 }

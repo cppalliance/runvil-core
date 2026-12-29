@@ -66,12 +66,9 @@ fn tool_loop_exhaustion_is_readable_at_the_call_site_after_whole_exchanges() {
     let source = capped(
         2,
         "tools.offer('tools/echo')
-         messages:user('loop forever')
+         context:user('loop forever')
          local ok, err = pcall(models.loop)
          assert(not ok, 'the cap raises')
-         assert(#messages == 5, 'two whole exchanges were appended before the cap')
-         assert(messages[2].tool_calls[1].id == 'call_0' and messages[3].tool_call_id == 'call_0')
-         assert(messages[4].tool_calls[1].id == 'call_1' and messages[5].tool_call_id == 'call_1')
          return err.kind .. '|' .. tostring(err)",
     );
     let trace = loop_scenario(source)
@@ -189,19 +186,16 @@ fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
     ]);
     let source = one_section(
         "tools.offer('tools/failing')
-         messages:user('ask the model')
-         models.loop()
-         assert(messages[3].role == 'tool' and messages[3].tool_call_id == 'call_x', 'the failure is the call record')
-         return messages[3].content .. '|' .. messages[4].content",
+         context:user('ask the model')
+         return models.loop()",
     );
     let trace = loop_scenario(source)
         .offer("echo", failing_tool())
         .chat(&scripted)
         .run();
-    let (record, terminal) = trace
-        .text()
-        .split_once('|')
-        .expect("the section returns the record and the terminal text");
+    let terminal = trace.text();
+    let requests = scripted.requests();
+    let record = requests[1].messages[2].content();
     assert_eq!(terminal, "final answer", "the loop continues to the reply");
     assert!(
         record.contains("the tool's own backend failed"),
@@ -213,11 +207,6 @@ fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
         runvil_types::BlockContent::ToolReply(result)
             if result.is_error && result.call_id == "call_x"
     ));
-    assert_eq!(
-        last_tool_turn_content(&scripted.requests()),
-        record,
-        "the wire sends the same result record the author's list holds"
-    );
     assert_eq!(
         trace.loop_details(),
         vec![
@@ -264,7 +253,7 @@ fn a_failing_model_turn_is_reported_before_the_error_propagates() {
         "private backend response",
     )]);
     let source = one_section(
-        "messages:user('private model input')
+        "context:user('private model input')
          models.loop()
          return 'unreachable'",
     );
@@ -291,7 +280,7 @@ fn a_failing_model_turn_is_reported_before_the_error_propagates() {
 fn a_caught_model_failure_reads_as_the_model_failure_kind() {
     let scripted = ScriptedChat::new(vec![fail(ErrorCode::ServerError, 500, "backend fault")]);
     let source = one_section(
-        "messages:user('go')
+        "context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok, 'the failed round raises')
          assert(err.kind == 'model_failure', err.kind)
@@ -307,7 +296,7 @@ fn a_caught_model_failure_reads_as_the_model_failure_kind() {
 #[test]
 fn a_caught_missing_model_reads_as_the_model_required_kind() {
     let source = one_section(
-        "messages:user('go')
+        "context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok, 'a section with no model is refused')
          return err.kind .. ':' .. tostring(err)",

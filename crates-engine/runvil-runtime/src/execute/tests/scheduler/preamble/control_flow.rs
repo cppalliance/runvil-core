@@ -104,7 +104,7 @@ fn the_decision_tool_idiom_runs_in_the_preamble() {
                var.verdict = args.choice\n\
                return 'recorded'\n\
              end))\n\
-             messages:user('interpret the guidance')\n\
+             context:user('interpret the guidance')\n\
              models.loop()",
         ),
         ("Result", "return var.verdict"),

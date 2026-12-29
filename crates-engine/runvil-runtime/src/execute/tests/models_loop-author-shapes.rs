@@ -16,9 +16,8 @@ fn the_research_person_shape_returns_the_last_reply() {
         Summarize the person.
 
         ```lua
-        messages:user(prose)
-        models.loop()
-        return messages[#messages].content
+        context:user(prose)
+        return models.loop()
         ```",
     );
     let trace = loop_scenario(source.build()).chat(&scripted).run();
@@ -38,9 +37,11 @@ fn the_research_person_shape_returns_the_last_reply() {
 /// agent's `pcall`.
 fn chat_turns(inputs: &str) -> String {
     format!(
-        "for _, text in ipairs({inputs}) do
-           messages:user(text)
-           pcall(models.loop)
+        "local replies = {{}}
+         for _, text in ipairs({inputs}) do
+           context:user(text)
+           local ok, value = pcall(models.loop)
+           replies[#replies+1] = ok and value or value.kind
          end"
     )
 }
@@ -50,11 +51,11 @@ fn the_chat_agent_shape_completes_both_turns() {
     let scripted = ScriptedChat::new(vec![text("first reply"), text("second reply")]);
     let source = one_section(&format!(
         "{}
-         return #messages .. '|' .. messages[2].content .. '|' .. messages[4].content",
+         return table.concat(replies, '|')",
         chat_turns("{ 'first question', 'second question' }")
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "4|first reply|second reply");
+    assert_eq!(trace.text(), "first reply|second reply");
     let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "one request per turn");
     let second: Vec<&str> = bodies[1].messages.iter().map(Message::content).collect();
@@ -73,11 +74,16 @@ fn the_chat_agent_shape_summarizes_older_turns_when_a_turn_overflows() {
     let scripted = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
     let source = one_section(&format!(
         "{}
-         return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
+         return replies[#replies]",
         chat_turns("{ string.rep('x', 6000), 'q2', string.rep('y', 9000) }")
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "a3|true");
+    assert_eq!(trace.text(), "a3");
+    assert!(
+        scripted.requests()[3].messages[0]
+            .content()
+            .contains("summary")
+    );
     assert_eq!(
         scripted.call_count(),
         4,
@@ -93,11 +99,16 @@ fn the_chat_agent_shape_cuts_a_multibyte_excerpt_on_a_character_boundary() {
     let scripted = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
     let source = one_section(&format!(
         "{}
-         return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
+         return replies[#replies]",
         chat_turns("{ string.rep('é', 3000), 'q2', string.rep('y', 12000) }")
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "a3|true");
+    assert_eq!(trace.text(), "a3");
+    assert!(
+        scripted.requests()[3].messages[0]
+            .content()
+            .contains("summary")
+    );
     let bodies = scripted.requests();
     let prompts: Vec<&str> = bodies
         .iter()
@@ -121,15 +132,11 @@ fn the_chat_agent_shape_fails_an_overflowing_first_turn() {
     let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
         "{}
-         return #messages .. '|' .. #messages[1].content",
+         return table.concat(replies, '|')",
         chat_turns("{ string.rep('x', 20000) }")
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(
-        trace.text(),
-        "1|20000",
-        "the history keeps only the question"
-    );
+    assert_eq!(trace.text(), "context_exhausted");
     assert_eq!(
         scripted.call_count(),
         0,
@@ -142,15 +149,11 @@ fn the_chat_agent_shape_fails_an_overflowing_second_turn() {
     let scripted = ScriptedChat::new(vec![text("a1")]);
     let source = one_section(&format!(
         "{}
-         return #messages .. '|' .. messages[1].content .. '|' .. messages[2].content .. '|' .. #messages[3].content",
+         return table.concat(replies, '|')",
         chat_turns("{ 'q1', string.rep('y', 20000) }")
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(
-        trace.text(),
-        "3|q1|a1|20000",
-        "the failed turn leaves the history as it was"
-    );
+    assert_eq!(trace.text(), "a1|context_exhausted");
     assert_eq!(
         scripted.call_count(),
         1,
@@ -182,7 +185,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
         .collect();
     let source = one_section(&format!(
         "{}
-         return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
+         return replies[#replies]",
         chat_turns(&format!("{{ {} }}", inputs.join(", ")))
     ));
     let mut wide = ModelBindings::default();
@@ -194,7 +197,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
         NonZeroU32::new(131_072).expect("the window is non-zero"),
     ));
     let trace = loop_scenario(source).models(wide).chat(&scripted).run();
-    assert_eq!(trace.text(), "answer|true");
+    assert_eq!(trace.text(), "answer");
     let bodies = scripted.requests();
     let prompts: Vec<&str> = bodies
         .iter()

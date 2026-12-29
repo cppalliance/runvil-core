@@ -44,11 +44,8 @@ fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
     let scripted = ScriptedChat::new(vec![rich_text_reply("final answer")]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('hello')
-         models.loop()
-         assert(#messages == 2, 'the loop appends the reply')
-         assert(messages[2].role == 'assistant', 'the appended record is the assistant reply')
-         assert(messages[2].content == 'final answer', 'the reply text resumes')
+         context:user('hello')
+         assert(models.loop() == 'final answer')
          return 'ok'",
     );
     let trace = loop_scenario(source)
@@ -103,13 +100,8 @@ fn a_tool_round_reports_the_batch_before_the_shim_dispatches_it() {
     ]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('call the tool')
+         context:user('call the tool')
          models.loop()
-         local call = messages[2].tool_calls[1]
-         assert(call.id == 'call_1', 'the call keeps its id')
-         assert(call.name == 'echo', 'the call keeps its wire name')
-         assert(call.arguments.value == 'hi', 'the arguments stay parsed')
-         assert(messages[3].role == 'tool' and messages[3].tool_call_id == 'call_1', 'the result answers the call')
          return 'ok'",
     );
     let trace = loop_scenario(source)
@@ -117,6 +109,7 @@ fn a_tool_round_reports_the_batch_before_the_shim_dispatches_it() {
         .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
+    assert_eq!(scripted.requests()[1].tool_contents(), ["echoed: hi"]);
     assert_eq!(
         scripted.call_count(),
         2,
@@ -160,7 +153,7 @@ fn a_batch_names_the_tool_behind_each_wire_name_an_adhoc_one_included() {
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
-         messages:user('use both tools')
+         context:user('use both tools')
          models.loop()
          return 'ok'",
     );
@@ -195,7 +188,7 @@ fn a_rejected_batch_reports_every_call_and_names_the_first_unknown_tool() {
     ])]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('several calls')
+         context:user('several calls')
          local ok, err = pcall(models.loop)
          assert(not ok)
          return err.name",
@@ -226,7 +219,7 @@ fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('go rogue')
+         context:user('go rogue')
          local ok, err = pcall(models.loop)
          assert(not ok, 'an out-of-scope call raises')
          return err.kind .. '|' .. err.name .. '|' .. tostring(err)",
@@ -251,7 +244,7 @@ fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('go rogue')
+         context:user('go rogue')
          models.loop()
          return 'unreachable'",
     );
@@ -277,10 +270,9 @@ fn an_empty_reply_is_a_completed_round_the_loop_raises_as_empty_model_reply() {
     // raise `empty_model_reply` carrying that finish reason.
     let scripted = ScriptedChat::new(vec![text_finish("", "stop")]);
     let source = one_section(
-        "messages:user('say nothing')
+        "context:user('say nothing')
          local ok, err = pcall(models.loop)
          assert(not ok, 'an empty first reply raises')
-         assert(#messages == 1, 'the empty round appends nothing')
          return err.kind .. '|' .. tostring(err.finish_reason)",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
@@ -301,7 +293,7 @@ fn a_context_overflow_resumes_with_its_reason_for_exhaustion() {
          return err.reason";
     let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
-        "messages:user(string.rep('x', 100000))
+        "context:user(string.rep('x', 100000))
          {check_overflow}"
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
@@ -316,7 +308,7 @@ fn a_context_overflow_resumes_with_its_reason_for_exhaustion() {
     // request, and a failed turn.
     let rounds = Arc::new(AtomicUsize::new(0));
     let source = one_section(&format!(
-        "messages:user('a small prompt')
+        "context:user('a small prompt')
          {check_overflow}"
     ));
     let trace = loop_scenario(source).chat_with(overflowing(&rounds)).run();

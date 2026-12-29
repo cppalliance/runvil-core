@@ -239,9 +239,8 @@ fn caught_refusals_keep_the_previous_selection_and_render_precedes_chat() {
         assert(not selected and reason.reason == 'invalid_value')
         assert(models.current().name == 'default')
         tools.offer('tools/echo')
-        messages:user('go')
-        models.loop()
-        return messages[#messages].content
+        context:user('go')
+        return models.loop()
     ",
     );
     let run = |checks: &Arc<Decisions>, model| {
@@ -353,69 +352,22 @@ fn changing_a_role_or_requested_option_stops_before_inference() {
 }
 
 #[test]
-fn inline_pruning_replays_the_same_edits_and_checks_metadata_before_applying_them() {
-    for operation in ["models.compact()", "models.loop()"] {
-        let source = one_section(&format!(
-            "
-            messages:user(string.rep('d', 16000), {{ compact = 'discard', note = 'original' }})
-            messages:user('q1')
-            messages:assistant('a1')
-            messages:user('q2')
-            messages:assistant('a2')
-            messages:user('q3')
-            {operation}
-            return messages[1].content
-        "
-        ));
-        let run = |checks: &Arc<Decisions>, model| {
-            let mut sent = 0;
-            let run = checks.run(Scenario::new(&source).current_model(model));
-            let (result, _) = drive(run, |_, effect| {
-                let Effect::Chat { messages, .. } = effect else {
-                    panic!("expected chat")
-                };
-                assert_eq!(messages[0].content(), "q1");
-                sent += 1;
-                chat_answer(&text("done"))
-            });
-            assert_eq!(result.unwrap(), "q1");
-            assert_eq!(sent, usize::from(operation == "models.loop()"));
-        };
-        let recording = Arc::new(Decisions::default());
-        run(&recording, small());
-        assert!(recording.operations().iter().any(|name| name == "compact"));
-        let playback = recording.playback(usize::MAX);
-        run(&playback, test_model("today"));
-        assert!(!playback.replaying());
-        assert!(playback.operations().is_empty());
-        let changed = Scenario::new(source.replace("original", "changed")).current_model(small());
-        let (result, _) = drive(recording.playback(usize::MAX).run(changed), |_, _| {
-            panic!("changed input reached dispatch")
-        });
-        assert!(
-            result
-                .unwrap_err()
-                .message
-                .contains("changed decision input")
-        );
-    }
-}
-
-#[test]
 fn live_round_in_the_same_loop_uses_todays_window_and_ignores_replayed_usage() {
     let source = one_section(
         r"
         tools.offer(tools.adhoc({name='check', description='Check'}, function() return 'ok' end))
-        messages:user(string.rep('d', 16000), {compact='discard'})
-        messages:user('go')
-        models.loop()
-        return messages[1].content
+        context:user(string.rep('d', 16000))
+        context:assistant('first')
+        context:user('second')
+        context:assistant('reply')
+        context:user('go')
+        return models.loop()
     ",
     );
     let run = |checks: &Arc<Decisions>, model| {
         let mut turns = 0;
         let run = checks.run(Scenario::new(&source).current_model(model));
-        let (result, _) = drive(run, |_, _| {
+        let (result, _) = drive(run, |_, effect| {
             turns += 1;
             if turns == 1 {
                 let mut answer = chat_answer(&calls(&[("one", "check", "{}")]));
@@ -426,20 +378,35 @@ fn live_round_in_the_same_loop_uses_todays_window_and_ignores_replayed_usage() {
                     Some(InferenceMetrics::new().with_usage(Some(TokenUsage::new(5, 5, 10))));
                 answer
             } else {
+                let Effect::Chat { messages, .. } = effect else {
+                    panic!("expected chat")
+                };
+                if messages[0]
+                    .content()
+                    .starts_with("Summarize this conversation:")
+                {
+                    return chat_answer(&text("short"));
+                }
+                if turns == 3 {
+                    assert!(
+                        messages[0]
+                            .content()
+                            .starts_with("Summary of the earlier conversation: short")
+                    );
+                }
                 chat_answer(&text("done"))
             }
         });
-        assert_eq!(turns, 2);
         result.unwrap()
     };
     let recording = Arc::new(Decisions::default());
-    assert_eq!(run(&recording, test_model("large")), "d".repeat(16_000));
+    assert_eq!(run(&recording, test_model("large")), "done");
     assert_eq!(recording.operations(), ["chat", "sys.model", "chat"]);
     let continuation = recording.playback(1);
-    assert_eq!(run(&continuation, small()), "go");
+    assert_eq!(run(&continuation, small()), "done");
     assert_eq!(
         continuation.operations(),
-        ["sys.model", "chat", "compact", "chat"]
+        ["sys.model", "chat", "compact", "infer", "chat"]
     );
 }
 
@@ -447,13 +414,12 @@ fn live_round_in_the_same_loop_uses_todays_window_and_ignores_replayed_usage() {
 fn replay_uses_the_saved_summary_prompt_even_when_a_new_model_would_skip_it() {
     let source = one_section(
         r"
-        messages:user(string.rep('x', 9600))
-        messages:assistant('a1')
-        messages:user('q2')
-        messages:assistant('a2')
-        messages:user(string.rep('y', 3200))
-        models.loop()
-        return messages[1].content
+        context:user(string.rep('x', 9600))
+        context:assistant('a1')
+        context:user('q2')
+        context:assistant('a2')
+        context:user(string.rep('y', 3200))
+        return models.loop()
     ",
     );
     let run = |checks: &Arc<Decisions>, scenario| {
@@ -465,9 +431,11 @@ fn replay_uses_the_saved_summary_prompt_even_when_a_new_model_would_skip_it() {
             requests.push(messages.clone());
             chat_answer(&text("short"))
         });
-        assert_eq!(
-            result.unwrap(),
-            "Summary of the earlier conversation: short"
+        assert_eq!(result.unwrap(), "short");
+        assert!(
+            requests[1][0]
+                .content()
+                .starts_with("Summary of the earlier conversation: short")
         );
         assert_eq!(requests.len(), 2);
         assert!(
@@ -548,9 +516,8 @@ fn deferred_chat_answer_supplies_dispatch_model_for_subsequent_tool_call() {
     let source = one_section(
         r"
         tools.offer('tools/echo')
-        messages:user('go')
-        models.loop()
-        return messages[#messages].content
+        context:user('go')
+        return models.loop()
     ",
     );
     let dispatched = test_model("actual-a").with_provider("provider-a");

@@ -291,18 +291,17 @@ fn the_gate_reads_the_sections_frozen_sets_after_a_handler_runs_model_rounds_of_
                 tools.offer(tools.adhoc({ name = 'grab', description = 'Grab' }, function()\n\
                   return models.infer('aside') .. '+' .. call('../Helper')\n\
                 end))\n\
-                messages:user('go')\n\
-                models.loop()\n\
-                return messages[3].content .. '|' .. messages[5].content";
-    let helper = "messages:user('help')\nmodels.loop()\nreturn messages[2].content";
+                context:user('go')\n\
+                return models.loop()";
+    let helper = "context:user('help')\nreturn models.loop()";
     let trace = loop_scenario(prompt("", &[("Only", only), ("Helper", helper)]))
         .offer("echo", echo_tool())
         .chat(&scripted)
         .run();
+    assert_eq!(trace.text(), "done");
     assert_eq!(
-        trace.text(),
-        "aside+helped|echoed: after",
-        "the handler's infer and its called section's round run, then the echo call passes"
+        scripted.requests()[4].tool_contents(),
+        ["aside+helped", "echoed: after"]
     );
     let batches: Vec<Vec<(String, Option<String>)>> = trace
         .events()

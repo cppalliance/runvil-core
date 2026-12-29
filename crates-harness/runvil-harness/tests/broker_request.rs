@@ -83,8 +83,8 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let source = format!(
         "---\nname: round\ndescription: One tool round.\nrunvil: 0\n\
          ---\n\n## Ask\n\n\
-         ```lua\n{offers}messages:user('echo once')\n\
-         models.loop()\nreturn messages[#messages].content\n```\n"
+         ```lua\n{offers}context:user('echo once')\n\
+         return models.loop()\n```\n"
     );
     let first_wire_name = format!("example_test_{}", offered[0].0);
     let parsed = Prompt::parse(&|_: &str| Ok(source.clone()), "prompt");

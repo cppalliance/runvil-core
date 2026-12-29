@@ -1,5 +1,5 @@
 //! Tests for how `models.loop` reads its arguments: every documented form
-//! runs over the section's `messages` list, and the argument errors are
+//! runs over the section's context, and the argument errors are
 //! raised in order before any request leaves.
 
 use runvil_prompt::test_support::one_section;
@@ -17,14 +17,14 @@ fn refusals(calls: &str) -> String {
     let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
         "local other = models.get('strong')
-         messages:user('hello')
+         context:user('hello')
          local out = {{}}
          for _, call in ipairs({{ {calls} }}) do
            local ok, err = pcall(call)
            assert(not ok, 'the call is refused')
            out[#out + 1] = err.kind .. ':' .. tostring(err)
          end
-         return table.concat(out, '|') .. '|' .. #messages"
+         return table.concat(out, '|')"
     ));
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
@@ -40,18 +40,15 @@ fn every_argument_form_runs_over_the_sections_list() {
     let scripted = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3")]);
     let source = one_section(
         "local other = models.get('strong')
-         messages:user('one')
-         models.loop()
-         messages:user('two')
-         models.loop(nil)
-         messages:user('three')
-         models.loop(other)
-         local replies = {}
-         for i = 2, #messages, 2 do replies[#replies + 1] = messages[i].content end
-         return #messages .. '|' .. table.concat(replies, ',')",
+         context:user('one')
+         local a = models.loop()
+         context:user('two')
+         local b = models.loop(nil)
+         context:user('three')
+         return table.concat({a,b,models.loop(other)}, ',')",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "6|r1,r2,r3");
+    assert_eq!(trace.text(), "r1,r2,r3");
     let models: Vec<String> = scripted
         .requests()
         .iter()
@@ -82,7 +79,7 @@ fn the_arity_error_counts_trailing_nils_in_both_shapes() {
          function() return models.loop(other, 1) end,",
     );
     let arity = format!("lua:{}", refused(16, "models.loop takes () or (model)"));
-    assert_eq!(out, format!("{arity}|{arity}|{arity}|1"));
+    assert_eq!(out, format!("{arity}|{arity}|{arity}"));
 }
 
 #[test]
@@ -94,5 +91,5 @@ fn the_handle_is_checked_after_the_arity() {
     );
     let arity = refused(16, "models.loop takes () or (model)");
     let handle = refused(16, "model must be a model handle, got integer");
-    assert_eq!(out, format!("lua:{arity}|lua:{handle}|lua:{arity}|1"));
+    assert_eq!(out, format!("lua:{arity}|lua:{handle}|lua:{arity}"));
 }

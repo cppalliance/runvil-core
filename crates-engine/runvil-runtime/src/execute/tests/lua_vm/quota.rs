@@ -72,7 +72,7 @@ fn a_models_loop_round_costs_the_trampoline_a_few_lua_instructions_per_yield() {
     let vm = scheduler_vm_with_tools(&test_models(), &test_tools(), None);
     let function = vm
         .lua()
-        .load("messages:user('hi')\nmodels.loop()\nreturn #messages")
+        .load("context:user('hi')\nreturn models.loop()")
         .into_function()
         .expect("the loop block compiles");
     let thread = vm
@@ -131,13 +131,7 @@ fn a_models_loop_round_costs_the_trampoline_a_few_lua_instructions_per_yield() {
         "after the terminal reply the loop reads its inbox once more"
     );
     let returned = resume_with(&vm, &thread, Answer::Arrivals(Vec::new()));
-    // user + (assistant tool-call record + tool record) per round + terminal.
-    let expected_len = 1 + 2 * (MEASURED_ROUNDS + 1) + 1;
-    assert_eq!(
-        returned.into_iter().next(),
-        Some(Value::Integer(expected_len)),
-        "the loop appended every round's records and the terminal reply"
-    );
+    assert!(matches!(returned.into_iter().next(), Some(Value::String(s)) if s == "done"));
 
     let costs: Vec<u64> = marks.windows(2).map(|pair| pair[1] - pair[0]).collect();
     for (round, cost) in costs.iter().enumerate().skip(1) {

@@ -138,7 +138,7 @@ fn of_several_faults_the_one_under_the_first_key_is_named_in_every_vm() {
                     "value has a function key; object keys must be strings",
                 ),
                 (
-                    "return { [messages] = 1 }",
+                    "return { [context] = 1 }",
                     "value has a userdata key; object keys must be strings",
                 ),
                 (
@@ -164,7 +164,7 @@ fn of_several_faults_the_one_under_the_first_key_is_named_in_every_vm() {
                     "unsupported value type `thread`",
                 ),
                 (
-                    "return { a = messages, b = function() end }",
+                    "return { a = context, b = function() end }",
                     "unsupported value type `userdata`",
                 ),
             ],

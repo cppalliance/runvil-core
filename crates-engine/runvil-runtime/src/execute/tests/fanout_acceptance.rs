@@ -227,10 +227,8 @@ fn three_arms_running_models_loop_hold_three_model_rounds_in_flight_at_once() {
         (
             "### Worker",
             "tools.offer('tools/echo')\n\
-             messages:user(item)\n\
-             models.loop()\n\
-             assert(#messages == 4, 'user, the tool call, its result, and the terminal reply')\n\
-             return messages[#messages].content",
+             context:user(item)\n\
+             return models.loop()",
         ),
     ]);
     let rig = Rig::run(loop_scenario(md).offer("echo", echo_tool()).chat(&scripted));

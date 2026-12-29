@@ -350,9 +350,9 @@ An error text goes to the model, the log, and the record of the run.
 A key can be as long as the VM's memory allows, and a text that quoted it whole, once for each level of a path, could be many times that size.
 An error that quotes one key once is no longer than the key and the words around it, and a block can raise a text of that length itself with `error`.
 
-### One guard on `_G` answers reads of `args`, `item`, `prose`, and `messages`, and `setmetatable` refuses finalizers and weak tables
+### One guard on `_G` answers reads of `args`, `item`, `prose`, and `context`, and `setmetatable` refuses finalizers and weak tables
 
-The Engine puts one metatable on the globals table. It answers reads of `args`, `item`, `prose`, and `messages` and raises on an assignment to any of them. An author's `setmetatable(_G, mt)` records `mt` behind the guard, so the documented pattern of default values for globals works. Author code can overwrite every other Engine global for the rest of that VM.
+The Engine puts one metatable on the globals table. It answers reads of `args`, `item`, `prose`, and `context` and raises on an assignment to any of them. An author's `setmetatable(_G, mt)` records `mt` behind the guard, so the documented pattern of default values for globals works. Author code can overwrite every other Engine global for the rest of that VM.
 
 An `__index` or a `__newindex` of the author's metatable that is a function runs as stock Lua runs it, with the same levels for `error`.
 One that Lua cannot index, such as a number, fails in Lua's own text, as in `attempt to index a number value`, on the line of the read or the write.

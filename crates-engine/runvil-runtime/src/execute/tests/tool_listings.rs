@@ -100,7 +100,7 @@ fn looped(section: &str, requested: &[&[(&str, &str, &str)]]) -> (Trace, Scripte
     let scripted = ScriptedChat::new(replies);
     let trace = loop_scenario(one_section(&format!(
         "{section}\n\
-         messages:user('list the tools')\n\
+         context:user('list the tools')\n\
          models.loop()\n\
          return 'ok'"
     )))

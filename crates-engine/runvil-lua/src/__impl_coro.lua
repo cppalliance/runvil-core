@@ -22,9 +22,8 @@
 -- `is_model_handle(value)` reports whether a value is a model handle, so
 -- the `infer` and `loop` entries can read a leading model handle before
 -- any yield, `loop_begin(...)` starts one `models.loop` call in Rust over
--- the run's round cap and the section's `messages` list, returning the
--- call's step function and its first action, `compact_begin(...)`
--- starts one `models.compact` call over the same list the same way, and
+-- the run's round cap and section context, returning the step function
+-- and its first action, and
 -- `mistyped(value, expected)` gives the name stock Lua has for the type of
 -- an argument it refuses, or nil for a value of the type `expected`, and
 -- `argument_error(level, function, argument, reason)` gives the text
@@ -36,7 +35,7 @@
 -- the failure helpers this chunk returns.
 local yield, var_snapshot, models, tools, error_value, stash_failure,
   normalize_failure, enter_adhoc_handler, leave_adhoc_handler,
-  cancel_requested, is_model_handle, loop_begin, compact_begin, mistyped,
+  cancel_requested, is_model_handle, loop_begin, mistyped,
   argument_error = ...
 
 -- The base library's pcall and xpcall, captured before the replacements
@@ -314,18 +313,11 @@ local function drive(guard, step, action, a, b)
   end
 end
 
--- models.loop() runs the section's `messages` list on the section's
+-- models.loop() runs the section's conversation on the section's
 -- current model, and models.loop(model) runs every round on the model
 -- handle's frozen binding. The Engine installs this as models.loop.
 local function models_loop(...)
   return drive(loop_begin(...))
-end
-
--- models.compact(model?) runs the built-in compactor once over the
--- section's `messages` list, outside any loop. The Engine installs it
--- beside models.loop.
-local function models_compact(...)
-  return drive(compact_begin(...))
 end
 
 -- store.*: every store operation is a leaf yield, answered by the driver
@@ -419,7 +411,6 @@ return {
   -- error shape this chunk defines.
   helpers = { raise = raise, fail = fail, engine_type = engine_type },
   loop = models_loop,
-  compact = models_compact,
   model_tool_call = tools_call_as_model,
   guard = guard,
   pcall = protected_call,

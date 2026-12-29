@@ -38,7 +38,7 @@ const CANCELED_CHILD: &str = "---\nname: loop\ndescription: d\nrunvil: 0\n---\n\
      return 'canceled'\n```\n\n\
      ## Child\n\n```lua\n\
      tools.offer('tools/echo')\n\
-     messages:user('go')\n\
+     context:user('go')\n\
      models.loop()\n\
      return 'child done'\n```\n";
 
@@ -243,12 +243,12 @@ const CANCELED_PAIR: &str = "---\nname: loop\ndescription: d\nrunvil: 0\n---\n\n
      return 'canceled'\n```\n\n\
      ## A\n\n```lua\n\
      tools.offer('tools/echo')\n\
-     messages:user('a')\n\
+     context:user('a')\n\
      models.loop()\n\
      return 'a done'\n```\n\n\
      ## B\n\n```lua\n\
      tools.offer('tools/echo')\n\
-     messages:user('b')\n\
+     context:user('b')\n\
      models.loop()\n\
      return 'b done'\n```\n";
 

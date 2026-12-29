@@ -23,7 +23,7 @@ const LOOPS: &str = "---\nname: orders\ndescription: d\nrunvil: 0\n\
     ## Only\n\n```lua\n\
     tools.offer('files/cat')\n\
     tools.offer('files/append')\n\
-    messages:user('go')\n\
+    context:user('go')\n\
     models.loop()\n\
     return 'done'\n```\n";
 

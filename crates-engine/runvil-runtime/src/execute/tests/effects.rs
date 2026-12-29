@@ -66,9 +66,8 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     ]);
     let source = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('hello')\n\
-         models.loop()\n\
-         return messages[#messages].content",
+         context:user('hello')\n\
+         return models.loop()",
     );
     let rig = Rig::run(
         loop_scenario(source)
@@ -99,7 +98,7 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     assert!(
         matches!(&records[1], EffectRecord::Chat { tools, after: None, keep: 0, messages, .. }
             if tools == &["echo".to_owned()] && messages.len() == 1),
-        "the first round advertises the scope over the author's list, which starts here: {:?}",
+        "the first round advertises the scope over the section history, which starts here: {:?}",
         records[1]
     );
     assert_eq!(
@@ -347,9 +346,8 @@ fn a_timed_wait_issues_exactly_one_timer_effect() {
 fn a_sections_round_is_the_runs_first_with_the_chat_origin() {
     let scripted = ScriptedChat::new(vec![text("answer")]);
     let source = one_section(
-        "messages:user('hello')\n\
-         models.loop()\n\
-         return messages[#messages].content",
+        "context:user('hello')\n\
+         return models.loop()",
     );
     let rig = Rig::run(loop_scenario(source).chat(&scripted));
     assert_eq!(rig.trace().text(), "answer");

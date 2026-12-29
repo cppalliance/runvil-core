@@ -19,7 +19,7 @@ fn round_section(messages: &[Value]) -> String {
 fn an_offered_pack_reaches_only_the_rounds_of_the_section_entry_that_offered_it() {
     let round = |section: &str| {
         format!(
-            "messages:user('{section}')\n\
+            "context:user('{section}')\n\
              models.loop()\n"
         )
     };
@@ -96,15 +96,14 @@ fn two_sections_that_offer_one_pack_each_route_a_model_call_by_their_own_sets() 
     let source = prompt(
         "",
         &[
-            ("A", "tools.offer('kit')\nmessages:user('A')\nmodels.loop()"),
+            ("A", "tools.offer('kit')\ncontext:user('A')\nmodels.loop()"),
             (
                 "B",
                 "tools.offer('kit')\n\
                  tools.offer(tools.adhoc({ name = 'kit_a', description = 'Mine', \
                    parameters = { value = 'string' } }, function(args) return 'adhoc ' .. args.value end))\n\
-                 messages:user('B')\n\
-                 models.loop()\n\
-                 return messages[3].content",
+                 context:user('B')\n\
+                 return models.loop()",
             ),
         ],
     );
@@ -114,8 +113,9 @@ fn two_sections_that_offer_one_pack_each_route_a_model_call_by_their_own_sets() 
             .tool(offered_tool("kit/b"))
             .chat(&scripted),
     );
+    assert_eq!(rig.trace().text(), "b done");
     assert_eq!(
-        rig.trace().text(),
+        scripted.requests()[3].messages[2].content(),
         "adhoc from b",
         "B's adhoc tool answers B's call"
     );

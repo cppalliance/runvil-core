@@ -207,7 +207,7 @@ async fn stops_preserve_messages_sent_before_after_or_during_record_hooks() {
         &[(
             "Only",
             "tools.offer('harness/hold')\n\
-             messages:user('hold')\n\
+             context:user('hold')\n\
              local ok, err = pcall(models.loop)\n\
              return tostring(ok) .. ':' .. err.kind .. '|' .. tasks.receive()",
         )],
@@ -271,7 +271,7 @@ async fn stops_preserve_messages_sent_before_after_or_during_record_hooks() {
 
     // 3. Stop and send raised as the loop records a message
     let loops_twice = lua_prompt(
-        "messages:user('hold')\n\
+        "context:user('hold')\n\
          local ok, err = pcall(models.loop)\n\
          local first = tasks.receive()\n\
          local second = tasks.receive()\n\
@@ -316,7 +316,7 @@ async fn a_stop_first_seen_right_after_reissuing_a_round_drops_reissue_and_start
             ),
             (
                 "Child",
-                "messages:user('hold')\n\
+                "context:user('hold')\n\
                  local ok, err = pcall(models.loop)\n\
                  return tostring(ok) .. ':' .. err.kind",
             ),
@@ -357,14 +357,14 @@ async fn a_stop_first_seen_right_after_reissuing_a_round_drops_reissue_and_start
                 "Main",
                 "local child = tasks.spawn('../Child')\n\
                  tasks.send(child, (tasks.receive()))\n\
-                 messages:user('mine')\n\
-                 models.loop()\n\
+                 context:user('mine')\n\
+                 local answer = models.loop()\n\
                  local _t, _ok, report = tasks.join_any({ child })\n\
-                 return messages[#messages].content .. '|' .. report",
+                 return answer .. '|' .. report",
             ),
             (
                 "Child",
-                "messages:user('hold')\n\
+                "context:user('hold')\n\
                  local ok, err = pcall(models.loop)\n\
                  return tostring(ok) .. ':' .. err.kind",
             ),
@@ -397,8 +397,7 @@ async fn a_stop_first_seen_right_after_reissuing_a_round_drops_reissue_and_start
 
 #[tokio::test]
 async fn sends_during_streaming_or_as_final_reply_lands_steer_and_record_in_order() {
-    let loops =
-        lua_prompt("messages:user('hi')\nmodels.loop()\nreturn messages[#messages].content");
+    let loops = lua_prompt("context:user('hi')\nreturn models.loop()");
 
     // 1. Send while held round streams aborts it and reissues with message
     let chat = Arc::new(Held::default());
@@ -608,7 +607,7 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
             (
                 "Child",
                 "models.infer('child_gate')\n\
-                 messages:user('go')\n\
+                 context:user('go')\n\
                  local ok, err = pcall(models.loop)\n\
                  return ok and 'ok' or ('false:' .. err.kind)",
             ),
@@ -683,7 +682,7 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
         &[(
             "Only",
             "tools.offer('render/ping')\n\
-             messages:user('hi')\n\
+             context:user('hi')\n\
              local ok, err = pcall(models.loop)\n\
              local status = ok and 'ok' or ('false:' .. err.kind)\n\
              return status .. '|' .. (ok and 'none' or tasks.receive())",
@@ -725,7 +724,7 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
             (
                 "Child",
                 "tools.offer('render/ping')\n\
-                 messages:user('hi')\n\
+                 context:user('hi')\n\
                  local ok, err = pcall(models.loop)\n\
                  return ok and 'ok' or ('false:' .. err.kind)",
             ),
@@ -780,7 +779,7 @@ async fn a_stop_raised_as_the_rendered_step_records_its_round_drops_it_after_the
         uses:\n  - tests/render\n---\n\n\
         ## Only\n\n```lua\n\
         tools.offer('render/ping')\n\
-        messages:user('hi')\n\
+        context:user('hi')\n\
         local ok, err = pcall(models.loop)\n\
         local status = ok and 'ok' or ('false:' .. err.kind)\n\
         return status .. '|' .. (ok and 'none' or tasks.receive())\n```\n";
@@ -835,7 +834,7 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
         return res .. '|holder:' .. held\n```\n\n\
         ## Child\n\n```lua\n\
         tools.offer('render/ping')\n\
-        messages:user('hi')\n\
+        context:user('hi')\n\
         local ok, err = pcall(models.loop)\n\
         return ok and 'ok' or ('false:' .. err.kind)\n```\n\n\
         ## Holder\n\n```lua\n\
@@ -982,15 +981,15 @@ async fn a_send_behind_two_yielding_effects_does_not_drop_a_ready_chat_completio
             (
                 "Main",
                 "local child = tasks.spawn('../Child')\n\
-                 messages:user('hi')\n\
-                 models.loop()\n\
+                 context:user('hi')\n\
+                 local answer = models.loop()\n\
                  tasks.cancel(child)\n\
-                 return messages[#messages].content",
+                 return answer",
             ),
             (
                 "Child",
                 "tools.offer('yield/hold')\n\
-                 messages:user('tools')\n\
+                 context:user('tools')\n\
                  models.loop()\n\
                  return 'child'",
             ),

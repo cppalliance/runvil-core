@@ -25,17 +25,16 @@ const TUNED_ROUND: &str = "---\nname: runner-broker-tuned\ndescription: one tune
     local grab = tools.adhoc({ name = 'grab', description = 'Grab a value' },\n\
       function() return 'got' end)\n\
     tools.offer(grab)\n\
-    messages:user('tuned round')\n\
-    models.loop()\n\
-    return messages[#messages].content\n\
+    context:user('tuned round')\n\
+    return models.loop()\n\
     ```\n";
 
 fn infers_then_chats() -> String {
     lua_prompt(
         "local inferred = models.infer('infer round')\n\
-         messages:user('chat round')\n\
-         models.loop()\n\
-         return inferred .. '|' .. messages[#messages].content",
+         context:user('chat round')\n\
+         local answer = models.loop()\n\
+         return inferred .. '|' .. answer",
     )
 }
 

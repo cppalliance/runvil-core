@@ -400,7 +400,7 @@ async fn model_calls_use_the_same_review_mode_and_file_policy() {
         .with_plugin(sdk::entry::<Fixture<false>>)
         .build();
     let source = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
-        ## Only\n\n```lua\ntools.offer('left')\nmessages:user('search')\nmodels.loop()\nreturn 'ok'\n```\n";
+        ## Only\n\n```lua\ntools.offer('left')\ncontext:user('search')\nmodels.loop()\nreturn 'ok'\n```\n";
     for enabled in [false, true] {
         let broker = crate::scripted::ScriptedBroker::new(|index, _| {
             Box::pin(async move {
@@ -451,8 +451,8 @@ async fn each_live_render_prepares_only_its_offered_packs() {
         .with_plugin(sdk::entry::<Fixture<false>>)
         .build();
     let source = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
-        ## First\n\n```lua\ntools.offer('left')\nmessages:user('first')\nmodels.loop()\n```\n\n\
-        ## Second\n\n```lua\ntools.offer_dynamic('right')\nmessages:user('second')\nmodels.loop()\nreturn 'ok'\n```\n";
+        ## First\n\n```lua\ntools.offer('left')\ncontext:user('first')\nmodels.loop()\n```\n\n\
+        ## Second\n\n```lua\ntools.offer_dynamic('right')\ncontext:user('second')\nmodels.loop()\nreturn 'ok'\n```\n";
     let seen = Arc::new(Preparations::default());
     let setup = crate::harness::setup(
         Arc::new(MemoryRecorder::new()),

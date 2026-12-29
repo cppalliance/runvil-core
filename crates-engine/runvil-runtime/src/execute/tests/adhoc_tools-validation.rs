@@ -29,9 +29,9 @@ fn invalid_adhoc_args_from_model_skip_handler_and_return_trusted_correction_then
            invocations = invocations + 1
            return args.text .. ':' .. tostring(math.tointeger(args.count) or args.count)
          end))
-         messages:user('call grab')
-         models.loop()
-         return invocations .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. messages[#messages].content",
+         context:user('call grab')
+         local answer = models.loop()
+         return invocations .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. answer",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|2|recovered");
@@ -90,9 +90,9 @@ fn invalid_adhoc_args_via_call_dynamic_tool_return_correction_and_recover() {
            runs = runs + 1
            return 'grabbed ' .. args.value
          end))
-         messages:user('call dynamic adhoc')
-         models.loop()
-         return runs .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. messages[#messages].content",
+         context:user('call dynamic adhoc')
+         local answer = models.loop()
+         return runs .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. answer",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|2|done");
@@ -148,9 +148,9 @@ fn parallel_batch_runs_valid_sibling_alongside_invalid_adhoc_call() {
            ran = ran + 1
            return 'grabbed ' .. args.value
          end))
-         messages:user('run batch')
-         models.loop()
-         return ran .. '|' .. messages[#messages].content",
+         context:user('run batch')
+         local answer = models.loop()
+         return ran .. '|' .. answer",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
@@ -191,9 +191,9 @@ fn multiple_invalid_calls_to_same_adhoc_tool_in_one_turn_deduplicate_to_one_retr
            ran = ran + 1
            return 'grabbed ' .. args.value
          end))
-         messages:user('try many bad calls at once')
-         models.loop()
-         return ran .. '|' .. messages[#messages].content",
+         context:user('try many bad calls at once')
+         local answer = models.loop()
+         return ran .. '|' .. answer",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|recovered");
@@ -226,9 +226,9 @@ fn per_tool_consecutive_counter_resets_after_valid_turn_and_does_not_reset_on_mi
            ran = ran + 1
            return 'grabbed ' .. args.value
          end))
-         messages:user('exercise reset')
-         models.loop()
-         return ran .. '|' .. messages[#messages].content",
+         context:user('exercise reset')
+         local answer = models.loop()
+         return ran .. '|' .. answer",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "3|finished");
@@ -247,13 +247,14 @@ fn per_tool_consecutive_counter_resets_after_valid_turn_and_does_not_reset_on_mi
            description = 'Grab a value',
            parameters = { value = 'string' }
          }, function(args) return args.value end))
-         messages:user('mixed turn does not reset')
+         context:user('mixed turn does not reset')
          local ok, err = pcall(models.loop)
-         return tostring(ok) .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages",
+         return tostring(ok) .. '|' .. err.kind .. '|' .. err.code",
     );
     let mixed_trace = loop_scenario(mixed_source).chat(&mixed_model).run();
-    // 1 user + 3 committed rounds (1+1, 1+1, 1+2 = 7 messages) => 8 messages total.
-    assert_eq!(mixed_trace.text(), "false|tool|tool_invalid_arguments|8");
+
+    assert_eq!(mixed_model.requests()[3].messages.len(), 8);
+    assert_eq!(mixed_trace.text(), "false|tool|tool_invalid_arguments");
 }
 
 #[test]
@@ -274,16 +275,16 @@ fn four_consecutive_invalid_adhoc_turns_abort_loop_uncommitted_with_tool_invalid
            ran = ran + 1
            return args.value
          end))
-         messages:user('keep failing')
+         context:user('keep failing')
          local ok, err = pcall(models.loop)
          assert(not ok, '4th consecutive invalid turn must raise')
-         return ran .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages .. '|' .. tostring(err)",
+         return ran .. '|' .. err.kind .. '|' .. err.code .. '|' .. tostring(err)",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     let out = trace.text();
     // 1 user + 3 committed rounds (2 records each) = 7 records; turn 4 stays uncommitted.
     assert!(
-        out.starts_with("0|tool|tool_invalid_arguments|7|"),
+        out.starts_with("0|tool|tool_invalid_arguments|"),
         "expected uncommitted round 4 and tool_invalid_arguments, got: {out}"
     );
     assert!(
@@ -306,10 +307,10 @@ fn four_consecutive_invalid_catalog_tool_turns_abort_loop_with_tool_invalid_argu
     ]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('bad catalog args')
+         context:user('bad catalog args')
          local ok, err = pcall(models.loop)
          assert(not ok, '4th consecutive catalog invalid args must raise')
-         return err.kind .. '|' .. err.code .. '|' .. #messages .. '|' .. tostring(err)",
+         return err.kind .. '|' .. err.code .. '|' .. tostring(err)",
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
@@ -317,7 +318,7 @@ fn four_consecutive_invalid_catalog_tool_turns_abort_loop_with_tool_invalid_argu
         .run();
     let out = trace.text();
     assert!(
-        out.starts_with("tool|tool_invalid_arguments|7|"),
+        out.starts_with("tool|tool_invalid_arguments|"),
         "expected uncommitted round 4 and tool_invalid_arguments, got: {out}"
     );
     assert!(
@@ -343,9 +344,8 @@ fn non_invalid_arg_catalog_errors_do_not_trigger_invalid_arg_retry_cap() {
     ]);
     let source = one_section(
         "tools.offer('tools/failing')
-         messages:user('backend failures')
-         models.loop()
-         return messages[#messages].content",
+         context:user('backend failures')
+         return models.loop()",
     );
     let trace = loop_scenario(source)
         .offer("fail", failing_tool())
@@ -418,7 +418,7 @@ fn uncaught_invalid_arg_exhaustion_ends_run_with_tool_invalid_arguments_code() {
            description = 'Grab a value',
            parameters = { value = 'string' }
          }, function(args) return args.value end))
-         messages:user('fail forever')
+         context:user('fail forever')
          models.loop()
          return 'unreachable'",
     );
@@ -438,14 +438,14 @@ fn genuine_lua_runtime_error_inside_valid_adhoc_handler_still_aborts_immediately
          }, function(args)
            error('boom inside handler')
          end))
-         messages:user('trigger handler error')
+         context:user('trigger handler error')
          local ok, err = pcall(models.loop)
          assert(not ok, 'handler error must abort loop immediately')
-         return tostring(err) .. '|' .. #messages",
+         return tostring(err)",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert!(
-        trace.text().contains("boom inside handler") && trace.text().ends_with("|1"),
+        trace.text().contains("boom inside handler"),
         "expected immediate abort with uncommitted round, got: {}",
         trace.text()
     );
@@ -468,11 +468,10 @@ fn distinct_tools_and_separate_loop_calls_maintain_independent_retry_counters() 
     let source = one_section(
         "tools.offer(tools.adhoc({ name = 'tool_a', description = 'A', parameters = { v = 'string' } }, function(a) return a.v end))
          tools.offer(tools.adhoc({ name = 'tool_b', description = 'B', parameters = { v = 'string' } }, function(a) return a.v end))
-         messages:user('first loop')
+         context:user('first loop')
          models.loop()
-         messages:user('second loop')
-         models.loop()
-         return messages[#messages].content",
+         context:user('second loop')
+         return models.loop()",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "loop 2 done");
@@ -493,11 +492,11 @@ fn dynamic_adhoc_tool_exhausts_after_four_consecutive_invalid_turns() {
            description = 'Grab a value',
            parameters = { value = 'string' }
          }, function(args) return args.value end))
-         messages:user('bad dynamic adhoc calls')
+         context:user('bad dynamic adhoc calls')
          local ok, err = pcall(models.loop)
          assert(not ok, '4th consecutive invalid dynamic adhoc call must raise')
-         return err.kind .. '|' .. err.code .. '|' .. #messages",
+         return err.kind .. '|' .. err.code",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "tool|tool_invalid_arguments|7");
+    assert_eq!(trace.text(), "tool|tool_invalid_arguments");
 }

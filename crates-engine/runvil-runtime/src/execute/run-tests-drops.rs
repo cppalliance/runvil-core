@@ -90,12 +90,9 @@ fn a_dropped_chat_or_tool_call_resumes_a_pcall_with_the_canceled_error_and_the_r
 fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_continues() {
     let cancel = CancelHandle::new();
     let mut run = bound_run(
-        "messages:user('asked')\n\
+        "context:user('asked')\n\
          local loop_ok, loop_err = pcall(models.loop)\n\
-         local after_drop = #messages\n\
-         models.loop()\n\
-         return tostring(loop_ok) .. ':' .. loop_err.kind .. '|' .. after_drop \
-         .. '|' .. #messages .. ':' .. messages[#messages].content",
+         return tostring(loop_ok) .. ':' .. loop_err.kind .. '|' .. models.loop()",
         &cancel,
     );
     let (id, effect) = only_effect(run.step());
@@ -140,7 +137,7 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
     let (result, events) = run.finish();
     assert_eq!(
         result.expect("a caught drop leaves the run to succeed"),
-        "false:canceled|1|2:kept",
+        "false:canceled|kept",
         "the dropped round appended nothing, and the answered one appended its reply"
     );
     assert_eq!(
@@ -154,7 +151,7 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
 fn an_uncaught_dropped_chat_or_tool_call_ends_the_run_canceled() {
     for body in [
         "return models.infer('dropped')",
-        "messages:user('dropped')\nreturn models.loop()",
+        "context:user('dropped')\nreturn models.loop()",
         "return tools.call('tools/echo', { value = 'dropped' })",
     ] {
         let mut run = bound_run(body, &CancelHandle::new());

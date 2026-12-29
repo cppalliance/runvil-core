@@ -347,7 +347,7 @@ fn finished_and_aborted_chains_release_their_payloads() {
         .section(
             "Called",
             "var.extra = args.payload
-             messages:user('ping')
+             context:user('ping')
              models.loop()
              return 'pong'",
         )
@@ -355,7 +355,7 @@ fn finished_and_aborted_chains_release_their_payloads() {
         .section(
             "Slow",
             "var.slow = args.payload
-             messages:user('never answered')
+             context:user('never answered')
              return models.loop()",
         )
         .build();

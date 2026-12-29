@@ -18,7 +18,7 @@ When `tools.get(id).model_only_call` is true, use `tools.offer(id)` to let the m
 
 ## Offering tools to a model
 
-Make all offers **before the first round of `models.loop()`**. That round freezes both sets for the section entry. Later offers raise even after `messages:clear()`. Start another section to change tools. A standalone `models.infer` leaves offers open.
+Make all offers **before the first round of `models.loop()`**. That round freezes both sets for the section entry. Later offers raise. Start another section to change tools. A standalone `models.infer` leaves offers open.
 
 Packs can adapt the offers to the first loop's model. A later model switch reuses those tools. The Engine checks the rendered tools against the selected settings before inference. Some deployments require thinking off for tools. See `engine/models` for selection and errors.
 
@@ -52,11 +52,11 @@ local finish = tools.adhoc({
 end)
 
 tools.offer(finish)
-messages:user(prose)
+context:user(prose)
 return models.loop()
 ```
 
-- A scalar result ends the loop and becomes its return value. A bare `return` ends it with `nil`.
+- A string, number or `true` ends the loop with that value. A bare `return` ends it with `nil`. Both exits wait for the batch to commit and leave queued input for the next reader.
 - `return nil, reason` or `return false, reason` sends the reason to the model as a tool message and continues the loop. The reason must be a string. Returning `false` alone raises.
 - A direct `tools.call` gives the rejection pair back to Lua.
 

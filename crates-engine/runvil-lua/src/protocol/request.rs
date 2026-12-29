@@ -150,6 +150,8 @@ pub enum Request {
     /// inbox, or park the chain until one arrives. A `call` chain reads
     /// its caller's inbox, since it runs inside its caller's task.
     Receive,
+    /// `tasks.try_receive()`: take the oldest message or return nil immediately.
+    TryReceive,
     /// `tasks.send(task, text)`: queue `text` in the
     /// inbox of a task the caller owns, waking it when
     /// it waits there; a task that has ended drops it.

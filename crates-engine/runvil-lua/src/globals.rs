@@ -10,7 +10,7 @@
 //! read-only refusal. `prose`, each block's
 //! lazily rendered text ([`crate::prose`]), is never a raw global either:
 //! reads render through the Engine and writes raise the read-only refusal.
-//! `messages`, the section's one conversation ([`crate::messages`]), is
+//! `context`, the section's one conversation ([`crate::messages`]), is
 //! never a raw global: reads return the list injection installed and
 //! writes raise the reassignment refusal. Every other global read or write
 //! goes to the author metatable's `__index` or `__newindex`, looked up
@@ -29,7 +29,7 @@
 //! `__mode` field: finalizers and weak tables are not available in the
 //! sandbox. With no debug library, `rawset`, or code loading in the
 //! sandbox, author code has no route to the guard or to a raw `args`,
-//! `item`, `prose`, or `messages` global.
+//! `item`, `prose`, or `context` global.
 //!
 //! The Lua side lives in `__impl_globals.lua`; the Rust side is the slot
 //! table the chunk reads, held in the registry.
@@ -82,7 +82,7 @@ const GLOBALS_CHUNK_NAME: &str = "@crates-engine/runvil-lua/src/__impl_globals.l
 const GLOBALS_SOURCE: &str = include_str!("__impl_globals.lua");
 
 /// The registry key of the slot table the guard chunk reads: `args`,
-/// `item`, `prose`, `messages`, and `author`.
+/// `item`, `prose`, `context`, and `author`.
 const STATE_REGISTRY: &str = "runvil.globals.state";
 
 /// The guard program, with no debug info, so a failure Lua raises in the
@@ -98,7 +98,7 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
     let refuse_args = refusal(lua, ARGS_ASSIGNMENT_REFUSAL)?;
     let refuse_item = refusal(lua, ITEM_ASSIGNMENT_REFUSAL)?;
     let refuse_prose = refusal(lua, crate::prose::ASSIGNMENT_REFUSAL)?;
-    let refuse_messages = refusal(lua, crate::messages::ASSIGNMENT_REFUSAL)?;
+    let refuse_context = refusal(lua, crate::messages::ASSIGNMENT_REFUSAL)?;
     let argument_error = crate::stdlib::argument_error(lua).map_err(error::make_lua_error)?;
     let ud_type_name = lua
         .create_function(|_, v: Value| Ok(crate::prelude::native::userdata_type_name(&v)))
@@ -113,7 +113,7 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
             refuse_args,
             refuse_item,
             refuse_prose,
-            refuse_messages,
+            refuse_context,
             argument_error,
             ud_type_name,
         ))
@@ -358,30 +358,30 @@ pub(crate) fn replace_prose(lua: &Lua, render: Value) -> Result<Value> {
 }
 
 /// Puts `list`, the section's [`crate::MessageList`] userdata, in the
-/// `messages` slot, which every later read of the global returns.
+/// `context` slot, which every later read of the global returns.
 ///
 /// # Errors
 /// Returns a `LuaRuntime` failure if the guard's slot table is missing or cannot
 /// be written.
 pub(crate) fn set_messages(lua: &Lua, list: AnyUserData) -> Result<()> {
     state(lua)?
-        .raw_set("messages", list)
+        .raw_set("context", list)
         .map_err(error::make_lua_error)
 }
 
-/// The section's list, as the `messages` slot holds it.
+/// The section's list, as the `context` slot holds it.
 ///
 /// # Errors
 /// Returns a `LuaRuntime` failure if the guard's slot table is missing or cannot
 /// be read, and an `Internal` failure if no list is installed.
 pub(crate) fn messages(lua: &Lua) -> Result<AnyUserData> {
     match state(lua)?
-        .raw_get::<Value>("messages")
+        .raw_get::<Value>("context")
         .map_err(error::make_lua_error)?
     {
         Value::UserData(list) => Ok(list),
         _ => Err(error::make_internal_error(
-            "the section's messages list is not installed",
+            "the section's context is not installed",
         )),
     }
 }
@@ -436,7 +436,7 @@ pub const RESERVED_NAMES: [(&str, Reserved); 61] = [
     ("jump", Reserved::EngineGlobal),
     ("log", Reserved::EngineGlobal),
     ("markdown", Reserved::EngineGlobal),
-    ("messages", Reserved::EngineGlobal),
+    ("context", Reserved::EngineGlobal),
     ("models", Reserved::EngineGlobal),
     ("prompt", Reserved::EngineGlobal),
     ("prose", Reserved::EngineGlobal),

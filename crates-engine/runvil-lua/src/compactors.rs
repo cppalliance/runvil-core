@@ -4,7 +4,7 @@
 //! A model request can trigger compaction before dispatch (when
 //! [`context_admission`] calls for it) or after
 //! the broker reports `ContextOverflow`. Compaction runs a stepped
-//! deterministic ladder first (`meta.compact = "discard"` removal, completed
+//! deterministic ladder first (completed
 //! tool-argument elision, and old tool-output clipping) and returns
 //! `CompactionPlan::Rewrite` without an `infer` round whenever a
 //! deterministic step frees enough room; otherwise it dispatches
@@ -37,7 +37,7 @@ pub(crate) use self::prune::{
     group_units,
 };
 pub(crate) use self::prune::{
-    RecordUnit, clip_old_tool_outputs, elide_completed_tool_args, flatten_units, prune_discard,
+    RecordUnit, clip_old_tool_outputs, elide_completed_tool_args, flatten_units,
     split_leading_system,
 };
 use crate::messages::MessageList;
@@ -537,9 +537,9 @@ pub(crate) fn record_chars(record: &MessageRecord) -> u64 {
 /// What the built-in compactor plans for a `MessageList`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompactionPlan {
-    /// Nothing can be discarded, pruned, or summarized.
+    /// Nothing can be pruned, or summarized.
     Unchanged,
-    /// Deterministic pruning (`discard` removal, completed tool-argument
+    /// Deterministic pruning (completed tool-argument
     /// elision, or old tool-output clipping) shortened the conversation
     /// without needing an `infer` summarization round.
     Rewrite(Vec<Arc<MessageRecord>>),
@@ -556,9 +556,6 @@ pub(crate) struct SummaryPlan {
     pub(crate) summarizable_tokens: u64,
     /// Leading `MessageRole::System` records kept at the start of the list.
     leading_system: Vec<Arc<MessageRecord>>,
-    /// Records in the compaction window marked `meta.compact = "pin"`,
-    /// preserved in order immediately after the summary record.
-    pinned: Vec<Arc<MessageRecord>>,
     /// The recent turns kept intact at the tail of the list.
     tail: Vec<Arc<MessageRecord>>,
 }
@@ -583,8 +580,7 @@ impl SummaryPlan {
     }
 
     fn build_records(self, summary: &str) -> Vec<Arc<MessageRecord>> {
-        let mut out =
-            Vec::with_capacity(self.leading_system.len() + 1 + self.pinned.len() + self.tail.len());
+        let mut out = Vec::with_capacity(self.leading_system.len() + 1 + self.tail.len());
         out.extend(self.leading_system);
         out.push(Arc::new(MessageRecord {
             role: MessageRole::User,
@@ -595,7 +591,6 @@ impl SummaryPlan {
             output: Vec::new(),
             is_error: false,
         }));
-        out.extend(self.pinned);
         out.extend(self.tail);
         out
     }
@@ -610,7 +605,7 @@ pub(crate) fn plan_compaction(records: &[Arc<MessageRecord>]) -> CompactionPlan 
 
 /// Plans one compaction pass over `records` under `budget`.
 ///
-/// Climbs the deterministic pruning ladder first (`prune_discard`, then
+/// Climbs the deterministic pruning ladder first (
 /// `elide_completed_tool_args`, then `clip_old_tool_outputs`). Returns
 /// [`CompactionPlan::Rewrite`] without an `infer` round whenever a step
 /// reduces the projected token estimate and either leaves no summarizable
@@ -625,7 +620,7 @@ pub(crate) fn plan_compaction_with_budget(
     let before_tokens = estimate_records_tokens(records);
     let (leading_system, body) = split_leading_system(records);
 
-    let (mut units, discarded) = prune::pruned_units(body);
+    let mut units = prune::group_units(body);
     let keep_batches = budget.keep_recent_batches();
     let rewrite = |units: &[RecordUnit]| {
         let usable = budget.usable_input()?;
@@ -639,9 +634,6 @@ pub(crate) fn plan_compaction_with_budget(
         rewrite_suffices(&candidate, before_tokens, usable)
             .then_some(CompactionPlan::Rewrite(candidate))
     };
-    if discarded && let Some(plan) = rewrite(&units) {
-        return plan;
-    }
     if elide_completed_tool_args(&mut units, keep_batches)
         && let Some(plan) = rewrite(&units)
     {
@@ -689,7 +681,7 @@ pub(crate) fn compact_small_window(
     }
 
     let tail = flatten_units(units[cut_unit..].iter().cloned());
-    if is_tail_futile(&leading_system, &partitioned.pinned, &tail, budget) {
+    if is_tail_futile(&leading_system, &tail, budget) {
         return CompactionPlan::Unchanged;
     }
 
@@ -714,7 +706,6 @@ pub(crate) fn compact_small_window(
         prompt,
         summarizable_tokens,
         leading_system,
-        pinned: partitioned.pinned,
         tail,
     })
 }
@@ -752,7 +743,7 @@ pub(crate) fn compact_large_window(
     }
 
     let tail = flatten_units(units[cut_unit..].iter().cloned());
-    if is_tail_futile(&leading_system, &partitioned.pinned, &tail, budget) {
+    if is_tail_futile(&leading_system, &tail, budget) {
         return CompactionPlan::Unchanged;
     }
 
@@ -778,27 +769,21 @@ pub(crate) fn compact_large_window(
         prompt,
         summarizable_tokens,
         leading_system,
-        pinned: partitioned.pinned,
         tail,
     })
 }
 
-/// Checks whether the non-summarizable records (`leading_system + pinned +
+/// Checks whether the non-summarizable records (`leading_system +
 /// tail`) alone exceed `usable_input`, making an `infer` summary futile.
 fn is_tail_futile(
     leading_system: &[Arc<MessageRecord>],
-    pinned: &[Arc<MessageRecord>],
     tail: &[Arc<MessageRecord>],
     budget: CompactionBudget,
 ) -> bool {
     let Some(usable) = budget.usable_input() else {
         return false;
     };
-    let mut fixed = Vec::with_capacity(leading_system.len() + pinned.len() + tail.len());
-    fixed.extend(leading_system.iter().map(Arc::clone));
-    fixed.extend(pinned.iter().map(Arc::clone));
-    fixed.extend(tail.iter().map(Arc::clone));
-    estimate_records_tokens(&fixed) > usable
+    estimate_records_tokens(&combine_records(leading_system, tail)) > usable
 }
 
 /// Combines `leading_system` and `body` into a single record vector.

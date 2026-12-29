@@ -372,7 +372,7 @@ async fn after_a_secret_call(tail: &str) -> (String, Arc<Seen>) {
     let source = prompt(&[(
         "Only",
         &format!(
-            "tools.offer('render/echo')\nmessages:user('call the secret')\nmodels.loop()\n{tail}"
+            "tools.offer('render/echo')\ncontext:user('call the secret')\nmodels.loop()\n{tail}"
         ),
     )]);
     let (text, _records) = run(&source, broker, &seen, &Value::Null).await;

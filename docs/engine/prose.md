@@ -18,7 +18,7 @@ return prose
 ```
 ````
 
-To add the rendered text to the conversation, use `messages:user(prose)`.
+To add the rendered text to the conversation, use `context:user(prose)`.
 
 ## Placeholder paths
 

@@ -35,8 +35,8 @@ pub use answer::{
     Answer, Blocked, ChatOutcome, ChatResult, TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome,
 };
 pub use parse::YieldParse;
-pub use record::{CompactHint, ContentPart, MessageContent, MessageRecord, ToolCallRecord};
-pub(crate) use record::{JsonSize, parse_record};
+pub(crate) use record::parse_record;
+pub use record::{ContentPart, MessageContent, MessageRecord, ToolCallRecord};
 pub use request::{AdhocToolOutcome, ModelCall, Request};
 
 /// A vector holding at least one element.
@@ -278,7 +278,7 @@ pub(crate) fn render_envelope(
             Value::Boolean(true),
             Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
         ],
-        Answer::Call(None) | Answer::Note | Answer::Cancel => {
+        Answer::Call(None) | Answer::EmptyInbox | Answer::Note | Answer::Cancel => {
             vec![Value::Boolean(true), Value::Nil]
         }
         Answer::ToolCallResult(ToolCallOutcome::Structured(json)) => {
@@ -303,3 +303,18 @@ pub(crate) fn render_envelope(
 /// Preserves the original id and error status through the Lua trampoline.
 pub(crate) struct ModelResult(pub(crate) runvil_types::ToolReply);
 impl mlua::UserData for ModelResult {}
+
+#[cfg(test)]
+pub(crate) fn fixture_list(lua: &mlua::Lua, records: &str) -> crate::MessageList {
+    let list = crate::MessageList::default();
+    let array = lua
+        .load(format!("return {records}"))
+        .eval::<mlua::Table>()
+        .unwrap();
+    for (i, entry) in array.sequence_values::<mlua::Value>().enumerate() {
+        let json = crate::data::data_of(lua, entry.unwrap()).unwrap();
+        list.push(parse_record(i + 1, &json, usize::MAX, usize::MAX).unwrap())
+            .unwrap();
+    }
+    list
+}

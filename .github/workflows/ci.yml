@@ -5,11 +5,6 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      lean:
-        description: Run the Lean extraction and proof verification job
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,13 +12,10 @@ concurrency:
 
 jobs:
   # On pull requests, skip heavy Rust jobs when only prose changed.
-  # Run Lean only when files under lean/ change or when manually dispatched
-  # with lean=true.
   changes:
     runs-on: [self-hosted, Linux, X64, runvil]
     outputs:
       rust: ${{ steps.detect.outputs.rust }}
-      lean: ${{ steps.detect.outputs.lean }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,8 +26,6 @@ jobs:
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "lean=${{ inputs.lean }}" >> "$GITHUB_OUTPUT"
-            echo "Changed flags: rust=true lean=${{ inputs.lean }}"
             exit 0
           fi
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -51,7 +41,6 @@ jobs:
             fi
             rust=true
           fi
-          lean=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -60,47 +49,8 @@ jobs:
                 *) rust=true ;;
               esac
             fi
-            case "$f" in
-              lean/*) lean=true ;;
-            esac
           done <<< "$files"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "lean=$lean" >> "$GITHUB_OUTPUT"
-          echo "Changed flags: rust=$rust lean=$lean"
-
-  lean:
-    needs: changes
-    if: needs.changes.outputs.lean == 'true'
-    runs-on: [self-hosted, Linux, X64, runvil]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          save-if: ${{ runner.environment == 'github-hosted' }}
-      - name: Cache hax and extraction state
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/hax
-            ~/.cache/runvil-lean/extraction-cache.json
-          key: lean-extract-${{ runner.os }}-${{ hashFiles('lean/check-extraction.sh', 'lean/extract.py') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            lean-extract-${{ runner.os }}-${{ hashFiles('lean/check-extraction.sh', 'lean/extract.py') }}-
-            lean-extract-${{ runner.os }}-
-      - name: Compare Rust extractions with checked-in Lean definitions
-        run: bash lean/check-extraction.sh
-      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
-        with:
-          lake-package-directory: lean
-          build: "true"
-          test: "true"
-          use-github-cache: ${{ runner.environment == 'github-hosted' }}
-      - name: Replay proofs in a fresh Lean kernel
-        working-directory: lean
-        run: lake env leanchecker --fresh Runvil
-
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -457,7 +407,7 @@ jobs:
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [changes, lean, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
+    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
     if: always()
     steps:
       - name: Verify every job succeeded

@@ -61,10 +61,9 @@
 //! section's first loop round freezes; after that, every offer raises.
 //! `models.infer` freezes nothing.
 //!
-//! `messages` is the section's one conversation: a list the VM creates
-//! empty at each section entry and serves as a global that no assignment
-//! can rebind. `models.loop` runs over it, and compaction rewrites it in
-//! place.
+//! Each section starts with a fresh `context`. Authors append system,
+//! user and assistant content. `models.loop` manages automatic compaction
+//! and returns the final reply or accepted stop result.
 //!
 //! Most of this crate's public items exist for `runvil-runtime`'s
 //! executor, which drives the VM and the coroutine protocol; the facade
@@ -170,9 +169,9 @@ pub use crate::program::LuaProgram;
 pub use crate::projection::project_messages;
 pub use crate::prose::{GlobalLookup, ProseState};
 pub use crate::protocol::{
-    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, CompactHint, ContentPart,
-    MessageContent, MessageRecord, ModelCall, NonEmpty, Request, TaskDelivery, TaskPhase,
-    TaskStatus, ToolCallOutcome, ToolCallRecord, YieldParse,
+    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, ContentPart, MessageContent,
+    MessageRecord, ModelCall, NonEmpty, Request, TaskDelivery, TaskPhase, TaskStatus,
+    ToolCallOutcome, ToolCallRecord, YieldParse,
 };
 pub use crate::section::{
     Library, LibraryBlock, LibraryKey, LuaBlockResult, SectionRead, SectionText,

@@ -10,6 +10,15 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn an_empty_try_receive_finishes_without_inbox_events() {
+    let mut run = rig_of("return tostring(tasks.try_receive())");
+    let (result, events) = run.finish();
+    assert_eq!(result.expect("the poll finishes"), "nil");
+    assert!(inbox_waits(&events).is_empty());
+    assert!(inbox_messages(&events).is_empty());
+}
+
+#[test]
 fn inbox_waiting_reports_the_main_chain_parking_on_an_empty_inbox_and_not_a_read_that_finds_one() {
     let mut run = rig_of(
         "local first = tasks.receive()\nlocal second = tasks.receive()\nreturn first .. second",

@@ -22,9 +22,8 @@ use crate::test_support::scenario::{chat_answer, text_of};
 /// The one section body that offers `echo`, loops once over one user
 /// message, and returns the reply.
 const ECHO_LOOP: &str = "tools.offer('tools/echo')\n\
-     messages:user('go')\n\
-     models.loop()\n\
-     return messages[#messages].content";
+     context:user('go')\n\
+     return models.loop()";
 
 /// Each record's effect kind, in order.
 fn kinds(issued: &[EffectRecord]) -> Vec<&'static str> {
@@ -61,11 +60,10 @@ fn a_section_with_catalog_offers_renders_once_before_its_first_chat_and_every_ro
     ]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('one')
+         context:user('one')
          models.loop()
-         messages:user('two')
-         models.loop()
-         return messages[#messages].content",
+         context:user('two')
+         return models.loop()",
     );
     let rig = Rig::run(
         loop_scenario(source)
@@ -104,9 +102,7 @@ fn a_section_whose_offers_name_no_catalog_tool_goes_straight_to_its_chat() {
                  return '' end))\n";
     for (offers, advertised) in [(adhoc, vec!["grab"]), ("", Vec::new())] {
         let scripted = ScriptedChat::new(vec![text("done")]);
-        let source = one_section(&format!(
-            "{offers}messages:user('go')\nmodels.loop()\nreturn messages[#messages].content"
-        ));
+        let source = one_section(&format!("{offers}context:user('go')\nreturn models.loop()"));
         let rig = Rig::run(
             loop_scenario(source)
                 .offer("echo", echo_tool())
@@ -127,11 +123,11 @@ fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools()
     let source = prompt(
         "",
         &[
-            ("Empty", "messages:user('go')\nmodels.loop()"),
+            ("Empty", "context:user('go')\nmodels.loop()"),
             (
                 "Local",
                 "tools.offer_dynamic(tools.adhoc({ name = 'grab', description = 'Local grab', stop = true }, function() return '' end))
-                 messages:user('go')
+                 context:user('go')
                  models.loop()
                  models.infer('ask')
                  return sys.id",
@@ -181,9 +177,9 @@ fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_
         "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'local_echo', description = 'Local echo' }, function() return '' end))
          tools.offer_dynamic('tools/lookup')
-         messages:user('one')
+         context:user('one')
          models.loop()
-         messages:user('two')
+         context:user('two')
          models.loop(models.get('strong'))
          return sys.id",
     );
@@ -321,17 +317,14 @@ fn each_render_names_the_entry_its_sections_tool_calls_name() {
         text("second"),
     ]);
     let calling = "tools.offer('tools/echo')\n\
-                   messages:user('go')\n\
-                   models.loop()\n\
+                   context:user('go')\n\
+                   local answer = models.loop()\n\
                    tools.call('tools/echo', { value = 'script' })";
     let source = prompt(
         "",
         &[
             ("First", calling),
-            (
-                "Second",
-                &format!("{calling}\nreturn messages[#messages].content"),
-            ),
+            ("Second", &format!("{calling}\nreturn answer")),
         ],
     );
     let rig = Rig::run(
@@ -372,9 +365,8 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
     let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('go')
-         models.loop(models.get('strong'))
-         return messages[#messages].content",
+         context:user('go')
+         return models.loop(models.get('strong'))",
     );
     let rig = Rig::run(
         loop_scenario(source)
@@ -491,10 +483,10 @@ fn a_recorded_render_answer_fed_to_a_fresh_run_sends_the_same_chat_tools() {
 fn a_dropped_render_answers_its_round_as_canceled_and_fixes_no_tools() {
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('asked')
+         context:user('asked')
          local ok, err = pcall(models.loop)
-         models.loop()
-         return tostring(ok) .. ':' .. err.kind .. '|' .. messages[#messages].content",
+         local answer = models.loop()
+         return tostring(ok) .. ':' .. err.kind .. '|' .. answer",
     );
     let run = loop_scenario(source).offer("echo", echo_tool()).into_run();
     let mut issued = Vec::new();
@@ -519,7 +511,7 @@ fn a_dropped_render_answers_its_round_as_canceled_and_fixes_no_tools() {
 fn a_render_answer_that_changes_a_catalog_tools_parameters_fails_its_round() {
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('asked')
+         context:user('asked')
          local ok, err = pcall(models.loop)
          return err.kind .. ':' .. tostring(err)",
     );
@@ -544,10 +536,10 @@ fn a_render_answer_that_changes_a_catalog_tools_parameters_fails_its_round() {
 fn a_render_answer_that_breaks_the_merge_fails_its_round_and_fixes_no_tools() {
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('asked')
+         context:user('asked')
          local ok, err = pcall(models.loop)
-         models.loop()
-         return err.kind .. ':' .. tostring(err) .. '|' .. messages[#messages].content",
+         local answer = models.loop()
+         return err.kind .. ':' .. tostring(err) .. '|' .. answer",
     );
     let run = loop_scenario(source).offer("echo", echo_tool()).into_run();
     let mut renders = 0;

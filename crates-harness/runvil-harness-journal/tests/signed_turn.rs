@@ -36,19 +36,10 @@ tools.offer(tools.adhoc({name='read_file', description='Read a file', parameters
     log('read VERSION')
     return '1.2.3'
 end))
-messages:user('What version?', {secret='local-only'})
-models.loop()
-assert(reads == 1 and #messages == 4)
-local assistant = messages[2]
-assert(assistant.content == "I'll check VERSION.")
-assert(not assistant.replay and not assistant.output and not assistant.blocks)
-local fields = {}
-for k, v in pairs(assistant) do fields[k] = v end
-local view = json.encode(fields)
-assert(not view:find('signature', 1, true) and not view:find('sig-A', 1, true))
-assert(#assistant.tool_calls == 1 and assistant.tool_calls[1].id == 'toolu_7')
-assert(messages[3].tool_call_id == 'toolu_7' and messages[3].content == '1.2.3')
-return messages[4].content
+context:user('What version?')
+local answer = models.loop()
+assert(reads == 1)
+return answer
 ```
 "#;
 

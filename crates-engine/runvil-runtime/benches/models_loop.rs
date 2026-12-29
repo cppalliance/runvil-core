@@ -59,13 +59,12 @@ fn bench_catalog(context: u32) -> ModelCatalog {
     .expect("the bench catalog has a single unique model")
 }
 
-/// One section driving `models.loop` over its `messages` list.
+/// One section driving `models.loop` over its context.
 const LOOP_PROMPT: &str = "---\nname: bench_loop\ndescription: d\nrunvil: 0\n---\n\n\
     ## Only\n\n\
     ```lua\n\
-    messages:user('hi')\n\
-    models.loop()\n\
-    return messages[#messages].content\n\
+    context:user('hi')\n\
+    return models.loop()\n\
     ```\n";
 
 /// Parses the loop prompt once for the whole benchmark.

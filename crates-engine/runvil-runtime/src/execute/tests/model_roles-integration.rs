@@ -170,7 +170,7 @@ fn a_tool_conflict_surfaces_through_pcall_before_the_first_model_round() {
         r#"
         local review = models.get("strong", {thinking = true})
         tools.offer(tools.adhoc({name = "check", description = "Check"}, function() return "ok" end))
-        messages:user("Review")
+        context:user("Review")
         local ok, err = pcall(models.loop, review)
         assert(not ok and err.code == "invalid_value", tostring(err))
         return err.reason

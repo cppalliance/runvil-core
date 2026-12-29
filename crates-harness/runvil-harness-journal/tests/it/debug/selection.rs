@@ -614,23 +614,19 @@ async fn failed_changes_keep_the_selection_and_issue_no_effects() {
 }
 
 #[tokio::test]
-async fn a_tool_exchange_without_offers_is_rejected_before_recording_chat() {
+async fn authored_tool_exchanges_are_rejected_before_recording_chat() {
     let source = REVIEW_HEADER.to_owned()
-        + "local review = models.get('default', { effort = 'highest' })
-           messages:user('read')
-           messages:assistant('', { { id = 'c1', name = 'read', arguments = { path = 'a' } } })
-           messages:tool('ok', 'c1')
-           local ok, err = pcall(models.loop, review)
-           assert(not ok)
-           return err.reason\n```\n";
+        + "context:user('read')
+           local ok = pcall(function() context:assistant('', { { id = 'c1', name = 'read', arguments = { path = 'a' } } }) end)
+           assert(not ok and context.tool == nil)
+           return 'rejected'\n```\n";
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let mut broker = ProfileBroker::new(2048);
-    Arc::get_mut(&mut broker).unwrap().info.controls.tools = ModelControlSupport::WithoutThinking;
+    let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
         .setup(broker.clone(), Arc::new(FixedTimer));
     let report = program("roles.md", &source, setup).run().await.unwrap();
-    assert_eq!(report.result.unwrap(), "conflicting_settings");
+    assert_eq!(report.result.unwrap(), "rejected");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
     let records = journal.stored_records(report.run_id).await.unwrap();
     assert!(
@@ -645,10 +641,10 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
     let source = REVIEW_HEADER.replace("models:", "uses: [acme/echo]\nmodels:")
         + "local review = models.get('default', { effort = 'highest' })
            tools.offer('echo/say')
-           messages:user('review')
-           local ok, err = pcall(models.loop, review)
-           if not ok then return err.reason end
-           return messages[#messages].content\n```\n";
+           context:user('review')
+           local ok, result = pcall(models.loop, review)
+           if not ok then return result.reason end
+           return result\n```\n";
     let host = Echo {
         calls: Arc::new(AtomicUsize::new(0)),
         barrier: Arc::new(Barrier::new(1)),

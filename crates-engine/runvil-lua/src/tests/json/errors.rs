@@ -7,7 +7,6 @@ use super::*;
 fn values_that_are_not_json_data_raise_naming_their_path_and_type() {
     let vm = json_vm();
     bind_foreign_values(&vm);
-    vm.exec("messages:user('u')");
     vm.assert_raises(&[
         (
             "json.encode({ a = { function() end } })",
@@ -22,7 +21,7 @@ fn values_that_are_not_json_data_raise_naming_their_path_and_type() {
             "json.encode: value must be JSON data, got lightuserdata",
         ),
         (
-            "json.encode({ m = messages[1] })",
+            "json.encode({ m = context })",
             "json.encode: value.m must be JSON data, got userdata",
         ),
         (

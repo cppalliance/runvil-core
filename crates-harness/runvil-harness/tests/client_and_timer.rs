@@ -55,9 +55,9 @@ fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<StreamDelta>>>) -> H
     let source = format!(
         "---\nname: chat\ndescription: Chat.\nrunvil: 0\n---\n\n## Ask\n\n```lua\n\
          assert(models.current().context == 8192)\n\
-         messages:user('{text}')\nmodels.loop()\n\
+         context:user('{text}')\nlocal answer = models.loop()\n\
          if '{text}' == 'left' then return models.infer('hold') end\n\
-         return messages[#messages].content\n```\n"
+         return answer\n```\n"
     );
     let host = Host::builder(FindTextPrompt::new("chat", source)).build();
     let prompt = host.parse("chat").unwrap();

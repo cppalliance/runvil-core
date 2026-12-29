@@ -122,13 +122,13 @@ fn a_script_call_advertises_nothing_until_the_tool_is_offered() {
                 "Before",
                 "tools.call('tools/echo', { value = 'a' })\n\
                  tools.call('tools/concrete', { value = 'b' })\n\
-                 messages:user('before')\n\
+                 context:user('before')\n\
                  models.loop()",
             ),
             (
                 "After",
                 "tools.offer('tools/echo')\n\
-                 messages:user('after')\n\
+                 context:user('after')\n\
                  models.loop()\n\
                  return 'ok'",
             ),

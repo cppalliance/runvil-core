@@ -1187,7 +1187,7 @@ const ASKS_ONCE: &str = "---\nname: asks\ndescription: d\nrunvil: 0\n\
     uses:\n  - tests/asks\n---\n\n\
     ## Only\n\n```lua\n\
     tools.offer('asks/ask')\n\
-    messages:user('ask')\n\
+    context:user('ask')\n\
     local ok, err = pcall(models.loop)\n\
     return tostring(ok) .. ':' .. err.kind\n```\n";
 
@@ -1350,7 +1350,7 @@ const STEERS_CHILD: &str = "---\nname: steers\ndescription: d\nrunvil: 0\n---\n\
     local _t, _ok, report = tasks.join_any({ child })\n\
     return report\n```\n\n\
     ## Child\n\n```lua\n\
-    messages:user('hold')\n\
+    context:user('hold')\n\
     local ok, err = pcall(models.loop)\n\
     return tostring(ok) .. ':' .. err.kind\n```\n";
 

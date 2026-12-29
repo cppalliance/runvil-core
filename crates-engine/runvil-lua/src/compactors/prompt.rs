@@ -2,7 +2,6 @@
 //! shrinking, handover prompt construction, and summary sanitization.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use runvil_types::MessageRole;
 use serde_json::Value;
@@ -12,7 +11,7 @@ use super::{
     CompactionBudget, SUMMARY_PROMPT_PREFIX, SUMMARY_RECORD_MAX_BYTES, SUMMARY_RECORD_PREFIX,
     SUMMARY_ROOM_BYTES,
 };
-use crate::protocol::{CompactHint, MessageContent, MessageRecord, ToolCallRecord};
+use crate::protocol::{MessageContent, MessageRecord, ToolCallRecord};
 
 /// Minimum summarization prompt budget in bytes for small-window models.
 const MIN_SUMMARY_PROMPT_BYTES: usize = 2_400;
@@ -96,12 +95,10 @@ pub(crate) enum ShrinkLevel {
 /// Partitioned pre-tail compaction window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PartitionedWindow {
-    /// Pinned records preserved verbatim in order after the summary record.
-    pub(crate) pinned: Vec<Arc<MessageRecord>>,
     /// Text of an earlier `meta.summary == true` record, if one was present
     /// alongside newer summarizable units.
     pub(crate) previous_summary: Option<String>,
-    /// Non-pinned units to summarize. Empty when nothing new can be
+    /// Units to summarize. Empty when nothing new can be
     /// summarized.
     pub(crate) summarizable: Vec<RecordUnit>,
 }
@@ -186,37 +183,23 @@ pub(crate) fn select_cut_point(
     0
 }
 
-/// Splits the pre-tail `window_units` into `pinned` records, an optional
-/// `previous_summary` from an earlier compaction, and `summarizable` units.
-///
-/// If the only non-pinned record in `window_units` is an existing
+/// If the only record in `window_units` is an existing
 /// `meta.summary == true` record with no newer turns beside it, returns an
 /// empty `summarizable` vector so back-to-back compactions are idempotent.
 #[must_use]
 pub(crate) fn partition_window(window_units: &[RecordUnit]) -> PartitionedWindow {
-    let mut pinned = Vec::new();
-    let mut non_pinned = Vec::new();
-    for unit in window_units {
-        if unit.compact_hint() == CompactHint::Pin {
-            pinned.extend(unit.records().iter().map(Arc::clone));
-        } else {
-            non_pinned.push(unit.clone());
-        }
-    }
-
-    if non_pinned.len() == 1
-        && let RecordUnit::Single(record) = &non_pinned[0]
+    if window_units.len() == 1
+        && let RecordUnit::Single(record) = &window_units[0]
         && is_summary_record(record)
     {
         return PartitionedWindow {
-            pinned,
             previous_summary: None,
             summarizable: Vec::new(),
         };
     }
 
     let mut previous_summary = None;
-    for unit in &non_pinned {
+    for unit in window_units {
         if let RecordUnit::Single(record) = unit
             && is_summary_record(record)
             && let MessageContent::Text(text) = &record.content
@@ -227,9 +210,8 @@ pub(crate) fn partition_window(window_units: &[RecordUnit]) -> PartitionedWindow
     }
 
     PartitionedWindow {
-        pinned,
         previous_summary,
-        summarizable: non_pinned,
+        summarizable: window_units.to_vec(),
     }
 }
 

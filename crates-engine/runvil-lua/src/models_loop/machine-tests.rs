@@ -76,7 +76,7 @@ impl<V: Clone> Machine<V> {
             (Phase::Chatting(compacted), Input::Arrived(texts)) => {
                 self.on_chat_arrived(compacted, texts)
             }
-            (Phase::Checking, Input::Arrived(texts)) => self.on_checked(texts),
+            (Phase::Checking { reply }, Input::Arrived(texts)) => self.on_checked(reply, texts),
             (
                 Phase::Compacting {
                     reason,
@@ -146,6 +146,12 @@ fn show(then: &Then<V>) -> String {
         Then::Report(ReportKind::Rejected(reason)) => format!("report rejected:{reason}"),
         Then::Report(ReportKind::Raised) => "report raised".to_owned(),
         Then::Arrivals => "arrivals".to_owned(),
+        Then::ReturnText(reply) => {
+            let MessageContent::Text(text) = &reply.content else {
+                panic!()
+            };
+            format!("text {text}")
+        }
         Then::Return(None) => "return".to_owned(),
         Then::Return(Some(value)) => format!("return {value}"),
         Then::Raise(value) => format!("raise {value}"),
@@ -285,7 +291,7 @@ fn chatting(cap: usize, list: &MessageList) -> Machine<V> {
 /// Answers the final check with no message, which returns.
 #[track_caller]
 pub(super) fn settle(machine: &mut Machine<V>) {
-    assert_eq!(show(&machine.step(arrived(&[]))), "return");
+    assert!(matches!(machine.step(arrived(&[])), Then::ReturnText(_)));
     assert!(matches!(machine.phase(), Phase::Done));
 }
 
@@ -611,7 +617,7 @@ fn messages_that_answer_a_chat_append_under_the_main_chains_line_and_send_again_
     );
     assert_eq!(
         show(&machine.step(reply("done"))),
-        "return",
+        "text done",
         "the reply spent the cap of 1, so the loop returns without the last read"
     );
     assert_eq!(
@@ -648,13 +654,13 @@ fn the_final_check_appends_late_messages_after_the_reply_and_starts_a_counted_ro
     );
     assert_eq!(
         show(&machine.step(reply("again"))),
-        "return",
+        "text again",
         "the late message's round spent the cap of 2, so no read follows its reply"
     );
     let mut capped = chatting(1, &MessageList::default());
     assert_eq!(
         show(&capped.step(reply("done"))),
-        "return",
+        "text done",
         "the round a late message would start counts, so a spent cap skips the read"
     );
     assert!(matches!(capped.phase(), Phase::Done));
@@ -696,7 +702,7 @@ fn a_tool_call_id_repeated_across_rounds_is_disambiguated_on_storage() {
         show(&machine.step(batched(&["r3", "r4", "r5"]))),
         "chat list -"
     );
-    assert_eq!(show(&machine.step(reply("done"))), "return");
+    assert_eq!(show(&machine.step(reply("done"))), "text done");
     assert_eq!(
         records(&list),
         [

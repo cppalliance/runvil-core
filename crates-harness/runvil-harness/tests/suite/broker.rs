@@ -19,9 +19,9 @@ const INFERS_THEN_CHATS: &str = "---\nname: rounds\ndescription: infers then cha
     runvil: 0\n---\n\n\
     ## Only\n\n```lua\n\
     local inferred = models.infer('infer round')\n\
-    messages:user('chat round')\n\
-    models.loop()\n\
-    return inferred .. '|' .. messages[#messages].content\n\
+    context:user('chat round')\n\
+    local answer = models.loop()\n\
+    return inferred .. '|' .. answer\n\
     ```\n";
 
 #[tokio::test]

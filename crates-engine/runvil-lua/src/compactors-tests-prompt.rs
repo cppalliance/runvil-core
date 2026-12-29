@@ -85,11 +85,11 @@ fn partition_window_is_idempotent_on_a_lone_summary_and_extracts_previous_summar
 #[test]
 fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exceed_usable_input() {
     let budget = CompactionBudget::new(Some(3_584));
-    // Usable = 3,584 tokens; pinned record alone is 16,000 bytes (~4,004 tokens > 3,584).
+    // Usable = 3,584 tokens; system record alone is 16,000 bytes (~4,004 tokens > 3,584).
     let records = vec![
+        Arc::new(system(&"p".repeat(16_000))),
         Arc::new(user("q1")),
         Arc::new(assistant("a1")),
-        with_meta(user(&"p".repeat(16_000)), json!({ "compact": "pin" })),
         Arc::new(user("q2")),
         Arc::new(assistant("a2")),
         Arc::new(user("q3")),
@@ -97,7 +97,7 @@ fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exc
     assert_eq!(
         plan_compaction_with_budget(&records, budget),
         CompactionPlan::Unchanged,
-        "when pinned + tail already exceeds usable_input, summarizing q1/a1 is futile"
+        "when system + tail already exceeds usable_input, summarizing q1/a1 is futile"
     );
 }
 
@@ -123,7 +123,11 @@ fn summary_encoding_stops_storing_bytes_at_the_last_complete_character() {
     use super::super::SUMMARY_RECORD_MAX_BYTES;
 
     for padding in 1_494..=1_500 {
-        let text = format!("{}🦀{}", "x".repeat(padding), "🦀".repeat(1_000));
+        let text = format!(
+            "{}🦀{}",
+            "x".repeat(padding),
+            "🦀".repeat(1_000)
+        );
         let full = serde_json::to_string(&text).expect("text encodes");
         let excerpt = encode_summary_record(&user(&text));
         assert_eq!(

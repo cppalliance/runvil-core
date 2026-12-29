@@ -143,12 +143,11 @@ async fn run_over(
 
 /// The Lua of a section that offers the fixture's `hello`, asks the model
 /// once, and returns the last message.
-const ASKS: &str = "tools.offer('test/hello')\nmessages:user('go')\nmodels.loop()\n\
-                    return messages[#messages].content";
+const ASKS: &str = "tools.offer('test/hello')\ncontext:user('go')\nreturn models.loop()";
 
 /// The Lua of a section that offers `hello` and returns whether its
 /// round ended, and how.
-const CATCHES: &str = "tools.offer('test/hello')\nmessages:user('go')\n\
+const CATCHES: &str = "tools.offer('test/hello')\ncontext:user('go')\n\
                        local ok, err = pcall(models.loop)\n\
                        return tostring(ok) .. ':' .. err.kind";
 
@@ -221,7 +220,7 @@ async fn a_library_tool_call_receives_the_caller_section_entry_and_model() {
     let dir = scratch("a_library_tool_call_receives_origin_and_model");
     drop(copy_fixture(&dir, "plugin"));
     let lua = "tools.offer('test/hello')\n\
-               messages:user('call the tool')\n\
+               context:user('call the tool')\n\
                models.loop()\n\
                local from_script = tools.call('test/hello', { origin = true })\n\
                return from_script";

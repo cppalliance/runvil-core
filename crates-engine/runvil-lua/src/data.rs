@@ -30,12 +30,6 @@
 //! bytes of every string they visit against the budget, each time it
 //! occurs, and a value past it is refused.
 //!
-//! A view of a message record converts to the record's JSON form, which
-//! nests and holds values and text as a table does, and can hold what an
-//! earlier conversion made of another view. Both walks count a view as
-//! that form, by its [`JsonSize`]: its nesting adds to the tables it sits
-//! under, and its values and bytes are spent from the budget.
-//!
 //! The rules hold for the tables `from_value` reads. It reads the items
 //! of a list and no other entry of that table, so what any other key of a
 //! list holds is left out of the data and is not checked.
@@ -48,9 +42,7 @@ use mlua::{Lua, LuaSerdeExt, LuaString, Table, Value};
 use serde_json::Value as Json;
 
 use crate::json::{json_of, key_refusal, key_type, missing_list_item, too_deep};
-use crate::messages::viewed_size;
 use crate::order::{FirstRefusal, listed, position};
-use crate::protocol::JsonSize;
 use crate::proxy::{key_step, view_data};
 use crate::walk_budget::{DEPTH_LIMIT, TooLarge, WalkBudget};
 
@@ -59,7 +51,7 @@ use crate::walk_budget::{DEPTH_LIMIT, TooLarge, WalkBudget};
 ///
 /// # Errors
 /// Returns a deserialize error for a value with no JSON form: a value
-/// past the budget of [`plain`], a table or a view of a record that
+/// past the budget of [`plain`], a table that
 /// [`plain`] refuses, and a value `from_value` cannot convert. Of several
 /// entries of one table to refuse, the error is that of the entry whose
 /// key comes first in the shared order of keys. A value past the budget
@@ -113,7 +105,7 @@ pub(crate) fn data_of(lua: &Lua, value: Value) -> mlua::Result<Json> {
 ///
 /// # Errors
 /// Returns a deserialize error once the walk passes its budget, and for
-/// a table or a view of a record that `from_value` would read and that
+/// a table that `from_value` would read and that
 /// the walk refuses: [`data_of`] gives that refusal its text. Returns
 /// every other failure as it is, that of reading a table and that of
 /// building a copy among them.
@@ -186,10 +178,7 @@ impl<'lua> PlainWalk<'lua> {
     /// stays as it is, or when the walk makes no copies. `live` says that
     /// `from_value` reads `value`.
     fn value(&mut self, value: &Value, live: bool) -> mlua::Result<Option<Value>> {
-        if let Some(size) = charge_value(&mut self.budget, value)? {
-            let deep = live && nests_too_deep(self.path.len(), &size);
-            return if deep { Err(refused()) } else { Ok(None) };
-        }
+        self.budget.charge_nodes(1).map_err(too_large)?;
         let table = match value {
             Value::Table(table) => table,
             Value::String(text) => {
@@ -339,9 +328,6 @@ impl Fault {
 /// on either side, so even repeated comparisons with a long winning key
 /// cost at most twice the total length of the incoming keys. No sort
 /// buffer is needed. The path quotes at most 64 bytes of a key.
-/// It does not convert a record view,
-/// which always converts: both walks count the bytes of the record's
-/// JSON form as they count those of a string.
 struct Faults<'lua> {
     lua: &'lua Lua,
     marker: Table,
@@ -363,10 +349,7 @@ impl<'lua> Faults<'lua> {
     /// says that `from_value` reads `value`: what it does not read has
     /// nothing to refuse.
     fn first(&mut self, value: &Value, live: bool) -> mlua::Result<Option<Fault>> {
-        if let Some(size) = charge_value(&mut self.budget, value)? {
-            let deep = live && nests_too_deep(self.tables.len(), &size);
-            return Ok(deep.then(|| Fault::here(too_deep())));
-        }
+        self.budget.charge_nodes(1).map_err(too_large)?;
         let table = match value {
             Value::Table(table) => table,
             Value::Nil | Value::Boolean(_) | Value::Integer(_) | Value::Number(_) => {
@@ -527,41 +510,11 @@ impl Items {
     }
 }
 
-/// The size of the JSON form of the record `value` is a view of, or
-/// `None` when `value` is no such view.
-fn record_size(value: &Value) -> Option<JsonSize> {
-    match value {
-        Value::UserData(data) => viewed_size(data),
-        _ => None,
-    }
-}
-
-/// Spends from `budget` the values `value` itself is, for both walks: one
-/// for a value that is no view of a record, and for a view the values of
-/// the record's JSON form, which count the record's own object, and the
-/// bytes of that form's text. Returns the size of that form, or `None`
-/// when `value` is no such view.
-fn charge_value(budget: &mut WalkBudget, value: &Value) -> mlua::Result<Option<JsonSize>> {
-    let size = record_size(value);
-    let values = size.as_ref().map_or(1, |size| size.values);
-    budget.charge_nodes(values).map_err(too_large)?;
-    if let Some(size) = &size {
-        budget.charge_bytes(size.bytes).map_err(too_large)?;
-    }
-    Ok(size)
-}
-
 /// Spends from `budget` the bytes of `text`, for both walks.
 fn charge_text(budget: &mut WalkBudget, text: &LuaString) -> mlua::Result<()> {
     budget
         .charge_bytes(text.as_bytes().len())
         .map_err(too_large)
-}
-
-/// Whether data of `size` that sits under `enclosing` tables nests past
-/// [`DEPTH_LIMIT`].
-fn nests_too_deep(enclosing: usize, size: &JsonSize) -> bool {
-    enclosing + size.depth > DEPTH_LIMIT
 }
 
 /// The refusal of a walk past its budget.

@@ -108,7 +108,9 @@ The result is one rule: after a join, a chain can read what the task wrote to th
 
 ## Inboxes
 
-### Every task has an inbox, and `tasks.receive()` reads it
+### Blocking and nonblocking reads share one task inbox
+
+Both reads take zero arguments and consume the oldest raw string. `tasks.try_receive()` returns `nil` immediately on an empty queue. Explicit reads compete with automatic loop steering, so a message reaches only one reader.
 
 An inbox is a queue of text messages, oldest first. The Engine has one for the main chain, which is the main walk, and one for each task. `tasks.receive()` returns the oldest message, or suspends the chain until a message is queued. A `call` child and an `execute` child read the inbox of the task they run inside. A chain inside `models.loop` reads its messages before its next model request ([Model calls and conversations](models-and-conversations.md)).
 

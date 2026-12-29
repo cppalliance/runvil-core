@@ -10,7 +10,6 @@ Review the following draft for one important omission. Answer in one sentence.
 
 ```lua
 local review = models.get("strong", { effort = "highest", max_tokens = 32768 })
-messages:user(prose .. "\n" .. (args.text or "Release the build once testing finishes."))
-models.loop(review)
-return messages[#messages].content
+context:user(prose .. "\n" .. (args.text or "Release the build once testing finishes."))
+return models.loop(review)
 ```

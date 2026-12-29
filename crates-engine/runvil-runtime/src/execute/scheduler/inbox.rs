@@ -190,6 +190,12 @@ impl Scheduler {
         self.answer_inline(chain, Ok(Answer::Arrivals(vec![text])))
     }
 
+    /// Reuse the receive answer so cancellation restores an unread message.
+    pub(super) fn dispatch_try_receive(&mut self, id: ChainIndex) -> Result<()> {
+        let text = self.inboxes.pop(&self.chains[id].task);
+        self.answer_inline(id, Ok(text.map_or(Answer::EmptyInbox, Answer::Receive)))
+    }
+
     /// Dispatches a `receive` request.
     pub(super) fn dispatch_receive(&mut self, id: ChainIndex) -> Result<()> {
         if let Some(text) = self.inboxes.pop(&self.chains[id].task) {

@@ -10,8 +10,8 @@ use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOption
 use serde_json::json;
 
 use super::{
-    LOOP_RUNNING, LoopGeneration, Machine, Phase, ReportKind, Then, act, compact_begin,
-    engine_type_name, envelope_failure, loop_begin,
+    LOOP_RUNNING, LoopGeneration, Machine, Phase, ReportKind, Then, act, engine_type_name,
+    envelope_failure, loop_begin,
 };
 use crate::compactors::OverflowReason;
 use crate::error_value::{ErrorKind, error_kind, error_table, retained_error};
@@ -109,12 +109,11 @@ fn begin_with_flag(
 fn the_entry_checks_its_arguments_in_order_with_the_shims_texts() {
     let lua = Lua::new();
     install_section_list(&lua);
-    let (begin, running, _) = begin_with_flag(&lua, 2);
-    let selection = Arc::new(Mutex::new(None));
-    let compact = compact_begin(&lua, &selection, &running).unwrap();
+    let (begin, _, _) = begin_with_flag(&lua, 2);
+
     let outcomes: Vec<String> = lua
         .load(
-            "local begin, compact, h, null = ...
+            "local begin, h, null = ...
              local function probe(entry, ...)
                local _ <close>, step, tag, value = entry(...)
                if step then step(false, 'ended') end
@@ -123,35 +122,28 @@ fn the_entry_checks_its_arguments_in_order_with_the_shims_texts() {
              return {
                probe(begin, h, nil), probe(begin, 5, nil), probe(begin, 5), probe(begin, null),
                probe(begin), probe(begin, nil), probe(begin, h),
-               probe(compact, h, nil), probe(compact, 5), probe(compact, null),
-               probe(compact), probe(compact, nil), probe(compact, h),
+
              }",
         )
-        .call((begin, compact, handle(&lua), Value::NULL))
+        .call((begin, handle(&lua), Value::NULL))
         .unwrap();
     let raise = |message: &str| format!("nil|raise|{}", refused(message));
     let loop_arity = raise("models.loop takes () or (model)");
-    let compact_arity = raise("models.compact takes () or (model)");
+
     let integer = raise("model must be a model handle, got integer");
     let userdata = raise("model must be a model handle, got userdata");
     let started = "function|yield|chat".to_owned();
-    let noop = "nil|return|nil".to_owned();
+
     assert_eq!(
         outcomes,
         [
             loop_arity.clone(),
             loop_arity,
-            integer.clone(),
-            userdata.clone(),
+            integer,
+            userdata,
             started.clone(),
             started.clone(),
             started,
-            compact_arity,
-            integer,
-            userdata,
-            noop.clone(),
-            noop.clone(),
-            noop,
         ]
     );
 }
@@ -161,7 +153,7 @@ fn every_started_loop_yields_the_sections_one_list() {
     let lua = Lua::new();
     let list = install_section_list(&lua);
     let (begin, _, _) = begin_with_flag(&lua, 2);
-    lua.load("messages:user('u')").exec().unwrap();
+    lua.load("context:user('u')").exec().unwrap();
     let (sent, served): (Value, Value) = lua
         .load(
             "local begin, h = ...
@@ -174,7 +166,7 @@ fn every_started_loop_yields_the_sections_one_list() {
         )
         .call((begin, handle(&lua)))
         .unwrap();
-    let global: Value = lua.globals().get("messages").unwrap();
+    let global = Value::UserData(crate::globals::messages(&lua).unwrap());
     assert_eq!(sent, global);
     assert_eq!(served, global);
     assert_eq!(list.to_records(), vec![crate::tests::user("u")]);
@@ -238,11 +230,11 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
     let lua = Lua::new();
     let _list = install_section_list(&lua);
     lua.load(
-        "messages:user('a prompt long enough to summarize')\
-         :assistant('a1')\
-         :user('q2')\
-         :assistant('a2')\
-         :user('q3')",
+        "context:user('a prompt long enough to summarize')\
+         ; context:assistant('a1')\
+         ; context:user('q2')\
+         ; context:assistant('a2')\
+         ; context:user('q3')",
     )
     .exec()
     .unwrap();
@@ -275,36 +267,22 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
 }
 
 #[test]
-fn loop_generation_is_inactive_during_models_compact_and_advances_per_models_loop() {
+fn loop_generation_advances_per_models_loop() {
     let lua = Lua::new();
     let _list = install_section_list(&lua);
-    lua.load(
-        "messages:user('a prompt long enough to summarize')\
-         :assistant('a1')\
-         :user('q2')\
-         :assistant('a2')\
-         :user('q3')",
-    )
-    .exec()
-    .unwrap();
-    let (begin, running, generation) = begin_with_flag(&lua, 2);
-    let selection = Arc::new(Mutex::new(None));
-    let compact = compact_begin(&lua, &selection, &running).unwrap();
+
+    let (begin, _, generation) = begin_with_flag(&lua, 2);
+
     let gen_ref = Arc::clone(&generation);
     let active_gen = lua
         .create_function(move |_, ()| Ok(gen_ref.active_generation()))
         .unwrap();
     let results: Vec<String> = lua
         .load(
-            "local begin, compact, active_gen = ...
+            "local begin, active_gen = ...
              local out = {}
              out[#out + 1] = tostring(active_gen())
-             do
-               local _ <close>, cstep, ctag = compact()
-               assert(ctag == 'yield', 'compact suspends on infer')
-               out[#out + 1] = tostring(active_gen())
-               cstep(true, 'short summary')
-             end
+
              do
                local _ <close>, lstep, ltag = begin()
                assert(ltag == 'yield', 'loop suspends on chat')
@@ -320,9 +298,9 @@ fn loop_generation_is_inactive_during_models_compact_and_advances_per_models_loo
              out[#out + 1] = tostring(active_gen())
              return out",
         )
-        .call((begin, compact, active_gen))
+        .call((begin, active_gen))
         .unwrap();
-    assert_eq!(results, ["nil", "nil", "1", "nil", "2", "nil"]);
+    assert_eq!(results, ["nil", "1", "nil", "2", "nil"]);
 }
 
 #[test]
@@ -395,7 +373,9 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
             CancelHook::default(),
         );
         if checking {
-            machine.phase = Phase::Checking;
+            machine.phase = Phase::Checking {
+                reply: Arc::new(crate::tests::user("candidate")),
+            };
         }
         let then = machine.step_values(&lua, envelope).unwrap();
         assert!(matches!(then, Then::Chat { .. }));
@@ -410,7 +390,9 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
         false,
         CancelHook::default(),
     );
-    machine.phase = Phase::Checking;
+    machine.phase = Phase::Checking {
+        reply: Arc::new(crate::tests::user("candidate")),
+    };
     let refusal = machine
         .step_values(&lua, failed)
         .expect_err("a failed answer to the final check holds no messages");
@@ -512,7 +494,7 @@ fn act_names_each_call_return_and_raise_with_its_values() {
     );
     assert_eq!(
         action(&lua, Then::Return(None)),
-        tagged("return", Vec::new())
+        tagged("return", vec![Value::Nil])
     );
     assert_eq!(
         action(&lua, Then::Return(Some(value("done")))),

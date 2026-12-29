@@ -38,9 +38,8 @@ const PATIENT: &str = concat!(
 const CHATS: &str = concat!(
     "---\nname: chats\ndescription: Says hello to the model\nrunvil: 0\n",
     "---\n\n## Only\n\n```lua\n",
-    "messages:user('Hello, desk.')\n",
-    "models.loop(models.get('default'))\n",
-    "return messages[#messages].content\n",
+    "context:user('Hello, desk.')\n",
+    "return models.loop(models.get('default'))\n",
     "```\n",
 );
 
@@ -49,9 +48,8 @@ const CHATS: &str = concat!(
 const CHATS_AGAIN: &str = concat!(
     "---\nname: chats-again\ndescription: Says goodbye to the model\nrunvil: 0\n",
     "---\n\n## Only\n\n```lua\n",
-    "messages:user('Goodbye, desk.')\n",
-    "models.loop(models.get('default'))\n",
-    "return messages[#messages].content\n",
+    "context:user('Goodbye, desk.')\n",
+    "return models.loop(models.get('default'))\n",
     "```\n",
 );
 

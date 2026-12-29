@@ -1,5 +1,5 @@
 //! Deterministic conversation pruning primitives: atomic tool-call unit
-//! grouping, `meta.compact = "discard"` removal, completed tool-argument
+//! grouping, completed tool-argument
 //! elision, and old tool-output clipping.
 
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use runvil_types::{BlockContent, Message, MessageBlock, MessageRole, ToolCall, T
 use serde_json::{Map, Value};
 
 use super::{CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, record_chars};
-use crate::protocol::{CompactHint, MessageContent, MessageRecord, ToolCallRecord};
+use crate::protocol::{MessageContent, MessageRecord, ToolCallRecord};
 
 /// Minimum UTF-8 byte length of a JSON string argument leaf before
 /// [`elide_completed_tool_args`] replaces it on an older completed tool batch.
@@ -53,19 +53,18 @@ pub(crate) enum RecordUnit {
 
 impl RecordUnit {
     /// Provider replay may authenticate the surrounding exchange. Keep it
-    /// intact until the whole unit is summarized or discarded.
+    /// intact until the whole unit is summarized.
     fn can_trim(&self) -> bool {
-        self.compact_hint() != CompactHint::Pin
-            && !self
-                .records()
-                .iter()
-                .flat_map(|record| &record.output)
-                .any(|message| {
-                    message.replay.is_some()
-                        || message.blocks.iter().any(|block| {
-                            block.replay.is_some() || matches!(block.kind, BlockContent::Opaque(_))
-                        })
-                })
+        !self
+            .records()
+            .iter()
+            .flat_map(|record| &record.output)
+            .any(|message| {
+                message.replay.is_some()
+                    || message.blocks.iter().any(|block| {
+                        block.replay.is_some() || matches!(block.kind, BlockContent::Opaque(_))
+                    })
+            })
     }
 
     /// The records this unit contains, in conversation order.
@@ -75,14 +74,6 @@ impl RecordUnit {
             RecordUnit::Single(record) => std::slice::from_ref(record),
             RecordUnit::ToolBatch(batch) => batch,
         }
-    }
-
-    /// The unit's effective [`CompactHint`]: [`CompactHint::Pin`] if any
-    /// member is pinned, [`CompactHint::Discard`] if the unit is discardable,
-    /// and [`CompactHint::Default`] otherwise.
-    #[must_use]
-    pub(crate) fn compact_hint(&self) -> CompactHint {
-        unit_hint(self.records())
     }
 
     /// Whether this unit is a `MessageRole::User` record.
@@ -139,28 +130,6 @@ fn starts_batch(record: &MessageRecord) -> bool {
     record.role == MessageRole::Assistant && !record.tool_calls.is_empty()
 }
 
-fn unit_hint(unit: &[Arc<MessageRecord>]) -> CompactHint {
-    let Some((first, rest)) = unit.split_first() else {
-        return CompactHint::Default;
-    };
-    let hint = first.compact_hint();
-    if rest.is_empty() {
-        return hint;
-    }
-    if hint == CompactHint::Pin || rest.iter().any(|r| r.compact_hint() == CompactHint::Pin) {
-        return CompactHint::Pin;
-    }
-    if hint == CompactHint::Discard
-        || rest
-            .iter()
-            .all(|r| r.compact_hint() == CompactHint::Discard)
-    {
-        CompactHint::Discard
-    } else {
-        CompactHint::Default
-    }
-}
-
 fn own_unit(unit: &[Arc<MessageRecord>]) -> RecordUnit {
     if starts_batch(&unit[0]) {
         RecordUnit::ToolBatch(unit.to_vec())
@@ -169,33 +138,8 @@ fn own_unit(unit: &[Arc<MessageRecord>]) -> RecordUnit {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn group_units(records: &[Arc<MessageRecord>]) -> Vec<RecordUnit> {
     unit_slices(records).map(own_unit).collect()
-}
-
-/// Retain one reference per surviving record and no discarded records.
-pub(super) fn pruned_units(records: &[Arc<MessageRecord>]) -> (Vec<RecordUnit>, bool) {
-    let mut units = Vec::new();
-    let mut changed = false;
-    for unit in unit_slices(records) {
-        if unit_hint(unit) == CompactHint::Discard {
-            changed = true;
-            continue;
-        }
-        // A partial history can contain an orphan result. If a removed
-        // record separated it from a batch, flattening and regrouping
-        // would attach it to that batch.
-        if let [record] = unit
-            && record.role == MessageRole::Tool
-            && let Some(RecordUnit::ToolBatch(batch)) = units.last_mut()
-        {
-            batch.push(Arc::clone(record));
-        } else {
-            units.push(own_unit(unit));
-        }
-    }
-    (units, changed)
 }
 
 /// Flattens `units` back into a `Vec<Arc<MessageRecord>>`.
@@ -213,20 +157,9 @@ pub(crate) fn flatten_units(
     out
 }
 
-/// Drops any record or atomic tool-call unit marked [`CompactHint::Discard`]
-/// from `records`, preserving any unit that has a [`CompactHint::Pin`] member.
-#[must_use]
-pub(crate) fn prune_discard(records: &[Arc<MessageRecord>]) -> Vec<Arc<MessageRecord>> {
-    unit_slices(records)
-        .filter(|unit| unit_hint(unit) != CompactHint::Discard)
-        .flatten()
-        .cloned()
-        .collect()
-}
-
 /// Elides string argument leaves of at least [`ELIDE_ARG_MIN_BYTES`] bytes on
 /// completed tool-call batches older than the newest `keep_recent_batches`
-/// batches, preserving path and identifier keys and any pinned unit.
+/// batches, preserving path and identifier keys.
 #[must_use]
 pub(crate) fn elide_completed_tool_args(
     units: &mut [RecordUnit],
@@ -370,7 +303,6 @@ fn elide_json_value(value: &Value) -> Value {
 /// Clips `MessageRole::Tool` outputs exceeding [`CLIP_OUTPUT_MIN_BYTES`] bytes on
 /// completed tool-call batches older than the newest `keep_recent_batches`
 /// batches, preserving head and tail excerpts on UTF-8 boundaries and
-/// leaving pinned units untouched.
 #[must_use]
 pub(crate) fn clip_old_tool_outputs(units: &mut [RecordUnit], keep_recent_batches: usize) -> bool {
     trim_old_batches(units, keep_recent_batches, clip_batch)

@@ -22,9 +22,8 @@ fn grab_loop(handler: &str) -> String {
         "tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value', parameters = {{ value = 'string' }} }}, function(args)
            {handler}
          end))
-         messages:user('Use the tool.')
-         models.loop()
-         return messages[#messages].content"
+         context:user('Use the tool.')
+         return models.loop()"
     ))
 }
 
@@ -74,9 +73,9 @@ fn adhoc_tool_multiple_calls_in_one_response_all_run() {
            calls[#calls + 1] = args.value
            return 'ok ' .. args.value
          end))
-         messages:user('Use the tool.')
-         models.loop()
-         return table.concat(calls, ',') .. '|' .. messages[#messages].content",
+         context:user('Use the tool.')
+         local answer = models.loop()
+         return table.concat(calls, ',') .. '|' .. answer",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
@@ -169,7 +168,7 @@ fn a_handler_that_calls_jump_fails_the_run() {
     let only = "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)
                   jump('../Other')
                 end))
-                messages:user('Use the tool.')
+                context:user('Use the tool.')
                 models.loop()
                 return 'no jump'";
     let trace = loop_scenario(prompt("", &[("Only", only), OTHER]))
@@ -210,7 +209,7 @@ fn a_saved_jump_reference_is_refused_in_a_handler_the_script_calls() {
 fn a_saved_jump_reference_is_refused_in_a_handler_the_model_calls() {
     let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let only = format!(
-        "{SAVED_JUMP_GRAB}messages:user('Use the tool.')\n\
+        "{SAVED_JUMP_GRAB}context:user('Use the tool.')\n\
          models.loop()\n\
          return 'no jump'"
     );
@@ -263,7 +262,7 @@ fn jump_works_in_the_same_block_after_the_loop_returns() {
     let only = "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)
                   return 'got ' .. args.value
                 end))
-                messages:user('Use the tool.')
+                context:user('Use the tool.')
                 models.loop()
                 jump('../Other')";
     let trace = loop_scenario(prompt("", &[("Only", only), OTHER]))
@@ -303,9 +302,8 @@ fn a_model_call_to_an_offered_catalog_name_never_reaches_an_unoffered_adhoc_tool
     let source = one_section(
         "tools.adhoc({ name = 'tools_concrete', description = 'Local concrete' }, function() return 'local' end)
          tools.offer('tools/concrete')
-         messages:user('Use the tool.')
-         models.loop()
-         return messages[#messages].content",
+         context:user('Use the tool.')
+         return models.loop()",
     );
     let trace = loop_scenario(source)
         .offer("tools_concrete", tool)
@@ -333,9 +331,8 @@ fn an_adhoc_tool_may_take_an_offered_wire_name_and_wins_in_scope() {
     let source = one_section(
         "tools.offer('tools/concrete')
          tools.offer(tools.adhoc({ name = 'tools_concrete', description = 'Local concrete' }, function() return 'local' end))
-         messages:user('Use the tool.')
-         models.loop()
-         return messages[#messages].content",
+         context:user('Use the tool.')
+         return models.loop()",
     );
     let trace = loop_scenario(source)
         .offer("tools_concrete", tool)

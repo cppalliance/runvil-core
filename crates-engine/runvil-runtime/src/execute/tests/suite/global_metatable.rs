@@ -89,7 +89,7 @@ fn a_strict_metatable_raises_its_own_error_while_the_guard_serves_args_prose_and
             assert(err:find(']:2: undefined global undefined_here', 1, true), 'the error names the reading line: ' .. err)
             assert(args.query == 'x', 'the guard serves args, not the strict handler')
             assert(prose == 'Hi.', 'the guard serves prose, not the strict handler')
-            assert(#messages == 0, 'the guard serves messages, not the strict handler')
+            context:user('guarded')
             return 'strict'
             ```",
         )

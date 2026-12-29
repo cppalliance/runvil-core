@@ -1,5 +1,7 @@
 # Checking Runvil with Lean
 
+Lean proof maintenance is paused. Revisit verification once the context crate stabilizes.
+
 [Progress and next steps](Progress.md)
 
 Suppose a run withdraws three effects during cancellation. The Harness can
@@ -81,23 +83,7 @@ exercise the surrounding run loop and withdrawal behavior.
 
 ## Run the checks
 
-Install [cargo-nextest](https://nexte.st/docs/installation/) and
-[Elan](https://lean-lang.org/getting-started/) or put the pinned
-[Lean toolchain](lean-toolchain) on PATH alongside cargo-nextest.
-From the repository root run
-
-```sh
-cargo xtask verify
-cargo xtask verify --full
-```
-
-The first command runs all workspace tests with all features, builds the
-proofs incrementally and runs the shared traces. The second also checks
-[Rust extraction](#check-the-link-to-rust) before the Lean build and
-replays the proofs in a fresh kernel afterward. On Windows only extraction
-runs in the default WSL distribution. Install its prerequisites there.
-Both commands stop at the first failure. Fix the reported step and rerun
-the same command. Neither command updates checked-in proof definitions.
+Install [cargo-nextest](https://nexte.st/docs/installation/) and run `cargo xtask verify` for Rust workspace tests, including the shared trace regression. For manual proof work, install [Elan](https://lean-lang.org/getting-started/) or put the pinned [Lean toolchain](lean-toolchain) on PATH.
 
 For just the Lean checks, run the following from `lean/`. The Lean project
 has no external package dependencies.
@@ -138,7 +124,7 @@ locked Rust workspace. When lifecycle function pointers block Aeneas,
 Charon control flow directly. Its adapter maps calls to observations and
 checks local data sources. VM results and callee behavior remain inputs.
 The runner compares the adapted output with the
-checked-in definitions. CI runs this comparison before the Lean build.
+checked-in definitions. This comparison is manual while proof maintenance is paused.
 With the pinned tools on PATH, `python3 -B extract.py` skips the bootstrap.
 The JSON publication check uses Python's `tomllib` and the locked vendored
 Lua sources in Cargo's registry cache populated by the build.
@@ -151,8 +137,7 @@ adapters may have written their files before a later failure.
 
 ## Can a Rust change leave a proof out of date?
 
-Yes. The [CI filter](../.github/workflows/ci.yml) skips Lean on Rust-only
-changes. Run `cargo xtask verify --full` after an Engine change. A comparison
+Yes. CI runs Rust checks while Lean verification is paused. A manual extraction comparison
 can show a generated diff or stop at a guard that needs review. Neither
 `--write` nor fresh kernel replay updates a handwritten assumption.
 

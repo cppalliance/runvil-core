@@ -56,6 +56,23 @@ fn messages_delivered_before_the_call_return_at_once_oldest_first() {
 }
 
 #[test]
+fn try_receive_rejects_arguments_then_reads_fifo_including_empty_text() {
+    let mut run = rig_of(
+        "assert(not pcall(tasks.try_receive, nil))\n\
+         assert(not pcall(tasks.try_receive, 'x', 'y'))\n\
+         assert(tasks.try_receive() == '')\n\
+         assert(tasks.try_receive() == 'next')\n\
+         assert(tasks.try_receive() == nil)\n\
+         return 'done'",
+    );
+    let _ = run.deliver(String::new());
+    let _ = run.deliver("next".to_owned());
+    let (result, unread) = run.done();
+    assert_eq!(result.expect("the empty read returns immediately"), "done");
+    assert!(unread.is_empty());
+}
+
+#[test]
 fn messages_delivered_before_the_first_step_wait_in_the_inbox() {
     let mut run = rig_of("return tasks.receive() .. '|' .. tasks.receive()");
     let _ = run.deliver("early".to_owned());

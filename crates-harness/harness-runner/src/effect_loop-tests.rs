@@ -1190,7 +1190,7 @@ async fn an_unavailable_handle_or_incompatible_live_binding_fails_before_dispatc
             "models: { strong: { min_context: 8192 } }\n",
             "return models.infer(models.get('strong'), 'minimum')",
         ),
-        ("", "messages:user(string.rep('x', 5000))\nmodels.loop()"),
+        ("", "context:user(string.rep('x', 5000))\nmodels.loop()"),
     ] {
         let resolver = Resolver::new(Replay::Live, Lookup::Return);
         let report = with_lua(resolver.setup(), front, lua).run().await.unwrap();
@@ -1220,7 +1220,7 @@ impl LiveServices for RenderGuard {
 fn guarded_render(resolver: &Arc<Resolver>, guard: Arc<RenderGuard>) -> (Harness, Arc<Probe>) {
     let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
         ## Only\n\n```lua\ntasks.fanout('Worker', {'one', 'two'})\nreturn 'continued'\n```\n\n\
-        ### Worker\n\n```lua\ntools.offer('probe/read')\nmessages:user(item)\n\
+        ### Worker\n\n```lua\ntools.offer('probe/read')\ncontext:user(item)\n\
         pcall(models.loop)\nreturn tools.call('probe/read')\n```\n";
     let probe = Arc::new(Probe::default());
     NEXT_PROBE.set(Some(Arc::clone(&probe)));
@@ -1339,7 +1339,7 @@ async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
         let resolver = Resolver::new(Replay::Live, Lookup::Return);
         let source = format!(
             "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
-            ## Only\n\n```lua\ntools.offer('probe/read')\nmessages:user('hello')\n\
+            ## Only\n\n```lua\ntools.offer('probe/read')\ncontext:user('hello')\n\
             models.loop(models.get('{role}'))\nreturn 'done'\n```\n"
         );
         let probe = Arc::new(Probe::default());

@@ -37,28 +37,28 @@ fn worker(name: &str, tool: &str, order: &str) -> String {
     format!(
         "## {name}\n\n```lua\n\
          tools.offer('{tool}')\n\
-         messages:user('{order}')\n\
-         models.loop()\n\
-         return messages[3].content\n```\n\n"
+         context:user('{order}')\n\
+         return models.loop()\n```\n\n"
     )
 }
 
 /// A broker whose model obeys the user message of each loop, an order of
 /// the form `<wire name> <path> <text>`: the loop's first round calls
-/// that tool with that path and text, and its next round replies `done`.
+/// that tool with that path and text, and its next round echoes the tool result.
 fn obeying() -> ScriptedBroker {
     ScriptedBroker::new(|_round, messages| {
-        let called = messages
+        let result = messages
             .iter()
-            .any(|message| message.role() == MessageRole::Tool);
+            .find(|message| message.role() == MessageRole::Tool)
+            .map(|message| message.content().to_owned());
         let order = messages
             .iter()
             .find(|message| message.role() == MessageRole::User)
             .map(|message| message.content().to_owned())
             .unwrap_or_default();
         Box::pin(async move {
-            if called {
-                return reply("done");
+            if let Some(result) = result {
+                return reply(result);
             }
             let mut words = order.split(' ');
             let mut word = || words.next().unwrap_or_default().to_owned();

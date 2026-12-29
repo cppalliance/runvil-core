@@ -19,10 +19,9 @@ fn a_failing_bound_tool_counts_toward_the_clean_exit() {
     ]);
     let source = one_section(
         "tools.offer('tools/failing')
-         messages:user('try the tool')
+         context:user('try the tool')
          local result = models.loop()
-         return tostring(result) .. '|' .. #messages .. '|' .. messages[3].role \
-         .. '|' .. messages[4].role .. ':' .. messages[4].content",
+         return tostring(result)",
     );
     let trace = loop_scenario(source)
         .offer("fail", failing_tool())
@@ -30,7 +29,7 @@ fn a_failing_bound_tool_counts_toward_the_clean_exit() {
         .run();
     let out = trace.text();
     assert_eq!(
-        out, "nil|4|tool|assistant:",
+        out, "",
         "the failing tool counts as tool work for the clean exit: {out}"
     );
     assert_eq!(
@@ -58,13 +57,13 @@ fn a_raising_adhoc_handler_in_a_batch_stops_later_calls_and_leaves_messages_unco
            if count == 2 then error(own) end
            return 'grabbed ' .. args.value
          end))
-         messages:user('grab twice')
+         context:user('grab twice')
          local ok, err = pcall(models.loop)
          return tostring(ok) .. '|' .. tostring(err == own) .. '|' .. count \
-         .. '|' .. #messages .. '|' .. messages[1].role",
+         ",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "false|true|2|1|user");
+    assert_eq!(trace.text(), "false|true|2");
     assert!(
         trace
             .loop_details()
@@ -81,9 +80,9 @@ fn a_raising_adhoc_handler_in_a_batch_stops_later_calls_and_leaves_messages_unco
 fn a_dropped_model_issued_call_raises_canceled_at_the_loop_call_site() {
     let source = one_section(
         "tools.offer('tools/echo')
-         messages:user('asked')
+         context:user('asked')
          local ok, err = pcall(models.loop)
-         return tostring(ok) .. ':' .. err.kind .. '|' .. #messages .. '|' .. messages[1].role",
+         return tostring(ok) .. ':' .. err.kind",
     );
     let mut run = loop_scenario(source).offer("echo", echo_tool()).into_run();
     let (render, effect) = only_effect(run.step());
@@ -101,7 +100,7 @@ fn a_dropped_model_issued_call_raises_canceled_at_the_loop_call_site() {
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => panic!("the caught drop ends the section: {other:?}"),
     };
-    assert_eq!(text_of(result), "false:canceled|1|user");
+    assert_eq!(text_of(result), "false:canceled");
 }
 
 #[test]
@@ -118,12 +117,12 @@ fn an_adhoc_tools_first_return_value_is_its_text_and_nil_is_empty() {
         "tools.offer(tools.adhoc({ name = 'none', description = 'Returns nothing' }, function() end))
          tools.offer(tools.adhoc({ name = 'num', description = 'Returns a number' }, function() return 42 end))
          tools.offer(tools.adhoc({ name = 'two', description = 'Returns two values' }, function() return 'first', 'second' end))
-         messages:user('call all three')
-         models.loop()
-         return '[' .. messages[3].content .. ']|' .. messages[4].content .. '|' .. messages[5].content",
+         context:user('call all three')
+         return models.loop()",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    assert_eq!(trace.text(), "[]|42|first");
+    assert_eq!(scripted.requests()[1].tool_contents(), ["", "42", "first"]);
+    assert_eq!(trace.text(), "done");
 }
 
 #[test]
@@ -133,7 +132,7 @@ fn an_adhoc_tool_canceled_mid_handler_reports_no_failed_tool_call() {
         "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)
            while true do end
          end))
-         messages:user('Use the tool.')
+         context:user('Use the tool.')
          models.loop()
          return 'unreachable'",
     );
@@ -164,9 +163,8 @@ fn the_scheduler_reports_the_whole_trace_of_a_bound_round_an_adhoc_round_and_a_r
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
-         messages:user('use both tools')
-         models.loop()
-         return messages[#messages].content",
+         context:user('use both tools')
+         return models.loop()",
     );
     let trace = loop_scenario(source.build())
         .offer("echo", echo_tool())

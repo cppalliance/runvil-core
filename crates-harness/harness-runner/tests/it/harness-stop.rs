@@ -57,7 +57,7 @@ const CHATS: &str = "---\nname: chats\ndescription: d\nrunvil: 0\n\
     ## Conversation\n\n```lua\n\
     tools.offer('harness/hold')\n\
     while true do\n\
-    \x20   messages:user(tasks.receive())\n\
+    \x20   context:user(tasks.receive())\n\
     \x20   pcall(function() return models.loop() end)\n\
     end\n```\n";
 
@@ -68,7 +68,7 @@ const LOOPS_ONCE: &str = "---\nname: loops\ndescription: d\nrunvil: 0\n\
     ---\n\n\
     ## Only\n\n```lua\n\
     tools.offer('harness/hold')\n\
-    messages:user('hold twice')\n\
+    context:user('hold twice')\n\
     local ok, err = pcall(models.loop)\n\
     return tostring(ok) .. ':' .. err.kind\n```\n";
 

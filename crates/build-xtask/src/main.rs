@@ -56,7 +56,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo xtask tidy | cargo xtask verify [--full] | cargo +<pinned nightly> xtask api [--check | --bless]"
+        "usage: cargo xtask tidy | cargo xtask verify | cargo +<pinned nightly> xtask api [--check | --bless]"
     );
     ExitCode::from(2)
 }

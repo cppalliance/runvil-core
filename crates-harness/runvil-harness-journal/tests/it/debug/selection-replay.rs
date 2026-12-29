@@ -36,6 +36,16 @@ impl InferenceBroker for SmallBroker {
         {
             "condensed"
         } else {
+            if self.calls.load(Ordering::SeqCst) == 1 {
+                // The summary and the retained user fragment form one projected message.
+                assert_eq!(request.messages().len(), 3);
+                assert_eq!(
+                    request.messages()[0].content(),
+                    "Summary of the earlier conversation: condensed\n\nq2"
+                );
+                assert_eq!(request.messages()[1].content(), "a2");
+                assert_eq!(request.messages()[2].content(), "y".repeat(3200));
+            }
             "answered"
         };
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -190,20 +200,13 @@ async fn a_caught_effort_refusal_replays_before_default_inference() {
 async fn near_limit_compaction_replays_the_summary_before_the_chat() {
     let source = "---\nname: roles\ndescription: Compact near the limit\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
-        messages:user(string.rep('x', 9600))\n\
-        messages:assistant('a1')\n\
-        messages:user('q2')\n\
-        messages:assistant('a2')\n\
-        messages:user(string.rep('y', 3200))\n\
-        models.loop()\n\
-        assert(#messages == 5 and messages[1].meta.summary)\n\
-        return messages[1].content .. '|' .. messages[#messages].content\n```\n";
-    replay_decisions(
-        source,
-        "Summary of the earlier conversation: condensed|answered",
-        &["infer", "chat"],
-    )
-    .await;
+        context:user(string.rep('x', 9600))\n\
+        context:assistant('a1')\n\
+        context:user('q2')\n\
+        context:assistant('a2')\n\
+        context:user(string.rep('y', 3200))\n\
+        return models.loop()\n```\n";
+    replay_decisions(source, "answered", &["infer", "chat"]).await;
 }
 
 #[tokio::test]
@@ -372,15 +375,13 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
 }
 
 #[tokio::test]
-async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_tool_arguments() {
+async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_content() {
     let source = "---\nname: roles\ndescription: Compare quotes\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
-        messages:user('Get a quote')\n\
+        context:user('Get a quote')\n\
         local quote = { model = 'sedan', provider = 'dealer', attribution = 'author', model_decisions = 'manual' }\n\
-        messages:assistant('', { { id = 'c1', name = 'quote', arguments = quote } })\n\
-        messages:tool('100', 'c1')\n\
-        models.loop()\n\
-        return messages[#messages].content\n```\n";
+        context:user(json.encode(quote))\n\
+        return models.loop()\n```\n";
     let path = journal_path("replay_labels");
     let journal = Journal::open(&path).await.unwrap();
     let setup = journal

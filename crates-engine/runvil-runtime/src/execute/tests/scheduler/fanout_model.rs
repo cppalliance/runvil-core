@@ -64,15 +64,14 @@ fn a_c_boundary_yield_error_in_models_loop_clears_loop_running() {
     let scripted = ScriptedChat::new(vec![text("recovered")]);
     let md = sections(&[(
         "## Main",
-        "messages:user('hi')\n\
+        "context:user('hi')\n\
          local ok = pcall(function()\n\
            string.gsub('a', 'a', function()\n\
              models.loop()\n\
            end)\n\
          end)\n\
          assert(not ok, 'yielding inside string.gsub must raise a C-boundary error')\n\
-         models.loop()\n\
-         return messages[#messages].content",
+         return models.loop()",
     )]);
     let trace = chain_scenario(&md).chat(&scripted).run();
     assert_eq!(

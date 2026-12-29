@@ -83,7 +83,7 @@ Try the prompt against the smallest deployment you expect. A local model loaded 
 
 Call a known operation directly with `tools.call`. When the model needs to investigate, offer only the tools it needs before the first `models.loop()` round. A new section gives you fresh messages and tool offers.
 
-For an ordinary answer, read `messages[#messages].content` after the loop. For a validated answer, offer a stop tool and save the loop's return value. Reject invalid submissions with a reason the model can act on. A plain reply then triggers a reminder. See `engine/tools` for a complete handler.
+Append the question with `context:user(prose)` and use `return models.loop()` for the final answer. For a validated answer, offer a stop tool and save the loop's return value. Reject invalid submissions with a reason the model can act on. A plain reply then triggers a reminder. See `engine/tools` for a complete handler.
 
 ## Test the boundary
 

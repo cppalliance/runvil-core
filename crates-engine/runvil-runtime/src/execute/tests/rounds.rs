@@ -23,9 +23,9 @@ use crate::test_support::scenario::{pass_through, text_of};
 /// closing reply.
 const INFER_THEN_LOOP: &str = "tools.offer('tools/echo')\n\
     local first = models.infer('first')\n\
-    messages:user('second')\n\
-    models.loop()\n\
-    return first .. '|' .. messages[#messages].content";
+    context:user('second')\n\
+    local answer = models.loop()\n\
+    return first .. '|' .. answer";
 
 /// The round numbered `id`, dispatched with `origin`.
 fn round(id: u64, origin: InferenceRoundOrigin) -> InferenceRound {
@@ -157,10 +157,8 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
 fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
     let prompt = one_section(
         "tools.offer('tools/echo')\n\
-         messages:user('go')\n\
-         models.loop()\n\
-         local seen = json.encode(messages[2].tool_calls)\n\
-         return seen .. '|' .. messages[#messages].content",
+         context:user('go')\n\
+         return models.loop()",
     );
     let run = loop_scenario(prompt).offer("echo", echo_tool()).into_run();
     let call_1 = ToolCall::from_parts("call_0", "echo", json!({ "value": "one" })).expect("call 1");
@@ -212,12 +210,7 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
         other => panic!("unexpected effect: {other:?}"),
     });
-    let output = text_of(result);
-    assert!(
-        !output.contains("thought_signature") && !output.contains("c2lnXzA="),
-        "Lua messages[i].tool_calls view must not leak wire thought_signature: {output}"
-    );
-    assert!(output.ends_with("|done"), "unexpected output: {output}");
+    assert_eq!(text_of(result), "done");
     assert_eq!(chat_messages.len(), 2);
     let round2_calls = &chat_messages[1][1].blocks;
     assert_eq!(round2_calls[0].replay.as_ref(), Some(&signature));
@@ -232,7 +225,7 @@ fn signed_turn() -> InferenceResponse {
 }
 
 #[test]
-fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits() {
+fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
     let mut output = signed_turn().output().to_vec();
     let mut more = Message::new(
         MessageRole::Assistant,
@@ -289,32 +282,12 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
         local ran = 0
         tools.offer(tools.adhoc({name='read_file',description='read',parameters={path='string'}}, function(args)
             ran = ran + 1
-            assert(#messages == (ran <= 2 and 1 or 4))
             return args.path
         end))
-        messages:user('go', {secret='local-only'})
-        models.loop()
-        assert(ran == 4 and #messages == 8)
-        assert(messages[2].content == "I'll check VERSION. Next.")
-        assert(#messages[2].tool_calls == 2 and messages[5].tool_calls[1].id == 'toolu_7_2')
-        assert(messages[6].tool_call_id == 'toolu_7_2' and messages[7].tool_call_id == 'another_2')
-        local assistant, first, second = messages[5], messages[6], messages[7]
-        assert(not assistant.replay and not assistant.output and not assistant.blocks)
-        local fields = {}
-        for key, value in pairs(assistant) do fields[key] = value end
-        local view = json.encode(fields)
-        assert(fields.content == assistant.content and #fields.tool_calls == 2)
-        assert(not pcall(function() assistant.content = 'new' end))
-        fields.tool_calls[1].id = 'mutated'
-        for _, private in ipairs({'private-item','checking','provider_search','sig-A'}) do
-            assert(not view:find(private,1,true))
-        end
-        messages:replace(2,4, messages[2], messages[3], messages[4])
-        messages:replace(5,8)
-        messages:append(assistant):append(first):append(second)
-        messages:append({role='user',content='next',replay='forged',output='forged'})
-        models.loop()
-        return messages[#messages].content
+        context:user('go')
+        assert(models.loop() == 'finished' and ran == 4)
+        context:user('next')
+        return models.loop()
     "#,
     );
     let run = loop_scenario(source).into_run();
@@ -347,6 +320,7 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
         ]);
         assert_eq!(request.messages, expected);
     }
+    expected.push(Message::assistant("finished"));
     expected.push(Message::user("next"));
     assert_eq!(requests[3].messages, expected);
     let mixed_replies: Vec<_> = events
@@ -379,12 +353,10 @@ fn provider_only_turns_are_replayed_without_local_dispatch() {
     let original = response.output()[0].clone();
     let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response)), text("done")]);
     let source = one_section(
-        "messages:user('go')
+        "context:user('go')
          models.loop()
-         assert(#messages == 2 and messages[2].tool_calls == nil)
-         messages:user('again')
-         models.loop()
-         return messages[4].content",
+         context:user('again')
+         return models.loop()",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "done");
@@ -403,9 +375,9 @@ fn interrupted_batches_never_reach_the_handler_or_the_list() {
         let source = one_section(
             "local ran = false
              tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
-             messages:user('go')
+             context:user('go')
              local ok = pcall(models.loop)
-             assert(not ok and not ran and #messages == 1)
+             assert(not ok and not ran)
              return 'refused'",
         );
         let mut answer = Some(InferenceResponse::new(
@@ -446,9 +418,9 @@ fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
     let source = one_section(
         "local ran = false
          tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
-         messages:user('go')
+         context:user('go')
          local ok, err = pcall(models.loop)
-         assert(not ok and not ran and #messages == 1)
+         assert(not ok and not ran)
          return err.kind",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
@@ -456,7 +428,7 @@ fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
 }
 
 #[test]
-fn failed_tool_results_keep_the_error_flag_after_view_copy() {
+fn failed_tool_results_keep_the_error_flag_across_loops() {
     let scripted = ScriptedChat::new(vec![
         ScriptedReply::Turn(Box::new(signed_turn())),
         text("done"),
@@ -465,16 +437,16 @@ fn failed_tool_results_keep_the_error_flag_after_view_copy() {
     let source = one_section(
         r"
         tools.offer(tools.adhoc({name='read_file',description='read',parameters={path='number'}}, function() error('invalid arguments must not run') end))
-        messages:user('go')
+        context:user('go')
         models.loop()
-        messages:replace(2,3,messages[2],messages[3])
-        messages:user('again')
-        models.loop()
-        return messages[3].content
+        context:user('again')
+        return models.loop()
     ",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
-    let detail = trace.text();
+    assert_eq!(trace.text(), "again");
+    let requests = scripted.requests();
+    let detail = requests[1].messages[2].content();
     assert!(detail.contains("Invalid arguments"), "{detail}");
     let turn = signed_turn();
     let expected = Message::tool_reply(ToolReply::error(turn.pending_calls()[0], detail));

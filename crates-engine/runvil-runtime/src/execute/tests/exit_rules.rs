@@ -102,16 +102,16 @@ fn only_fall_through_runs_the_next_library_block_after_a_call() {
 }
 
 #[test]
-fn a_return_of_an_engine_call_or_loop_that_gives_no_value_ends_the_run() {
+fn returning_an_engine_call_or_loop_ends_the_run() {
     let trace = Scenario::new(nothing_runs_after("return store.write('note.txt', 'kept')")).run();
     assert_eq!(trace.text(), "done");
     assert_eq!(trace.read("note.txt").expect("read"), "kept");
 
-    let source = nothing_runs_after("messages:user('ask the model')\nreturn models.loop()");
+    let source = nothing_runs_after("context:user('ask the model')\nreturn models.loop()");
     let trace = loop_scenario(source)
         .chat(&ScriptedChat::new(vec![text_finish("all done", "stop")]))
         .run();
-    assert_eq!(trace.text(), "done");
+    assert_eq!(trace.text(), "all done");
     assert_eq!(trace.turns(), 1);
 }
 
@@ -328,15 +328,11 @@ fn store_persists_across_sections() {
     assert_eq!(trace.read("note.txt").expect("read"), "handoff text");
 }
 
-fn loop_to_count_and_text() -> String {
-    LOOP_TO_TEXT.replacen("return ", "return #messages .. '|' .. ", 1)
-}
-
 fn exit_scenario(replies: Vec<ScriptedReply>, offered: Option<FnTool>) -> Scenario {
     let offer = offered.as_ref().map_or_else(String::new, |tool| {
         format!("tools.offer('{}')\n", tool.id())
     });
-    let scenario = loop_scenario(one_section(&format!("{offer}{}", loop_to_count_and_text())))
+    let scenario = loop_scenario(one_section(&format!("{offer}{LOOP_TO_TEXT}")))
         .chat(&ScriptedChat::new(replies));
     match offered {
         Some(tool) => scenario.offer("echo", tool),
@@ -347,7 +343,7 @@ fn exit_scenario(replies: Vec<ScriptedReply>, offered: Option<FnTool>) -> Scenar
 #[test]
 fn models_loop_terminal_and_clean_empty_exit_rules() {
     let trace = exit_scenario(vec![text_finish("all done", "stop")], None).run();
-    assert_eq!(trace.text(), "2|all done");
+    assert_eq!(trace.text(), "all done");
     assert_eq!(trace.turns(), 1);
     assert_eq!(
         trace.loop_details(),
@@ -355,7 +351,7 @@ fn models_loop_terminal_and_clean_empty_exit_rules() {
     );
 
     let trace = exit_scenario(vec![text_finish("partial answer", "length")], None).run();
-    assert_eq!(trace.text(), "2|partial answer");
+    assert_eq!(trace.text(), "partial answer");
     assert_eq!(trace.turns(), 1);
     assert_eq!(
         trace.loop_details(),
@@ -373,7 +369,7 @@ fn models_loop_terminal_and_clean_empty_exit_rules() {
         Some(echo_tool()),
     )
     .run();
-    assert_eq!(trace.text(), "4|");
+    assert_eq!(trace.text(), "");
     assert_eq!(trace.turns(), 2);
     assert_eq!(
         trace.loop_details(),
@@ -437,10 +433,9 @@ fn models_loop_rejected_empty_replies_fail_with_finish_reason_and_completed_turn
 fn empty_reply_call_site_table_and_reasoning_diagnostics() {
     let scripted = ScriptedChat::new(vec![text_finish("", "stop")]);
     let source = one_section(
-        "messages:user('say nothing')
+        "context:user('say nothing')
          local ok, err = pcall(models.loop)
          assert(not ok, 'the empty round raises')
-         assert(#messages == 1, 'a rejected round appends nothing')
          return err.kind .. '|' .. tostring(err.finish_reason) .. '|' .. tostring(err)",
     );
     let trace = loop_scenario(source).chat(&scripted).run();
@@ -464,7 +459,7 @@ fn empty_reply_call_site_table_and_reasoning_diagnostics() {
             metrics: None,
         }]);
         let source = one_section(
-            "messages:user('think')
+            "context:user('think')
              local ok, err = pcall(models.loop)
              return err.kind .. '|' .. tostring(err)",
         );

@@ -183,15 +183,13 @@ impl StashedFailure {
 /// returned failure helpers, and installed as the `tasks` global; `fanout`
 /// is a third, run over the same captures plus the collection enumerator
 /// and the item renderer, and installed on the `tasks` table as
-/// `tasks.fanout`. The `models.loop` and `models.compact` shims are
-/// installed on the `models` table.
+/// `tasks.fanout`. The `models.loop` shim is installed on `models`.
 /// `selection`, the chain's current model, is what the `fanout` chunk's
 /// `get_selection` and `set_selection` captures read and write.
 /// `max_tool_iterations`, the run's resolved round cap, and
 /// `loop_running`, the VM's flag that refuses a loop started
 /// while one runs, go to [`loop_begin`](crate::models_loop::loop_begin),
-/// which runs the loop's rules behind the shim's trampoline, and the flag
-/// also goes to [`compact_begin`](crate::models_loop::compact_begin).
+/// which runs the loop's rules behind the shim's trampoline.
 ///
 /// Three further captures give the chunk the structured error shape:
 /// `error_value(kind, fields)` builds the `{ kind, message, ... }` table
@@ -211,9 +209,7 @@ impl StashedFailure {
 /// it, and the hook's abort always reaches the block guard. Next,
 /// `is_model_handle` reports whether a value is a model handle, so the
 /// `infer` and `loop` entries read a leading handle before any yield, and
-/// the next
-/// two, `loop_begin` and `compact_begin`, start each loop and compaction
-/// call for the trampoline. The last two,
+/// the next, `loop_begin`, starts the loop for the trampoline. The last two,
 /// [`mistyped`](crate::stdlib::mistyped) and
 /// [`argument_error`](crate::stdlib::argument_error), name the type of an
 /// argument that `xpcall` refuses and give the text that `pcall` and
@@ -282,7 +278,6 @@ pub(crate) fn install_shims(
         loop_generation,
         cancel_hook,
     )?;
-    let compact_begin = crate::models_loop::compact_begin(lua, selection, loop_running)?;
     let mistyped = crate::stdlib::mistyped(lua).map_err(map_lua)?;
     let argument_error = crate::stdlib::argument_error(lua).map_err(map_lua)?;
     let program = SHIM_PROGRAM.as_ref().map_err(Clone::clone)?;
@@ -301,7 +296,6 @@ pub(crate) fn install_shims(
             cancel_requested,
             &is_model_handle,
             loop_begin,
-            compact_begin,
             mistyped,
             argument_error,
         ))
@@ -413,10 +407,8 @@ pub(crate) fn install_shims(
     }
     let store: Table = shims.raw_get("store").map_err(map_lua)?;
     globals.raw_set("store", store).map_err(map_lua)?;
-    for name in ["loop", "compact"] {
-        let entry: Function = shims.raw_get(name).map_err(map_lua)?;
-        models.raw_set(name, entry).map_err(map_lua)?;
-    }
+    let entry: Function = shims.raw_get("loop").map_err(map_lua)?;
+    models.raw_set("loop", entry).map_err(map_lua)?;
     globals.raw_set("coroutine", Value::Nil).map_err(map_lua)?;
     Ok(())
 }
@@ -477,7 +469,7 @@ pub(crate) fn take_failure(lua: &Lua) -> Result<StashedFailure> {
 #[cfg(test)]
 mod tests {
     //! Tests that the shim chunk names stay pointed at the shim files, that
-    //! the one shim install puts `models.loop` and `models.compact` on
+    //! the shim install puts `models.loop` on
     //! `models`, and that the functions of the shim chunks call no global
     //! that a block replaced.
 
@@ -571,15 +563,11 @@ mod tests {
     }
 
     #[test]
-    fn the_yield_shim_install_puts_models_loop_and_models_compact_on_models() {
+    fn shims_install_models_loop_without_manual_compaction() {
         let vm = TestVm::new().shims().build();
         let (looped, compacted): (String, String) =
             vm.eval("return type(models.loop), type(models.compact)");
-        assert_eq!(
-            (looped.as_str(), compacted.as_str()),
-            ("function", "function"),
-            "the coroutine shim install alone leaves both shims on `models`"
-        );
+        assert_eq!((looped.as_str(), compacted.as_str()), ("function", "nil"),);
     }
 
     #[test]
@@ -598,6 +586,7 @@ mod tests {
              pcall(tasks.cancel, 5)
              pcall(tasks.pending, 1)
              pcall(tasks.receive, 1)
+             pcall(tasks.try_receive, 1)
              pcall(tasks.note, 5)
              pcall(tasks.send, 't1', 5)
              pcall(tasks.concurrency, 'x')

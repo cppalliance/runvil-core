@@ -344,7 +344,7 @@ async fn two_runs_on_one_host_each_start_at_the_clock_of_their_own_setup() {
 const LOOPS_ON_ECHO: &str = "---\nname: loops\ndescription: d\nrunvil: 0\n\
     uses:\n  - tests/tools\n---\n\n\
     ## Only\n\n```lua\n\
-    tools.offer('tools/echo')\nmessages:user('go')\n\
+    tools.offer('tools/echo')\ncontext:user('go')\n\
     local ok, err = pcall(models.loop)\nreturn tostring(ok) .. '|' .. err.kind\n```\n";
 
 #[tokio::test]

@@ -70,9 +70,9 @@ fn run_rounds(lua: &str, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) 
 /// outcome as `sent` or the exhaustion `kind:reason`.
 fn two_rounds(first: usize, second: usize) -> String {
     format!(
-        "messages:user(string.rep('x', {first}))\n\
+        "context:user(string.rep('x', {first}))\n\
          models.loop()\n\
-         messages:user(string.rep('y', {second}))\n\
+         context:user(string.rep('y', {second}))\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason"
@@ -154,10 +154,11 @@ fn a_rewritten_history_falls_back_to_the_estimate() {
     // history: the same shape, but its first message differs from the one
     // that was sent. The anchor lives on the chain, so the second section
     // meets it, but it does not apply, and the full estimate refuses it.
-    let first = "messages:user(string.rep('x', 11000))\n\
+    let first = "context:user(string.rep('x', 11000))\n\
          models.loop()";
-    let rewritten = "messages:user(string.rep('w', 11000)):assistant('ok')\
-         :user(string.rep('y', 4000))\n\
+    let rewritten = "context:user(string.rep('w', 11000))
+         context:assistant('ok')
+         context:user(string.rep('y', 4000))
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
@@ -166,23 +167,6 @@ fn a_rewritten_history_falls_back_to_the_estimate() {
         .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "context_exhausted:precheck");
-    assert_eq!(scripted.call_count(), 1, "only the first round ran");
-}
-
-#[test]
-fn a_merged_history_falls_back_to_the_estimate() {
-    // The author drops the reply and adds another user message, so the
-    // projection merges the two user messages into one. That is not the
-    // list the anchor measured, so the full estimate applies.
-    let section = "messages:user(string.rep('x', 11000))\n\
-         models.loop()\n\
-         messages:replace(#messages, #messages)\n\
-         messages:user(string.rep('y', 4000))\n\
-         local ok, err = pcall(models.loop)\n\
-         if ok then return 'sent' end\n\
-         return err.kind .. ':' .. err.reason";
-    let (out, scripted) = run_rounds(section, vec![reply_with_usage("ok", 100, 5, None)]);
-    assert_eq!(out, "context_exhausted:precheck");
     assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
@@ -210,9 +194,9 @@ fn a_model_switch_leaves_the_second_round_on_the_estimate() {
     // refuse the second request (3604 plus the 512 reserve). The second
     // request goes to `strong`, a different model, so another tokenizer's
     // count does not apply and the estimate of about 113 tokens admits it.
-    let section = "messages:user('xxxxx')\n\
+    let section = "context:user('xxxxx')\n\
          models.loop()\n\
-         messages:user(string.rep('y', 400))\n\
+         context:user(string.rep('y', 400))\n\
          models.use('strong')\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
@@ -231,9 +215,9 @@ fn another_alias_of_the_same_model_keeps_the_anchor() {
     // `small` is a different alias with different settings, but it names the
     // model that `default` named, so the 3500-token anchor still refuses the
     // second request.
-    let section = "messages:user('xxxxx')\n\
+    let section = "context:user('xxxxx')\n\
          models.loop()\n\
-         messages:user(string.rep('y', 400))\n\
+         context:user(string.rep('y', 400))\n\
          models.use('small')\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
@@ -245,46 +229,16 @@ fn another_alias_of_the_same_model_keeps_the_anchor() {
 }
 
 #[test]
-fn the_next_served_round_anchors_on_the_new_model() {
-    // The switch to `strong` runs on the estimate, because the first
-    // round's 3500 tokens would refuse it. That round reports 3500 tokens
-    // of its own. The third request stays on `strong` and extends the
-    // second round, so the new measurement anchors it and refuses it. The
-    // estimate of the third request is about 220 tokens.
-    let section = "messages:user('xxxxx')\n\
-         models.loop()\n\
-         messages:replace(#messages, #messages, { role = 'assistant', content = 'ok', meta = { compact = 'pin' } })\n\
-         messages:replace(1, 1, { role = 'user', content = 'xxxxx', meta = { compact = 'pin' } })\n\
-         messages:user(string.rep('y', 400))\n\
-         models.use('strong')\n\
-         models.loop()\n\
-         messages:user(string.rep('z', 400))\n\
-         local ok, err = pcall(models.loop)\n\
-         if ok then return 'sent' end\n\
-         return err.kind .. ':' .. err.reason";
-    let (out, scripted) = run_rounds(
-        section,
-        vec![
-            reply_with_usage("ok", 3400, 100, None),
-            reply_with_usage("again", 3400, 100, None),
-        ],
-    );
-    assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(scripted.call_count(), 2, "only the first two rounds ran");
-    assert_eq!(scripted.requested_models(), ["test-model", "other-model"]);
-}
-
-#[test]
 fn a_return_to_the_first_model_uses_the_estimate() {
     // The second round on `strong` replaced the measurement, so the third
     // request back on `default` meets another model's anchor and counts by
     // the estimate.
-    let section = "messages:user('xxxxx')\n\
+    let section = "context:user('xxxxx')\n\
          models.loop()\n\
-         messages:user('yyyy')\n\
+         context:user('yyyy')\n\
          models.use('strong')\n\
          models.loop()\n\
-         messages:user(string.rep('z', 400))\n\
+         context:user(string.rep('z', 400))\n\
          models.use('default')\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
@@ -309,10 +263,10 @@ fn a_return_to_the_first_model_uses_the_estimate() {
 fn an_author_assistant_message_after_the_measured_reply_counts_in_full() {
     // Round 1 reports a tiny anchor (15 tokens) on a short reply. The
     // additional assistant record is a 5000-token suffix of that reply.
-    let section = "messages:user('hi')\n\
+    let section = "context:user('hi')\n\
          models.loop()\n\
-         messages:assistant(string.rep('x', 20000))\n\
-         messages:user('next')\n\
+         context:assistant(string.rep('x', 20000))\n\
+         context:user('next')\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
@@ -342,7 +296,7 @@ fn run_with_max_tokens(
 /// `sent` or the exhaustion `kind:reason`.
 fn one_round(size: usize) -> String {
     format!(
-        "messages:user(string.rep('x', {size}))\n\
+        "context:user(string.rep('x', {size}))\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason"
@@ -462,7 +416,7 @@ fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
 }
 
 #[test]
-fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
+fn automatic_summaries_use_the_selected_handles_budget() {
     let info = deployment(
         Some(131_072),
         ModelControls {
@@ -471,40 +425,26 @@ fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
             ..ModelControls::default()
         },
     );
-    let mut prompts = Vec::new();
-    for action in ["models.compact(review)", "models.loop(review)"] {
-        let lua = format!(
-            "local review = models.get('default', {{ max_tokens = 8192, effort = 'highest' }})
-             messages:user(string.rep('x', 6000))
-             messages:assistant('first')
-             messages:user('second')
-             messages:assistant('reply')
-             messages:user('third')
-             {action}
-             return messages[1].content"
-        );
-        let mut replies = vec![text("short")];
-        if action == "models.loop(review)" {
-            replies.push(text("done"));
-        }
-        let scripted = ScriptedChat::new(replies);
-        let trace = Scenario::one(&lua)
-            .current_model(info.clone())
-            .chat(&scripted)
-            .run();
-        assert_eq!(trace.text(), "Summary of the earlier conversation: short");
-        let requests = scripted.requests();
-        let prompt = requests[0].messages[0].content().to_owned();
-        assert!(prompt.contains("- Open items"));
-        assert!(prompt.len() <= 2048);
-        prompts.push(prompt);
-        for request in requests {
-            assert_eq!(request.requested.effort, Some(ThinkingEffort::Highest));
-            assert_eq!(request.options.effort, Some(ThinkingEffort::from("high")));
-            assert_eq!(request.options.max_tokens, NonZeroU32::new(8192));
-        }
+    let lua = "local review = models.get('default', { max_tokens = 8192, effort = 'highest' })
+             context:user(string.rep('x', 6000))
+             context:assistant('first')
+             context:user('second')
+             context:assistant('reply')
+             context:user('third')
+             return models.loop(review)";
+    let scripted = ScriptedChat::new(vec![text("short"), text("done")]);
+    let trace = Scenario::one(lua).current_model(info).chat(&scripted).run();
+    assert_eq!(trace.text(), "done");
+    let requests = scripted.requests();
+    let prompt = requests[0].messages[0].content().to_owned();
+    assert!(prompt.contains("- Open items"));
+    assert!(prompt.len() <= 2048);
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.requested.effort, Some(ThinkingEffort::Highest));
+        assert_eq!(request.options.effort, Some(ThinkingEffort::from("high")));
+        assert_eq!(request.options.max_tokens, NonZeroU32::new(8192));
     }
-    assert_eq!(prompts[0], prompts[1]);
 }
 
 #[test]
@@ -520,7 +460,7 @@ fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
            models.use('default', { thinking = false })
            return 'changed'
          end))
-         messages:user('change')
+         context:user('change')
          models.loop()
          return models.infer('next')",
     ).current_model(deployment(Some(4096), ModelControls::default())).chat(&scripted).run();
@@ -551,11 +491,11 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
     let trace = Scenario::one(
         "models.use('default', { effort = 'highest' })
          tools.offer(tools.adhoc({ name = 'noop', description = 'Do nothing' }, function() end))
-         messages:user(string.rep('x', 20000))
-         messages:assistant('one')
-         messages:user('two')
-         messages:assistant('two')
-         messages:user('three')
+         context:user(string.rep('x', 20000))
+         context:assistant('one')
+         context:user('two')
+         context:assistant('two')
+         context:user('three')
          local ok, err = pcall(models.loop)
          assert(not ok)
          return err.reason .. ':' .. models.infer(string.rep('x', 20000))",
