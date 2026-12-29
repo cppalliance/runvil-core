@@ -8,8 +8,8 @@ Use Windows with native MXC process security environments and denied-path suppor
 
 ```powershell
 cargo build --locked
-$env:RUNVIL_TERMINAL_HELPER = "$PWD\target\debug\terminal-sandbox.exe"
-$plugin = "$PWD\target\debug\plugin_terminal.dll"
+$env:RUNVIL_TERMINAL_HELPER = (Resolve-Path ..\..\target\debug\terminal-sandbox.exe).Path
+$plugin = (Resolve-Path ..\..\target\debug\plugin_terminal.dll).Path
 runvil doc --no-default-plugins --plugin $plugin terminal
 $env:RUNVIL_TERMINAL_ROOT = (Resolve-Path examples).Path
 runvil run --offline --no-default-plugins --plugin $plugin examples/workspace.md
@@ -27,9 +27,9 @@ The Plugin uses the system Bash or Zsh matching `SHELL` when possible, preferrin
 
 ```sh
 cargo build --locked
-export RUNVIL_TERMINAL_HELPER="$PWD/target/debug/terminal-sandbox"
-plugin="$PWD/target/debug/libplugin_terminal.so"
-if [ "$(uname)" = Darwin ]; then plugin="$PWD/target/debug/libplugin_terminal.dylib"; fi
+export RUNVIL_TERMINAL_HELPER="$PWD/../../target/debug/terminal-sandbox"
+plugin="$PWD/../../target/debug/libplugin_terminal.so"
+if [ "$(uname)" = Darwin ]; then plugin="$PWD/../../target/debug/libplugin_terminal.dylib"; fi
 RUNVIL_TERMINAL_ROOT="$PWD/examples" runvil run --offline --no-default-plugins --plugin "$plugin" examples/workspace.md
 ```
 
@@ -49,6 +49,6 @@ Sessions belong to one run and retain their launch workspace. The Plugin checks 
 
 Run `cargo fmt --all --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked --all-features` and `cargo test --locked --doc`. On a supported machine also run `cargo test --locked --bin terminal-sandbox -- --include-ignored` for native enforcement checks.
 
-After testing, run `cargo build --locked` and `python tests/smoke.py <runvil-executable> target/debug` to exercise the published help, including PTY interaction and offline replay with the launcher unavailable.
+After testing, run `cargo build --locked` and `python tests/smoke.py <runvil-executable> ../../target/debug` to exercise the published help, including PTY interaction and offline replay with the launcher unavailable.
 
 License: Boost Software License 1.0.

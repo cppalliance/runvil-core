@@ -2,6 +2,7 @@
 
 - Keep all code inside top-level directories named `crates/` or `crates-<family>/`.
 - Each independent component is its own Cargo workspace to isolate lockfiles, features, and builds.
+- All workspaces share the root `target/` directory; rename binary and library targets so no two workspaces overwrite each other's top-level artifacts.
 - Keep local checks aligned with CI: if it passes locally, it should pass remotely.
 - Fix warnings and surplus output at the source so tool output stays quiet and cheap.
 - While major version is 0, there are no users: never add backward-compatibility features or legacy code, and never describe how it used to work.

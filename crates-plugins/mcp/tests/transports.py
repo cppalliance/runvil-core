@@ -381,13 +381,14 @@ def http_server(lifecycle="modern", *, persistent=False):
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_AGENT = ROOT.parent / "runvil-agent/target/debug" / ("runvil.exe" if os.name == "nt" else "runvil")
+REPO_ROOT = ROOT.parents[1]
+DEFAULT_AGENT = REPO_ROOT / "target/debug" / ("runvil.exe" if os.name == "nt" else "runvil")
 BASELINE_AGENT = Path(os.environ.get("RUNVIL_TEST_BASELINE_AGENT", DEFAULT_AGENT)).resolve()
 LINKED_CANDIDATE = (Path(os.environ["RUNVIL_TEST_LINKED_AGENT"]).resolve()
                     if os.environ.get("RUNVIL_TEST_LINKED_AGENT") else None)
 TASK_AGENT = (Path(os.environ["RUNVIL_TEST_TASK_AGENT"]).resolve()
               if os.environ.get("RUNVIL_TEST_TASK_AGENT") else None)
-LIB = ROOT / "target/debug" / {
+LIB = REPO_ROOT / "target/debug" / {
     "win32": "plugin_mcp_client.dll",
     "darwin": "libplugin_mcp_client.dylib",
 }.get(sys.platform, "libplugin_mcp_client.so")

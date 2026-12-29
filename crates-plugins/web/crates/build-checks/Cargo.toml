@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+name = "web_build_checks"
+
 [dependencies]
 proc-macro2.workspace = true
 syn.workspace = true
