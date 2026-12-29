@@ -1,5 +1,13 @@
 # Runvil Core
 
+NEVER name specific things in any AGENTS.md which can go stale.
+
+Keep all Rust code inside top-level directories named `crates/` or `crates-<family>/`.
+
+---
+
+<!-- Stuff below here is old, stuff above is the new stuff -->
+
 See [workspace layout](README.md#crates). Before editing a crate, read its `## Invariants` in `src/lib.rs` or `src/main.rs` where present. For proofs follow [Lean guidance](lean/AGENTS.md).
 
 ## Definitions

@@ -1,6 +1,6 @@
-//! Compare Core's `ToolDescriptor` with the Plugin SDK's `ToolInfo` when
-//! the sibling checkout is present. The type name and its introduction
-//! differ, but both crates must implement the same contract.
+//! Compare Core's `ToolDescriptor` with the Plugin SDK's `ToolInfo` in
+//! `crates-plugin-api/`. The type name and its introduction differ, but both
+//! crates must implement the same contract.
 
 use std::fs;
 use std::path::Path;
@@ -14,15 +14,8 @@ const SDK: &str = "ToolInfo";
 /// Check the entire file, including builders, serialization attributes and tests.
 #[must_use]
 pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
-    let Some(parent) = root.parent() else {
-        return Vec::new();
-    };
-    let sibling = parent.join("runvil-plugin-api");
-    if !sibling.exists() {
-        return Vec::new();
-    }
     let core_tool = root.join("crates/runvil-types/src/tool/definition/descriptor.rs");
-    let plugin = sibling.join("crates/runvil-plugin-sdk/src/tool_info.rs");
+    let plugin = root.join("crates-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs");
     let core = match normalized(&core_tool, CORE) {
         Ok(file) => file,
         Err(error) => return vec![format!("{}: {error}", core_tool.display())],

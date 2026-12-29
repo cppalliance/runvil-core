@@ -12,7 +12,7 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn live_sibling_tool_info_sources_match_when_present() {
+fn live_tool_info_sources_match() {
     let violations = tool_info_sync_violations(&workspace_root());
     assert!(
         violations.is_empty(),
@@ -22,21 +22,11 @@ fn live_sibling_tool_info_sources_match_when_present() {
 }
 
 #[test]
-fn skips_cleanly_when_sibling_repositories_are_absent() {
-    let temp = tempfile::TempDir::new().expect("tempdir");
-    let harness = temp.path().join("runvil-harness");
-    fs::create_dir_all(&harness).expect("creates harness dir");
-    assert!(tool_info_sync_violations(&harness).is_empty());
-}
-
-#[test]
 fn allows_the_type_rename_rustdoc_and_formatting_but_checks_the_contract() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let core = temp.path().join("runvil-core");
     let core_tool = core.join("crates/runvil-types/src/tool/definition/descriptor.rs");
-    let plugin = temp
-        .path()
-        .join("runvil-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs");
+    let plugin = core.join("crates-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs");
     fs::create_dir_all(core_tool.parent().expect("parent")).expect("creates types dir");
     fs::create_dir_all(plugin.parent().expect("parent")).expect("creates plugin dir");
 

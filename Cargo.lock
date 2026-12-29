@@ -2095,7 +2095,6 @@ dependencies = [
 [[package]]
 name = "runvil-plugin-sdk"
 version = "0.16.0"
-source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=d246100ddd6612fc9024a34bc935add78b7f8276#d246100ddd6612fc9024a34bc935add78b7f8276"
 dependencies = [
  "runvil-plugin-sys",
  "serde",
@@ -2105,7 +2104,6 @@ dependencies = [
 [[package]]
 name = "runvil-plugin-sys"
 version = "0.16.0"
-source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=d246100ddd6612fc9024a34bc935add78b7f8276#d246100ddd6612fc9024a34bc935add78b7f8276"
 
 [[package]]
 name = "runvil-prelude"
