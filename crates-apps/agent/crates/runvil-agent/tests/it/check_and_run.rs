@@ -1,0 +1,866 @@
+//! Integration tests for static prompt checks, multi-file includes, plugin
+//! loading, offline preludes, and trace redaction.
+
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::common::bin;
+
+#[test]
+fn substitution_fixes_distinguish_null_values_from_missing_keys() {
+    let temp = TempDir::new().unwrap();
+    let diagnostic = |placeholder: &str, input: &str| {
+        fs::write(
+            temp.path().join("read.md"),
+            format!(
+                "---\nname: read\ndescription: Read a field\nrunvil: 0\nargs:\n  type: object\n  additionalProperties: true\n---\n\n## Read\n\n{placeholder}\n\n```lua\nreturn prose\n```\n"
+            ),
+        )
+        .unwrap();
+        fs::write(temp.path().join("data.json"), input).unwrap();
+        let output = bin()
+            .current_dir(temp.path())
+            .env_remove("RUNVIL_JOURNAL")
+            .args([
+                "read.md",
+                "--offline",
+                "--no-keyring",
+                "--input-file",
+                "data.json",
+            ])
+            .args(["--error-format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diag: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diag["code"], "substitution");
+        diag
+    };
+    let null = diagnostic("{{args.k}}", r#"{"k":null}"#);
+    let missing = diagnostic("{{args.k}}", "{}");
+    assert_eq!(null["facts"]["reason"], "null_value");
+    assert_eq!(missing["facts"]["reason"], "missing_key");
+    let null_fix = null["fix"].as_str().unwrap();
+    let missing_fix = missing["fix"].as_str().unwrap();
+    assert!(
+        null_fix.contains("non-null") && null_fix.contains("var"),
+        "{null_fix}"
+    );
+    assert!(
+        missing_fix.contains("path") && missing_fix.contains("field"),
+        "{missing_fix}"
+    );
+    for fix in [null_fix, missing_fix] {
+        assert!(!fix.contains("syntax"), "{fix}");
+    }
+    let bad_path = diagnostic("{{var}}", "{}");
+    assert!(bad_path["fix"].as_str().unwrap().contains("syntax"));
+}
+
+#[test]
+fn recorded_lua_failure_reports_its_own_id_and_journal() {
+    let temp = TempDir::new().unwrap();
+    fs::write(temp.path().join("bad.md"),
+        "---\nname: bad\ndescription: Fail at runtime\nrunvil: 0\n---\n\n## Run\n\n```lua\nerror('bad format')\n```\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = bin()
+            .current_dir(temp.path())
+            .env_remove("RUNVIL_JOURNAL")
+            .args(["bad.md", "--offline", "--no-keyring"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let text = run(&["--journal", "trial.db"]);
+    assert!(text.contains("bad format"), "{text}");
+    assert!(
+        text.contains("recorded: run 1") && text.contains("trial.db"),
+        "{text}"
+    );
+    assert!(
+        text.contains("inspect 1") && !text.contains("re-run with"),
+        "{text}"
+    );
+    let json: Value =
+        serde_json::from_str(&run(&["--journal", "trial.db", "--error-format", "json"])).unwrap();
+    assert_eq!(json["facts"]["run_id"], 2);
+    assert_eq!(json["facts"]["journal"], "trial.db");
+    assert!(json["fix"].as_str().unwrap().contains("inspect 2"));
+    for args in [&[][..], &["--journal", ":memory:"][..]] {
+        let unrecorded = run(args);
+        assert!(!unrecorded.contains("recorded: run"), "{unrecorded}");
+    }
+}
+
+#[test]
+fn fence_fix_readable_without_markdown() {
+    let temp = TempDir::new().unwrap();
+    let prompt = temp.path().join("broken.md");
+    fs::write(
+        &prompt,
+        "---\nname: broken\ndescription: Repair\nrunvil: 0\n---\n\n## Test\n\n````Lua\nreturn 'fixed'\n````\n",
+    )
+    .unwrap();
+    let check = |extra: &[&str]| {
+        let output = bin()
+            .current_dir(temp.path())
+            .args(["broken.md", "--check"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let text = check(&[]);
+    let diag: Value = serde_json::from_str(&check(&["--error-format", "json"])).unwrap();
+    assert_eq!(diag["code"], "prompt.fence_invalid");
+    let fix = diag["fix"].as_str().unwrap();
+    assert!(text.contains(fix), "{text}");
+    assert!(!fix.contains("````"), "{fix}");
+    assert!(
+        fix.contains("three backticks") && fix.contains("lua"),
+        "{fix}"
+    );
+    assert!(fix.contains("runvil broken.md --check"), "{fix}");
+}
+
+#[test]
+fn offline_structure_fix_distinguishes_missing_versions_from_bad_headings() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("main.md"),
+        "---\nname: main\ndescription: Main\nrunvil: 0\nprompts: [note.md]\n---\n\n## Run\n\n```lua\nreturn execute('note.md', {})\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("note.md"),
+        "---\nname: footer\ndescription: Footer\n---\n\n## Run\n\n```lua\nreturn 'done'\n```\n",
+    )
+    .unwrap();
+    let diagnostic = |file: &str| {
+        let run = |extra: &[&str]| {
+            let output = bin()
+                .current_dir(dir)
+                .args([file, "--offline", "--no-keyring"])
+                .args(extra)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let diag: Value = serde_json::from_str(&run(&["--error-format", "json"])).unwrap();
+        assert_eq!(diag["code"], "prompt.structure_invalid");
+        let text = run(&[]);
+        assert!(text.contains(diag["fix"].as_str().unwrap()), "{text}");
+        diag
+    };
+    for file in ["note.md", "main.md"] {
+        let diag = diagnostic(file);
+        assert_eq!(diag["facts"]["name"], "footer");
+        assert!(diag["prose"].as_str().unwrap().contains("note.md"));
+        let fix = diag["fix"].as_str().unwrap();
+        assert!(fix.contains("runvil: 0") && fix.contains("footer"), "{fix}");
+        assert!(
+            !fix.contains("heading") && !fix.contains("main.md"),
+            "{fix}"
+        );
+    }
+    fs::write(
+        dir.join("note.md"),
+        "---\nname: footer\ndescription: Footer\nrunvil: 0\n---\n\n## Run\n\n## Run\n",
+    )
+    .unwrap();
+    let diag = diagnostic("note.md");
+    let fix = diag["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("heading") && !fix.contains("runvil: 0"),
+        "{fix}"
+    );
+}
+
+#[test]
+fn check_prompt_versions_match_offline_for_entry_and_all_links() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    for (name, child) in [("main", "middle"), ("middle", "note")] {
+        fs::write(
+            dir.join(format!("{name}.md")),
+            format!("---\nname: {name}\ndescription: Parent\nrunvil: 0\nprompts: [{child}.md]\n---\n\n## Run\n\nNo calls.\n"),
+        )
+        .unwrap();
+    }
+    for (version, code) in [
+        ("", "prompt.structure_invalid"),
+        ("runvil: 1\n", "prompt.unsupported_version"),
+    ] {
+        fs::write(
+            dir.join("note.md"),
+            format!("---\nname: footer\ndescription: Footer\n{version}---\n\n## Run\n\nHello.\n"),
+        )
+        .unwrap();
+        for entry in ["note.md", "middle.md", "main.md"] {
+            let diagnostic = |mode: &str| {
+                let mut command = bin();
+                command.current_dir(dir).env_remove("RUNVIL_JOURNAL");
+                if mode == "--check" {
+                    command.env("RUNVIL_JOURNAL", "check.db");
+                }
+                let output = command
+                    .args([entry, mode, "--no-keyring", "--error-format", "json"])
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{entry} {mode}: {output:?}");
+                assert!(output.stdout.is_empty());
+                assert!(!dir.join("check.db").exists());
+                serde_json::from_slice::<Value>(&output.stderr).unwrap()
+            };
+            let offline = diagnostic("--offline");
+            let check = diagnostic("--check");
+            assert_eq!(check["code"], code);
+            assert_eq!(check["facts"]["name"], "footer");
+            assert_eq!(check["facts"]["path"], "note.md");
+            assert!(check["prose"].as_str().unwrap().contains("note.md"));
+            assert!(check["fix"].as_str().unwrap().contains("runvil: 0"));
+            assert!(check["facts"].get("installed_packs").is_none());
+            if !version.is_empty() {
+                assert_eq!(check["line"], 4);
+                assert_eq!(offline["line"], 4);
+            }
+            for field in ["code", "message", "fix"] {
+                assert_eq!(check[field], offline[field]);
+            }
+        }
+    }
+}
+
+#[test]
+fn check_broken_lua_prompt_reports_location_fix_and_json_format() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let prompt = dir.join("broken.md");
+    fs::write(
+        &prompt,
+        "---\nname: broken\ndescription: Broken lua\nrunvil: 0\n---\n\n## Validate\n\n```lua\nif x == then return end\n```\n",
+    )
+    .unwrap();
+
+    let text_out = bin().arg(&prompt).arg("--check").output().unwrap();
+    assert_eq!(text_out.status.code(), Some(2));
+    assert_eq!(String::from_utf8(text_out.stdout).unwrap(), "");
+    let stderr = String::from_utf8(text_out.stderr).unwrap();
+    assert!(stderr.contains("error[lua.compile]:"), "{stderr}");
+    assert!(stderr.contains("--> "), "{stderr}");
+    assert!(stderr.contains("= prose:"), "{stderr}");
+    assert!(stderr.contains("= fix:"), "{stderr}");
+
+    let json_out = bin()
+        .arg(&prompt)
+        .arg("--check")
+        .arg("--error-format")
+        .arg("json")
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(2));
+    assert_eq!(String::from_utf8(json_out.stdout).unwrap(), "");
+    let diag = serde_json::from_str::<Value>(&String::from_utf8(json_out.stderr).unwrap()).unwrap();
+    assert_eq!(diag["code"], json!("lua.compile"));
+    assert_eq!(diag["file"], json!(prompt.to_string_lossy()));
+    assert!(diag["line"].as_u64().unwrap() >= 1);
+    assert!(diag["column"].as_u64().unwrap() >= 1);
+    assert!(!diag["prose"].as_str().unwrap().is_empty());
+    assert!(!diag["fix"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn check_and_run_multi_file_includes_and_missing_include_diagnostic() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let entry_dir = dir.join("entry");
+    let shared_dir = dir.join("shared");
+    fs::create_dir_all(&entry_dir).unwrap();
+    fs::create_dir_all(&shared_dir).unwrap();
+
+    let main_prompt = entry_dir.join("main.md");
+    fs::write(
+        &main_prompt,
+        "---\nname: main\ndescription: Main\nrunvil: 0\nprompts: [worker.md]\n---\n\n## Run\n\n```lua\nreturn execute('worker.md', { text = args.text })\n```\n",
+    )
+    .unwrap();
+
+    let missing = bin()
+        .arg(&main_prompt)
+        .arg("--check")
+        .arg("--error-format")
+        .arg("json")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    let missing_diag =
+        serde_json::from_str::<Value>(&String::from_utf8(missing.stderr).unwrap()).unwrap();
+    assert_eq!(missing_diag["code"], json!("prompt.missing_include"));
+    assert!(!missing_diag["prose"].as_str().unwrap().is_empty());
+    assert!(missing_diag["facts"]["searched"].is_string());
+
+    fs::write(
+        shared_dir.join("worker.md"),
+        "---\nname: worker\ndescription: Worker\nrunvil: 0\n---\n\n## Answer\n\n```lua\nreturn 'Hello ' .. args.text\n```\n",
+    )
+    .unwrap();
+
+    let ok_check = bin()
+        .arg(&main_prompt)
+        .arg("--include-dir")
+        .arg(&shared_dir)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert_eq!(ok_check.status.code(), Some(0));
+    assert_eq!(String::from_utf8(ok_check.stdout).unwrap(), "");
+    assert_eq!(
+        String::from_utf8(ok_check.stderr).unwrap().trim(),
+        "ok: main.md (1 included prompt, 7 plugins loaded)"
+    );
+
+    let ok_run = bin()
+        .arg(&main_prompt)
+        .arg("--include-dir")
+        .arg(&shared_dir)
+        .arg("--input")
+        .arg("Alphabet Inc.")
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(ok_run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(ok_run.stdout).unwrap(),
+        "Hello Alphabet Inc.\n"
+    );
+    assert_eq!(String::from_utf8(ok_run.stderr).unwrap(), "");
+}
+
+#[test]
+fn supports_stdin_json_atomic_output_and_redacted_trace() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let prompt = dir.join("echo.md");
+    fs::write(
+        &prompt,
+        "---\nname: echo\ndescription: Echo\nrunvil: 0\nargs:\n  type: object\n  properties:\n    company: { type: string }\n    note: { type: string }\n  required: [company, note]\n---\n\n## Run\n\n```lua\nlog('checking ' .. args.note)\nreturn '# ' .. args.company\n```\n",
+    )
+    .unwrap();
+
+    let trace_path = dir.join("trace.jsonl");
+    let output_path = dir.join("report.md");
+    let dummy_secret = "private-provider-token-999988887777";
+
+    let mut child = bin()
+        .arg(&prompt)
+        .arg("--input-file")
+        .arg("-")
+        .arg("-o")
+        .arg(&output_path)
+        .arg("--trace")
+        .arg(&trace_path)
+        .arg("--offline")
+        .env("OPENAI_API_KEY", dummy_secret)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            format!(r#"{{"company":"Alphabet Inc.","note":"key {dummy_secret}, Bearer sk-live-secret-token-999988887777"}}"#).as_bytes(),
+        )
+        .unwrap();
+
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(String::from_utf8(result.stdout).unwrap(), "");
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr, "");
+    assert_eq!(fs::read_to_string(&output_path).unwrap(), "# Alphabet Inc.");
+
+    let trace_text = fs::read_to_string(&trace_path).unwrap();
+    assert!(!trace_text.contains(dummy_secret), "{trace_text}");
+    assert!(!trace_text.contains("sk-live-secret-token"), "{trace_text}");
+    let records = trace_text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let start = records.iter().find(|r| r["kind"] == "run_start").unwrap();
+    assert_eq!(start["payload"]["offline"], true);
+    assert_eq!(start["payload"].get("model_origin"), Some(&Value::Null));
+    assert!(records.iter().any(|r| r["kind"] == json!("lua_step")));
+    assert_eq!(records.last().unwrap()["kind"], json!("run_end"));
+    assert_eq!(
+        records.last().unwrap()["payload"]["status"],
+        json!("succeeded")
+    );
+
+    let stderr_trace = bin()
+        .arg(&prompt)
+        .arg("--input")
+        .arg(r#"{"company":"Acme","note":"plain"}"#)
+        .arg("--trace")
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(stderr_trace.status.code(), Some(0));
+    assert_eq!(String::from_utf8(stderr_trace.stdout).unwrap(), "# Acme\n");
+    let stderr_lines = String::from_utf8(stderr_trace.stderr)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(stderr_lines.last().unwrap()["kind"], json!("run_end"));
+}
+
+#[test]
+fn plugin_allowlist_and_plugin_load_failures_enforce_exit_codes() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let empty_plugins = dir.join("empty-plugins");
+    fs::create_dir_all(&empty_plugins).unwrap();
+
+    let bash_prompt = dir.join("uses_bash.md");
+    fs::write(
+        &bash_prompt,
+        "---\nname: uses_bash\ndescription: Uses bash\nrunvil: 0\nuses: [bash]\n---\n\n## Run\n\n```lua\nreturn 'ok'\n```\n",
+    )
+    .unwrap();
+
+    let isolated = bin()
+        .arg(&bash_prompt)
+        .arg("--plugins-dir")
+        .arg(&empty_plugins)
+        .arg("--no-default-plugins")
+        .arg("--check")
+        .arg("--error-format")
+        .arg("json")
+        .output()
+        .unwrap();
+    assert_eq!(isolated.status.code(), Some(2));
+    let isolated_diag =
+        serde_json::from_str::<Value>(&String::from_utf8(isolated.stderr).unwrap()).unwrap();
+    assert_eq!(isolated_diag["code"], json!("prompt.requirements_unmet"));
+    assert_eq!(
+        isolated_diag["facts"]["installed_packs"],
+        json!(["runvil/subagents", "runvil/user"])
+    );
+    assert_eq!(
+        isolated_diag["facts"]["searched_plugin_dirs"],
+        json!([empty_plugins.to_string_lossy()])
+    );
+
+    let bad_plugin = bin()
+        .arg(&bash_prompt)
+        .arg("--plugin")
+        .arg(dir.join("nonexistent.so"))
+        .arg("--check")
+        .arg("--error-format")
+        .arg("json")
+        .output()
+        .unwrap();
+    assert_eq!(bad_plugin.status.code(), Some(5));
+    let bad_diag =
+        serde_json::from_str::<Value>(&String::from_utf8(bad_plugin.stderr).unwrap()).unwrap();
+    assert_eq!(bad_diag["code"], json!("plugin.load_failed"));
+
+    let prompt_dir_plugin = dir.join(format!("broken.{}", env::consts::DLL_EXTENSION));
+    fs::write(&prompt_dir_plugin, b"not a shared library").unwrap();
+    let discovered_broken = bin()
+        .arg(&bash_prompt)
+        .arg("--no-user-plugins")
+        .arg("--no-system-plugins")
+        .arg("--check")
+        .arg("--error-format")
+        .arg("json")
+        .output()
+        .unwrap();
+    // Prompt directories do not participate in native Plugin discovery.
+    assert_eq!(discovered_broken.status.code(), Some(2));
+    let diag: Value = serde_json::from_slice(&discovered_broken.stderr).unwrap();
+    assert_eq!(diag["code"], "prompt.requirements_unmet");
+    let explicit = bin()
+        .arg(&bash_prompt)
+        .arg("--plugin")
+        .arg(&prompt_dir_plugin)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert_eq!(explicit.status.code(), Some(5));
+}
+
+#[test]
+fn offline_prompt_uses_urls_canonical_and_dedup() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let prompt = dir.join("urls_ops.md");
+
+    fs::write(
+        &prompt,
+        concat!(
+            "---\n",
+            "name: urls_ops\n",
+            "description: Exercise urls.canonical and urls.dedup in offline mode\n",
+            "runvil: 0\n",
+            "uses: [urls]\n",
+            "---\n\n",
+            "## Run\n\n",
+            "```lua\n",
+            "local c1 = assert(urls.canonical('HTTPS://ExAmPlE.com:443/a/b/../c?utm_source=news&fbclid=1&keep=yes&mc_eid=9#frag'))\n",
+            "assert(c1 == 'https://example.com/a/c?keep=yes', c1)\n",
+            "local c2 = assert(urls.canonical('http://EXAMPLE.COM:80#top'))\n",
+            "assert(c2 == 'http://example.com/', c2)\n",
+            "local bad, bad_err = urls.canonical('http://[::1')\n",
+            "assert(bad == nil and type(bad_err) == 'string')\n",
+            "\n",
+            "local d1 = assert(urls.dedup({\n",
+            "  'https://Example.com',\n",
+            "  'https://example.com:443/?utm_medium=cpc&srsltid=2#sec',\n",
+            "  'https://example.com/docs?id=1&gclid=abc',\n",
+            "  'http://example.com:8080/docs?id=1',\n",
+            "}))\n",
+            "local d2 = assert(urls.dedup({\n",
+            "  'https://Example.com/#a',\n",
+            "  'https://example.com/#a',\n",
+            "  'https://example.com/#b',\n",
+            "}, false))\n",
+            "local d3 = assert(urls.dedup({\n",
+            "  'https://example.com',\n",
+            "  'http://[::1',\n",
+            "  'https://EXAMPLE.com/',\n",
+            "}, { canonicalize = true, drop_invalid = true }))\n",
+            "local d_bad, d_err = urls.dedup({ 'https://example.com', 'http://[::1' }, { canonicalize = true, drop_invalid = false })\n",
+            "assert(d_bad == nil and d_err:find('index 2', 1, true) ~= nil, tostring(d_err))\n",
+            "assert(urls.is_public_web('https://www.sec.gov/Archives/edgar') == true)\n",
+            "assert(urls.is_public_web('http://169.254.169.254/latest/meta-data/') == false)\n",
+            "assert(urls.is_public_web('https://0177.0.0.1/') == false)\n",
+            "assert(urls.is_public_web('https://intranet.local/') == false)\n",
+            "local d4 = assert(urls.dedup({\n",
+            "  'https://www.sec.gov/edgar?utm_source=x#top',\n",
+            "  'http://127.0.0.1:8080/admin',\n",
+            "  'https://intranet.local/secret',\n",
+            "  'https://WWW.SEC.GOV:443/edgar',\n",
+            "}, { canonicalize = true, public_only = true, drop_invalid = true }))\n",
+            "assert(#d4 == 1 and d4[1] == 'https://www.sec.gov/edgar', table.concat(d4, ','))\n",
+            "return table.concat(d1, ',') .. '|' .. table.concat(d2, ',') .. '|' .. table.concat(d3, ',')\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+
+    let out = bin()
+        .arg(&prompt)
+        .arg("--offline")
+        .arg("--no-user-plugins")
+        .arg("--no-system-plugins")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(
+        stdout,
+        "https://example.com/,https://example.com/docs?id=1,http://example.com:8080/docs?id=1|https://example.com/#a,https://example.com/#b|https://example.com/\n"
+    );
+}
+
+#[test]
+fn offline_prompt_uses_lexical_prelude() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let prompt = dir.join("lexical_ops.md");
+
+    fs::write(
+        &prompt,
+        concat!(
+            "---\n",
+            "name: lexical_ops\n",
+            "description: Exercise runvil/lexical prelude in offline mode\n",
+            "runvil: 0\n",
+            "uses: [lexical]\n",
+            "---\n\n",
+            "## Run\n\n",
+            "```lua\n",
+            "local norm = lexical.normalize('  René\u{2014}2026  ', { ascii_fold = true })\n",
+            "assert(norm == 'Rene - 2026', norm)\n",
+            "local fh = lexical.fuzzy_match('René F. Rivera', { 'Harry Bott', 'René Ferdinand Rivera Morell' }, { threshold = 0.7 })\n",
+            "assert(#fh == 1 and fh[1].index == 2)\n",
+            "local chunks = lexical.chunk('First sentence here. Second sentence here.\\n\\nThird paragraph.', { max_chars = 45 })\n",
+            "assert(#chunks == 2)\n",
+            "local bm = lexical.bm25('990-PF Louis Tatta', {\n",
+            "  'IRS Form 990-PF reports revenue.',\n",
+            "  'IRS Form 990-PF reports Louis Tatta compensation.',\n",
+            "})\n",
+            "assert(bm[1].index == 2)\n",
+            "local ex = lexical.excerpt('Apache compiler', {\n",
+            "  'EDG builds compiler front ends.',\n",
+            "  'Unrelated lunch menu.',\n",
+            "  'EDG released its compiler under Apache 2.0.',\n",
+            "}, { max_chars = 200 })\n",
+            "assert(ex:find('...', 1, true) ~= nil and ex:find('lunch', 1, true) == nil)\n",
+            "local docs = {\n",
+            "  'The C++ Alliance (EIN 82-2439331) files Form 990-PF as a private operating foundation.',\n",
+            "  'Edison Design Group released its compiler under Apache 2.0 on September 30, 2026.',\n",
+            "  'IRS Form 990-PF for EIN 82-2439331 lists The C++ Alliance as a private operating foundation.',\n",
+            "}\n",
+            "local pairs_found = lexical.similar_pairs(docs, { threshold = 0.25 })\n",
+            "assert(#pairs_found == 1 and pairs_found[1].i == 1 and pairs_found[1].j == 3)\n",
+            "local clusters = lexical.cluster(docs, { threshold = 0.25 })\n",
+            "return norm .. '|' .. json.encode(clusters)\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+
+    let out = bin()
+        .arg(&prompt)
+        .arg("--offline")
+        .arg("--no-user-plugins")
+        .arg("--no-system-plugins")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(stdout, "Rene - 2026|[[1,3]]\n");
+}
+
+#[test]
+fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
+    let model = bin().arg("--help-model").output().unwrap();
+    let model_out = String::from_utf8(model.stdout).unwrap();
+    let model_err = String::from_utf8(model.stderr).unwrap();
+    assert_eq!(model.status.code(), Some(0), "{model_err}");
+    assert!(model_out.contains("# Operating `runvil` (Model Entry Card)"));
+    assert!(model_out.contains("# Runvil Help Index"));
+    assert!(model_out.contains("`runvil/engine` (request `engine`"));
+    assert!(model_out.contains("`engine/language`"));
+    assert!(model_out.contains("`engine/tools`"));
+    assert!(model_out.contains("`runvil/cli` (documentation only"));
+    for id in ["std", "urls", "lexical", "web"] {
+        assert!(model_out.contains(&format!("`runvil/{id}` (`uses: [{id}]`")));
+    }
+
+    let index = bin()
+        .args(["doc", "--no-user-plugins", "--no-system-plugins"])
+        .output()
+        .unwrap();
+    assert_eq!(index.status.code(), Some(0));
+    let index_out = String::from_utf8(index.stdout).unwrap();
+    assert!(index_out.starts_with("# Runvil Help Index"));
+
+    let subset = bin()
+        .args([
+            "doc",
+            "engine/language",
+            "engine/tools",
+            "engine/var",
+            "urls",
+            "std/read",
+            "--no-user-plugins",
+            "--no-system-plugins",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(subset.status.code(), Some(0));
+    let subset_out = String::from_utf8(subset.stdout).unwrap();
+    assert!(subset_out.contains("# `engine/language`"));
+    assert!(subset_out.contains("## Runvil Prompt Language Reference"));
+    assert!(subset_out.contains("# `engine/tools`"));
+    assert!(subset_out.contains("tools.offer"));
+    assert!(subset_out.contains("# `engine/var`"));
+    assert!(subset_out.contains("# `runvil/urls` (`uses: [urls]`)"));
+    assert!(subset_out.contains("urls.parse"));
+    assert!(subset_out.contains("# `std/read` (wire name: `Read`)"));
+    assert!(subset_out.contains("\"required\""));
+
+    let engine_dedup = bin()
+        .args([
+            "doc",
+            "engine/var",
+            "engine",
+            "--no-user-plugins",
+            "--no-system-plugins",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(engine_dedup.status.code(), Some(0));
+    let engine_dedup_out = String::from_utf8(engine_dedup.stdout).unwrap();
+    assert!(engine_dedup_out.contains("### Runvil Prompt Language Reference"));
+    assert_eq!(engine_dedup_out.matches("## `engine/var`").count(), 1);
+    assert!(!engine_dedup_out.starts_with("# `engine/var`"));
+
+    let full = bin()
+        .args(["doc", "all", "--no-user-plugins", "--no-system-plugins"])
+        .output()
+        .unwrap();
+    assert_eq!(full.status.code(), Some(0));
+    let full_out = String::from_utf8(full.stdout).unwrap();
+    assert!(full_out.contains("tools.offer"));
+    assert!(full_out.contains("lexical.bm25"));
+    assert!(full_out.contains("`web/fetch`"));
+    assert!(full_out.contains("`web/search`"));
+    assert!(full_out.contains("### `runvil/cli` (documentation only)"));
+
+    for unknown in ["no-such-scope", "engine/no-such-global"] {
+        let bad = bin()
+            .args(["doc", unknown, "--no-user-plugins", "--no-system-plugins"])
+            .output()
+            .unwrap();
+        assert_eq!(bad.status.code(), Some(2));
+        let bad_err = String::from_utf8(bad.stderr).unwrap();
+        assert!(bad_err.contains(unknown));
+    }
+}
+
+#[test]
+fn help_accepts_guessed_workflows_and_preserves_real_command_help() {
+    for (words, topic) in [
+        (&["greeting"][..], "quickstart"),
+        (&["pause"][..], "replay"),
+        (&["runvil_step"][..], "replay"),
+        (&["lost", "reply"][..], "jobs"),
+        (&["reconnect"][..], "jobs"),
+        (&["receipt"][..], "jobs"),
+        (&["mcp-tasks"][..], "mcp-server"),
+    ] {
+        let guess = bin().arg("help").args(words).output().unwrap();
+        let reference = bin().args(["doc", topic]).output().unwrap();
+        assert!(
+            guess.status.success() && reference.status.success(),
+            "{words:?}"
+        );
+        assert_eq!(guess.stdout, reference.stdout, "{words:?}");
+    }
+    let nested = bin().args(["help", "daemon", "replay"]).output().unwrap();
+    assert!(nested.status.success());
+    assert!(
+        String::from_utf8(nested.stdout)
+            .unwrap()
+            .contains("--until-record")
+    );
+}
+
+#[test]
+fn workspace_grants_apply_to_the_selected_project_and_never_the_prompt_directory() {
+    let dir = TempDir::new().unwrap();
+    let prompts = dir.path().join("prompts");
+    let project = dir.path().join("project");
+    fs::create_dir(&prompts).unwrap();
+    for sub in ["src", "logs", "hidden"] {
+        fs::create_dir_all(project.join(sub)).unwrap();
+    }
+    fs::write(project.join("src/in.txt"), "original").unwrap();
+    fs::write(project.join("hidden/other.txt"), "other").unwrap();
+    fs::write(
+        prompts.join("runvil.toml"),
+        r#"
+[plugins]
+enable = ["std"]
+[files]
+read = ["src"]
+write = ["logs"]
+"#,
+    )
+    .unwrap();
+    let run = |script: &str| {
+        let text = format!(
+            "---\nrunvil: 0\nname: test\ndescription: Test grants\nuses: [std]\n---\n\n## Run\n\n```lua\n{script}\n```\n"
+        );
+        fs::write(prompts.join("main.md"), text).unwrap();
+        bin()
+            .current_dir(dir.path())
+            .env_remove("RUNVIL_JOURNAL")
+            .args([
+                "--workspace",
+                "prompts",
+                "main.md",
+                "--offline",
+                "--no-keyring",
+                "--workdir",
+            ])
+            .arg(&project)
+            .output()
+            .unwrap()
+    };
+    let result = run(
+        "local text = tools.call('std/read', {path = '/src/in.txt'})\nreturn tools.call('std/write', {path = '/logs/out.txt', contents = text})",
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(project.join("logs/out.txt")).unwrap(),
+        "original"
+    );
+    assert!(!prompts.join("logs/out.txt").exists());
+    fs::write(project.join("src/main.rs"), "// TODO allowed").unwrap();
+    fs::write(project.join("src/notes.txt"), "TODO excluded").unwrap();
+    fs::write(project.join("hidden/private.rs"), "// TODO private").unwrap();
+    let search = run("return tools.call('std/grep', {path='/src', pattern='TODO', glob='*.rs'})");
+    assert!(search.status.success(), "{search:?}");
+    let matches = String::from_utf8(search.stdout).unwrap();
+    assert!(matches.contains("/src/main.rs"), "{matches}");
+    assert!(matches.contains("1:// TODO allowed"), "{matches}");
+    assert_eq!(matches.matches("TODO").count(), 1, "{matches}");
+    for script in [
+        "return tools.call('std/grep', {path='/hidden', pattern='TODO', glob='*.rs'})",
+        "return tools.call('std/write', {path='/src/in.txt', contents='forbidden'})",
+        "return tools.call('std/read', {path='/hidden/other.txt'})",
+    ] {
+        let denied = run(script);
+        assert!(!denied.status.success());
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains("outside workspace file grants"),
+            "{denied:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(project.join("src/in.txt")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn workspace_and_stdin_usage_errors_are_json() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("runvil.toml"), "[").unwrap();
+    for (args, code) in [
+        (
+            &["--workspace", ".", "main.md"][..],
+            "cli.workspace_invalid",
+        ),
+        (&["-"][..], "cli.usage"),
+    ] {
+        let mut child = bin()
+            .current_dir(dir.path())
+            .args(["--offline", "--no-keyring", "--error-format", "json"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if args == ["-"] {
+            child.stdin.take().unwrap().write_all(&[0xff]).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        let diag: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{diag}");
+        assert!(diag.to_string().contains(code), "{diag}");
+    }
+}

@@ -1,0 +1,584 @@
+//! Loopback HTTP daemon. Both MCP paths share one `rmcp` service and job registry.
+
+mod sessions;
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use agent_host::SharedRuntime;
+use agent_service::{
+    DEFAULT_PORT, DaemonInfo, current_build_id, remove_daemon_file, run_dir, write_daemon_file,
+};
+use bytes::Bytes;
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt as _, Full, combinators::BoxBody};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use hyper_util::server::graceful::GracefulShutdown;
+use rmcp::model::ProtocolVersion;
+use rmcp::transport::common::http_header::{
+    EVENT_STREAM_MIME_TYPE, HEADER_MCP_PROTOCOL_VERSION, JSON_MIME_TYPE,
+};
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+use self::sessions::Sessions;
+use crate::error::McpError;
+use crate::jobs::JobRegistry;
+use crate::protocol::Handler;
+use crate::tools::ToolContext;
+
+const MAX_POST_BODY_BYTES: usize = 4 * 1024 * 1024;
+const GRACEFUL_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+type RespBody = BoxBody<Bytes, Infallible>;
+
+/// Configuration options for [`serve`] and [`start_server`].
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    /// Loopback port on `127.0.0.1` (`0` selects an ephemeral port).
+    pub port: u16,
+    /// Optional idle shutdown window (seconds) once `active_jobs == 0`.
+    pub idle_timeout_secs: Option<u64>,
+    /// Optional per-key search rate passed to the Web Plugin for each run.
+    pub search_rps: Option<f64>,
+    /// Optional per-run task concurrency ceiling (defaults to Runvil's built-in 8).
+    pub max_concurrency: Option<std::num::NonZeroUsize>,
+    /// Disable OS keyring / encrypted vault credential reads.
+    pub no_keyring: bool,
+    /// Optional directory for `daemon.json` (defaults to [`agent_service::run_dir`]).
+    pub run_dir: Option<PathBuf>,
+    /// Optional isolated vault-only credentials directory (mainly for tests).
+    pub credentials_dir: Option<PathBuf>,
+    /// Whether to write and clean up `daemon.json` (default `true`).
+    pub publish_daemon_file: bool,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            idle_timeout_secs: None,
+            search_rps: None,
+            max_concurrency: None,
+            no_keyring: false,
+            run_dir: None,
+            credentials_dir: None,
+            publish_daemon_file: true,
+        }
+    }
+}
+
+/// Handle to a running loopback MCP HTTP daemon returned by [`start_server`].
+/// Dropping the handle requests shutdown. Await [`ServerHandle::shutdown`]
+/// to wait for the listener and discovery file to be cleaned up.
+#[must_use = "dropping the handle requests daemon shutdown"]
+#[derive(Debug)]
+pub struct ServerHandle {
+    addr: SocketAddr,
+    daemon_token: String,
+    shutdown_tx: watch::Sender<bool>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl ServerHandle {
+    /// Bound `127.0.0.1:<port>` socket address.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Base loopback URL (`http://127.0.0.1:<port>`).
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    /// MCP Streamable HTTP endpoint URL (`http://127.0.0.1:<port>/mcp`).
+    #[must_use]
+    pub fn mcp_url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.addr.port())
+    }
+
+    /// Bearer token recorded in `daemon.json` for `/internal/shutdown`.
+    #[must_use]
+    pub fn daemon_token(&self) -> &str {
+        &self.daemon_token
+    }
+
+    /// Triggers graceful shutdown and waits for the server task to finish.
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        self.wait().await;
+    }
+
+    /// Waits until the server exits on its own (shutdown signal or idle timeout).
+    pub async fn wait(mut self) {
+        let _ = (&mut self.join).await;
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
+struct DaemonState {
+    port: u16,
+    started_at: Instant,
+    build_id: String,
+    daemon_token: String,
+    mcp: StreamableHttpService<Handler, Sessions>,
+    jobs: Arc<JobRegistry>,
+    last_request: Mutex<Instant>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl DaemonState {
+    fn touch(&self) {
+        let mut last = self
+            .last_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *last = Instant::now();
+    }
+
+    fn idle_secs(&self) -> u64 {
+        let last = self
+            .last_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.jobs.idle_secs(*last)
+    }
+}
+
+pub(crate) fn validate_launch(
+    idle_timeout_secs: Option<u64>,
+    search_rps: Option<f64>,
+) -> Result<(), McpError> {
+    if idle_timeout_secs == Some(0) {
+        return Err(McpError::Config("Idle timeout must be positive.".into()));
+    }
+    if let Some(rps) = search_rps {
+        runvil_host::client::RateLimit::per_second(rps)
+            .map_err(|err| McpError::Config(err.message))?;
+    }
+    Ok(())
+}
+
+/// Starts the loopback MCP HTTP daemon in the background and returns its
+/// [`ServerHandle`].
+///
+/// # Errors
+/// Returns [`McpError`] if binding `127.0.0.1:<port>` or writing `daemon.json`
+/// fails.
+pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpError> {
+    validate_launch(options.idle_timeout_secs, options.search_rps)?;
+
+    let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
+    let addr = listener.local_addr()?;
+    let port = addr.port();
+
+    let daemon_token = random_hex(24);
+    let build_id = current_build_id();
+
+    let tools = ToolContext {
+        runtime: SharedRuntime::new()
+            .with_run_credentials(options.no_keyring, options.credentials_dir.clone())
+            .start(
+                agent_host::PluginOptions::default(),
+                agent_host::ModelOptions {
+                    search_rps: options.search_rps,
+                    ..Default::default()
+                },
+                agent_host::Startup::Live,
+            )
+            .await
+            .map_err(|e| McpError::Unavailable(e.message))?,
+        workspaces: Arc::default(),
+        jobs: JobRegistry::new(),
+        no_keyring: options.no_keyring,
+        default_search_rps: options.search_rps,
+        default_max_concurrency: options.max_concurrency,
+        credentials_dir: options.credentials_dir,
+    };
+    let jobs = Arc::clone(&tools.jobs);
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(true)
+        .with_stateless_protocol_metadata_required(true)
+        .with_json_response(true)
+        .with_sse_retry(None)
+        .with_max_request_body_bytes(MAX_POST_BODY_BYTES);
+    let mcp = StreamableHttpService::new(
+        move || Ok(Handler::new(tools.clone())),
+        Arc::new(Sessions::default()),
+        config,
+    );
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let state = Arc::new(DaemonState {
+        port,
+        started_at: Instant::now(),
+        build_id: build_id.clone(),
+        daemon_token: daemon_token.clone(),
+        mcp,
+        jobs,
+        last_request: Mutex::new(Instant::now()),
+        shutdown_tx: shutdown_tx.clone(),
+    });
+
+    let daemon_dir = if options.publish_daemon_file {
+        let dir = options.run_dir.clone().unwrap_or_else(run_dir);
+        let info = DaemonInfo {
+            port,
+            pid: std::process::id(),
+            token: daemon_token.clone(),
+            version: String::from(env!("CARGO_PKG_VERSION")),
+            build_id,
+            started_at: OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .map_err(std::io::Error::other)?,
+        };
+        write_daemon_file(&dir, &info)?;
+        Some(dir)
+    } else {
+        None
+    };
+
+    let idle_secs = options.idle_timeout_secs;
+    let join = tokio::spawn(run_accept_loop(
+        listener,
+        state,
+        shutdown_rx,
+        idle_secs,
+        daemon_dir,
+    ));
+
+    Ok(ServerHandle {
+        addr,
+        daemon_token,
+        shutdown_tx,
+        join,
+    })
+}
+
+/// Runs the loopback MCP HTTP daemon in the foreground until `Ctrl+C`,
+/// `POST /internal/shutdown`, or optional `--idle-timeout` elapses.
+///
+/// # Errors
+/// Returns [`McpError`] if binding or `daemon.json` publication fails.
+pub async fn serve(options: ServeOptions) -> Result<(), McpError> {
+    let mut handle = start_server(options).await?;
+    eprintln!("Runvil MCP daemon listening at {}", handle.mcp_url());
+
+    tokio::select! {
+        _ = &mut handle.join => Ok(()),
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("\nShutting down Runvil MCP daemon...");
+            handle.shutdown().await;
+            Ok(())
+        }
+    }
+}
+
+async fn run_accept_loop(
+    listener: TcpListener,
+    state: Arc<DaemonState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    idle_timeout_secs: Option<u64>,
+    daemon_dir: Option<PathBuf>,
+) {
+    let graceful = GracefulShutdown::new();
+    let mut idle_tick = tokio::time::interval(IDLE_CHECK_INTERVAL);
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            biased;
+            change = shutdown_rx.changed() => {
+                if change.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = idle_tick.tick() => {
+                if let Some(limit) = idle_timeout_secs
+                    && state.idle_secs() >= limit
+                {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let Ok((stream, _peer)) = accepted else {
+                    continue;
+                };
+                // Eliminate 40ms Linux / 200ms Windows Nagle + Delayed ACK stalls.
+                let _ = stream.set_nodelay(true);
+                let io = TokioIo::new(stream);
+                let st = Arc::clone(&state);
+                let svc = service_fn(move |req| handle_http(req, Arc::clone(&st)));
+                let conn = http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(io, svc);
+                let fut = graceful.watch(conn);
+                tokio::spawn(async move {
+                    let _ = fut.await;
+                });
+            }
+        }
+    }
+
+    drop(listener);
+    state.mcp.config.cancellation_token.cancel();
+    let _ = tokio::time::timeout(GRACEFUL_DRAIN_DEADLINE, graceful.shutdown()).await;
+
+    if let Some(dir) = daemon_dir {
+        let _ = remove_daemon_file(&dir, Some(std::process::id()));
+    }
+}
+
+async fn handle_http(
+    mut req: Request<Incoming>,
+    state: Arc<DaemonState>,
+) -> Result<Response<RespBody>, Infallible> {
+    if !valid_loopback_host(req.headers(), state.port) || !valid_loopback_origin(req.headers()) {
+        return Ok(empty_response(StatusCode::FORBIDDEN));
+    }
+    state.touch();
+
+    match (req.method(), req.uri().path()) {
+        (&Method::GET, "/health") => Ok(handle_health(&state)),
+        (_, "/mcp" | "/mcp/") => {
+            if req.method() == Method::POST {
+                accept_legacy_sse(req.headers_mut());
+            }
+            Ok(state.mcp.handle(req).await)
+        }
+        (&Method::POST, "/internal/shutdown") => Ok(handle_internal_shutdown(
+            req.headers(),
+            &state.daemon_token,
+            &state.shutdown_tx,
+            state.jobs.active_count() > 0,
+        )),
+        _ => Ok(empty_response(StatusCode::NOT_FOUND)),
+    }
+}
+
+// Some legacy proxies advertise only SSE. The SDK requires both media types
+// on POST, but always returns SSE for session requests. Leave current clients
+// and explicit quality/exclusion lists to the SDK's normal checks.
+fn accept_legacy_sse(headers: &mut HeaderMap) {
+    if headers.get_all(ACCEPT).iter().count() == 1
+        && headers
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case(EVENT_STREAM_MIME_TYPE))
+        && headers.get(HEADER_MCP_PROTOCOL_VERSION).is_none_or(|v| {
+            v.to_str()
+                .is_ok_and(|version| version < ProtocolVersion::NO_INITIALIZE.as_str())
+        })
+    {
+        headers.append(ACCEPT, HeaderValue::from_static(JSON_MIME_TYPE));
+    }
+}
+
+fn handle_health(state: &DaemonState) -> Response<RespBody> {
+    let payload = json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "built_at": agent_host::BUILT_AT,
+        "build_id": state.build_id,
+        "pid": std::process::id(),
+        "active_jobs": state.jobs.active_count(),
+        "completed_jobs": state.jobs.completed_count(),
+        "uptime_secs": state.started_at.elapsed().as_secs(),
+        "protocol_version": ProtocolVersion::LATEST,
+    });
+    json_response(&payload)
+}
+
+fn handle_internal_shutdown(
+    headers: &HeaderMap,
+    token: &str,
+    shutdown: &watch::Sender<bool>,
+    busy: bool,
+) -> Response<RespBody> {
+    if !valid_bearer(headers, token) {
+        return empty_response(StatusCode::UNAUTHORIZED);
+    }
+    if busy && headers.contains_key("x-runvil-if-idle") {
+        return empty_response(StatusCode::CONFLICT);
+    }
+    let _ = shutdown.send(true);
+    json_response(&json!({ "status": "shutting_down" }))
+}
+
+fn valid_bearer(headers: &HeaderMap, expected: &str) -> bool {
+    let Some(raw) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some(token) = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+    else {
+        return false;
+    };
+    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+fn valid_loopback_host(headers: &HeaderMap, port: u16) -> bool {
+    let mut hosts = headers.get_all(HOST).iter();
+    let Some(raw) = hosts.next().and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    hosts.next().is_none() && loopback_authority(raw.trim(), Some(port))
+}
+
+fn valid_loopback_origin(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    let Some((scheme, authority)) = origin
+        .to_str()
+        .ok()
+        .and_then(|s| s.trim().split_once("://"))
+    else {
+        return false;
+    };
+    origins.next().is_none()
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && loopback_authority(authority.strip_suffix('/').unwrap_or(authority), None)
+}
+
+fn loopback_authority(raw: &str, expected_port: Option<u16>) -> bool {
+    let Ok(authority) = raw.parse::<http::uri::Authority>() else {
+        return false;
+    };
+    let host = authority.host();
+    if !matches!(host, "127.0.0.1" | "[::1]") && !host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    (raw == host && expected_port.is_none_or(|port| port == 80))
+        || raw
+            .strip_prefix(host)
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|digits| digits.parse::<u16>().ok())
+            .is_some_and(|port| expected_port.is_none_or(|expected| expected == port))
+}
+
+fn json_response(body: &Value) -> Response<RespBody> {
+    let mut resp = Response::new(Full::new(Bytes::from(body.to_string())).boxed());
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MIME_TYPE));
+    resp
+}
+
+fn empty_response(status: StatusCode) -> Response<RespBody> {
+    let mut resp = Response::new(Full::new(Bytes::new()).boxed());
+    *resp.status_mut() = status;
+    resp
+}
+
+fn random_hex(num_bytes: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(num_bytes * 2);
+    for _ in 0..num_bytes {
+        let byte: u8 = rand::random();
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_daemon_rejects_replacement_but_accepts_explicit_stop() {
+        let (tx, rx) = watch::channel(false);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture"));
+        headers.insert("x-runvil-if-idle", HeaderValue::from_static("1"));
+        let reply = handle_internal_shutdown(&headers, "fixture", &tx, true);
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        assert!(!*rx.borrow());
+        headers.remove("x-runvil-if-idle");
+        let reply = handle_internal_shutdown(&headers, "fixture", &tx, true);
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(*rx.borrow());
+    }
+
+    #[test]
+    fn proxy_exception_only_accepts_plain_legacy_sse() {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static(EVENT_STREAM_MIME_TYPE));
+        headers.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static("2026-07-28"),
+        );
+        accept_legacy_sse(&mut headers);
+        assert_eq!(headers.get_all(ACCEPT).iter().count(), 1);
+
+        headers.remove("mcp-protocol-version");
+        accept_legacy_sse(&mut headers);
+        assert!(
+            headers
+                .get_all(ACCEPT)
+                .iter()
+                .any(|value| value == JSON_MIME_TYPE)
+        );
+
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream;q=0"));
+        accept_legacy_sse(&mut headers);
+        assert_eq!(headers.get_all(ACCEPT).iter().count(), 1);
+    }
+
+    #[test]
+    fn portless_hosts_use_the_http_default_port() {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            assert!(!loopback_authority(host, Some(8190)));
+            assert!(loopback_authority(host, Some(80)));
+            assert!(loopback_authority(host, None));
+        }
+    }
+
+    #[test]
+    fn loopback_guards_check_the_whole_authority() {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, HeaderValue::from_static("localhost:8190"));
+        headers.insert(ORIGIN, HeaderValue::from_static("https://[::1]:3000"));
+        assert!(valid_loopback_host(&headers, 8190));
+        assert!(!valid_loopback_host(&headers, 8191));
+        assert!(valid_loopback_origin(&headers));
+
+        headers.append(ORIGIN, HeaderValue::from_static("https://example.org"));
+        assert!(!valid_loopback_origin(&headers));
+        for origin in [
+            "null",
+            "https://localhost:80@example.org",
+            "http://[::1].example.org",
+            "http://[::1].example.org:8190",
+        ] {
+            headers.insert(ORIGIN, HeaderValue::from_static(origin));
+            assert!(!valid_loopback_origin(&headers));
+        }
+    }
+}

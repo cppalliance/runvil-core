@@ -1,0 +1,40 @@
+[package]
+name = "agent-host"
+description = "Headless Runvil execution host for running, checking, recording, and replaying prompts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# bashkit-plugin.workspace = true
+lexical-plugin.workspace = true
+rag-plugin.workspace = true
+mcp-plugin.workspace = true
+toml.workspace = true
+runvil-context.workspace = true
+runvil-harness.workspace = true
+runvil-host.workspace = true
+runvil-harness-journal.workspace = true
+runvil-plugin-sdk.workspace = true
+runvil-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+std-plugin.workspace = true
+terminal-plugin.workspace = true
+tokio.workspace = true
+url.workspace = true
+urls-plugin.workspace = true
+web-plugin.workspace = true
+
+[build-dependencies]
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

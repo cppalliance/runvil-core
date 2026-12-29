@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-host/*", "crates-speech/*"]
+exclude = ["crates-apps", "crates-build", "crates-plugin-api", "crates-plugins"]
 
 [workspace.package]
 version = "0.3.0"

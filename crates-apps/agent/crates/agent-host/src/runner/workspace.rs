@@ -1,0 +1,1126 @@
+//! Application installation and immutable workspace views.
+use super::{
+    AgentPromptFinder, Approved, DiscoveredPlugins, Host, ModelOptions, PluginOptions,
+    PluginSearchConfig, PromptDiscovery, Redactor, RunRequest, Selection, SharedRuntime, Startup,
+    broker, default_user_plugin_dir, discover_plugins, sys,
+};
+use runvil_harness::vfs::{Op, Policy, RealBackend, Verdict, VfsPath, VfsRef, Writability};
+use runvil_host::keys::KeyStore;
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, SecretString, ToolId, with_fact};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt, fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+impl RunRequest {
+    /// Run one Markdown file with the normal include search.
+    #[must_use]
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            prompt: Some(path.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Run complete Markdown in memory. Includes cannot search the filesystem.
+    #[must_use]
+    pub fn source(markdown: impl Into<String>) -> Self {
+        Self {
+            origin: Origin::Source(markdown.into()),
+            ..Self::file("inline.md")
+        }
+    }
+}
+
+/// Interpretation of the entry name, independent of the project workdir.
+#[derive(Clone, Default, PartialEq)]
+pub enum Origin {
+    /// A standalone file with normal include search.
+    #[default]
+    File,
+    /// A complete Markdown prompt with no implicit disk lookup.
+    Source(String),
+    /// Open a directory for one CLI invocation.
+    Directory(PathBuf),
+    /// An already opened collection, retained until this execution finishes.
+    Workspace(Workspace),
+}
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::File => "File",
+            Self::Source(_) => "Source",
+            Self::Directory(_) => "Directory",
+            Self::Workspace(_) => "Workspace",
+        })
+    }
+}
+
+pub(super) struct Application {
+    pub(super) model: ModelOptions,
+    pub(super) plugins: PluginOptions,
+    pub(super) approved: Arc<Approved>,
+    pub(super) host: Arc<Host>,
+    servers: Vec<String>,
+    mcp_secrets: Vec<SecretString>,
+    mcp_base: Option<Value>,
+    task_storage: Option<PathBuf>,
+    pub(super) searched_dirs: Vec<PathBuf>,
+    pub(super) live: bool,
+    rag: super::rag::Settings,
+}
+
+fn compose_resources(
+    mcp: Option<&Value>,
+    rag: &super::rag::Settings,
+    rag_hub: Option<&Value>,
+    web_search: Option<&runvil_host::client::WebSearchResource>,
+    offline: bool,
+    prefetch: bool,
+) -> Result<runvil_harness::harness::HostResources, Error> {
+    let mut resources = runvil_harness::harness::HostResources::new();
+    if !offline && let Some(mcp) = mcp.cloned() {
+        resources.provide("runvil/mcp", move || Some(mcp.clone()))?;
+    }
+    rag.provide(&mut resources, offline, rag_hub, prefetch)?;
+    if !offline && let Some(search) = web_search.cloned() {
+        runvil_host::provide_web_search(&mut resources, move || Some(search.clone()))?;
+    }
+    Ok(resources)
+}
+
+impl Application {
+    pub(super) fn check_plugins(&self, requested: &PluginOptions) -> Result<(), Error> {
+        if *requested != PluginOptions::default() && *requested != self.plugins {
+            return Err(Error::setup(
+                "plugins",
+                "use default plugin options or the exact options supplied at startup",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_secrets(&self, redactor: &mut Redactor) {
+        self.model.add_secrets(redactor);
+        for secret in &self.mcp_secrets {
+            redactor.add_secret(secret.expose_secret());
+        }
+    }
+
+    fn offline_resources(&self) -> Result<runvil_harness::harness::HostResources, Error> {
+        // Reattach with an allowlist: live readers can expose credentials.
+        let mut resources = runvil_harness::harness::HostResources::new();
+        self.rag.provide(&mut resources, true, None, false)?;
+        Ok(resources)
+    }
+
+    pub(super) fn execution_host(&self, offline: bool) -> Result<Arc<Host>, Error> {
+        if offline && self.live {
+            return Ok(Host::from_plugins(self.approved.set.clone())
+                .with_resources(self.offline_resources()?)
+                .build());
+        }
+        Ok(self.host.clone())
+    }
+
+    fn defaults(&self) -> BTreeMap<String, String> {
+        let mut roles = self.model.stored_role_models.clone();
+        if let Some(default) = &self.model.model {
+            roles.insert("default".into(), default.clone());
+        }
+        roles
+    }
+}
+
+fn error(reason: impl Into<String>) -> Error {
+    Error::setup("workspace", reason.into())
+}
+
+struct ConfiguredMcp {
+    file_servers: serde_json::Map<String, Value>,
+    resolved_servers: serde_json::Map<String, Value>,
+    secrets: Vec<SecretString>,
+}
+
+// Only the launching application chooses the private store. A prompt, a
+// workspace manifest or an imported server definition cannot redirect it.
+fn task_directory() -> Result<Option<PathBuf>, Error> {
+    let Some(dir) = std::env::var_os("RUNVIL_MCP_TASK_DIR").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !dir.is_absolute() || dir.to_str().is_none() {
+        return Err(error("RUNVIL_MCP_TASK_DIR requires an absolute UTF-8 path"));
+    }
+    Ok(Some(dir))
+}
+
+fn protect_tasks(dir: &Path, root: &Path) -> Result<(), Error> {
+    let invalid = || error("cannot resolve MCP task storage and workdir boundaries");
+    let root = root.canonicalize().map_err(|_| invalid())?;
+    let store = match dir.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => dir
+            .parent()
+            .ok_or_else(invalid)?
+            .canonicalize()
+            .map_err(|_| invalid())?
+            .join(dir.file_name().ok_or_else(invalid)?),
+        Err(_) => return Err(invalid()),
+    };
+    if store.starts_with(&root) || root.starts_with(&store) {
+        return Err(error(
+            "keep RUNVIL_MCP_TASK_DIR outside the workspace and workdir",
+        ));
+    }
+    Ok(())
+}
+
+fn configured_servers(
+    credentials: Option<&super::CredentialPolicy>,
+) -> Result<ConfiguredMcp, Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(rename = "mcpServers", deserialize_with = "unique_servers")]
+        servers: serde_json::Map<String, Value>,
+    }
+    if let Some(path) = std::env::var_os("RUNVIL_MCP_CONFIG").map(PathBuf::from) {
+        let bytes = fs::read(path).map_err(|_| error("cannot read application mcp.json"))?;
+        let file_servers = serde_json::from_slice::<Config>(&bytes)
+            .map(|c| c.servers)
+            .map_err(|_| error("invalid mcp.json, expected a unique mcpServers object"))?;
+        return Ok(ConfiguredMcp {
+            file_servers,
+            resolved_servers: serde_json::Map::default(),
+            secrets: Vec::new(),
+        });
+    }
+    let Some(policy) = credentials.filter(|policy| !policy.no_keyring) else {
+        return Ok(ConfiguredMcp {
+            file_servers: serde_json::Map::default(),
+            resolved_servers: serde_json::Map::default(),
+            secrets: Vec::new(),
+        });
+    };
+    let store = match &policy.vault {
+        Some(dir) => runvil_host::keys::KeyStore::open_vault_only(dir.clone()),
+        None => runvil_host::keys::KeyStore::open_default(),
+    };
+    let resolved = store.resolve_mcp_servers()?;
+    let mut resolved_servers = serde_json::Map::new();
+    let mut secrets = Vec::new();
+    for entry in resolved {
+        secrets.extend(entry.secret_values().into_iter().cloned());
+        let json = entry.to_json();
+        resolved_servers.insert(entry.name, json);
+    }
+    Ok(ConfiguredMcp {
+        file_servers: serde_json::Map::default(),
+        resolved_servers,
+        secrets,
+    })
+}
+
+fn unique_servers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    struct Unique;
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = serde_json::Map<String, Value>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("unique MCP servers")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut result = serde_json::Map::new();
+            while let Some((k, v)) = map.next_entry()? {
+                if result.insert(k, v).is_some() {
+                    return Err(serde::de::Error::custom("duplicate MCP server"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Unique)
+}
+
+struct McpStartup {
+    doc: Option<Value>,
+    servers: Vec<String>,
+    secrets: Vec<SecretString>,
+    task_storage: Option<PathBuf>,
+}
+
+fn mcp_startup_doc(
+    startup: Startup,
+    credentials: Option<&super::CredentialPolicy>,
+) -> Result<McpStartup, Error> {
+    let mut mcp_doc = serde_json::Map::new();
+    if startup == Startup::Continuation {
+        mcp_doc.insert("deferred".into(), Value::Bool(true));
+    }
+    let configured = configured_servers(credentials)?;
+    let mut servers = Vec::new();
+    servers.extend(configured.file_servers.keys().cloned());
+    servers.extend(configured.resolved_servers.keys().cloned());
+    let task_storage = if servers.is_empty() {
+        None
+    } else {
+        let dir = task_directory()?;
+        if let Some(path) = &dir {
+            mcp_doc.insert("taskDirectory".into(), json!(path));
+        }
+        dir
+    };
+    if !configured.file_servers.is_empty() {
+        mcp_doc.insert("servers".into(), Value::Object(configured.file_servers));
+    }
+    if !configured.resolved_servers.is_empty() {
+        mcp_doc.insert(
+            "resolvedServers".into(),
+            Value::Object(configured.resolved_servers),
+        );
+    }
+    let doc = (!mcp_doc.is_empty()).then_some(Value::Object(mcp_doc));
+    Ok(McpStartup {
+        doc,
+        servers,
+        secrets: configured.secrets,
+        task_storage,
+    })
+}
+
+fn install(
+    model: ModelOptions,
+    plugins: PluginOptions,
+    startup: Startup,
+    credentials: Option<&super::CredentialPolicy>,
+) -> Result<Application, Error> {
+    let live = startup != Startup::Offline;
+    let DiscoveredPlugins {
+        files,
+        load_builtins,
+        searched_dirs,
+        ..
+    } = discover_plugins(&PluginSearchConfig {
+        prompt_dir: None,
+        cli_dirs: plugins.dirs.clone(),
+        cli_files: plugins.files.clone(),
+        user_dir: default_user_plugin_dir(),
+        system_dir: sys::default_system_plugin_dir(),
+        allow_user_dir: !plugins.no_default && !plugins.no_user,
+        allow_system_dir: !plugins.no_default && !plugins.no_system,
+        allow_builtins: !plugins.no_default,
+    })?;
+    let mut servers = Vec::new();
+    let mut mcp_secrets = Vec::new();
+    let mut mcp_base = None;
+    let mut rag_hub = None;
+    let mut web_search = None;
+    let mut task_storage = None;
+    if live {
+        let mcp = mcp_startup_doc(startup, credentials)?;
+        mcp_base = mcp.doc;
+        servers = mcp.servers;
+        mcp_secrets = mcp.secrets;
+        task_storage = mcp.task_storage;
+        if let Some((base_url, token)) = &model.hub {
+            let mut hub = json!({"base_url":base_url});
+            if let Some(token) = token {
+                hub["token"] = json!(token.expose_secret());
+            }
+            rag_hub = Some(hub);
+        } else if model
+            .invalid_endpoint_urls
+            .iter()
+            .any(|id| id == "huggingface")
+        {
+            rag_hub = Some(json!({"base_url":""}));
+        }
+        web_search = broker::direct_search(&model, model.search_rps, &mut Redactor::default())?;
+    }
+    let rag = super::rag::Settings::for_process(live);
+    // Keep offline startup load resources empty so Web stays open to per-run
+    // search credentials if an offline replay transitions to a live continuation.
+    let install_resources = if live {
+        compose_resources(
+            mcp_base.as_ref(),
+            &rag,
+            rag_hub.as_ref(),
+            web_search.as_ref(),
+            false,
+            load_builtins && startup == Startup::Live,
+        )?
+    } else {
+        runvil_harness::harness::HostResources::new()
+    };
+    let approved = Selection::new(files, load_builtins)
+        .and_then(|s| s.install(install_resources))
+        .map_err(|errs| {
+            errs.into_iter()
+                .next()
+                .unwrap_or_else(|| error("installation failed"))
+        })?;
+    let host_resources = compose_resources(
+        mcp_base.as_ref(),
+        &rag,
+        rag_hub.as_ref(),
+        web_search.as_ref(),
+        !live,
+        false,
+    )?;
+    let host = Host::from_plugins(approved.set.clone())
+        .with_resources(host_resources)
+        .build();
+    Ok(Application {
+        model,
+        plugins,
+        approved,
+        host,
+        servers,
+        mcp_secrets,
+        mcp_base,
+        task_storage,
+        searched_dirs,
+        live,
+        rag,
+    })
+}
+
+impl SharedRuntime {
+    pub(super) async fn resolve_options(
+        &self,
+        mut options: ModelOptions,
+        mut redactor: Redactor,
+    ) -> Result<ModelOptions, Error> {
+        if options.offline {
+            return Ok(options);
+        }
+        if let Some(app) = self.application.as_deref().filter(|app| app.live) {
+            let mut snapshot = app.model.clone();
+            snapshot.offline = false;
+            snapshot.role_models = options.role_models;
+            snapshot.model = options.model;
+            if snapshot.model.is_some() || app.model.model.is_some() {
+                snapshot.stored_role_models.remove("default");
+            }
+            snapshot.add_secrets(&mut redactor);
+            return Ok(snapshot);
+        }
+        let Some(policy) = self.credentials.clone() else {
+            options.capture_brave_env(broker::non_empty_env);
+            return Ok(options);
+        };
+        tokio::task::spawn_blocking(move || {
+            let store = if policy.no_keyring {
+                KeyStore::in_memory()
+            } else if let Some(dir) = policy.vault {
+                KeyStore::open_vault_only(dir)
+            } else {
+                KeyStore::open_default()
+            };
+            options
+                .resolve_credentials(&store, policy.no_keyring)
+                .map_err(|err| {
+                    if err
+                        .facts
+                        .get(&ErrorFact::Reason)
+                        .and_then(serde_json::Value::as_str)
+                        == Some("brave_base_url")
+                        || err
+                            .facts
+                            .get(&ErrorFact::Reason)
+                            .and_then(serde_json::Value::as_str)
+                            == Some("brave_auth")
+                    {
+                        err
+                    } else {
+                        with_fact(err, ErrorFact::Reason, "credential_store")
+                    }
+                })?;
+            options.add_secrets(&mut redactor);
+            Ok(options)
+        })
+        .await
+        .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))?
+    }
+
+    pub(super) fn search_rate(&self, requested: Option<f64>) -> Result<Option<f64>, Error> {
+        if let Some(app) = self.application.as_ref().filter(|app| app.live) {
+            // A running Web Plugin shares its limiter across all requests.
+            broker::resolve_search_rps_with(requested, |_| None)?;
+            return Ok(app.model.search_rps);
+        }
+        broker::resolve_search_rps(requested)
+    }
+
+    pub(super) fn default_model(&self, request: &ModelOptions) -> Option<String> {
+        request.model.clone().or_else(|| {
+            if request.role_models.contains_key("default") {
+                None
+            } else if let Some(app) = &self.application {
+                app.model.model.clone()
+            } else {
+                broker::non_empty_env("RUNVIL_MODEL")
+            }
+        })
+    }
+
+    /// Resolve credentials and install trusted Plugins once, before serving jobs.
+    /// Select [`Startup::Offline`] for checks and complete recorded playback.
+    /// Startup ignores `model.model` and `model.role_models`. It captures
+    /// `RUNVIL_MODEL` and stored roles as defaults. Set overrides on each
+    /// [`RunRequest`] so they apply only to that execution.
+    ///
+    /// # Errors
+    /// Rejects a second start, offline model options with live or continuation
+    /// startup, and errors from the credential store or Plugin installation.
+    pub async fn start(
+        mut self,
+        plugins: PluginOptions,
+        mut model: ModelOptions,
+        startup: Startup,
+    ) -> Result<Self, Error> {
+        if self.application.is_some() {
+            return Err(error("application already started"));
+        }
+        if startup != Startup::Offline && model.offline {
+            return Err(Error::setup(
+                "startup",
+                "offline model options require offline startup",
+            ));
+        }
+        model.model = broker::non_empty_env("RUNVIL_MODEL");
+        model.role_models.clear();
+        let model = if startup == Startup::Offline {
+            // Playback can describe the current default without opening the
+            // credential store or providing secrets to installed Plugins.
+            ModelOptions {
+                model: model.model,
+                ..ModelOptions::default()
+            }
+        } else {
+            model.search_rps = broker::resolve_search_rps(model.search_rps)?;
+            self.resolve_options(model, Redactor::default()).await?
+        };
+        let credentials = self.credentials.clone();
+        let app = tokio::task::spawn_blocking(move || {
+            install(model, plugins, startup, credentials.as_ref())
+        })
+        .await
+        .map_err(|_| error("application startup failed"))??;
+        self.application = Some(Arc::new(app));
+        Ok(self)
+    }
+
+    /// Role bindings captured at startup, before workspace or request overrides.
+    #[must_use]
+    pub fn role_defaults(&self) -> BTreeMap<String, String> {
+        self.application
+            .as_ref()
+            .map(|app| app.defaults())
+            .unwrap_or_default()
+    }
+
+    /// Read one directory and bind its immutable prompt, Plugin and policy view.
+    /// Reopen to see edits. Existing handles and admitted jobs retain their snapshot.
+    /// # Errors
+    /// Invalid names, configuration, settings or file access fail the entire open.
+    pub async fn open_workspace(&self, directory: impl AsRef<Path>) -> Result<Workspace, Error> {
+        let app = self
+            .application
+            .clone()
+            .ok_or_else(|| error("start the application before opening a workspace"))?;
+        let dir = directory.as_ref().to_owned();
+        tokio::task::spawn_blocking(move || open(&app, &dir))
+            .await
+            .map_err(|_| error("workspace open failed"))?
+    }
+}
+
+/// Public workspace properties. Contains no prompt text, commands or credentials.
+#[derive(Debug, Serialize)]
+pub struct WorkspaceInfo {
+    /// Directory supplied at open.
+    pub directory: PathBuf,
+    /// Name of the loaded manifest if one was present.
+    pub config: Option<String>,
+    /// Sorted filenames accepted as entry names, including helpers.
+    pub prompts: Vec<String>,
+    /// Merged role bindings before request overrides.
+    pub models: BTreeMap<String, String>,
+    /// Selected application Plugins.
+    pub plugins: Vec<String>,
+    /// Selected Pack names. Tools become available during execution.
+    pub packs: Vec<String>,
+    mcp: Servers,
+    /// Explicit grants. An absent table inherits the application's file access.
+    pub files: Option<FileGrants>,
+}
+
+impl WorkspaceInfo {
+    /// Names of permitted MCP servers, independent of current availability.
+    #[must_use]
+    pub fn servers(&self) -> &[String] {
+        &self.mcp.servers
+    }
+}
+
+/// A reusable collection. Clones share files and attachments, never execution state.
+#[derive(Clone)]
+pub struct Workspace(Arc<Opened>);
+impl fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Workspace").field(self.info()).finish()
+    }
+}
+impl PartialEq for Workspace {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+struct Opened {
+    explicit_servers: bool,
+    info: WorkspaceInfo,
+    host: Arc<Host>,
+    application: Arc<Application>,
+    finder: Arc<AgentPromptFinder>,
+    roles: BTreeMap<String, String>,
+}
+impl Workspace {
+    /// Select a filename from [`WorkspaceInfo::prompts`] in this snapshot.
+    /// The request keeps the workspace open and validates the name on execution.
+    #[must_use]
+    pub fn prompt(&self, name: impl Into<PathBuf>) -> RunRequest {
+        RunRequest {
+            origin: Origin::Workspace(self.clone()),
+            ..RunRequest::file(name)
+        }
+    }
+
+    /// Inspect the same snapshot used by execution without any I/O.
+    #[must_use]
+    pub fn info(&self) -> &WorkspaceInfo {
+        &self.0.info
+    }
+    pub(super) fn execution_host(&self, offline: bool) -> Result<Arc<Host>, Error> {
+        let app = &self.0.application;
+        if offline && app.live {
+            let resources = app.offline_resources()?;
+            return Host::from_plugins(app.approved.set.clone())
+                .with_prompts(self.0.finder.clone())
+                .with_resources(resources)
+                .build_selected(&self.0.info.plugins);
+        }
+        Ok(self.0.host.clone())
+    }
+    pub(super) fn vfs(&self, path: Option<&Path>) -> Result<Option<VfsRef>, Error> {
+        let Some(files) = &self.info().files else {
+            return Ok(None);
+        };
+        let mut builder = VfsRef::builder().policy(files.clone());
+        if let Some(workdir) = path {
+            let root = workdir
+                .canonicalize()
+                .map_err(|_| error("invalid workdir"))?;
+            for prefix in files.read.iter().chain(&files.write) {
+                let mut path = root.clone();
+                path.extend(prefix.split('/'));
+                let real = path
+                    .canonicalize()
+                    .map_err(|_| error(format!("missing workdir grant directory {prefix}")))?;
+                if !real.starts_with(&root) || real != path {
+                    return Err(error(
+                        "workspace grant must be a directory inside workdir without links",
+                    ));
+                }
+                let writable = files.write.iter().any(|p| Path::new(prefix).starts_with(p));
+                let backend = RealBackend::rooted(real)
+                    .map_err(|_| error("invalid workspace grant directory"))?
+                    .with_writability(if writable {
+                        Writability::ReadWrite
+                    } else {
+                        Writability::ReadOnly
+                    });
+                builder = builder.mount(&format!("/{prefix}"), backend);
+            }
+        } else {
+            builder = builder.mount("/", runvil_harness::vfs::MemoryBackend::default());
+        }
+        Ok(Some(builder.build()))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Manifest {
+    models: BTreeMap<String, String>,
+    plugins: Option<Plugins>,
+    mcp: Option<Servers>,
+    files: Option<RawFileGrants>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plugins {
+    enable: Vec<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Servers {
+    servers: Vec<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawFileGrants {
+    read: Vec<String>,
+    write: Vec<String>,
+}
+
+/// File permissions applied to a run inside its own workdir or memory filesystem.
+#[derive(Clone, Default, Debug, Serialize)]
+pub struct FileGrants {
+    read: Vec<String>,
+    write: Vec<String>,
+}
+
+impl FileGrants {
+    /// Grant access to relative directories separated by `/`. A write grant
+    /// includes read access. Empty lists deny all access.
+    ///
+    /// # Errors
+    /// Rejects duplicates within a list, empty names, absolute paths,
+    /// traversal and ambiguous directory components.
+    pub fn new(read: Vec<String>, write: Vec<String>) -> Result<Self, Error> {
+        let mut read = sorted(read)?;
+        let write = sorted(write)?;
+        for name in read.iter().chain(&write) {
+            if name.contains(['\\', ':', '\0'])
+                || name.split('/').any(|part| {
+                    part.is_empty() || part == "." || part == ".." || part.ends_with([' ', '.'])
+                })
+            {
+                return Err(error(
+                    "file grants require relative directory names without traversal",
+                ));
+            }
+        }
+        read.retain(|path| !write.contains(path));
+        Ok(Self { read, write })
+    }
+
+    /// Read-only virtual directory prefixes relative to the project root.
+    #[must_use]
+    pub fn read(&self) -> &[String] {
+        &self.read
+    }
+
+    /// Read-write virtual directory prefixes relative to the project root.
+    #[must_use]
+    pub fn write(&self) -> &[String] {
+        &self.write
+    }
+}
+
+impl Policy for FileGrants {
+    fn check(&self, op: Op, path: &VfsPath) -> Verdict {
+        let path = Path::new(path.as_str().trim_start_matches('/'));
+        if self.write.iter().any(|p| path.starts_with(p))
+            || (op.is_read_only() && self.read.iter().any(|p| path.starts_with(p)))
+        {
+            Verdict::Allow
+        } else {
+            Verdict::Deny("outside workspace file grants".into())
+        }
+    }
+}
+
+fn sorted(mut list: Vec<String>) -> Result<Vec<String>, Error> {
+    list.sort();
+    if list.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(error("duplicate workspace setting"));
+    }
+    Ok(list)
+}
+
+fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
+    let config: Manifest = toml::from_str(text.map_or("", String::as_str)).map_err(|e| {
+        error(format!(
+            "invalid runvil.toml at byte {}",
+            e.span().map_or(0, |s| s.start)
+        ))
+    })?;
+    broker::parse_role_entries(&config.models)?;
+    for (role, value) in &config.models {
+        if role != &role.trim().to_lowercase() || broker::direct_parts(value).is_none() {
+            return Err(error(format!("expected endpoint/model for {role}")));
+        }
+    }
+    Ok(config)
+}
+
+fn read_files(dir: &Path) -> Result<BTreeMap<String, String>, Error> {
+    let mut names = BTreeSet::new();
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for item in fs::read_dir(dir).map_err(|_| error("cannot read workspace directory"))? {
+        let item = item.map_err(|_| error("cannot read workspace entry"))?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| error("workspace file name must be UTF-8"))?;
+        if !Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && name != "runvil.toml"
+        {
+            continue;
+        }
+        let path = item.path();
+        let meta =
+            fs::symlink_metadata(&path).map_err(|_| error("cannot inspect workspace entry"))?;
+        if meta.is_dir() {
+            continue;
+        }
+        if !meta.is_file()
+            || name.contains(['/', '\\', ':'])
+            || name.chars().any(char::is_control)
+            || !names.insert(name.to_lowercase())
+        {
+            return Err(error(
+                "workspace entries must be unique regular files without links",
+            ));
+        }
+        total = total.saturating_add(meta.len());
+        if files.len() >= 1024 || total > 16 * 1024 * 1024 || name.len() > 255 {
+            return Err(error(
+                "workspace exceeds 1024 files, 255-byte names or 16 MiB",
+            ));
+        }
+        let text = fs::read_to_string(&path)
+            .map_err(|_| error(format!("cannot read UTF-8 workspace entry {name}")))?;
+        files.insert(name, text);
+    }
+    Ok(files)
+}
+
+fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
+    let mut files = read_files(dir)?;
+    let toml = files.remove("runvil.toml");
+    let config = manifest(toml.as_ref())?;
+    let grants = config
+        .files
+        .map(|raw| FileGrants::new(raw.read, raw.write))
+        .transpose()?;
+    let prompts: Vec<_> = files.keys().cloned().collect();
+    let first = prompts
+        .first()
+        .ok_or_else(|| error("workspace needs at least one .md file"))?;
+    let finder = AgentPromptFinder::archived(first.clone(), files)?.finder;
+    let plugins = sorted(config.plugins.map_or_else(
+        || {
+            app.approved
+                .active
+                .iter()
+                .map(|p| p.name().to_string())
+                .collect()
+        },
+        |p| p.enable,
+    ))?;
+    let mut mcp_doc = app.mcp_base.clone();
+    let mut servers = Vec::new();
+    let explicit_servers = config.mcp.is_some();
+    if let Some(selection) = config.mcp {
+        servers = sorted(selection.servers)?;
+        if app.live && servers.iter().any(|s| !app.servers.contains(s)) {
+            return Err(error("workspace names an unconfigured MCP server"));
+        }
+        if !plugins.iter().any(|p| p == "mcp") {
+            return Err(error("workspace must enable mcp to select servers"));
+        }
+        let mut obj = match mcp_doc.unwrap_or_else(|| json!({})) {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        obj.insert("allowed".into(), json!(servers));
+        mcp_doc = Some(Value::Object(obj));
+    } else if plugins.iter().any(|p| p == "mcp") {
+        servers.clone_from(&app.servers);
+    }
+    if plugins.iter().any(|p| p == "mcp")
+        && let Some(store) = &app.task_storage
+    {
+        protect_tasks(store, dir)?;
+        let scope = dir
+            .canonicalize()
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .ok_or_else(|| error("cannot resolve MCP task workspace identity"))?;
+        let mut obj = match mcp_doc.unwrap_or_else(|| json!({})) {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        obj.insert("taskScope".into(), Value::String(scope));
+        mcp_doc = Some(Value::Object(obj));
+    }
+    let mut resources = app.host.resources().clone();
+    if app.live
+        && let Some(doc) = mcp_doc
+    {
+        resources.set("runvil/mcp", move || Some(doc.clone()))?;
+    }
+    let host = Host::from_plugins(app.approved.set.clone())
+        .with_prompts(finder.clone())
+        .with_resources(resources)
+        .build_selected(&plugins)?;
+    let mut models = app.defaults();
+    models.extend(config.models.clone());
+    let info = WorkspaceInfo {
+        directory: dir.to_owned(),
+        config: toml.map(|_| "runvil.toml".into()),
+        prompts,
+        models,
+        plugins,
+        packs: super::collect_pack_fqns(&host),
+        mcp: Servers { servers },
+        files: grants,
+    };
+    Ok(Workspace(Arc::new(Opened {
+        explicit_servers,
+        info,
+        host,
+        application: app.clone(),
+        finder,
+        roles: config.models,
+    })))
+}
+
+pub(super) async fn resolve(
+    runtime: &SharedRuntime,
+    request: &mut RunRequest,
+    discovery: &mut Option<PromptDiscovery>,
+) -> Result<(), Error> {
+    if let Some(store) = runtime
+        .application
+        .as_ref()
+        .and_then(|app| app.task_storage.as_deref())
+        && let Some(workdir) = &request.workdir
+    {
+        protect_tasks(store, workdir)?;
+    }
+    if let Origin::Directory(path) = &request.origin {
+        request.origin = Origin::Workspace(runtime.open_workspace(path).await?);
+    }
+    if matches!(request.origin, Origin::File) {
+        return Ok(());
+    }
+    if !request.include_dirs.is_empty() {
+        return Err(error(
+            "include directories require a standalone prompt file",
+        ));
+    }
+    if let Origin::Source(source) = &request.origin {
+        let name = "inline.md".to_owned();
+        *discovery = Some(AgentPromptFinder::archived(
+            name.clone(),
+            BTreeMap::from([(name, source.clone())]),
+        )?);
+    } else if let Origin::Workspace(ws) = &request.origin {
+        if !runtime
+            .application
+            .as_ref()
+            .is_some_and(|app| Arc::ptr_eq(app, &ws.0.application))
+        {
+            return Err(error("workspace belongs to another application"));
+        }
+        if discovery.is_none() {
+            let name = request
+                .prompt
+                .as_deref()
+                .and_then(Path::to_str)
+                .ok_or_else(|| error("missing workspace prompt name"))?;
+            if !ws.info().prompts.iter().any(|p| p == name) {
+                return Err(error(format!(
+                    "unknown workspace prompt. Choose one of {}",
+                    ws.info().prompts.join(", ")
+                )));
+            }
+            *discovery = Some(PromptDiscovery {
+                entry_name: name.into(),
+                prompt_display: name.into(),
+                finder: ws.0.finder.clone(),
+                searched_dirs: vec![],
+                warnings: vec![],
+            });
+        }
+        for (role, target) in &ws.0.roles {
+            if role != "default" || request.model.model.is_none() {
+                request
+                    .model
+                    .role_models
+                    .entry(role.clone())
+                    .or_insert_with(|| target.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn grants(origin: &Origin) -> Value {
+    if let Origin::Workspace(ws) = origin {
+        let info = ws.info();
+        json!({"plugins":info.plugins,"mcp":ws.0.explicit_servers.then_some(&info.mcp),"files":info.files})
+    } else {
+        Value::Null
+    }
+}
+
+pub(super) struct Offline;
+impl runvil_harness::harness::LiveServices for Offline {
+    fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            if tool.pack().to_string() == "mcp" || tool.to_string() == "web/search" {
+                return Err(Error::unavailable());
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RunOutcome;
+
+    #[test]
+    fn workspace_inherits_readers_but_offline_attachments_start_restricted() {
+        // Supply synthetic live readers without consulting machine credentials.
+        let mut app = install(
+            ModelOptions::default(),
+            PluginOptions {
+                no_default: true,
+                ..Default::default()
+            },
+            Startup::Offline,
+            None,
+        )
+        .unwrap();
+        app.live = true;
+        app.mcp_base = Some(json!({}));
+        let mut defaults = app.host.resources().clone();
+        defaults
+            .provide("vendor/private", || Some(json!(1)))
+            .unwrap();
+        defaults.provide("runvil/mcp", || Some(json!({}))).unwrap();
+        app.host = Host::from_plugins(app.approved.set.clone())
+            .with_resources(defaults)
+            .build();
+        let app = Arc::new(app);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("test.md"),
+            "---\nrunvil: 0\nname: test\ndescription: Test\n---\n\n## Run\n\nHello\n",
+        )
+        .unwrap();
+        let workspace = open(&app, dir.path()).unwrap();
+        let live = workspace.execution_host(false).unwrap();
+        let mut inherited = live.resources().clone();
+        assert!(inherited.remove("vendor/private"));
+        assert!(inherited.remove("runvil/mcp"));
+        for host in [
+            app.execution_host(true).unwrap(),
+            workspace.execution_host(true).unwrap(),
+        ] {
+            assert!(!Arc::ptr_eq(&host, &live));
+            let mut restricted = host.resources().clone();
+            assert!(restricted.remove("runvil/rag"));
+            assert!(!restricted.remove("vendor/private"));
+            assert!(!restricted.remove("runvil/mcp"));
+        }
+    }
+
+    #[test]
+    fn grants_validate_both_lists_and_normalize_write_access() {
+        for name in [
+            "",
+            "/docs",
+            "../src",
+            "src//public",
+            "src\\private",
+            "C:src",
+            "src/.",
+        ] {
+            assert!(FileGrants::new(vec![name.into()], vec![]).is_err());
+            assert!(FileGrants::new(vec![], vec![name.into()]).is_err());
+        }
+        assert!(FileGrants::new(vec!["src".into(), "src".into()], vec![]).is_err());
+        let grants = FileGrants::new(vec!["src".into(), "out".into()], vec!["out".into()]).unwrap();
+        assert_eq!(grants.read(), ["src"]);
+        assert_eq!(grants.write(), ["out"]);
+    }
+
+    #[tokio::test]
+    async fn nested_grants_read_only_the_selected_subdirectory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = root.join("project");
+        fs::create_dir_all(project.join("src/public")).unwrap();
+        fs::write(project.join("src/public/note.txt"), "allowed").unwrap();
+        fs::write(project.join("src/other.txt"), "outside").unwrap();
+        for (name, path) in [
+            ("read.md", "/src/public/note.txt"),
+            ("deny.md", "/src/other.txt"),
+        ] {
+            fs::write(root.join(name), format!(
+                "---\nrunvil: 0\nname: test\ndescription: Test\nuses: [std]\n---\n\n## Run\n\n```lua\nreturn tools.call('std/read', {{path='{path}'}})\n```\n"
+            )).unwrap();
+        }
+        let runtime = SharedRuntime::new()
+            .start(
+                PluginOptions {
+                    no_user: true,
+                    no_system: true,
+                    ..Default::default()
+                },
+                ModelOptions::default(),
+                Startup::Offline,
+            )
+            .await
+            .unwrap();
+        let config = root.join("runvil.toml");
+        fs::write(&config, "[files]\nread = ['']").unwrap();
+        let err = runtime.open_workspace(root).await.unwrap_err();
+        assert!(
+            err.message
+                .contains("file grants require relative directory names without traversal")
+        );
+        fs::write(
+            config,
+            "[plugins]\nenable = ['std']\n[files]\nread = ['src/public']",
+        )
+        .unwrap();
+        let workspace = runtime.open_workspace(root).await.unwrap();
+        let request = |name: &str| {
+            let mut req = workspace.prompt(name);
+            req.model.offline = true;
+            req.workdir = Some(project.clone());
+            req
+        };
+        let result = runtime.execute(request("read.md")).await.unwrap();
+        assert!(
+            matches!(result, RunOutcome::Completed { output: Some(text), .. } if text == "allowed")
+        );
+        let failure = runtime.execute(request("deny.md")).await.unwrap_err();
+        assert!(
+            failure
+                .error()
+                .unwrap()
+                .message
+                .contains("outside workspace file grants")
+        );
+    }
+}

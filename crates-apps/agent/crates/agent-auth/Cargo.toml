@@ -1,0 +1,30 @@
+[package]
+name = "agent-auth"
+description = "Runvil credential console, OAuth PKCE, provider verification and model discovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+httparse.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rpassword.workspace = true
+runvil-host.workspace = true
+runvil-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

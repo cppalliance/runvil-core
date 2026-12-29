@@ -191,7 +191,9 @@ fn rulebook_lines(root: &Path, inline_code_re: &Regex) -> Vec<RulebookLine> {
     let mut out = Vec::new();
     for full in walk(root) {
         let file = crate::tidy::slash_path(root, &full);
-        if file.starts_with("crates-plugins/") && file != "crates-plugins/AGENTS.md" {
+        if (file.starts_with("crates-plugins/") && file != "crates-plugins/AGENTS.md")
+            || file.starts_with("crates-apps/")
+        {
             continue;
         }
         let Some(base) = full.file_name().and_then(|name| name.to_str()) else {

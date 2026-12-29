@@ -1,0 +1,31 @@
+## Pause, inspect and edit
+
+Replay creates a **new child run**. If you lost a reply and want the original job, use `runvil_get_job` with `job_id` or your saved `retry_key` instead. See `jobs`.
+
+Use `hello.md` from `quickstart`. Choose **one** path. Substitute the returned `journal` and `run_id` for runs.db and 7. In MCP use paths visible to the daemon.
+
+1. Pause after Prepare: `runvil_run({"prompt":"hello.md","input":"Ada","offline":true,"journal":"runs.db","stop_after":"Prepare"})`. If you receive a pending job, call `runvil_get_job` with its `job_id` until it finishes. A pause is a finished operation.
+2. Inspect the pause: `runvil_inspect({"journal":"runs.db","run_id":7,"manifest":true,"events":true,"tail":3})`. Add `at` with the job's `pause_seq` to see exactly what was recorded before the pause. Without the cutoff, the timeline can include cleanup events after that point. Finish inspecting before opening the same journal for replay.
+3. Change the Greet text to `Welcome, {{var.name}}!` and save. **Pass the edited file and the cutoff together**: `runvil_replay({"journal":"runs.db","run_id":7,"prompt":"hello.md","until_after":"Prepare","offline":true})`. Expect **Welcome, Ada!** in a new child run. Omitting `prompt` reuses archived sources, even after an in-place edit.
+
+```sh
+runvil daemon run hello.md --input Ada --offline --journal runs.db --stop-after Prepare
+runvil daemon inspect 7 --journal runs.db --manifest --events --tail 3
+# Edit Greet, then:
+runvil daemon replay 7 hello.md --journal runs.db --until-after Prepare --offline
+```
+
+Locally use `runvil hello.md` with the same run flags, `runvil inspect 7 --journal runs.db --json` and `runvil replay 7 --journal runs.db --prompt hello.md --until-after Prepare --offline`. Use `run.paused_at_seq` from local inspection with `--at`.
+
+Cutoffs must exist in the parent. If run 8 already reached Greet, you can replace that section with `runvil_replay({"journal":"runs.db","run_id":8,"prompt":"hello.md","until_before":"Greet","offline":true})`.
+
+## Continue or step instead
+
+To continue unchanged from a pause use `runvil_replay({"journal":"runs.db","run_id":7,"offline":true})`. To stop after one live section add `"step":"section"`. For one live effect answer, use `runvil_replay({"journal":"runs.db","run_id":7,"step":"effect","offline":true})` or `runvil daemon replay 7 --journal runs.db --step effect --offline`. A prompt can finish before the next matching stop. **Follow each child ID**. Reusing the parent starts another branch.
+
+Local shortcuts: `runvil continue 7`, `runvil step 7` and `runvil step 7 --effect`. Repeat `--journal runs.db --offline` for this example. The daemon requires an explicit journal for replay, runs, inspect and export.
+
+- **Where saved answers end:** default to the parent's pause or end, or choose one of `until_before`, `until_after`, `until_record`. Section cutoffs accept `until_task` and a one-based `occurrence`. `until_record: 0` repeats everything, including writes.
+- **Where live work stops:** choose one of `stop_before`, `stop_after`, `step`. Optionally restrict the stop with `task`. Breakpoints wait for a safe point across tasks. Inspection can look inside a call even when replay cannot start there.
+
+Lua restarts, restoring recorded answers and checking the prefix. A mismatch stops replay. Pick a cutoff before the first changed request. Input defaults to the parent's input. Live calls, including unanswered requests at the cutoff, use current settings and can send prior conversation to today's provider. Repeat `workdir` for live disk access. Offline still permits writes. See `jobs` for retry keys and `cli` for Plugin and journal precautions.

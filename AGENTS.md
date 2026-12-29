@@ -12,6 +12,10 @@ Fix warnings and surplus output at the source so tool output stays quiet and che
 
 While major version is 0, there are no users: never add backward-compatibility features or legacy code, and never describe how it used to work.
 
+Never commit plan files or scratch logs to the repository.
+
+Every crate has an `AGENTS.md` starting with `# <crate-name>` and one short paragraph (under 80 words) in plain, short sentences without chained clauses: one sentence stating its single responsibility, one stating what it refuses to own or depend on, and up to two on its most surprising constraints. Omit lists of files, types, tools, Packs, and dependencies, and do not repeat root rules. If a crate's responsibility does not fit in one sentence, split the crate.
+
 ---
 
 <!-- Stuff below here is old, stuff above is the new stuff -->
