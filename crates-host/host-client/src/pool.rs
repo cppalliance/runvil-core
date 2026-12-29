@@ -8,7 +8,7 @@ use reqwest::Client as HttpClient;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::pacer::PacerRegistry;
+use crate::pacer::{DEFAULT_MIN_GAP, PacerRegistry};
 use crate::transport::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT};
 use crate::{Client, Endpoint};
 use runvil_types::{Error, ErrorCode};
@@ -128,7 +128,12 @@ impl BrokerPool {
     ) -> Result<Client, Error> {
         let quota = Quota::for_endpoint(&endpoint)?;
         let http = self.http_client()?;
-        let pacer = self.inner.pacers.get(quota);
+        let min_gap = if endpoint.base_url().is_loopback() {
+            Duration::ZERO
+        } else {
+            DEFAULT_MIN_GAP
+        };
+        let pacer = self.inner.pacers.get_with_min_gap(quota, min_gap);
         Ok(Client::from_transport(endpoint, http, pacer, limits))
     }
 }

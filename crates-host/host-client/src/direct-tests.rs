@@ -1700,8 +1700,8 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     );
     assert!(e1 >= Duration::from_millis(2_250));
     assert!(
-        e2 >= e1 + Duration::from_millis(1_950),
-        "AIMD steps adaptive_min_gap to 2s after initial 429: e1={e1:?}, e2={e2:?}"
+        e2 >= e1 + Duration::from_millis(950),
+        "AIMD steps adaptive_min_gap from 0s to 1s on loopback after initial 429: e1={e1:?}, e2={e2:?}"
     );
     assert_eq!(client.pacer().learned_tpm(), Some(1_000));
     assert_eq!(
@@ -1873,7 +1873,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
         g2_done.expect("g2"),
     );
 
-    // Gemini completed both requests (~0ms and ~1,000ms) completely unblocked by Anthropic's 4s probe!
+    // Gemini completed both requests immediately on loopback, unblocked by Anthropic's 4s probe!
     let mut gem_seen = gemini_arrivals.lock().expect("lock").clone();
     gem_seen.sort_unstable();
     assert!(
@@ -1881,10 +1881,10 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
         "Gemini #1 launched immediately: {gem_seen:?}"
     );
     assert!(
-        (950..=1_100).contains(&gem_seen[1]),
-        "Gemini #2 paced at its own 1s slot while Anthropic probe was still cold: {gem_seen:?}"
+        gem_seen[1] < 50,
+        "Gemini #2 launched without 1s gap on loopback while Anthropic probe was still cold: {gem_seen:?}"
     );
-    assert!(g1_done < 50 && (950..=1_150).contains(&g2_done));
+    assert!(g1_done < 50 && g2_done < 50);
 
     // Anthropic #1 arrived at ~0ms and finished streaming at ~7,000ms, while Anthropic #2
     // woke as soon as #1's HTTP headers arrived at ~4,000ms (3s BEFORE #1's stream finished!).
@@ -1943,8 +1943,8 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     assert!(no_retry_client.pacer().is_probed());
     assert_eq!(
         no_retry_client.pacer().adaptive_min_gap(),
-        Duration::from_secs(2),
-        "non-retried 429 still records AIMD backoff and cooldown for sibling callers"
+        Duration::from_secs(1),
+        "non-retried 429 still records AIMD backoff (+1s from 0s loopback floor) and cooldown for sibling callers"
     );
     assert_eq!(
         no_retry_client.pacer().active_cooldown(),

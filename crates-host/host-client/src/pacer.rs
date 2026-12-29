@@ -8,9 +8,9 @@
 //!    fan-out launches), with a 10-second step-open timeout so a stalled socket
 //!    never blocks a run indefinitely.
 //! 2. Zero-burst smooth GCRA slot reservation (`tat`) with a 1-second minimum
-//!    inter-request launch gap, proportional token and short-horizon (`<= 300s`)
-//!    request spacing, and debounced AIMD backoff and recovery on `429`, `503`,
-//!    and `529` responses.
+//!    inter-request launch gap for remote endpoints (0 seconds on loopback),
+//!    proportional token and short-horizon (`<= 300s`) request spacing, and
+//!    debounced AIMD backoff and recovery on `429`, `503`, and `529` responses.
 //! 3. A shared cooldown gate populated from retryable `429`, `503`, and `529`
 //!    responses.
 //! 4. Proactive header windows from OpenAI-compatible (`x-ratelimit-*`),
@@ -1315,7 +1315,6 @@ impl TokenRatePacer {
     }
 
     /// Creates an uninitialized pacer with a custom minimum inter-request launch gap.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn with_min_gap(min_gap: Duration) -> Self {
         Self {
@@ -1706,11 +1705,15 @@ impl<K> Default for PacerRegistry<K> {
 }
 
 impl<K: Ord> PacerRegistry<K> {
-    pub(crate) fn get(&self, key: K) -> Arc<TokenRatePacer> {
+    pub(crate) fn get_with_min_gap(&self, key: K, min_gap: Duration) -> Arc<TokenRatePacer> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // Clone first so even an idle hit survives this sweep. Waiters and
         // permits borrow a live handle, so only exclusive entries can expire.
-        let requested = Arc::clone(entries.entry(key).or_default());
+        let requested = Arc::clone(
+            entries
+                .entry(key)
+                .or_insert_with(|| Arc::new(TokenRatePacer::with_min_gap(min_gap))),
+        );
         entries.retain(|_, entry| !Arc::get_mut(entry).is_some_and(TokenRatePacer::is_idle));
         requested
     }

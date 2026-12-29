@@ -162,7 +162,6 @@ async fn models_reuse_one_connection_and_send_their_own_credentials() {
         .model("four")
         .expect("sibling");
     let mut connection = None;
-    let start = Instant::now();
     for (client, auth) in [
         (&first, Some("Bearer first")),
         (&rotated, Some("Bearer second")),
@@ -180,7 +179,27 @@ async fn models_reuse_one_connection_and_send_their_own_credentials() {
             auth
         );
     }
-    assert!(start.elapsed() >= Duration::from_secs(1));
+}
+
+#[test]
+fn loopback_endpoints_default_to_zero_min_gap_and_remote_keeps_one_second() {
+    let pool = BrokerPool::default();
+    let local = pool
+        .client(endpoint("local", "http://127.0.0.1:8888/v1", None))
+        .expect("local client");
+    let dot_first = pool
+        .client(endpoint("dot", "http://localhost.:8888/v1", None))
+        .expect("dot client");
+    let plain = pool
+        .client(endpoint("plain", "http://localhost:8888/v1", None))
+        .expect("plain client");
+    let remote = pool
+        .client(endpoint("remote", "https://api.example.org/v1", Some("k")))
+        .expect("remote client");
+    assert_eq!(local.pacer().adaptive_min_gap(), Duration::ZERO);
+    assert_eq!(dot_first.pacer().adaptive_min_gap(), Duration::ZERO);
+    assert!(std::ptr::eq(dot_first.pacer(), plain.pacer()));
+    assert_eq!(remote.pacer().adaptive_min_gap(), Duration::from_secs(1));
 }
 
 #[tokio::test(start_paused = true)]

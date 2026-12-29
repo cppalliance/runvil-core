@@ -183,7 +183,7 @@ impl BaseUrl {
                 ));
             }
             // The parser lowercases HTTP(S) domain names, including `LOCALHOST`.
-            Some(Host::Domain(domain)) => domain == "localhost",
+            Some(Host::Domain(domain)) => domain.trim_end_matches('.') == "localhost",
             Some(Host::Ipv4(ip)) => ip.is_loopback(),
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
         };
@@ -211,8 +211,8 @@ impl BaseUrl {
         &self.url
     }
 
-    /// Returns whether the URL names `localhost`, an address in `127.0.0.0/8`,
-    /// or `::1`. Other names are never resolved.
+    /// Returns whether the URL names `localhost` (with or without trailing dots),
+    /// an address in `127.0.0.0/8`, or `::1`. Other names are never resolved.
     #[must_use]
     pub fn is_loopback(&self) -> bool {
         self.loopback
@@ -282,6 +282,11 @@ mod tests {
         );
         assert!(url.is_loopback());
         assert_eq!(String::from(url), "https://localhost/v1");
+        assert!(
+            BaseUrl::new("http://localhost.:8080/v1")
+                .expect("valid URL")
+                .is_loopback()
+        );
         assert!(
             !BaseUrl::new("https://localhost.example")
                 .expect("valid URL")
