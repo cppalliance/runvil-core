@@ -234,9 +234,7 @@ fn package_name(manifest: &toml::Value) -> Option<String> {
 /// Reads and parses one manifest, or says why it could not.
 fn read_manifest(manifest: &Path) -> Result<toml::Value, String> {
     let text =
-        // lint-allow(flattened-error): build-xtask check returns Result<_, String>
         fs::read_to_string(manifest).map_err(|error| format!("unreadable manifest: {error}"))?;
-    // lint-allow(flattened-error): build-xtask check returns Result<_, String>
     toml::from_str(&text).map_err(|error| format!("unparseable manifest: {error}"))
 }
 

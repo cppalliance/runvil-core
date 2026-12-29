@@ -723,7 +723,6 @@ fn integer_choices(listed: Vec<Yaml>) -> Result<Vec<i64>, String> {
 /// The default `node` declares: `written` as JSON, matched against the
 /// node, with its own missing fields filled. A YAML null declares none.
 fn default_of(node: &Node, written: &Yaml) -> Result<Option<Json>, String> {
-    // lint-allow(flattened-error): yaml_to_json returns a String reason with no source chain
     let mut default = yaml_to_json(written).map_err(|why| format!("the default holds {why}"))?;
     if default.is_null() {
         return Ok(None);

@@ -231,7 +231,6 @@ fn package_names(dirs: &[PathBuf]) -> Vec<String> {
 /// Reads and parses one manifest, or `None` when it cannot be read or parsed.
 fn parse_manifest(path: &Path) -> Option<toml::Value> {
     fs::read_to_string(path)
-        // lint-allow(swallowed-error): unreadable manifests are reported by the walk's manifest check
         .ok()
         .and_then(|text| toml::from_str(&text).ok())
 }

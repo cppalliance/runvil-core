@@ -83,7 +83,6 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        // lint-allow(drop-call-result): best-effort cleanup of test directory
         let _ = fs::remove_dir_all(&self.0);
     }
 }

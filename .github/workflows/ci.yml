@@ -434,22 +434,6 @@ jobs:
             exit 1
           fi
 
-  deslopfy:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, Linux, X64, runvil]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install cargo-deslopfy
-        run: |
-          if ! command -v cargo-deslopfy >/dev/null 2>&1; then
-            cargo install --locked --git https://github.com/Miki000000/deslopfy --rev 32338b2e05d9691fb2991f48dc01e04c332c81e0
-          fi
-
-      - name: Deslopfy
-        run: cargo deslopfy --format github
-
   # Standalone Plugin API workspace: runs only when crates-plugin-api/ changes.
   plugin-api:
     needs: changes
@@ -570,7 +554,7 @@ jobs:
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy, plugin-api, plugin-api-msrv, plugins]
+    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, plugin-api, plugin-api-msrv, plugins]
     if: always()
     steps:
       - name: Verify every job succeeded

@@ -1405,14 +1405,12 @@ async fn a_hard_link_to_a_journal_in_use_is_refused_in_the_same_process() {
         .resume(run)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     first.cut().await;
     drop(through);
     let mut linked_lock = linked.clone().into_os_string();
     linked_lock.push("-lck");
     fs::remove_file(&linked).unwrap();
-    // lint-allow(drop-call-result): best-effort removal of optional sidecar lock file
     let _ = fs::remove_file(linked_lock);
 
     assert_eq!(
@@ -1441,17 +1439,14 @@ async fn a_second_session_on_a_journal_in_use_is_refused_before_it_writes() {
         .resume(run)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     let abandoned = journal_again
         .abandon(run, "abandoned while in use")
         .await
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     let beside = started(&path, DESK)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     first.cut().await;
     fs::remove_file(&linked).unwrap();
@@ -1491,7 +1486,6 @@ async fn a_resumed_session_holds_its_journal_from_its_runs_start_and_only_as_it_
     let stale = run_to_end(idle, DESK)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     let settled = timeout(Duration::from_secs(1), watcher.replayed()).await;
 
@@ -1644,7 +1638,6 @@ async fn a_completed_session_refuses_metadata_changes_and_another_run() {
     let first = run_to_end(session.clone(), DONE)
         .await
         .map(|report| report.result)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     let records = records_of(&path).await;
 
@@ -1778,7 +1771,6 @@ async fn a_stop_note_of_the_wrong_type_refuses_the_resume_as_a_corrupt_row() {
         .resume(run)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     assert!(
         refused.as_ref().is_err_and(|message| {
@@ -1813,7 +1805,6 @@ async fn a_gap_in_the_records_seq_refuses_the_resume_as_a_corrupt_row() {
         .resume(run)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     assert_eq!(
         refused,
@@ -1846,7 +1837,6 @@ async fn an_in_memory_journal_refuses_an_abandon_while_its_session_runs() {
     let abandoned = journal
         .abandon(run, "abandoned while in use")
         .await
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     running.abort();
 
@@ -1872,7 +1862,6 @@ async fn a_journal_path_that_is_not_a_regular_file_is_refused_without_blocking()
         let _ = sent.send(
             opened
                 .map(drop)
-                // lint-allow(flattened-error): test asserts exact error and source display text
                 .map_err(|error| (error.to_string(), error.source().map(ToString::to_string))),
         );
     });
@@ -1900,7 +1889,6 @@ async fn a_journal_path_that_is_not_utf8_is_refused_before_any_file_is_made() {
     let refused = Journal::open(&path)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     let made = fs::read_dir(beside.parent().unwrap()).unwrap().count();
     remove(&beside);
@@ -1926,7 +1914,6 @@ async fn a_path_that_only_starts_like_memory_is_a_locked_file_journal() {
     let beside = started(path, DESK)
         .await
         .map(drop)
-        // lint-allow(flattened-error): test asserts exact rendered error text
         .map_err(|error| error.to_string());
     first.cut().await;
 
@@ -2335,7 +2322,6 @@ struct Removed(Vec<String>);
 impl Drop for Removed {
     fn drop(&mut self) {
         for name in &self.0 {
-            // lint-allow(drop-call-result): best-effort test fixture cleanup in Drop
             let _ = fs::remove_file(name);
         }
     }

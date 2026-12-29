@@ -260,7 +260,6 @@ fn check_openai_tool_calls(body: &Value) -> Result<(), String> {
                 .ok_or_else(|| {
                     format!("{path}.function.arguments was not a JSON-encoded string")
                 })?;
-            // lint-allow(flattened-error): test helper returns Result<_, String>
             let decoded = serde_json::from_str::<Value>(raw).map_err(|error| {
                 format!("{path}.function.arguments was not valid JSON: {error}")
             })?;

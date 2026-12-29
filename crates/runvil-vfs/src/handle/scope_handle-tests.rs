@@ -178,7 +178,6 @@ fn a_scope_handle_refuses_to_fork_another_scopes_access() {
         .acquire_scope(test_origin())
         .expect("the memory backend acquires");
     let theirs = access(&vfs).expect("the memory backend acquires");
-    // lint-allow(drop-call-result): should_panic test expects spawn to panic before returning
     let _refused = scope.spawn(&theirs, test_origin());
 }
 

@@ -282,7 +282,6 @@ pub(crate) fn path_from_top(prompt: &Prompt, pos: &SectionPos) -> String {
 /// the two forms only a path over parsed text has: `//` and an index.
 fn titles(given: &str) -> Result<(bool, Vec<String>)> {
     let Steps { from_top, steps } = split(given)
-        // lint-allow(flattened-error): split returns a String message with no source chain
         .map_err(|message| error::make_lua_runtime_error(format!("section {message}")))?;
     if steps.iter().any(|step| step.deep) {
         return Err(error::make_lua_runtime_error(format!(

@@ -388,7 +388,6 @@ impl MaterializedFiles {
 /// Use [`MaterializedFiles::from_records`] to distinguish errors from empty output.
 #[must_use]
 pub fn materialize_records(records: &[Record], up_to_seq: Option<usize>) -> MaterializedFiles {
-    // lint-allow(result-to-default): only this legacy infallible API uses the documented empty fallback; inspection and finalization propagate errors
     MaterializedFiles::from_records(records, up_to_seq).unwrap_or_default()
 }
 

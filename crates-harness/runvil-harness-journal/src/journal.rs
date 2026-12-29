@@ -710,7 +710,6 @@ async fn spawn_blocking<T: Send + 'static>(
 #[cfg(unix)]
 fn file_id(path: &Path) -> Option<Holder> {
     fs::metadata(path)
-        // lint-allow(swallowed-error): absent file identity falls back to OS file lock alone
         .ok()
         .map(|metadata| Holder::File(metadata.dev(), metadata.ino()))
 }

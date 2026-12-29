@@ -45,7 +45,6 @@ fn two_runs_writing_the_same_real_file_through_one_handle_both_write_and_the_lat
     access_b.write("/shared.txt", b"from b")?;
     assert_eq!(access_a.read("/shared.txt")?, b"from b");
     let shared = temp.path().join("shared.txt");
-    // lint-allow(flattened-error): adds file path context to test failure
     let bytes = std::fs::read(&shared).map_err(|e| format!("read {}: {e}", shared.display()))?;
     assert_eq!(bytes, b"from b", "the later write is the content");
     Ok(())

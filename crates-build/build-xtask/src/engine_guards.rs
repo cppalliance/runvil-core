@@ -23,7 +23,6 @@ pub(crate) fn engine_crates(root: &Path) -> Vec<PathBuf> {
 /// is a container and the walk descends. The order is sorted because
 /// `read_dir` order differs between filesystems, and findings must not.
 pub(crate) fn collect_crates(dir: &Path, crates: &mut Vec<PathBuf>) {
-    // lint-allow(swallowed-error): absent container directory yields no crates
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

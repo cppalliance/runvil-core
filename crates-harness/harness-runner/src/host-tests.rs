@@ -280,7 +280,6 @@ fn shared_hosts_without_a_default_finder_accept_request_prompts() {
 // Inherent methods take precedence over these zero-argument probes. Adding
 // a mixed-mode method breaks compilation here, without compiling doctests.
 #[test]
-// lint-allow(smoke-test): compile-time proof that inherent methods do not shadow probe traits
 fn builders_exclude_the_other_modes_methods() {
     trait PrivateProbe: Sized {
         fn build_selected(self) {}

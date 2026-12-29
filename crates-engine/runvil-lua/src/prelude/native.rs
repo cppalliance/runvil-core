@@ -1417,7 +1417,6 @@ impl<'lua> LuaHost<'lua> {
         let val = self.resolve_value(value)?;
         let json = to_json(self.lua, who, false, &val).map_err(|err| self.lua_error(err))?;
         let bytes = serde_json::to_vec(&json)
-            // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
             .map_err(|err| self.lua_error(author_refusal(format!("{who}: {err}"))))?;
         drop(json);
         self.new_owned_string(bytes)

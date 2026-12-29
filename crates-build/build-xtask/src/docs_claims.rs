@@ -255,7 +255,6 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn walk_into(dir: &Path, files: &mut Vec<PathBuf>) {
-    // lint-allow(swallowed-error): absent or unreadable dir yields no files in this walk
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

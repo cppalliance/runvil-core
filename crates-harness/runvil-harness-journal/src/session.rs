@@ -223,7 +223,6 @@ impl Session {
         };
         let mut stopped = HashSet::<usize>::new();
         for stop in &stops {
-            // lint-allow(swallowed-error): stop position beyond usize cannot index recorded entries
             let Ok(at) = usize::try_from(stop.after) else {
                 continue;
             };
@@ -1694,9 +1693,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_an_in_flight_own_releases_the_lock_before_returning() {
-        // lint-allow(fixed-temp-path): AGENTS.md requires temp paths named from test label and pid
         let path = env::temp_dir().join(format!("run-journal-cancel-own-{}.db-lck", process::id()));
-        // lint-allow(drop-call-result): best-effort removal of stale lock file before test
         let _ = fs::remove_file(&path);
         let lock = LockFile {
             path: Some(path.clone()),
@@ -1712,7 +1709,6 @@ mod tests {
                 .expect("lock is free after dropping own");
             drop(held);
         }
-        // lint-allow(drop-call-result): best-effort cleanup of test lock file
         let _ = fs::remove_file(&path);
     }
 
@@ -1973,7 +1969,6 @@ return models.infer('hello')
 
     fn remove_temp_journal(path: &Path) {
         if let Some(dir) = path.parent() {
-            // lint-allow(drop-call-result): best-effort cleanup of test directory
             let _ = fs::remove_dir_all(dir);
         }
     }

@@ -44,7 +44,6 @@ fn invalid_prompt_files_report_public_error_contracts() -> TestResult {
         let name = format!("invalid/{stem}.md");
         let path = dir.join(format!("{stem}.md"));
         let source =
-            // lint-allow(flattened-error): adds file path context to test failure
             fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let Err(error) = Prompt::parse(&|_: &str| Ok(source.clone()), &name) else {
             return Err(format!("fixture {name} unexpectedly parsed").into());

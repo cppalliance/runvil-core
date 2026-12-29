@@ -90,14 +90,12 @@ fn facade_violations(dir: &Path) -> Vec<String> {
 /// spelled `_` as in code. A key is the crate's name in code even when a
 /// `package` rename points it at another package.
 fn dependency_crates(manifest: &Path) -> Result<BTreeSet<String>, String> {
-    // lint-allow(flattened-error): build-xtask check returns Result<_, String>
     let text = fs::read_to_string(manifest).map_err(|error| {
         format!(
             "{}: unreadable facade manifest: {error}",
             manifest.display()
         )
     })?;
-    // lint-allow(flattened-error): build-xtask check returns Result<_, String>
     let value: toml::Value = toml::from_str(&text).map_err(|error| {
         format!(
             "{}: unparseable facade manifest: {error}",

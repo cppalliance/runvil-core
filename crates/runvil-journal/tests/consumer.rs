@@ -130,7 +130,6 @@ impl Plugin {
 #[tokio::test]
 async fn child() -> Test {
     let Some(file) = env::var_os("JOURNAL_FIXTURE") else {
-        // lint-allow(test-cannot-fail): subprocess entry point invoked with JOURNAL_FIXTURE set
         return Ok(());
     };
     let path = Path::new(&file);

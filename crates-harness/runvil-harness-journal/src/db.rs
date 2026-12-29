@@ -48,7 +48,6 @@ pub(crate) struct RunRow {
 impl RunRow {
     pub(crate) fn seed(&self) -> Result<RunSeed, JournalError> {
         serde_json::from_value::<RunSeed>(Value::String(self.seed.clone()))
-            // lint-allow(flattened-error): corrupt database value is surfaced as a Corrupt row diagnostic
             .map_err(|error| JournalError::Corrupt(format!("expected a run seed: {error}")))
     }
 }

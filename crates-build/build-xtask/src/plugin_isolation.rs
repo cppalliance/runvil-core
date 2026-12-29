@@ -109,7 +109,6 @@ fn check_dep_table(
 }
 
 fn collect_manifests(dir: &Path, out: &mut Vec<PathBuf>) {
-    // lint-allow(swallowed-error): absent or unreadable dir yields no manifests
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

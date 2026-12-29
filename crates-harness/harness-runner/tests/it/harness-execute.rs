@@ -21,12 +21,10 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(label: &str) -> Scratch {
         let path = std::env::temp_dir()
-            // lint-allow(fixed-temp-path): AGENTS.md requires temp dirs named from test label and pid
             .join("runvil-tests")
             .join(env!("CARGO_PKG_NAME"))
             .join(format!("{label}-{}", std::process::id()));
         // An earlier process with the same id may have left the directory.
-        // lint-allow(drop-call-result): best-effort cleanup of stale scratch directory before creation
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("the scratch directory is made");
         Scratch(path)
@@ -39,7 +37,6 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // lint-allow(drop-call-result): best-effort scratch directory cleanup in Drop
         let _ = fs::remove_dir_all(&self.0);
     }
 }

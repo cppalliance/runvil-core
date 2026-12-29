@@ -351,7 +351,6 @@ pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
 /// Walks one directory level: crates are read, manifestless containers are
 /// descended into.
 fn walk_crates(root: &Path, dir: &Path, walk: &mut CrateWalk) {
-    // lint-allow(swallowed-error): absent or unreadable directory yields no crates
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -379,10 +378,8 @@ fn walk_crates(root: &Path, dir: &Path, walk: &mut CrateWalk) {
 
 fn read_crate(manifest_path: &Path, rel: PathBuf) -> Result<CrateInfo, String> {
     let text = fs::read_to_string(manifest_path)
-        // lint-allow(flattened-error): build-xtask check returns Result<_, String>
         .map_err(|err| format!("{}: unreadable manifest: {err}", manifest_path.display()))?;
     let value: toml::Value = toml::from_str(&text)
-        // lint-allow(flattened-error): build-xtask check returns Result<_, String>
         .map_err(|err| format!("{}: unparseable manifest: {err}", manifest_path.display()))?;
     let package = value
         .get("package")

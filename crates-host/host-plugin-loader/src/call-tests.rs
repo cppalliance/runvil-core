@@ -198,7 +198,6 @@ fn concurrent_calls_wait_for_their_own_reply_and_cancel_once() {
         "allowed"
     );
     assert!(first.as_mut().poll(&mut task).is_pending());
-    // lint-allow(drop-call-result): dropping the pending future must cancel exactly once
     drop(first);
     assert_eq!(scripted_counts().2, 1);
 }
@@ -522,7 +521,6 @@ fn dropping_a_pending_unpolled_or_stateless_call_follows_cancel_contract() {
     // Never-polled call sends nothing.
     let pack = made(script_step(|_call| RV_PENDING));
     let call = test_call("tool");
-    // lint-allow(drop-call-result): test drops a never-polled call future to verify no cancel is sent
     drop(pack.call(call.context(), json!({})));
     assert_eq!(scripted_counts().2, 0);
 

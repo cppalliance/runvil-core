@@ -162,7 +162,6 @@ impl BaseUrl {
     pub fn new(url: &str) -> Result<BaseUrl, Error> {
         let trimmed = url.trim();
         // The parse failure's own text names the rule, never the input.
-        // lint-allow(flattened-error): universal Error preserves diagnostic text without echoing URL credentials
         let parsed = Url::parse(trimmed).map_err(|error| {
             Error::setup(
                 "invalid_config",

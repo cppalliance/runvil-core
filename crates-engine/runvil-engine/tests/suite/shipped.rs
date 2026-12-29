@@ -23,7 +23,6 @@ fn shipped(name: &str) -> TestResult<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../prompts")
         .join(name);
-    // lint-allow(flattened-error): adds file path context to test failure
     Ok(fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?)
 }
 

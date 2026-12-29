@@ -41,7 +41,6 @@ impl SttEngine {
     ) -> Result<Self, TranscribeError> {
         Self::new_with(factory, policy, Transcriber::spawn, |init, mode| {
             if mode == stuck {
-                // lint-allow(drop-call-result): both a signal and sender drop on a missed rendezvous expire this test deadline.
                 let _ = expire.recv();
                 startup::outcome(init, mode, std::time::Instant::now())
             } else {

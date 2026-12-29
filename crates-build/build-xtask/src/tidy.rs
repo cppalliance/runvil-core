@@ -188,7 +188,6 @@ pub(crate) fn rust_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
-    // lint-allow(swallowed-error): absent or unreadable dir yields no rust files in this walk
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

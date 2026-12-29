@@ -63,7 +63,6 @@ Run focused checks locally. The commands below describe integration checks; leav
 - Facade surface: `cargo +<nightly> xtask api --check`, with the nightly named in `crates-build/build-xtask/src/api/toolchain.rs` and `CARGO_BUILD_WARNINGS` unset (`Remove-Item Env:CARGO_BUILD_WARNINGS` in PowerShell). It checks all three facades for references to private items, re-exports of shared items, and differences from their listings, `crates-engine/runvil-engine/public-api.txt`, `crates-harness/runvil-harness/public-api.txt`, and `crates-host/runvil-host/public-api.txt`.
 - Custom lints: `cargo dylint --all -- --locked --workspace --all-targets --all-features`, with `cargo-dylint` and `dylint-link` installed. The lints and their UI tests live in `cppalliance/dylints`, at the `rev` the root `Cargo.toml`'s `[workspace.metadata.dylint]` pins; a new lint lands there first.
 - Structural and wording checks: `cargo test --manifest-path crates-build/Cargo.toml` (or `cargo xtask tidy`).
-- Deslopfy: `cargo deslopfy` (rules and exclusions live in `deslopfy.toml`).
 
 ## Structural Rules
 

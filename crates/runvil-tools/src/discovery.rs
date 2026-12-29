@@ -271,7 +271,6 @@ fn compiled(pattern: &str) -> Result<Regex, String> {
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_SIZE_LIMIT)
         .build()
-        // lint-allow(flattened-error): formats a concise single-line regex error string for the model
         .map_err(|error| {
             let report = error.to_string();
             let reason = report.lines().next_back().unwrap_or_default().trim();

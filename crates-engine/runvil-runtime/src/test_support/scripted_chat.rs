@@ -460,7 +460,6 @@ mod tests {
         );
         let first = chat.infer_now(&[], &[], &binding);
         assert!(first.is_ok(), "the script answers round 1: {first:?}");
-        // lint-allow(drop-call-result): should_panic test expects infer_now to panic
         let _ = chat.infer_now(&[], &[], &binding);
     }
 }

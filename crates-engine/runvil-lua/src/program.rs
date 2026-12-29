@@ -357,7 +357,6 @@ impl LuaProgram {
                 error::make_internal_error("Lua compiler initialization failed").with_cause(&error)
             })
             .and_then(|lua| {
-                // lint-allow(flattened-error): make_lua_compile_error formats the mlua compile diagnostic for the author
                 compile_block(&lua, source, &chunk_name).map_err(|error| {
                     let diagnostic = match &error {
                         mlua::Error::SyntaxError { message, .. } => message.clone(),

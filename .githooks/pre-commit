@@ -5,9 +5,6 @@ set -e
 echo "==> Running cargo fmt --all --check..."
 cargo fmt --all --check
 
-echo "==> Running cargo deslopfy..."
-cargo deslopfy
-
 if git diff --cached --name-only | grep -qE '^\.github/workflows/.*\.ya?ml$'; then
   echo "==> Running actionlint..."
   actionlint

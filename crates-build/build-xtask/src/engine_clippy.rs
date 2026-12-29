@@ -231,9 +231,7 @@ fn has_reason(entry: &toml::Value) -> bool {
 /// Reads and parses one clippy config, or says why it could not.
 fn read_config(file: &Path) -> Result<toml::Table, String> {
     let text =
-        // lint-allow(flattened-error): build-xtask check returns Result<_, String>
         fs::read_to_string(file).map_err(|error| format!("unreadable clippy.toml: {error}"))?;
-    // lint-allow(flattened-error): build-xtask check returns Result<_, String>
     toml::from_str(&text).map_err(|error| format!("unparseable clippy.toml: {error}"))
 }
 

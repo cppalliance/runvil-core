@@ -965,7 +965,6 @@ impl Scheduler {
         let Some(exec) = self.tasks.exec_of(task) else {
             return;
         };
-        // lint-allow(swallowed-error): owner chain without active VFS access needs no join
         let Ok(access) = self.chains[owner].access() else {
             return;
         };
@@ -976,7 +975,6 @@ impl Scheduler {
 
     /// Merges a reply-time clock snapshot into `owner`'s access.
     pub(super) fn join_task_snapshot(&self, owner: ChainIndex, snapshot: &ClockSnapshot) {
-        // lint-allow(swallowed-error): owner chain without active VFS access needs no join
         let Ok(access) = self.chains[owner].access() else {
             return;
         };

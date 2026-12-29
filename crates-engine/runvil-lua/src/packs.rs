@@ -211,7 +211,6 @@ pub(crate) fn install_pack_list(lua: &Lua, tools: &Table, names: PackNames) -> R
         .create_function(move |lua, (_, key): (Value, Value)| {
             let next = match key {
                 Value::Nil => 0,
-                // lint-allow(result-to-default): unknown Lua key ends pairs iteration
                 key => position(&key).map_or(all.len(), |index| index + 1),
             };
             match all.get(next) {

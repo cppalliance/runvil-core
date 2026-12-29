@@ -727,7 +727,6 @@ fn subtree_covers(subtree: &str, path: &str) -> bool {
 /// Compiles a canonical glob `pattern` once for repeated matching.
 fn compile_pattern(pattern: &str) -> Option<Vec<GlobToken>> {
     validate_glob_grammar(pattern)
-        // lint-allow(swallowed-error): invalid glob pattern conservatively matches everything
         .ok()
         .map(|()| compile_glob(pattern.as_bytes()))
 }

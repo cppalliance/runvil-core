@@ -172,7 +172,6 @@ fn execute(root: &Path, facade: &load::Facade, mode: Mode) -> Result<Outcome, St
             });
         }
         std::fs::write(&path, listing::text(&report.listing))
-            // lint-allow(flattened-error): build-xtask CLI reports String diagnostics
             .map_err(|error| format!("{}: cannot write the listing: {error}", path.display()))?;
         lines.push(format!(
             "api: blessed {} ({} lines)",

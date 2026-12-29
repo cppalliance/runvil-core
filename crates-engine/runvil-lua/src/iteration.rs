@@ -100,7 +100,6 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                 )),
                 key => {
                     let place = WalkPlace::borrowed(key);
-                    // lint-allow(flattened-error): place returns &'static str type name with no source chain
                     place.map(Some).map_err(|type_name| {
                         mlua::Error::runtime(format!(
                             "'next' walks boolean, number, and string keys only: got a {type_name} \

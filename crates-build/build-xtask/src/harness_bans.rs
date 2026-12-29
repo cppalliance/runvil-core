@@ -80,7 +80,6 @@ pub(crate) fn harness_crates(harness_dir: &Path) -> Vec<PathBuf> {
 /// is a crate and is not descended into; any other directory is a
 /// container and the walk descends.
 fn collect_crates(dir: &Path, crates: &mut Vec<PathBuf>) {
-    // lint-allow(swallowed-error): absent container directory yields no crates
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

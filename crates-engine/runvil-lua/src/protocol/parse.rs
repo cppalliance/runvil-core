@@ -642,7 +642,6 @@ fn read_tool_call(
         tool_id
     };
     let alias = match table.raw_get::<Value>("alias") {
-        // lint-allow(flattened-error): call_error converts Error to protocol FieldFailure message
         Ok(value) => decode(&value).map_err(|error| call_error(error.to_string()))?,
         Err(_) => return Err(FieldFailure::Malformed),
     };

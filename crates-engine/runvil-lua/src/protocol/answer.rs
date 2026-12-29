@@ -47,7 +47,6 @@ impl ToolCallOutcome {
     /// Returns a `ToolOther` tool failure naming the parse failure when `text`
     /// is not valid JSON.
     pub(crate) fn parse_structured(alias: &str, text: &str) -> Result<serde_json::Value> {
-        // lint-allow(flattened-error): Error::new takes a structured tool failure detail string
         json_of_text(text.as_bytes()).map_err(|error| {
             let detail = format!("structured tool {alias:?} returned invalid JSON: {error}");
             Error::new(

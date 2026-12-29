@@ -101,7 +101,6 @@ const INPUT_LIMIT: usize = 8_388_608;
 fn decode(lua: &Lua, text: Value) -> mlua::Result<Value> {
     let bytes = text_input_within(text, "json.decode", INPUT_LIMIT)?;
     let document =
-        // lint-allow(flattened-error): author_refusal structures the parse failure for Lua pcall
         json_of_text(&bytes).map_err(|error| author_refusal(format!("json.decode: {error}")))?;
     lua.to_value(&document)
 }
@@ -111,7 +110,6 @@ fn decode(lua: &Lua, text: Value) -> mlua::Result<Value> {
 fn decode_lines(lua: &Lua, text: Value) -> mlua::Result<Value> {
     let bytes = text_input_within(text, "json.decode_lines", INPUT_LIMIT)?;
     let values = json_of_each_text(&bytes)
-        // lint-allow(flattened-error): author_refusal structures the parse failure for Lua pcall
         .map_err(|error| author_refusal(format!("json.decode_lines: {error}")))?;
     lua.to_value(&values)
 }
@@ -198,7 +196,6 @@ impl<'de> Visitor<'de> for JsonVisitor {
     }
 
     fn visit_f64<E>(self, value: f64) -> std::result::Result<Json, E> {
-        // lint-allow(result-to-default): non-finite f64 has no JSON number and maps to Null
         Ok(Number::from_f64(value).map_or(Json::Null, Json::Number))
     }
 
@@ -408,7 +405,6 @@ fn encode(lua: &Lua, (value, options): (Value, Value)) -> mlua::Result<LuaString
     let debug = debug_option(lua, &options, FUNCTION)?;
     let json = to_json(lua, FUNCTION, debug, &value)?;
     let text = serde_json::to_string(&json)
-        // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
         .map_err(|error| author_refusal(format!("{FUNCTION}: {error}")))?;
     lua.create_string(text)
 }
@@ -451,7 +447,6 @@ fn encode_lines(lua: &Lua, (list, options): (Value, Value)) -> mlua::Result<LuaS
     // writer failure pending: a later conversion error takes precedence.
     let mut output = Ok(Vec::new());
     Encoder::new(lua, FUNCTION, debug).each_item(&list, |item| {
-        // lint-allow(swallowed-error): output retains the first writer error for propagation after validation
         let Ok(bytes) = &mut output else {
             return;
         };
@@ -460,9 +455,7 @@ fn encode_lines(lua: &Lua, (list, options): (Value, Value)) -> mlua::Result<LuaS
             Err(error) => output = Err(error),
         }
     })?;
-    let bytes = output
-        // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
-        .map_err(|error| author_refusal(format!("{FUNCTION}: {error}")))?;
+    let bytes = output.map_err(|error| author_refusal(format!("{FUNCTION}: {error}")))?;
     lua.create_string(&bytes)
 }
 

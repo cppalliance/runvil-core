@@ -73,7 +73,6 @@ def specialize(folder: Path) -> str:
     }""")
     check(ids, """pub fn parse(name: &str) -> Result<PackId, Error> {
         PackId::validate(name)
-            // lint-allow(flattened-error): validate returns &'static str with no source chain
             .map_err(|reason| make_invalid_id_error(format!("invalid Pack id: {reason}"), name))
     }""")
     check(ids, """fn validate(name: &str) -> Result<PackId, &'static str> {

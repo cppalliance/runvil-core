@@ -73,7 +73,6 @@ fn decode_yaml(yaml: &str) -> Option<Json> {
         budget: &mut budget,
     };
     seed.deserialize(serde_yaml_ng::Deserializer::from_str(yaml))
-        // lint-allow(swallowed-error): invalid or non-mapping YAML frontmatter falls back to None
         .ok()
 }
 
@@ -202,7 +201,6 @@ impl<'de> Visitor<'de> for BoundedValue<'_> {
     )]
     fn visit_i128<E: de::Error>(self, value: i128) -> Result<Json, E> {
         self.budget.charge_node()?;
-        // lint-allow(result-to-default): non-finite f64 has no JSON number and maps to Null
         Ok(Number::from_f64(value as f64).map_or(Json::Null, Json::Number))
     }
 
@@ -212,13 +210,11 @@ impl<'de> Visitor<'de> for BoundedValue<'_> {
     )]
     fn visit_u128<E: de::Error>(self, value: u128) -> Result<Json, E> {
         self.budget.charge_node()?;
-        // lint-allow(result-to-default): non-finite f64 has no JSON number and maps to Null
         Ok(Number::from_f64(value as f64).map_or(Json::Null, Json::Number))
     }
 
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Json, E> {
         self.budget.charge_node()?;
-        // lint-allow(result-to-default): non-finite f64 has no JSON number and maps to Null
         Ok(Number::from_f64(value).map_or(Json::Null, Json::Number))
     }
 

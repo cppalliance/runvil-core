@@ -286,7 +286,6 @@ fn adhoc_info(
         }
     };
     validate_tool_schema(&name, &parameters)
-        // lint-allow(flattened-error): validate_tool_schema returns a String reason with no source chain
         .map_err(|error| mlua::Error::external(format!("tools.adhoc: {error}")))?;
     let info = id
         .clone()

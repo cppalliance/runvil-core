@@ -895,7 +895,6 @@ fn collect_descendants(
 
 impl Drop for Access {
     fn drop(&mut self) {
-        // lint-allow(drop-call-result): Drop cannot propagate release errors
         let _ = self.release();
     }
 }

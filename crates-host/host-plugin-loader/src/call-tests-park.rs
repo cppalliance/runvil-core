@@ -97,7 +97,6 @@ fn the_waker_of_a_slot_is_the_same_each_time_and_its_ctx_is_the_slot() {
 }
 
 #[test]
-// lint-allow(smoke-test): proves wake(null) is a safe no-op that does not crash
 fn a_wake_through_a_null_ctx_reaches_no_slot() {
     // SAFETY: `wake` takes NULL.
     unsafe { wake(ptr::null_mut()) };

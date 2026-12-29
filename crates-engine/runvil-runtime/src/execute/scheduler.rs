@@ -883,7 +883,6 @@ impl Scheduler {
         let chain = &self.chains[id];
         let held = chain.ctx.store()?;
         let view = held.store.view(chain.access()?).map_err(|cause| {
-            // lint-allow(swallowed-error): call line is optional diagnostic context on an existing error
             let line = chain.frame().ok().and_then(|frame| frame.vm().call_line());
             place(
                 error::make_store_error(&cause),
@@ -1010,7 +1009,6 @@ impl Scheduler {
         let Some(scope) = &self.scope else {
             return;
         };
-        // lint-allow(swallowed-error): ended or uninitialized chain has no access to close
         let owner = self.chains[chain].access().ok().map(|access| access.id());
         scope.end_access(owner, exec);
     }
@@ -1030,7 +1028,6 @@ impl Scheduler {
             );
         }
         result.map_err(|cause| {
-            // lint-allow(swallowed-error): call line is optional diagnostic context on an existing error
             let line = chain.frame().ok().and_then(|frame| frame.vm().call_line());
             place(
                 classify_vfs_failure(op, &cause),

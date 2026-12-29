@@ -36,7 +36,6 @@ impl TempRoot {
     fn new(label: &str) -> Self {
         let n = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir()
-            // lint-allow(fixed-temp-path): AGENTS.md requires temp dirs named from test label, pid, and counter
             .join("runvil-tests")
             .join(env!("CARGO_PKG_NAME"))
             .join(format!("{label}-{}-{n}", std::process::id()));

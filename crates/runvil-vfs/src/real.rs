@@ -548,9 +548,7 @@ fn check_rename_dest(
             }
             if from_is_dir && to_is_dir {
                 let same_dir = fs::canonicalize(real_from)
-                    // lint-allow(swallowed-error): canonicalize failure falls back to non-same-dir check
                     .ok()
-                    // lint-allow(swallowed-error): canonicalize failure falls back to non-same-dir check
                     .zip(fs::canonicalize(real_to).ok())
                     .is_some_and(|(a, b)| a == b);
                 if same_dir {
@@ -688,7 +686,6 @@ fn atomic_write(dest: &Path, path: &VfsPath, contents: &[u8]) -> Result<(), VfsE
         fs::rename(&temp, dest).map_err(failed)
     })();
     if outcome.is_err() {
-        // lint-allow(drop-call-result): best-effort temp file cleanup after failed write
         let _ = fs::remove_file(&temp);
     }
     outcome
@@ -790,7 +787,6 @@ fn create_parent(
 /// Removes directories newly created by [`create_parent`] in reverse order.
 fn rollback_dirs(created: &[PathBuf]) {
     for dir in created.iter().rev() {
-        // lint-allow(drop-call-result): best-effort directory rollback after failed create
         let _ = fs::remove_dir(dir);
     }
 }
@@ -872,7 +868,6 @@ impl GlobWalker<'_> {
             let canon = if frame.is_canonical {
                 Some(frame.real_dir)
             } else {
-                // lint-allow(swallowed-error): glob walker skips canonicalize failure on inaccessible dir
                 fs::canonicalize(&frame.real_dir).ok()
             };
             if let Some(canon) = canon {
@@ -933,7 +928,6 @@ impl GlobWalker<'_> {
         is_match: bool,
         should_descend: bool,
     ) {
-        // lint-allow(swallowed-error): glob walker skips dangling or inaccessible symlinks
         let Ok(canonical) = fs::canonicalize(link_path) else {
             return;
         };
@@ -942,7 +936,6 @@ impl GlobWalker<'_> {
         {
             return;
         }
-        // lint-allow(swallowed-error): glob walker skips dangling or inaccessible symlink targets
         let Ok(meta) = fs::metadata(&canonical) else {
             return;
         };
