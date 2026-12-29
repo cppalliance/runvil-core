@@ -2070,6 +2070,10 @@ html, body {
     render(startup ? hashParams.get('focus') || res.focus : focus);
   }
 
+  function clearDiscoveredModels() {
+    state.discovered = [];
+  }
+
   async function refreshLiveModels() {
     state.loadingModels = true;
     render();
@@ -2483,6 +2487,7 @@ html, body {
       } else {
         delete state.probes[id];
       }
+      clearDiscoveredModels();
       await refreshStatus();
       checkVerification(res);
       showToast(`Saved ${res.status.display_name} to ${formatSaveLocations(res)}.`, 'success');
@@ -2499,6 +2504,7 @@ html, body {
       await api(`/api/credentials/${encodeURIComponent(id)}`, { method: 'DELETE' });
       delete state.probes[id];
       delete state.urlDrafts[id];
+      clearDiscoveredModels();
       await refreshStatus();
       showToast(`Removed ${displayName || id}.`, 'info');
     } finally {
@@ -2527,6 +2533,7 @@ html, body {
       });
       state.probes[id] = res;
       const ok = res.status === 'valid' || res.status === 'valid_rate_limited';
+      if (ok) clearDiscoveredModels();
       showToast(res.message, ok ? 'success' : 'error');
     } catch (err) {
       showToast(err.message, 'error');
@@ -2692,6 +2699,7 @@ html, body {
       state.probes[res.status.id] = res.verify;
     }
     closeCustomModal();
+    clearDiscoveredModels();
     await refreshStatus({ focus: res.status.id });
     checkVerification(res);
     showToast(`Created custom endpoint '${res.status.id}' (${formatSaveLocations(res)}, --model ${res.status.id}/<model>).`, 'success');

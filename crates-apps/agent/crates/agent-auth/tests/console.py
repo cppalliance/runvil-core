@@ -362,6 +362,29 @@ class ConsoleTest(unittest.TestCase):
         card.locator('[data-route="openai"]').click()
         expect(card.locator(".model-cell").first).to_contain_text("openai/gpt-15")
 
+    def test_discovered_models_refresh_after_provider_save(self):
+        self.discovered_models = [
+            {"provider_id": "alpha", "display_name": "Alpha", "models": [], "error": "404 Not Found"}
+        ]
+        self.page.locator('button.nav-item[data-filter="roles"]').click()
+        expect(self.page.locator("body")).to_contain_text("404 Not Found")
+
+        self.discovered_models = [
+            {
+                "provider_id": "alpha",
+                "display_name": "Alpha",
+                "models": [{"slug": "alpha/model-1", "model_id": "model-1"}],
+                "error": None,
+            }
+        ]
+        self.page.locator('button.nav-item[data-filter="all"]').click()
+        self.save_pair()
+        expect(self.page.locator("#toastStack")).to_contain_text("Saved Alpha")
+
+        self.page.locator('button.nav-item[data-filter="roles"]').click()
+        expect(self.page.locator('[data-model-slug="alpha/model-1"]')).to_be_visible()
+        expect(self.page.locator("body")).not_to_contain_text("404 Not Found")
+
     def test_compact_nav_visible_below_760px(self):
         self.page.set_viewport_size({"width": 640, "height": 800})
         expect(self.page.locator("#compactNav")).to_be_visible()
