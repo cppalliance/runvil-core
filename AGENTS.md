@@ -4,6 +4,8 @@ NEVER name specific things in any AGENTS.md which can go stale.
 
 Keep all Rust code inside top-level directories named `crates/` or `crates-<family>/`.
 
+Each independent component is its own Cargo workspace to isolate lockfiles, features, and builds.
+
 Keep local checks aligned with CI: if it passes locally, it should pass remotely.
 
 ---
