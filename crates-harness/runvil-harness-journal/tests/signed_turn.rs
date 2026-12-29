@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
 const PROMPT: &str = "version.md";
-const SOURCE: &str = r#"---
+const SOURCE: &str = r"---
 name: version
 description: Read the version
 runvil: 0
@@ -41,7 +41,7 @@ local answer = models.loop()
 assert(reads == 1)
 return answer
 ```
-"#;
+";
 
 const FIRST: &str = r#"event: message_start
 data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"usage":{"input_tokens":18,"output_tokens":1}}}

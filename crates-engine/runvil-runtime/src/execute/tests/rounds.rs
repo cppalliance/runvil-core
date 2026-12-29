@@ -278,7 +278,7 @@ fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
         text("done"),
     ]);
     let source = one_section(
-        r#"
+        r"
         local ran = 0
         tools.offer(tools.adhoc({name='read_file',description='read',parameters={path='string'}}, function(args)
             ran = ran + 1
@@ -288,7 +288,7 @@ fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
         assert(models.loop() == 'finished' and ran == 4)
         context:user('next')
         return models.loop()
-    "#,
+    ",
     );
     let run = loop_scenario(source).into_run();
     let (result, events) = drive(run, |_, effect| match effect {

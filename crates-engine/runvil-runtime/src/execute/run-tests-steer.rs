@@ -16,7 +16,7 @@ fn sent(effect: &Effect) -> Vec<&str> {
     let Effect::Chat { messages, .. } = effect else {
         panic!("expected chat")
     };
-    messages.iter().map(|m| m.content()).collect()
+    messages.iter().map(runvil_types::Message::content).collect()
 }
 
 fn arrived(line: &str, text: &str) -> String {
