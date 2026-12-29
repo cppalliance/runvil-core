@@ -130,14 +130,14 @@ fn only_the_exact_adapter_can_declare_tokio() {
 }
 
 #[test]
-fn indirect_adapter_and_tokio_edges_are_both_reported_for_runtime() {
+fn indirect_adapter_and_tokio_edges_are_reported_for_runtime_and_context() {
     use crate::product::test_support::write_crate_at;
 
     let dir = fake_root();
     let root = dir.path();
     fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = ['crates-harness/*', 'bridge', 'tokio']\nresolver = '2'",
+        "[workspace]\nmembers = ['crates-harness/*', 'crates/runvil-context', 'bridge', 'tokio']\nresolver = '2'",
     )
     .expect("workspace");
     for (path, package, deps) in [
@@ -157,6 +157,11 @@ fn indirect_adapter_and_tokio_edges_are_both_reported_for_runtime() {
             "harness-runner",
             "[build-dependencies]\nbridge = { path = '../../bridge' }",
         ),
+        (
+            "crates/runvil-context",
+            "runvil-context",
+            "[dependencies]\nbridge = { path = '../../bridge' }",
+        ),
     ] {
         write_crate_at(root, path, package, deps);
         let src = root.join(path).join("src");
@@ -164,14 +169,16 @@ fn indirect_adapter_and_tokio_edges_are_both_reported_for_runtime() {
         fs::write(src.join("lib.rs"), "").expect("lib");
     }
     let violations = resolved_family_graph_bans(root);
-    assert_eq!(violations.len(), 2, "{violations:?}");
-    for dep in [JOURNAL_ADAPTER, "tokio"] {
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.starts_with("harness-runner:") && v.ends_with(&format!("`{dep}`"))),
-            "{violations:?}"
-        );
+    assert_eq!(violations.len(), 4, "{violations:?}");
+    for package in ["harness-runner:", "runvil-context:"] {
+        for dep in [JOURNAL_ADAPTER, "tokio"] {
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.starts_with(package) && v.ends_with(&format!("`{dep}`"))),
+                "{violations:?}"
+            );
+        }
     }
 }
 
@@ -187,12 +194,12 @@ fn harness_runtime_declares_no_tokio_outside_dev_dependencies() {
 }
 
 #[test]
-fn resolved_host_harness_and_journal_graphs_exclude_forbidden_dependencies_across_all_targets() {
+fn resolved_family_graphs_exclude_forbidden_dependencies_across_all_targets() {
     let root = crate::product::test_support::workspace_root();
     let violations = resolved_family_graph_bans(&root);
     assert!(
         violations.is_empty(),
-        "resolved Host/Harness/Journal graph violations:\n{}",
+        "resolved family graph violations:\n{}",
         violations.join("\n")
     );
 }

@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use harness_runner::Host;
 use harness_runner::performers::Timer;
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_engine::effect::EffectAnswer;
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse, Message,
-    MessageRole, ModelCatalog, ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta,
-    StreamEvent, StreamEventSink, ThinkingSupport, ToolCall,
+    BoxFuture, Error, ErrorCode, MessageRole, ModelCatalog, ModelDescriptor, ModelId,
+    StreamBlockPosition, StreamDelta, StreamEvent, StreamEventSink, ThinkingSupport, ToolCall,
 };
 use serde_json::{Value, json};
 
@@ -24,8 +24,9 @@ pub(crate) const MODEL: &str = "m";
 
 pub(crate) type Kept<T> = Arc<Mutex<Vec<T>>>;
 
-type ChatScript =
-    dyn Fn(usize, &[Message]) -> BoxFuture<'static, Result<InferenceResponse, Error>> + Send + Sync;
+type ChatScript = dyn Fn(usize, &[SharedItem]) -> BoxFuture<'static, Result<InferenceResponse, Error>>
+    + Send
+    + Sync;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Listing {
@@ -50,7 +51,7 @@ pub(crate) struct ScriptedBroker {
 
 impl ScriptedBroker {
     pub(crate) fn new(
-        script: impl Fn(usize, &[Message]) -> BoxFuture<'static, Result<InferenceResponse, Error>>
+        script: impl Fn(usize, &[SharedItem]) -> BoxFuture<'static, Result<InferenceResponse, Error>>
         + Send
         + Sync
         + 'static,

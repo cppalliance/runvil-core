@@ -2,11 +2,11 @@
 //! `model_turn_completed`, then `thinking` when the backend supplied
 //! reasoning, then one `assistant_reply` with `origin = Infer`.
 
+use runvil_context::{InferenceResponse, SharedItem};
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::PromptSource;
 use runvil_types::{
-    BlockContent, InferenceResponse, InferenceRoundOrigin, InferenceStopReason, Message,
-    MessageBlock, MessageRole,
+    BlockContent, InferenceRoundOrigin, InferenceStopReason, MessageBlock, MessageRole,
 };
 
 use super::*;
@@ -46,7 +46,7 @@ fn infer_debug_preserves_reasoning_while_only_nonempty_text_gets_a_thinking_even
         ];
         let turn = InferenceResponse::new(
             MOCK_MODEL,
-            vec![Message::new(MessageRole::Assistant, blocks)],
+            vec![SharedItem::new(MessageRole::Assistant, blocks)],
             InferenceStopReason::Stop,
         )
         .expect("a valid model turn");

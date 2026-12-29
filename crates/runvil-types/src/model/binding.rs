@@ -251,7 +251,10 @@ impl ModelBinding {
         self
     }
 
-    pub(crate) fn catalog_info(&self) -> Option<&Arc<ModelDescriptor>> {
+    /// The original catalog entry, if bound. Clone the shared handle to
+    /// retain the exact deployment profile when freezing a selection.
+    #[must_use]
+    pub fn catalog_info(&self) -> Option<&Arc<ModelDescriptor>> {
         self.catalog.as_ref()
     }
 

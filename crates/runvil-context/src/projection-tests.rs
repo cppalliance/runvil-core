@@ -1,53 +1,39 @@
-//! Tests for projecting Lua message records onto the wire conversation shape.
-
-use mlua::{Lua, Value};
-use runvil_types::{ErrorCode, MessageRole};
+//! Conversation projection fixtures captured before the extraction.
+use super::project_records;
+use crate::{Authored, ContentPart, MessageContent, Record, SharedItem};
+use runvil_types::{ErrorCode, MessageBlock, MessageRole, ToolCall};
 use serde_json::json;
 
-use super::project_messages;
-use crate::protocol::{
-    ContentPart, MessageContent, MessageRecord, NonEmpty, Request, ToolCallRecord, YieldParse,
-};
-use crate::tests::{assistant, system, tool_result as tool, user};
-
-fn call(id: &str, name: &str) -> ToolCallRecord {
-    ToolCallRecord::new(id, name, json!({}))
+fn user(text: &str) -> Record {
+    Record::authored(Authored::User(MessageContent::Text(text.to_owned()))).unwrap()
 }
-
-fn assistant_calls(text: &str, calls: Vec<ToolCallRecord>) -> MessageRecord {
-    MessageRecord {
-        tool_calls: calls,
-        ..assistant(text)
+fn system(text: &str) -> Record {
+    Record::authored(Authored::System(MessageContent::Text(text.to_owned()))).unwrap()
+}
+fn assistant(text: &str) -> Record {
+    Record::authored(Authored::Assistant(MessageContent::Text(text.to_owned()))).unwrap()
+}
+fn tool(id: &str, text: &str) -> Record {
+    Record::exact(SharedItem::tool(id, text)).unwrap()
+}
+fn call(id: &str, name: &str) -> ToolCall {
+    ToolCall::from_parts(id, name, json!({})).unwrap()
+}
+fn assistant_calls(text: &str, calls: Vec<ToolCall>) -> Record {
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(MessageBlock::text(text));
     }
+    blocks.extend(calls.into_iter().map(MessageBlock::tool_call));
+    Record::exact(SharedItem::new(MessageRole::Assistant, blocks)).unwrap()
 }
-
-/// The shared item format before provider translation.
-fn wire(records: &[MessageRecord]) -> serde_json::Value {
-    serde_json::to_value(project_messages(records).expect("the list must project"))
-        .expect("wire messages serialize")
+fn wire(records: &[Record]) -> serde_json::Value {
+    serde_json::to_value(project_records(records, None).unwrap()).unwrap()
 }
-
-fn projection_error(records: &[MessageRecord]) -> String {
-    match project_messages(records) {
-        Err(error) if error.code == ErrorCode::LuaRuntime => error.message,
-        other => panic!("expected a projection Lua error, got {other:?}"),
-    }
-}
-
-/// Builds a list from a Lua-authored record array and
-/// parses it through the chat protocol boundary, as a `models.loop`
-/// round's yield would, so the projection sees the same records dispatch
-/// sees.
-fn lua_parse(lua: &Lua, messages: &str) -> Vec<MessageRecord> {
-    let list = crate::protocol::fixture_list(lua, messages);
-    let request: mlua::Table = lua
-        .load("return { op = 'chat', messages = ... }")
-        .call(list)
-        .expect("the chat request table builds around the list");
-    match Request::from_yield(lua, &Value::Table(request)) {
-        YieldParse::Request(Request::Chat { list, .. }) => list.to_records(),
-        other => panic!("expected a chat request, got {other:?}"),
-    }
+fn projection_error(records: &[Record]) -> String {
+    let error = project_records(records, None).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidValue);
+    error.message
 }
 
 #[test]
@@ -81,8 +67,8 @@ fn multiple_leading_system_messages_compose_into_one_without_mutating_the_source
         "the provider's single-system-message shape is composed, not rejected"
     );
     assert_eq!(
-        records[0].content,
-        MessageContent::Text("be terse".to_owned()),
+        records[0].items()[0].content(),
+        "be terse",
         "the source array is the author's continuity state: projection never mutates it"
     );
     assert_eq!(records.len(), 3);
@@ -90,18 +76,11 @@ fn multiple_leading_system_messages_compose_into_one_without_mutating_the_source
 
 #[test]
 fn a_single_leading_system_message_passes_through_verbatim() {
-    let parts = MessageRecord {
-        role: MessageRole::System,
-        content: MessageContent::Parts(NonEmpty::new(
-            ContentPart::Text("look".to_owned()),
-            vec![ContentPart::ImageUrl("data:image/png;base64,AA".to_owned())],
-        )),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        meta: None,
-        output: Vec::new(),
-        is_error: false,
-    };
+    let parts = Record::authored(Authored::System(MessageContent::Parts(vec![
+        ContentPart::Text("look".to_owned()),
+        ContentPart::ImageUrl("data:image/png;base64,AA".to_owned()),
+    ])))
+    .unwrap();
     let records = vec![parts, user("hi")];
     assert_eq!(
         wire(&records),
@@ -132,18 +111,13 @@ fn consecutive_same_role_user_messages_normalize_into_one() {
 
 #[test]
 fn mixed_turn_moves_the_text_prefix_and_keeps_parts_boundaries() {
-    let image = MessageRecord {
-        content: MessageContent::Parts(NonEmpty::new(
-            ContentPart::ImageUrl("img".into()),
-            vec![ContentPart::Text("caption".into())],
-        )),
-        ..user("")
-    };
+    let image = Record::authored(Authored::User(MessageContent::Parts(vec![
+        ContentPart::ImageUrl("img".into()),
+        ContentPart::Text("caption".into()),
+    ])))
+    .unwrap();
     let records = [
-        MessageRecord {
-            meta: Some(json!({"local": "hidden"})),
-            ..user("before")
-        },
+        user("before"),
         user(""),
         user("after"),
         image,
@@ -151,29 +125,20 @@ fn mixed_turn_moves_the_text_prefix_and_keeps_parts_boundaries() {
         user("last"),
     ];
     let original = records.clone();
-    let projected = project_messages(&records).expect("mixed user turn");
+    let projected = project_records(&records, None).expect("mixed user turn");
     assert_eq!(records, original);
     assert_eq!(projected.len(), 1);
-    let mut fragments = super::Fragments::default();
-    fragments.append(&records[0].content, "");
-    fragments.append(&records[2].content, "\n\n");
-    let prefix = fragments.text.as_ptr();
-    fragments.append(&records[3].content, "\n\n");
-    assert_eq!(fragments.text.capacity(), 0);
-    let runvil_types::BlockContent::Text { text, .. } = &fragments.blocks[0].kind else {
-        panic!("expected a plain prefix");
-    };
-    assert_eq!(
-        text.as_ptr(),
-        prefix,
-        "move the accumulated string into its block"
-    );
-    assert_eq!(text, "before\n\nafter");
     let blocks = &projected[0].blocks;
-    assert_eq!(&blocks[..4], fragments.blocks.as_slice());
+    assert_eq!(*blocks[0], MessageBlock::text("before\n\nafter"));
+    assert_eq!(*blocks[1], MessageBlock::text("\n\n"));
+    assert!(std::sync::Arc::ptr_eq(
+        &blocks[2],
+        &records[3].items()[0].blocks[0]
+    ));
+    assert_eq!(&blocks[2..4], records[3].items()[0].blocks.as_slice());
     assert_eq!(
         &blocks[4..],
-        ["\n\n", "\n\n", "last"].map(runvil_types::MessageBlock::text)
+        ["\n\n", "\n\n", "last"].map(|s| std::sync::Arc::new(MessageBlock::text(s)))
     );
 }
 
@@ -198,13 +163,10 @@ fn streaming_fragments_coalesce_into_one_assistant_result() {
     // Parts and text fragments interleave into one parts array.
     let mixed = vec![
         assistant(""),
-        MessageRecord {
-            content: MessageContent::Parts(NonEmpty::new(
-                ContentPart::Text("a".to_owned()),
-                Vec::new(),
-            )),
-            ..assistant("")
-        },
+        Record::authored(Authored::Assistant(MessageContent::Parts(vec![
+            ContentPart::Text("a".into()),
+        ])))
+        .unwrap(),
         assistant("b"),
     ];
     assert_eq!(
@@ -233,7 +195,7 @@ fn result_order_is_free_but_missing_calls_use_declaration_order() {
     records.push(tool("a", "second"));
     records.push(tool("z", "first"));
     records.push(user("next"));
-    assert!(project_messages(&records).is_ok());
+    assert!(project_records(&records, None).is_ok());
     records.push(tool("z", "late"));
     assert!(projection_error(&records).contains("messages[6] is an orphan"));
     records.pop();
@@ -276,16 +238,18 @@ fn a_two_call_assistant_turn_retains_parsed_arguments_and_order() {
         assistant_calls(
             "checking",
             vec![
-                ToolCallRecord::new(
+                ToolCall::from_parts(
                     "call_a",
                     "read_file",
                     json!({ "path": "notes.txt", "limit": 3 }),
-                ),
-                ToolCallRecord::new(
+                )
+                .unwrap(),
+                ToolCall::from_parts(
                     "call_b",
                     "search",
                     json!({ "query": "tool_calls", "recursive": true }),
-                ),
+                )
+                .unwrap(),
             ],
         ),
         tool("call_a", "notes"),
@@ -342,7 +306,7 @@ fn abnormal_edges_heal_into_a_clean_alternation() {
 }
 
 #[test]
-fn a_text_fragment_merges_into_a_following_tool_call_turn() {
+fn a_text_fragment_stays_separate_from_an_exact_tool_call_turn() {
     let records = vec![
         user("hi"),
         assistant("let me check"),
@@ -354,46 +318,23 @@ fn a_text_fragment_merges_into_a_following_tool_call_turn() {
         wire(&records),
         json!([
             { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
-            { "role": "assistant", "blocks": [{"type":"text", "text":"let me check"},
+            { "role": "assistant", "blocks": [{"type":"text", "text":"let me check"}] },
+            { "role": "assistant", "blocks": [
                 { "id": "call_1", "type": "tool_call", "executor":"client", "name": "echo", "arguments": {} },
             ] },
             { "role": "tool", "blocks": [{"type":"tool_reply", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
             { "role": "assistant", "blocks": [{ "type": "text", "text": "done" }] },
         ]),
-        "visible text merges into the tool-call turn rather than breaking alternation"
-    );
-}
-
-#[test]
-fn metadata_beyond_the_contract_is_stripped_from_the_wire() {
-    let lua = Lua::new();
-    let records = lua_parse(
-        &lua,
-        r#"{
-            { role = "user", content = "hi", name = "bob", weight = 3, meta = { secret = "x" } },
-            { role = "assistant", content = "hello", extra = { nested = true } },
-        }"#,
-    );
-    assert_eq!(records[0].meta, Some(json!({ "secret": "x" })));
-    assert_eq!(
-        wire(&records),
-        json!([
-            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
-            { "role": "assistant", "blocks": [{ "type": "text", "text": "hello" }] },
-        ]),
-        "only the authored content enters shared messages"
+        "only authored fragments compose"
     );
 }
 
 #[test]
 fn malformed_records_and_broken_tool_call_pairing_fail_at_projection_naming_the_index() {
-    let parts_system = MessageRecord {
-        content: MessageContent::Parts(NonEmpty::new(
-            ContentPart::Text("look".to_owned()),
-            Vec::new(),
-        )),
-        ..system("")
-    };
+    let parts_system = Record::authored(Authored::System(MessageContent::Parts(vec![
+        ContentPart::Text("look".into()),
+    ])))
+    .unwrap();
     for (records, expected) in [
         (
             vec![user("hi"), system("late")],
@@ -462,51 +403,14 @@ fn malformed_records_and_broken_tool_call_pairing_fail_at_projection_naming_the_
 }
 
 #[test]
-fn secrets_in_stripped_fields_never_reach_the_wire() {
-    // Regression: an author record holding a credential in a field outside
-    // the contract must not leak it into the provider request.
-    let lua = Lua::new();
-    let records = lua_parse(
-        &lua,
-        r#"{
-            { role = "system", content = "be terse", api_key = "super-secret-token" },
-            { role = "user", content = "hi", authorization = "super-secret-token" },
-        }"#,
-    );
-    let rendered = wire(&records).to_string();
-    assert!(
-        !rendered.contains("super-secret-token"),
-        "the projection must strip every field outside the contract: {rendered}"
-    );
-    assert_eq!(
-        wire(&records),
-        json!([
-            { "role": "system", "blocks": [{ "type": "text", "text": "be terse" }] },
-            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
-        ])
-    );
-}
-
-#[test]
-fn projection_preserves_thought_signature_on_wire_and_hides_it_from_record_json() {
-    let signed = ToolCallRecord::new("call_1", "find", json!({ "q": "rust" }));
-    let unsigned = ToolCallRecord::new("call_2", "bare", json!({}));
-    let mut assistant_record = assistant_calls("", vec![signed, unsigned]);
+fn projection_preserves_private_replay_on_the_original_blocks() {
     let original = json!({"role":"assistant", "blocks":[
         {"type":"tool_call","id":"call_1","name":"find","arguments":{"q":"rust"},"executor":"client",
          "replay":{"provider":"gemini", "format":"thought_signature.v1", "payload":"c2lnXzE="}},
         {"type":"tool_call","id":"call_2","name":"bare","arguments":{},"executor":"client"}
     ]});
-    assistant_record.output = vec![serde_json::from_value(original.clone()).expect("valid calls")];
-    assert_eq!(
-        assistant_record.to_json()["tool_calls"],
-        json!([
-            { "id": "call_1", "name": "find", "arguments": { "q": "rust" } },
-            { "id": "call_2", "name": "bare", "arguments": {} },
-        ]),
-        "Lua record views keep the neutral {{id, name, arguments}} shape"
-    );
-
+    let assistant_record =
+        Record::exact(serde_json::from_value(original.clone()).unwrap()).unwrap();
     let records = vec![
         user("go"),
         assistant_record,

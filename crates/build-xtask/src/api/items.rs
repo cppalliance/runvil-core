@@ -27,7 +27,8 @@ pub(super) fn required_with(allowed: &[&str]) -> String {
     let mut crates = ALLOWLIST.to_vec();
     crates.extend(allowed);
     format!(
-        "a facade re-export, a `{SHARED}` root item, {}, or an allowlisted crate ({})",
+        "a facade re-export, a root item of `{}`, {}, or an allowlisted crate ({})",
+        SHARED.join("` or `"),
         STD_CRATES.join(", "),
         crates.join(", ")
     )
@@ -115,11 +116,11 @@ impl Surface {
             uses: Vec::new(),
             findings: Vec::new(),
         };
-        if let Some(shared) = &loaded.shared {
+        for (name, shared) in &loaded.shared {
             resolver
                 .surface
                 .public_paths
-                .insert(SHARED.to_owned(), shared_paths(shared));
+                .insert(name.clone(), shared_paths(name, shared));
         }
         resolver.module(loaded.facade.root, &loaded.name);
         let mut uses = std::mem::take(&mut resolver.uses);
@@ -151,8 +152,8 @@ impl Surface {
             || self.public_path(krate, path).is_some()
         {
             None
-        } else if krate == SHARED {
-            Some(format!("an item outside the `{SHARED}` crate root"))
+        } else if SHARED.contains(&krate) {
+            Some(format!("an item outside the `{krate}` crate root"))
         } else if self.private.contains(krate) {
             Some(format!(
                 "an item of internal crate `{krate}` the facade does not re-export"
@@ -171,7 +172,7 @@ impl Surface {
 
 /// Rustdoc names a shared type by its definition in a private module.
 /// Match that path to an actual root export, not just its last segment.
-fn shared_paths(krate: &Crate) -> HashMap<Vec<String>, String> {
+fn shared_paths(root_name: &str, krate: &Crate) -> HashMap<Vec<String>, String> {
     let mut paths = HashMap::new();
     let Some(ItemEnum::Module(root)) = krate.index.get(&krate.root).map(|item| &item.inner) else {
         return paths;
@@ -187,7 +188,7 @@ fn shared_paths(krate: &Crate) -> HashMap<Vec<String>, String> {
         if let (Some(summary), Some(name)) = (id.and_then(|id| krate.paths.get(&id)), name)
             && summary.crate_id == 0
         {
-            paths.insert(summary.path.clone(), format!("{SHARED}::{name}"));
+            paths.insert(summary.path.clone(), format!("{root_name}::{name}"));
         }
     }
     paths
@@ -251,11 +252,11 @@ impl<'a> Resolver<'a> {
             );
         };
         let path = target.path.join("::");
-        if target.krate == SHARED {
+        if SHARED.contains(&target.krate) {
             return self.refuse(
                 label,
                 &path,
-                "a direct reference to the `runvil_types` crate root",
+                &format!("a direct reference to the `{}` crate root", target.krate),
                 "a facade re-export of a shared item",
             );
         }

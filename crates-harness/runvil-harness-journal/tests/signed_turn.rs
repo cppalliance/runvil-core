@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::routing::post;
 use axum::{Json, Router};
+use runvil_context::InferenceBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{FindTextPrompt, LiveServices, MemoryRecorder, Record, RunId};
 use runvil_harness::{Harness, Host, RunSetup};
@@ -14,7 +15,7 @@ use runvil_harness_journal::{
     ForkPoint, Journal, Launch, RecordObserver, RunStatus, StopCondition,
 };
 use runvil_host::client::{Dialect, Model};
-use runvil_types::{BoxFuture, Error, InferenceBroker, ModelId, SecretString, StreamDelta};
+use runvil_types::{BoxFuture, Error, ModelId, SecretString, StreamDelta};
 use serde_json::{Value, json};
 
 const MODEL: &str = "claude-sonnet-4-5";

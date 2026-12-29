@@ -1,14 +1,15 @@
 use crate::Dialect::Anthropic;
 use crate::test_support::{assistant, body, call, signed_turn};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
+    BlockContent, ImageSource, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
 };
 use serde_json::json;
 
 #[test]
 fn signed_turn_becomes_the_exact_next_request() {
     let reply = signed_turn();
-    let mut history = vec![Message::user("Which version?")];
+    let mut history = vec![SharedItem::user("Which version?")];
     let result = ToolReply::text(reply.pending_calls()[0], "1.2");
     history.extend(reply.exchange(vec![result]).unwrap());
     assert_eq!(
@@ -33,14 +34,14 @@ fn system_text_joins_and_empty_text_skips_without_splitting_roles() {
     let encoded = body(
         Anthropic,
         vec![
-            Message::system("s"),
-            Message::user("a"),
-            Message::assistant(""),
-            Message::user(""),
-            Message::user("b"),
-            Message::assistant("c"),
-            Message::system("t"),
-            Message::assistant("d"),
+            SharedItem::system("s"),
+            SharedItem::user("a"),
+            SharedItem::assistant(""),
+            SharedItem::user(""),
+            SharedItem::user("b"),
+            SharedItem::assistant("c"),
+            SharedItem::system("t"),
+            SharedItem::assistant("d"),
         ],
     );
     assert_eq!(encoded["system"], "s\n\nt");
@@ -68,7 +69,7 @@ fn ordered_error_parts_and_parallel_results_share_one_user_turn() {
     let encoded = body(
         Anthropic,
         vec![
-            Message::new(
+            SharedItem::new(
                 MessageRole::User,
                 vec![MessageBlock::new(BlockContent::Image(ImageSource {
                     url: "data:image/png;base64,AAAA".into(),
@@ -79,9 +80,9 @@ fn ordered_error_parts_and_parallel_results_share_one_user_turn() {
                 call("a", "first"),
                 call("b", "second"),
             ]),
-            Message::tool("a", ""),
-            Message::tool_reply(result),
-            Message::user("then"),
+            SharedItem::tool("a", ""),
+            SharedItem::tool_reply(result),
+            SharedItem::user("then"),
         ],
     );
     assert_eq!(
@@ -111,9 +112,9 @@ fn cache_checkpoints_follow_byte_thresholds_and_avoid_blank_text() {
         let encoded = body(
             Anthropic,
             vec![
-                Message::system(&system),
-                Message::user(&short),
-                Message::assistant("a"),
+                SharedItem::system(&system),
+                SharedItem::user(&short),
+                SharedItem::assistant("a"),
             ],
         );
         assert_eq!(encoded["system"], system);
@@ -122,11 +123,11 @@ fn cache_checkpoints_follow_byte_thresholds_and_avoid_blank_text() {
     let encoded = body(
         Anthropic,
         vec![
-            Message::system(&large),
-            Message::user(&large),
-            Message::assistant("ok"),
-            Message::user(&large),
-            Message::user("next"),
+            SharedItem::system(&large),
+            SharedItem::user(&large),
+            SharedItem::assistant("ok"),
+            SharedItem::user(&large),
+            SharedItem::user("next"),
         ],
     );
     for value in [
@@ -145,9 +146,9 @@ fn cache_checkpoints_follow_byte_thresholds_and_avoid_blank_text() {
         Anthropic,
         vec![
             assistant(vec![call("a", "read")]),
-            Message::tool("a", large),
+            SharedItem::tool("a", large),
             assistant(vec![call("b", "find")]),
-            Message::tool("b", "done"),
+            SharedItem::tool("b", "done"),
         ],
     );
     assert_eq!(

@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
+use runvil_context::InferenceResponse;
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
 use runvil_types::{
-    Error, InferenceOptions, InferenceResponse, InferenceRoundId, ModelBindingOptions,
-    ModelDescriptor, ModelId, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutputTrust,
+    Error, InferenceOptions, InferenceRoundId, ModelBindingOptions, ModelDescriptor, ModelId,
+    ToolCallOrigin, ToolDescriptor, ToolId, ToolOutputTrust,
 };
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;

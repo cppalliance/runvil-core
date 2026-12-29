@@ -7,12 +7,12 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::harness::FindTextPrompt;
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::{
-    BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,
-    ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta, StreamEvent, StreamEventSink,
-    ThinkingSupport,
+    BoxFuture, Error, ModelCatalog, ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta,
+    StreamEvent, StreamEventSink, ThinkingSupport,
 };
 
 /// The name every suite Host finds its prompt by.
@@ -136,7 +136,7 @@ impl InferenceBroker for SuiteBroker {
         let asked = request
             .messages()
             .last()
-            .map(Message::visible_text)
+            .map(SharedItem::visible_text)
             .unwrap_or_default();
         match &self.mode {
             BrokerMode::Echo(model) => {

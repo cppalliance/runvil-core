@@ -59,7 +59,6 @@
 
 pub use runvil_engine_types::seed::RunSeed;
 pub use runvil_engine_types::tools::ToolCatalog;
-pub use runvil_lua::estimate_tokens;
 pub use runvil_prompt::Prompt;
 pub use runvil_prompt::PromptFinder;
 pub use runvil_prompt::engine_global_docs;

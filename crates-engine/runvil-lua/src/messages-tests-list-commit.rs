@@ -53,33 +53,50 @@ fn a_resend_with_no_changes_keeps_every_message() {
 
 #[test]
 fn private_replay_and_tool_error_status_both_change_the_request_delta() {
-    use runvil_types::{BlockContent, InferenceResponse, Message, ToolReply};
+    use runvil_context::{InferenceResponse, Projection, SharedItem};
+    use runvil_types::ToolReply;
     let turn: InferenceResponse = serde_json::from_str(include_str!(
         "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
     ))
     .expect("signed turn");
     let vm = TestVm::new().build();
     let list = vm.messages();
-    let mut messages = vec![Message::user("go")];
+    let mut messages = vec![SharedItem::user("go")];
     messages.extend(
         turn.exchange(vec![ToolReply::text(turn.pending_calls()[0], "value")])
             .expect("complete exchange"),
     );
     assert_eq!(
-        list.commit(InferenceRoundId::new(0), model("claude"), &messages),
+        list.commit(
+            InferenceRoundId::new(0),
+            model("claude"),
+            &Projection::from(messages.clone())
+        ),
         None
     );
-    messages[1].blocks[0].replay = None;
+    let mut edited = serde_json::to_value(&messages[1]).unwrap();
+    edited["blocks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("replay");
+    messages[1] = serde_json::from_value(edited).unwrap();
     assert_eq!(
-        list.commit(InferenceRoundId::new(1), model("claude"), &messages),
+        list.commit(
+            InferenceRoundId::new(1),
+            model("claude"),
+            &Projection::from(messages.clone())
+        ),
         Some((InferenceRoundId::new(0), 1))
     );
-    let BlockContent::ToolReply(result) = &mut messages[2].blocks[0].kind else {
-        panic!("exchange ends with a tool result");
-    };
+    let mut result = ToolReply::text(turn.pending_calls()[0], "value");
     result.is_error = true;
+    messages[2] = SharedItem::tool_reply(result);
     assert_eq!(
-        list.commit(InferenceRoundId::new(2), model("claude"), &messages),
+        list.commit(
+            InferenceRoundId::new(2),
+            model("claude"),
+            &Projection::from(messages)
+        ),
         Some((InferenceRoundId::new(1), 2))
     );
 }
@@ -116,8 +133,8 @@ fn a_replace_in_the_middle_keeps_the_messages_before_the_first_change() {
         &request(list),
     );
     let mut records = list.to_records();
-    records[3].content = crate::protocol::MessageContent::Text("changed".into());
-    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
+    records[3] = crate::tests::user("changed");
+    list.set_records(records);
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),
@@ -139,8 +156,8 @@ fn a_system_edit_keeps_nothing() {
         &request(list),
     );
     let mut records = list.to_records();
-    records[0].content = crate::protocol::MessageContent::Text("other".into());
-    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
+    records[0] = crate::tests::system("other");
+    list.set_records(records);
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),
@@ -161,7 +178,7 @@ fn removing_the_terminal_reply_keeps_all_but_the_last_message() {
     let _ = list.commit(InferenceRoundId::new(0), model("test-model"), &sent);
     let mut records = list.to_records();
     records.pop();
-    list.set_records(records.into_iter().map(std::sync::Arc::new).collect());
+    list.set_records(records);
     assert_eq!(
         list.commit(
             InferenceRoundId::new(1),

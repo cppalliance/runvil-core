@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
+use runvil_context::InferenceBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
     BrokerSource, CancelAt, LiveServices, Record, RecordKind, Recording, RunId, RunMeta, StopAt,
     StopCheck, Timer, make_recorder_error,
 };
 use runvil_harness::{RunControl, RunSeed, RunSetup};
-use runvil_types::{Error, InferenceBroker, Timestamp};
+use runvil_types::{Error, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, watch};
@@ -1281,6 +1282,7 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::Duration;
 
+    use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
     use runvil_harness::effect::{Effect, EffectAnswer, VfsReceipt};
     use runvil_harness::event::Event;
     use runvil_harness::harness::{
@@ -1291,9 +1293,8 @@ mod tests {
     use runvil_harness::vfs::VfsOutcome;
     use runvil_harness::{Harness, Host, RunControl, RunSeed, RunSetup};
     use runvil_types::{
-        BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
-        ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp,
-        ToolCallOrigin, ToolCaller, ToolId, ToolOutput,
+        BoxFuture, Error, ModelCatalog, ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport,
+        Timestamp, ToolCallOrigin, ToolCaller, ToolId, ToolOutput,
     };
     use serde_json::{Value, json};
     use tokio::sync::Notify;

@@ -7,9 +7,10 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use runvil_context::SharedItem;
 use runvil_engine::vfs::VfsOp;
 use runvil_types::{
-    ErrorCode, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor, ModelId,
+    ErrorCode, InferenceStopReason, MessageBlock, MessageRole, ModelDescriptor, ModelId,
     ThinkingSupport, ToolCall, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::Value;
@@ -119,19 +120,22 @@ fn push_trimmed(source: &mut String, text: &str) {
 }
 
 pub(super) enum Reply {
-    Output(Vec<Message>, InferenceStopReason),
+    Output(Vec<SharedItem>, InferenceStopReason),
     Failure(runvil_types::Error),
 }
 
 pub(super) fn text(reply: &str) -> Reply {
-    Reply::Output(vec![Message::assistant(reply)], InferenceStopReason::Stop)
+    Reply::Output(
+        vec![SharedItem::assistant(reply)],
+        InferenceStopReason::Stop,
+    )
 }
 
 /// A scripted reply that calls the tool whose wire name is `name`.
 pub(super) fn calls(name: &str, args: Value) -> TestResult<Reply> {
     let call = ToolCall::from_parts("call_1", name, args)?;
     Ok(Reply::Output(
-        vec![Message::new(
+        vec![SharedItem::new(
             MessageRole::Assistant,
             vec![MessageBlock::tool_call(call)],
         )],

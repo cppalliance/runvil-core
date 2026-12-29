@@ -18,18 +18,22 @@ use host_providers::{
     provider_by_name, resolve_model_slug,
 };
 use reqwest::{Client as HttpClient, RequestBuilder};
+use runvil_context::{
+    InferenceBroker, InferenceRequest, InferenceResponse, Projection, SharedItem,
+    estimate_wire_tokens,
+};
 use runvil_types::{
-    BoxFuture, ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceBroker,
-    InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelDescriptor,
-    ModelId, ModelWorkload, SecretString, StreamBlockKind, StreamEvent, StreamEventSink,
-    ThinkingActivation, ThinkingSupport, ToolOffer, classify_http_failure, with_fact,
+    BoxFuture, ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceOptions,
+    ModelCatalog, ModelDescriptor, ModelId, ModelWorkload, SecretString, StreamBlockKind,
+    StreamEvent, StreamEventSink, ThinkingActivation, ThinkingSupport, ToolOffer,
+    classify_http_failure, with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time;
 
 use crate::broker::resolve_endpoint_model;
-use crate::pacer::{TokenRatePacer, estimate_prompt_tokens};
+use crate::pacer::TokenRatePacer;
 use crate::pool::BrokerPool;
 use crate::retry::{
     MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
@@ -40,6 +44,9 @@ use crate::transport::{
     malformed_detail, normalize_levels,
 };
 use crate::wire::stream::{read_body_capped, read_completion_stream};
+
+mod buffer;
+use buffer::RequestBuffers;
 
 /// Anthropic API version header required by `POST /v1/messages`.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -233,6 +240,8 @@ impl ModelConfig {
 /// available deployments without inventing a model name, then call
 /// [`Client::model`] or [`Client::model_from_info`] to build lightweight
 /// [`Model`] handles sharing this client's connections and rate limiter.
+/// Clones and models on this endpoint reuse one request buffer for up to
+/// 30 seconds after an upload finishes.
 #[derive(Clone)]
 pub struct Client {
     http: HttpClient,
@@ -240,6 +249,7 @@ pub struct Client {
     receive_timeout: Duration,
     max_response_bytes: u64,
     pacer: Arc<TokenRatePacer>,
+    buffers: RequestBuffers,
 }
 
 impl fmt::Debug for Client {
@@ -274,17 +284,17 @@ impl Client {
             receive_timeout: limits.0,
             max_response_bytes: limits.1,
             pacer,
+            buffers: RequestBuffers::default(),
         }
     }
 
     fn with_same_transport(&self, endpoint: Endpoint) -> Self {
-        Self {
-            http: self.http.clone(),
+        Self::from_transport(
             endpoint,
-            receive_timeout: self.receive_timeout,
-            max_response_bytes: self.max_response_bytes,
-            pacer: Arc::clone(&self.pacer),
-        }
+            self.http.clone(),
+            Arc::clone(&self.pacer),
+            self.request_limits(),
+        )
     }
 
     /// Overrides the per-receive timeout and response byte ceiling for model
@@ -561,9 +571,9 @@ pub enum InferInput<'a> {
     /// A single owned user prompt.
     OwnedText(String),
     /// Borrowed conversation history.
-    Messages(&'a [Message]),
+    Messages(&'a [SharedItem]),
     /// Owned conversation history.
-    OwnedMessages(Vec<Message>),
+    OwnedMessages(Vec<SharedItem>),
 }
 
 impl<'a> From<&'a str> for InferInput<'a> {
@@ -584,32 +594,38 @@ impl From<String> for InferInput<'_> {
     }
 }
 
-impl<'a> From<&'a [Message]> for InferInput<'a> {
-    fn from(messages: &'a [Message]) -> Self {
+impl<'a> From<&'a Projection> for InferInput<'a> {
+    fn from(projection: &'a Projection) -> Self {
+        Self::Messages(projection.as_ref())
+    }
+}
+
+impl<'a> From<&'a [SharedItem]> for InferInput<'a> {
+    fn from(messages: &'a [SharedItem]) -> Self {
         Self::Messages(messages)
     }
 }
 
-impl<'a> From<&'a Vec<Message>> for InferInput<'a> {
-    fn from(messages: &'a Vec<Message>) -> Self {
+impl<'a> From<&'a Vec<SharedItem>> for InferInput<'a> {
+    fn from(messages: &'a Vec<SharedItem>) -> Self {
         Self::Messages(messages.as_slice())
     }
 }
 
-impl<'a, const N: usize> From<&'a [Message; N]> for InferInput<'a> {
-    fn from(messages: &'a [Message; N]) -> Self {
+impl<'a, const N: usize> From<&'a [SharedItem; N]> for InferInput<'a> {
+    fn from(messages: &'a [SharedItem; N]) -> Self {
         Self::Messages(messages.as_slice())
     }
 }
 
-impl<'a> From<&'a Arc<[Message]>> for InferInput<'a> {
-    fn from(messages: &'a Arc<[Message]>) -> Self {
+impl<'a> From<&'a Arc<[SharedItem]>> for InferInput<'a> {
+    fn from(messages: &'a Arc<[SharedItem]>) -> Self {
         Self::Messages(messages.as_ref())
     }
 }
 
-impl From<Vec<Message>> for InferInput<'_> {
-    fn from(messages: Vec<Message>) -> Self {
+impl From<Vec<SharedItem>> for InferInput<'_> {
+    fn from(messages: Vec<SharedItem>) -> Self {
         Self::OwnedMessages(messages)
     }
 }
@@ -665,12 +681,12 @@ impl IntoFuture for InferCall<'_> {
     fn into_future(self) -> Self::IntoFuture {
         let prepared = match self.input {
             InferInput::Text(text) => {
-                let single = Message::user(text);
+                let single = SharedItem::user(text);
                 self.model
                     .prepare_parts(std::slice::from_ref(&single), self.tools, &self.options)
             }
             InferInput::OwnedText(text) => {
-                let single = Message::user(text);
+                let single = SharedItem::user(text);
                 self.model
                     .prepare_parts(std::slice::from_ref(&single), self.tools, &self.options)
             }
@@ -948,7 +964,7 @@ impl Model {
         self.client.pacer()
     }
 
-    fn finish_prepare(&self, request_body: &Value) -> Result<PreparedRequest, Error> {
+    fn finish_prepare(&self, body_bytes: Bytes) -> Result<PreparedRequest, Error> {
         let base_url = self.client.endpoint.base_url().url();
         let url = match self.dialect() {
             Dialect::OpenAi => format!("{base_url}/chat/completions"),
@@ -956,14 +972,7 @@ impl Model {
             Dialect::Anthropic => format!("{base_url}/messages"),
             Dialect::Gemini => gemini_address(base_url, self.model_id().name(), true)?,
         };
-        let body_bytes = Bytes::from(serde_json::to_vec(request_body).map_err(|err| {
-            Error::specific(
-                ErrorCode::InvalidValue,
-                "failed to serialize outbound request body",
-            )
-            .with_cause(&err)
-        })?);
-        let est_prompt_tokens = estimate_prompt_tokens(body_bytes.len());
+        let est_prompt_tokens = estimate_wire_tokens(body_bytes.len());
         Ok(PreparedRequest {
             model_name: self.model_id().name().to_owned(),
             url,
@@ -974,18 +983,21 @@ impl Model {
 
     pub(crate) fn prepare_parts(
         &self,
-        messages: &[Message],
+        messages: &[SharedItem],
         tools: &[ToolOffer],
         options: &InferenceOptions,
     ) -> Result<PreparedRequest, Error> {
-        let request_body = self.client.endpoint.encode_parts(
-            self.model_info(),
-            self.model_id(),
-            messages,
-            tools,
-            options,
-        )?;
-        self.finish_prepare(&request_body)
+        let body = self.client.buffers.encode(|out| {
+            self.client.endpoint.encode_parts_into(
+                self.model_info(),
+                self.model_id(),
+                messages,
+                tools,
+                options,
+                out,
+            )
+        })?;
+        self.finish_prepare(body)
     }
 
     pub(crate) fn prepare_request(
@@ -1004,11 +1016,14 @@ impl Model {
                 ),
             ));
         }
-        let request_body = self
-            .client
-            .endpoint
-            .encode_request_shared(self.config.effective_arc(), request)?;
-        self.finish_prepare(&request_body)
+        let body = self.client.buffers.encode(|out| {
+            self.client.endpoint.encode_request_shared_into(
+                self.config.effective_arc(),
+                request,
+                out,
+            )
+        })?;
+        self.finish_prepare(body)
     }
 
     pub(crate) fn dispatch_prepared(

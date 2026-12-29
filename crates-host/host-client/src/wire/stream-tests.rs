@@ -1,9 +1,10 @@
 //! Tests for the streaming accumulator and the SSE data-line scanner.
 
 use host_providers::{Dialect, encode_request};
+use runvil_context::InferenceRequest;
 use runvil_types::{
-    BlockContent, ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, InferenceStopReason,
-    MessageBlock, ModelId, StreamDelta, ToolReply,
+    BlockContent, ErrorCode, ErrorFact, InferenceOptions, InferenceStopReason, MessageBlock,
+    ModelId, StreamDelta, ToolReply,
 };
 use serde_json::Value;
 
@@ -474,6 +475,7 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
                 text: Some("more".into())
             }),
         ]
+        .map(std::sync::Arc::new)
     );
     let events = events.into_inner();
     let mut open = [false; 6];

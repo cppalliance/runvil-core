@@ -1,6 +1,7 @@
 use crate::test_support::body;
 use crate::{Dialect::Gemini, decode_reply};
-use runvil_types::{InferenceStopReason, Message, TokenUsage, ToolExecutor, ToolReply};
+use runvil_context::SharedItem;
+use runvil_types::{InferenceStopReason, TokenUsage, ToolExecutor, ToolReply};
 use serde_json::json;
 
 #[test]
@@ -28,7 +29,7 @@ fn signed_parts_replay_and_only_provider_ids_go_on_the_wire() {
         [calls[0].id(), calls[1].id(), calls[2].id()],
         ["call_0", "call_1", "real"]
     );
-    let mut history = vec![Message::user("go")];
+    let mut history = vec![SharedItem::user("go")];
     history.extend(
         reply
             .exchange(

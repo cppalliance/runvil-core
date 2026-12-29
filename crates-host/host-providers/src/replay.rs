@@ -104,7 +104,7 @@ pub(crate) fn validate(
     if !valid {
         return Err(invalid());
     }
-    if payload.to_string().len() > MAX_REPLAY_BYTES {
+    if crate::writer::json_len(payload) > MAX_REPLAY_BYTES {
         return Err(Error::invalid_request(format!(
             "replay payload exceeds {MAX_REPLAY_BYTES} bytes"
         )));

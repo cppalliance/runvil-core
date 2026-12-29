@@ -14,13 +14,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use runvil_context::{Conversation, InferenceResponse, Record, SharedItem};
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_lua::{
-    LuaProgram, MessageContent, MessageRecord, SectionVm, ToolCallRecord, ToolSet, project_messages,
-};
-use runvil_types::{MessageRole, ModelBindings};
+use runvil_lua::{LuaProgram, SectionVm, ToolSet};
+use runvil_types::{ModelBindings, ToolCall, ToolReply};
 use serde_json::json;
 
 const SECTION: &str = "Bench";
@@ -89,38 +88,35 @@ fn message_building(c: &mut Criterion) {
     reason = "bench setup panics on construction failure, which is the desired behavior"
 )]
 fn projection(c: &mut Criterion) {
-    let text = |role: MessageRole, body: &str| MessageRecord {
-        role,
-        content: MessageContent::Text(body.to_owned()),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        meta: None,
-        output: Vec::new(),
-        is_error: false,
-    };
-    let messages = vec![
-        text(MessageRole::System, "you are careful"),
-        text(MessageRole::User, "summarize this"),
-        text(MessageRole::Assistant, "a summary"),
-        text(MessageRole::User, "now with tools"),
-        MessageRecord {
-            tool_calls: vec![ToolCallRecord::new(
-                "call_1",
-                "echo",
-                json!({ "value": "polish" }),
-            )],
-            ..text(MessageRole::Assistant, "")
-        },
-        MessageRecord {
-            tool_call_id: Some("call_1".to_owned()),
-            ..text(MessageRole::Tool, "echoed: polish")
-        },
-        text(MessageRole::Assistant, "refined text"),
-    ];
+    let mut messages = Conversation::default();
+    for item in [
+        SharedItem::system("you are careful"),
+        SharedItem::user("summarize this"),
+        SharedItem::assistant("a summary"),
+        SharedItem::user("now with tools"),
+    ] {
+        messages
+            .push(Record::exact(item).expect("valid item"))
+            .expect("valid order");
+    }
+    let call =
+        ToolCall::from_parts("call_1", "echo", json!({ "value": "polish" })).expect("valid call");
+    let result = ToolReply::text(&call, "echoed: polish");
+    let response = InferenceResponse::tool_calls("local", vec![call]).expect("valid response");
+    messages
+        .append_exchange(&response, vec![result])
+        .expect("valid exchange");
+    let last = Record::exact(SharedItem::assistant("refined text")).expect("valid answer");
     c.bench_function("projection", |b| {
-        b.iter(|| {
-            project_messages(std::hint::black_box(&messages)).expect("the conversation projects");
-        });
+        b.iter_batched(
+            || {
+                let mut branch = messages.clone();
+                branch.push(last.clone()).expect("valid continuation");
+                branch
+            },
+            |branch| branch.project().expect("the conversation projects"),
+            criterion::BatchSize::SmallInput,
+        );
     });
 }
 

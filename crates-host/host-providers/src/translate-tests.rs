@@ -1,8 +1,9 @@
 use crate::Dialect::{Anthropic, Gemini, OpenAi};
 use crate::test_support::{assistant, frames, request, signed_turn, stream};
 use crate::{NativeStream, decode_reply, encode_request};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, ErrorCode, ErrorFact, Message, MessageBlock, ProviderReplayData, StreamBlockKind,
+    BlockContent, ErrorCode, ErrorFact, MessageBlock, ProviderReplayData, StreamBlockKind,
     StreamEvent, ToolReply,
 };
 use serde_json::json;
@@ -62,13 +63,16 @@ fn native_streams_keep_the_model_from_earlier_frames() {
 
 #[test]
 fn tool_reply_stream_kind_matches_the_completed_message_block() {
-    let message = Message::tool("call_1", "done");
+    let message = SharedItem::tool("call_1", "done");
     let mut turn = super::Turn::default();
     let mut events = Vec::new();
     let at = turn
-        .start_block(Anthropic, message.blocks[0].clone(), &mut events)
+        .start_block(Anthropic, (*message.blocks[0]).clone(), &mut events)
         .unwrap();
-    assert_eq!(turn.blocks, message.blocks);
+    assert_eq!(
+        turn.blocks.as_slice(),
+        std::slice::from_ref(message.blocks[0].as_ref())
+    );
     assert_eq!(
         events,
         [StreamEvent::BlockStart {
@@ -250,8 +254,7 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
         format: "thinking.v1".into(),
         payload: json!({"signature":signature}),
     };
-    let mut item = Message::assistant("x");
-    item.replay = Some(signed("s"));
+    let item = SharedItem::assistant("x").with_replay(signed("s"));
     let huge = "a".repeat(crate::replay::MAX_REPLAY_BYTES);
     for bad in [
         item,
@@ -299,7 +302,8 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
 #[test]
 fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_encode_request() {
     use crate::{Endpoint, provider_by_name};
-    use runvil_types::{InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, ToolOffer};
+    use runvil_context::InferenceRequest;
+    use runvil_types::{InferenceOptions, ModelDescriptor, ModelId, ToolOffer};
 
     let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
     let id = ModelId::new("openai", "gpt-5.4-mini").unwrap();
@@ -318,8 +322,8 @@ fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_enco
         description: "Bad schema".into(),
         input_schema: json!("not-an-object"),
     };
-    let orphan = vec![Message::tool("orphan", "x")];
-    let ok_messages = vec![Message::user("go")];
+    let orphan = vec![SharedItem::tool("orphan", "x")];
+    let ok_messages = vec![SharedItem::user("go")];
     let dup_tools = [ping.clone(), ping.clone()];
 
     assert_eq!(

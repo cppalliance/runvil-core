@@ -65,8 +65,27 @@ fn the_closure_requirement_names_every_crate_it_permits() {
     let words: Vec<&str> = required
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .collect();
-    for krate in STD_CRATES.iter().chain(&ALLOWLIST) {
+    for krate in STD_CRATES.iter().chain(&ALLOWLIST).chain(&SHARED) {
         assert!(words.contains(krate), "{krate} in {required}");
+    }
+}
+
+#[test]
+fn every_facade_resolves_shared_roots_without_allowlisting_whole_crates() {
+    for facade in &super::super::load::FACADES {
+        let surface = Surface {
+            allowed: facade.allowed,
+            ..Surface::default()
+        };
+        for krate in SHARED {
+            let package = krate.replace('_', "-");
+            assert!(facade.public.contains(&package.as_str()), "{facade:?}");
+            let path = [krate.to_owned(), "inner".to_owned(), "Private".to_owned()];
+            assert_eq!(
+                surface.refusal(krate, &path),
+                Some(format!("an item outside the `{krate}` crate root"))
+            );
+        }
     }
 }
 

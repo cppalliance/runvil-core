@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, Recording, RunId, RunRecorder};
 use harness_runner::{BrokerSource, Replay, RunControl, RunHistory, RunSetup};
+use runvil_context::{InferenceResponse, SharedItem};
 use runvil_engine::{Prompt, ids::Provenance, vfs::VfsOp};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{BoxFuture, Error, ModelId, Timestamp};
-use runvil_types::{ErrorCode, InferenceResponse, Message, ToolCall};
+use runvil_types::{ErrorCode, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -429,7 +430,7 @@ async fn sends_during_streaming_or_as_final_reply_lands_steer_and_record_in_orde
         .filter_map(|r| r.payload.get("Chat"))
         .collect();
     assert_eq!(requests.len(), 2);
-    let last: Message = serde_json::from_value(
+    let last: SharedItem = serde_json::from_value(
         requests[1]["messages"]
             .as_array()
             .and_then(|m| m.last())
@@ -625,7 +626,7 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
         Arc::clone(&loop_calls),
     );
     let broker = ScriptedBroker::new(move |_index, messages| {
-        let is_child = match messages.last().map(Message::content) {
+        let is_child = match messages.last().map(SharedItem::content) {
             Some("child_gate") => true,
             Some("main_gate") => false,
             _ => {
@@ -740,7 +741,7 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
         Arc::clone(&loop_calls),
     );
     let broker = ScriptedBroker::new(move |_index, messages| {
-        if messages.last().map(Message::content) != Some("ping") {
+        if messages.last().map(SharedItem::content) != Some("ping") {
             lc.fetch_add(1, Ordering::SeqCst);
             return Box::pin(async { reply("unwanted") });
         }
@@ -849,7 +850,7 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
         Arc::clone(&loop_calls),
     );
     let broker = ScriptedBroker::new(move |_index, messages| {
-        match messages.last().map(Message::content) {
+        match messages.last().map(SharedItem::content) {
             Some("held") => return Box::pin(std::future::pending()),
             Some("ping") => (),
             _ => {

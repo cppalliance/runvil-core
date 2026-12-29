@@ -1,4 +1,4 @@
-//! Tool names, schemas, and argument parsing.
+//! Tool names, schemas, argument parsing and replies.
 
 use serde_json::json;
 
@@ -107,6 +107,17 @@ fn from_parts_refuses_a_blank_id_a_blank_name_and_non_object_arguments() {
     }
     let call = ToolCall::from_parts("call_1", "fetch", object()).expect("a whole call is accepted");
     assert_eq!((call.id(), call.name()), ("call_1", "fetch"));
+}
+
+#[test]
+fn decoding_requires_a_call_id_and_typed_result_parts() {
+    for result in [
+        json!({"call_id":"a","is_error":false,"content":[]}),
+        json!({"call_id":"a","is_error":false,"content":[{"type":"tool_call"}]}),
+        json!({"call_id":" ","is_error":false,"content":[{"type":"text","text":""}]}),
+    ] {
+        assert!(serde_json::from_value::<ToolReply>(result).is_err());
+    }
 }
 
 #[test]

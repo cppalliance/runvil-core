@@ -11,12 +11,13 @@ use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, ToolCatalog};
 use runvil_types::{
-    InferenceBroker, InferenceOptions, InferenceRequest, InferenceResponse, Message, MessageBlock,
-    MessageRole, ModelDescriptor, ModelId, ModelRole, ModelWorkload, SamplingTemperature,
-    SecretString, ThinkingSupport, Timestamp, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+    InferenceOptions, MessageBlock, MessageRole, ModelDescriptor, ModelId, ModelRole,
+    ModelWorkload, SamplingTemperature, SecretString, ThinkingSupport, Timestamp, ToolCall,
+    ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -299,12 +300,12 @@ async fn a_replayed_tool_call_turn_serializes_in_the_openai_function_shape() {
 async fn messages_go_out_verbatim_in_order() {
     let call = ToolCall::from_parts("call_1", "echo", json!({"value":"one"})).unwrap();
     let messages = vec![
-        Message::user("draft text"),
-        Message::new(
+        SharedItem::user("draft text"),
+        SharedItem::new(
             MessageRole::Assistant,
             vec![MessageBlock::text("done"), MessageBlock::tool_call(call)],
         ),
-        Message::tool("call_1", "echoed: one"),
+        SharedItem::tool("call_1", "echoed: one"),
     ];
     let request = InferenceRequest::new(
         model_id(),

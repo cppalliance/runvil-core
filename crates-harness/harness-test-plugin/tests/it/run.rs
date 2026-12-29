@@ -17,12 +17,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{
     FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder,
 };
 use runvil_harness::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
 use runvil_harness::{Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
-use runvil_types::{BoxFuture, Error, OfflineBroker};
+use runvil_types::{BoxFuture, Error};
 use serde_json::{Value, json};
 
 use crate::support::{already_loaded, copy_fixture, counter, remove, scratch};

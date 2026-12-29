@@ -1,4 +1,4 @@
-//! Ordered conversation items shared by requests, replies, and replay.
+//! Roles, blocks and provider data used in conversation items.
 
 use std::fmt;
 use std::str::FromStr;
@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 use crate::{
-    DocumentSource, Error, ErrorCode, ErrorFact, ImageSource, ToolCall, ToolReply, ToolReplyPart,
+    DocumentSource, Error, ErrorCode, ErrorFact, ImageSource, ToolCall, ToolReply,
     make_invalid_parts_error,
 };
 
@@ -112,7 +112,11 @@ pub(crate) fn nonblank<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Er
 }
 
 impl ProviderReplayData {
-    fn validate(&self) -> Result<(), Error> {
+    /// Checks the identifiers before a provider interprets the payload.
+    ///
+    /// # Errors
+    /// Returns `InvalidParts` if the provider or format is blank.
+    pub fn validate(&self) -> Result<(), Error> {
         if self.provider.trim().is_empty() || self.format.trim().is_empty() {
             return Err(make_invalid_parts_error(
                 "replay requires a provider and format",
@@ -176,7 +180,7 @@ pub enum BlockContent {
     Opaque(ProviderReplayData),
 }
 
-/// One piece of a [`Message`], with its content and any provider data for that
+/// One piece of a message, with its content and any provider data for that
 /// piece.
 ///
 /// Build a message from blocks in order. For example, an assistant can explain
@@ -220,183 +224,5 @@ impl MessageBlock {
     pub fn with_replay(mut self, replay: ProviderReplayData) -> Self {
         self.replay = Some(replay);
         self
-    }
-}
-
-/// One item in a conversation: a role and one or more blocks in order.
-///
-/// Start with [`Message::user`] for a text prompt. A model can return several
-/// assistant messages in one turn. Keep them in order with all their blocks and
-/// provider data when building the next request.
-/// [`InferenceResponse::exchange`](crate::InferenceResponse::exchange) adds the
-/// corresponding tool replies after them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Message {
-    /// Who speaks.
-    pub role: MessageRole,
-    /// Content in original order.
-    pub blocks: Vec<MessageBlock>,
-    /// Replay data for the whole item, such as an item identity.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replay: Option<ProviderReplayData>,
-}
-
-impl<'de> Deserialize<'de> for Message {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Item {
-            role: MessageRole,
-            blocks: Vec<MessageBlock>,
-            replay: Option<ProviderReplayData>,
-        }
-        let Item {
-            role,
-            blocks,
-            replay,
-        } = Item::deserialize(de)?;
-        let message = Self {
-            role,
-            blocks,
-            replay,
-        };
-        message.validate().map_err(de::Error::custom)?;
-        Ok(message)
-    }
-}
-
-impl Message {
-    /// Groups ordered blocks under a role.
-    #[must_use]
-    pub fn new(role: MessageRole, blocks: Vec<MessageBlock>) -> Self {
-        Self {
-            role,
-            blocks,
-            replay: None,
-        }
-    }
-
-    /// Constructs a single text block. Use [`Self::tool`] for tool results.
-    #[must_use]
-    pub fn text(role: MessageRole, content: impl Into<String>) -> Self {
-        Self::new(role, vec![MessageBlock::text(content)])
-    }
-
-    /// Constructs system instructions.
-    #[must_use]
-    pub fn system(content: impl Into<String>) -> Self {
-        Self::text(MessageRole::System, content)
-    }
-
-    /// Constructs a user prompt.
-    #[must_use]
-    pub fn user(content: impl Into<String>) -> Self {
-        Self::text(MessageRole::User, content)
-    }
-
-    /// Constructs a plain model reply.
-    #[must_use]
-    pub fn assistant(content: impl Into<String>) -> Self {
-        Self::text(MessageRole::Assistant, content)
-    }
-
-    /// Constructs a successful text result for the given call id.
-    #[must_use]
-    pub fn tool(call_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self::tool_reply(ToolReply::for_id(call_id.into(), content.into()))
-    }
-
-    /// Constructs a tool message from an entire result.
-    #[must_use]
-    pub fn tool_reply(result: ToolReply) -> Self {
-        Self::new(
-            MessageRole::Tool,
-            vec![MessageBlock::new(BlockContent::ToolReply(result))],
-        )
-    }
-
-    /// Returns the speaker.
-    #[must_use]
-    pub fn role(&self) -> MessageRole {
-        self.role
-    }
-
-    /// Borrows a single plain text block or plain tool result. Returns `""`
-    /// for multipart content. Use [`Self::visible_text`] for mixed output.
-    #[must_use]
-    pub fn content(&self) -> &str {
-        let [block] = self.blocks.as_slice() else {
-            return "";
-        };
-        match &block.kind {
-            BlockContent::Text { text, .. } | BlockContent::Refusal { text } => text,
-            BlockContent::ToolReply(result) => match result.content.as_slice() {
-                [ToolReplyPart::Text { text }] => text,
-                _ => "",
-            },
-            _ => "",
-        }
-    }
-
-    /// Joins visible text and refusals, without injecting separators.
-    #[must_use]
-    pub fn visible_text(&self) -> String {
-        self.blocks
-            .iter()
-            .filter_map(|block| match &block.kind {
-                BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
-                    Some(text.as_str())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Iterates over all calls in order, including provider work.
-    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
-        self.blocks.iter().filter_map(|block| match &block.kind {
-            BlockContent::ToolCall(call) => Some(call),
-            _ => None,
-        })
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.blocks.is_empty() {
-            return Err(make_invalid_parts_error(
-                "message requires at least one block",
-            ));
-        }
-        if let Some(data) = &self.replay {
-            data.validate()?;
-        }
-        for block in &self.blocks {
-            if let Some(data) = &block.replay {
-                data.validate()?;
-            }
-            match (self.role, &block.kind) {
-                (MessageRole::Tool, BlockContent::ToolReply(result)) => result.validate()?,
-                (MessageRole::Assistant, BlockContent::ToolCall(call)) => call.validate()?,
-                (MessageRole::Assistant, BlockContent::Opaque(data)) => data.validate()?,
-                (
-                    MessageRole::Assistant,
-                    BlockContent::Reasoning { .. } | BlockContent::Refusal { .. },
-                )
-                | (
-                    MessageRole::User | MessageRole::Assistant,
-                    BlockContent::Image(_) | BlockContent::Document(_),
-                )
-                | (
-                    MessageRole::System | MessageRole::User | MessageRole::Assistant,
-                    BlockContent::Text { .. },
-                ) => {}
-                _ => {
-                    return Err(make_invalid_parts_error(format!(
-                        "invalid block for {} role",
-                        self.role
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 }

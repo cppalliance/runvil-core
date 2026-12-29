@@ -1,16 +1,15 @@
 //! Context ordering and private send state.
-use crate::messages::{MessageList, make_late_system_error};
-use crate::project_messages;
+use crate::messages::MessageList;
 use crate::test_vm::TestVm;
 use crate::tests::{assistant, system, user};
-use runvil_types::Message;
+use runvil_context::Projection;
 
 #[path = "messages-tests-list-commit.rs"]
 mod commit;
 
 /// The wire request a round would send for the list right now.
-fn request(list: &MessageList) -> Vec<Message> {
-    project_messages(&list.to_records()).expect("the test list projects")
+fn request(list: &MessageList) -> Projection {
+    list.project().expect("the test list projects")
 }
 
 #[test]
@@ -36,7 +35,7 @@ fn push_refuses_a_late_system_record_as_a_typed_edit_error_naming_its_position()
     let refusal = list
         .push(system("late"))
         .expect_err("a system record behind a user record");
-    assert_eq!(refusal, make_late_system_error(3));
+    assert_eq!(refusal.code, runvil_types::ErrorCode::LuaRuntime);
     assert!(
         refusal
             .to_string()

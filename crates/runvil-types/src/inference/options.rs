@@ -183,9 +183,19 @@ pub(crate) fn setting_error(id: &ModelId, reason: &'static str, text: impl fmt::
     Error::setup(reason, format!("{}/{}: {text}", id.server(), id.name()))
 }
 
+impl ModelId {
+    /// Reports a conflict between a selection requirement and this deployment.
+    #[must_use]
+    pub fn requirement_conflict(&self, text: impl fmt::Display) -> Error {
+        setting_error(self, "requirement_conflict", text)
+    }
+}
+
 impl ModelDescriptor {
-    /// Description and voice-list edits do not change a chat deployment.
-    pub(crate) fn same_route(&self, other: &Self) -> bool {
+    /// Whether the deployment and all capabilities used to resolve chat
+    /// settings match. Description and voice-list edits preserve the route.
+    #[must_use]
+    pub fn same_route(&self, other: &Self) -> bool {
         self.id == other.id
             && self.provider == other.provider
             && self.kind == other.kind
@@ -421,17 +431,15 @@ impl ModelDescriptor {
             ModelControlSupport::Unknown | ModelControlSupport::Supported => Ok(()),
         }
     }
-}
 
-pub(crate) fn validate_tools(
-    info: &ModelDescriptor,
-    options: &InferenceOptions,
-    has_tools: bool,
-) -> Result<(), Error> {
-    if has_tools {
-        info.check_control(options, "tools", info.controls.tools)?;
+    /// Checks tool support without reselecting effective reasoning settings.
+    ///
+    /// # Errors
+    /// Returns `unsupported_setting` if this model rejects tools or
+    /// `conflicting_settings` if tools require thinking to be off.
+    pub fn validate_tools(&self, options: &InferenceOptions) -> Result<(), Error> {
+        self.check_control(options, "tools", self.controls.tools)
     }
-    Ok(())
 }
 
 pub(crate) fn resolve(
@@ -471,6 +479,8 @@ pub(crate) fn resolve(
             ));
         }
     }
-    validate_tools(info, &options, has_tools)?;
+    if has_tools {
+        info.validate_tools(&options)?;
+    }
     Ok(options)
 }

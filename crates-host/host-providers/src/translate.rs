@@ -5,12 +5,15 @@ use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
 use crate::{responses, responses_reply};
 use std::sync::Arc;
 
+use runvil_context::{
+    InferenceRequest, InferenceResponse, SharedItem, chat_has_tools, validate_history,
+    validate_tool_offers,
+};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceRequest,
-    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor,
-    ModelId, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, ThinkingRequest,
-    TokenUsage, ToolOffer, chat_has_tools, classify_http_failure, escape_controls,
-    is_active_effort_name, validate_history, validate_tool_offers,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceStopReason,
+    MessageBlock, MessageRole, ModelDescriptor, ModelId, StreamBlockKind, StreamBlockPosition,
+    StreamDelta, StreamEvent, ThinkingRequest, TokenUsage, ToolOffer, classify_http_failure,
+    escape_controls, is_active_effort_name,
 };
 use serde_json::Value;
 
@@ -78,6 +81,19 @@ impl Endpoint {
         info: &Arc<ModelDescriptor>,
         request: InferenceRequest,
     ) -> Result<Value, Error> {
+        inspect(|out| self.encode_request_shared_into(info, request, out))
+    }
+
+    /// Append a prepared request directly to the transport's buffer.
+    ///
+    /// # Errors
+    /// As for [`Self::encode_request`]. Discard any partial bytes on failure.
+    pub fn encode_request_shared_into(
+        &self,
+        info: &Arc<ModelDescriptor>,
+        request: InferenceRequest,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         self.validate_model_info(info)?;
         let bounded_arc;
         let info = if self.needs_anthropic_default(info, request.options()) {
@@ -89,7 +105,7 @@ impl Endpoint {
             info
         };
         let request = request.resolve_for_shared(info)?;
-        encode_parts(
+        write_parts(
             &self.provider().name,
             self.dialect(),
             request.model(),
@@ -98,6 +114,7 @@ impl Endpoint {
             request.options(),
             Some(info.as_ref()),
             Some(self),
+            out,
         )
     }
 
@@ -113,10 +130,26 @@ impl Endpoint {
         &self,
         info: &ModelDescriptor,
         model_id: &ModelId,
-        messages: &[Message],
+        messages: &[SharedItem],
         tools: &[ToolOffer],
         options: &InferenceOptions,
     ) -> Result<Value, Error> {
+        inspect(|out| self.encode_parts_into(info, model_id, messages, tools, options, out))
+    }
+
+    /// Append a borrowed conversation to the transport's request buffer.
+    ///
+    /// # Errors
+    /// As for [`Self::encode_parts`]. Discard any partial bytes on failure.
+    pub fn encode_parts_into(
+        &self,
+        info: &ModelDescriptor,
+        model_id: &ModelId,
+        messages: &[SharedItem],
+        tools: &[ToolOffer],
+        options: &InferenceOptions,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         validate_history(messages)?;
         validate_tool_offers(tools)?;
         self.validate_model_info(info)?;
@@ -139,7 +172,7 @@ impl Endpoint {
             info
         };
         let effective = options.resolve_for(info, chat_has_tools(messages, tools))?;
-        encode_parts(
+        write_parts(
             &self.provider().name,
             self.dialect(),
             model_id,
@@ -148,6 +181,7 @@ impl Endpoint {
             &effective,
             Some(info),
             Some(self),
+            out,
         )
     }
 
@@ -166,11 +200,12 @@ impl Endpoint {
 /// ```text
 /// use runvil_host::client::Dialect;
 /// use runvil_host::providers::encode_request;
-/// use runvil_types::{Error, InferenceOptions, InferenceRequest, Message, ModelId};
+/// use runvil_context::{InferenceRequest, SharedItem};
+/// use runvil_types::{Error, InferenceOptions, ModelId};
 ///
 /// let request = InferenceRequest::new(
 ///     ModelId::new("openai", "gpt-4o")?,
-///     vec![Message::system("Be brief."), Message::user("What is a byte?")],
+///     vec![SharedItem::system("Be brief."), SharedItem::user("What is a byte?")],
 ///     vec![],
 ///     InferenceOptions::default(),
 /// )?;
@@ -232,16 +267,41 @@ fn encode(
     )
 }
 
+fn inspect(write: impl FnOnce(&mut Vec<u8>) -> Result<(), Error>) -> Result<Value, Error> {
+    let mut bytes = Vec::new();
+    write(&mut bytes)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| Error::invalid_request("invalid request JSON").with_cause(&e))
+}
+
 fn encode_parts(
     provider: &str,
     dialect: Dialect,
     model_id: &ModelId,
-    messages: &[Message],
+    messages: &[SharedItem],
     tools: &[ToolOffer],
     options: &InferenceOptions,
     deployment: Option<&ModelDescriptor>,
     endpoint: Option<&Endpoint>,
 ) -> Result<Value, Error> {
+    inspect(|out| {
+        write_parts(
+            provider, dialect, model_id, messages, tools, options, deployment, endpoint, out,
+        )
+    })
+}
+
+fn write_parts(
+    provider: &str,
+    dialect: Dialect,
+    model_id: &ModelId,
+    messages: &[SharedItem],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
+    deployment: Option<&ModelDescriptor>,
+    endpoint: Option<&Endpoint>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     if options
         .effort
         .as_ref()
@@ -271,11 +331,11 @@ fn encode_parts(
         }
     }
     match dialect {
-        Dialect::Anthropic => anthropic::request(model_id, messages, tools, options),
-        Dialect::Gemini => gemini::request(messages, tools, options),
-        Dialect::OpenAi => {
-            openai::request(provider, model_id, messages, tools, options, deployment)
-        }
+        Dialect::Anthropic => anthropic::request(model_id, messages, tools, options, out),
+        Dialect::Gemini => gemini::request(messages, tools, options, out),
+        Dialect::OpenAi => openai::request(
+            provider, model_id, messages, tools, options, deployment, out,
+        ),
         Dialect::OpenAiResponses => responses::request(
             model_id,
             messages,
@@ -284,6 +344,7 @@ fn encode_parts(
             provider,
             deployment,
             endpoint.map(responses::Origin::new).as_ref(),
+            out,
         ),
     }
 }
@@ -483,7 +544,7 @@ impl NativeStream {
                 Error::empty_reply_for(false, Some(stop.as_str()))
             });
         }
-        let output = vec![Message::new(MessageRole::Assistant, self.turn.blocks)];
+        let output = vec![SharedItem::new(MessageRole::Assistant, self.turn.blocks)];
         let mut response = InferenceResponse::new(self.model, output, stop)
             .map_err(|e| Error::malformed(e.message))?;
         response.reported_model = self.turn.reported_model;

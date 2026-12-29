@@ -1,10 +1,12 @@
 //! Gemini content parts, generation settings and implicit cache boundaries.
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
+use crate::writer::Json;
 use percent_encoding::percent_decode_str;
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceOptions, Message, MessageBlock, MessageRole,
-    ThinkingRequest, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart, make_schema_error,
+    BlockContent, Error, ErrorCode, InferenceOptions, MessageBlock, MessageRole, ThinkingRequest,
+    ToolExecutor, ToolOffer, ToolReply, ToolReplyPart, make_schema_error,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -13,95 +15,156 @@ use url::Url;
 
 pub(crate) use crate::gemini_reply::Decoder;
 
-#[derive(Default)]
-struct Entry {
-    role: &'static str,
-    parts: Vec<Value>,
-    has_response: bool,
-    text_bytes: usize,
-}
-
-impl Entry {
-    fn blank(role: &'static str) -> Self {
-        Self {
-            role,
-            parts: vec![json!({"text":" "})],
-            ..Self::default()
-        }
-    }
-}
-
 pub(crate) fn request(
-    messages: &[Message],
+    messages: &[SharedItem],
     tools: &[ToolOffer],
     options: &InferenceOptions,
-) -> Result<Value, Error> {
-    let mut system = Vec::new();
-    let mut entries: Vec<Entry> = Vec::new();
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut json = Json::new(out);
+    json.raw("{");
+    let system_bytes = system_instruction(&mut json, messages);
+    json.raw(r#""contents":["#);
+    let mut dialogue = dialogue(messages).peekable();
+    if system_bytes >= CACHE_CHECKPOINT_MIN_BYTES
+        && dialogue.peek().is_some()
+        && dialogue
+            .clone()
+            .all(|(message, split)| message.role == MessageRole::User && !split)
+    {
+        json.raw(
+            r#"{"role":"user","parts":[{"text":" "}]},{"role":"model","parts":[{"text":" "}]},"#,
+        );
+    }
     let mut names = HashMap::new();
-    for message in messages {
-        let role = match message.role {
-            MessageRole::System => {
-                system.push(message.visible_text());
-                continue;
-            }
-            MessageRole::Assistant => "model",
-            MessageRole::Tool | MessageRole::User => "user",
+    let mut previous = None;
+    for (message, split) in dialogue {
+        let role = if message.role == MessageRole::Assistant {
+            "model"
+        } else {
+            "user"
         };
-        let mut parts = Vec::new();
+        if previous == Some(role) && !split {
+            json.raw(",");
+        } else {
+            if previous.is_some() {
+                json.raw("]},");
+            }
+            if split {
+                json.raw(r#"{"role":"model","parts":[{"text":" "}]},"#);
+            }
+            json.raw(r#"{"role":"#);
+            json.string(role);
+            json.raw(r#","parts":["#);
+            previous = Some(role);
+        }
+        for (i, block) in parts(message).enumerate() {
+            if i != 0 {
+                json.raw(",");
+            }
+            encode_part(&mut json, block, &mut names)?;
+        }
+    }
+    if previous.is_some() {
+        json.raw("]}");
+    }
+    json.raw("]");
+    let config = generation_config(options)?;
+    if !config.is_null() {
+        json.raw(r#","generationConfig":"#);
+        json.value(&config);
+    }
+    if !tools.is_empty() {
+        json.raw(r#","tools":[{"functionDeclarations":["#);
+        for (index, tool) in tools.iter().enumerate() {
+            if index != 0 {
+                json.raw(",");
+            }
+            json.raw(r#"{"name":"#);
+            json.string(&tool.name);
+            json.raw(r#","description":"#);
+            json.string(&tool.description);
+            json.raw(r#","parametersJsonSchema":"#);
+            write_schema(&mut json, &tool.input_schema, &tool.name)?;
+            json.raw("}");
+        }
+        json.raw("]}]");
+    }
+    json.raw("}");
+    json.finish()
+}
+
+fn system_instruction(json: &mut Json<'_>, messages: &[SharedItem]) -> usize {
+    let mut bytes = 0_usize;
+    let mut started = false;
+    for message in messages.iter().filter(|m| m.role == MessageRole::System) {
+        if started {
+            json.fragment("\n\n");
+            bytes = bytes.saturating_add(2);
+        } else {
+            json.raw(r#""systemInstruction":{"parts":[{"text":"#);
+            json.open_string();
+            started = true;
+        }
         for block in &message.blocks {
-            if matches!(&block.kind, BlockContent::Text {text,..} if text.is_empty() && block.replay.is_none())
-            {
-                continue;
-            }
-            parts.push(encode_part(block, &mut names)?);
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        // Keep parallel responses together even when they exceed the cache threshold.
-        if message.role == MessageRole::User
-            && entries.last().is_some_and(|last| {
-                last.role == "user"
-                    && !last.has_response
-                    && last.text_bytes >= CACHE_CHECKPOINT_MIN_BYTES
-            })
-        {
-            entries.push(Entry::blank("model"));
-        }
-        if entries.last().is_none_or(|last| last.role != role) {
-            entries.push(Entry {
-                role,
-                ..Entry::default()
-            });
-        }
-        if let Some(last) = entries.last_mut() {
-            last.has_response |= message.role == MessageRole::Tool;
-            for part in parts {
-                last.text_bytes += part["text"].as_str().map_or(0, str::len);
-                last.parts.push(part);
+            if let BlockContent::Text { text, .. } | BlockContent::Refusal { text } = &block.kind {
+                json.fragment(text);
+                bytes = bytes.saturating_add(text.len());
             }
         }
     }
-    let mut body = json!({});
-    if !system.is_empty() {
-        let text = system.join("\n\n");
-        if text.len() >= CACHE_CHECKPOINT_MIN_BYTES
-            && matches!(entries.as_slice(), [one] if one.role == "user" && !one.has_response)
-        {
-            entries.splice(..0, [Entry::blank("user"), Entry::blank("model")]);
-        }
-        body["systemInstruction"] = json!({"parts":[{"text":text}]});
+    if started {
+        json.close_string();
+        json.raw("}]},");
     }
-    body["contents"] = entries
-        .into_iter()
-        .map(|entry| json!({"role":entry.role,"parts":entry.parts}))
-        .collect();
+    bytes
+}
+
+fn parts(message: &SharedItem) -> impl Iterator<Item = &MessageBlock> {
+    message.blocks.iter().map(AsRef::as_ref).filter(|block| {
+        block.replay.is_some()
+            || !matches!(&block.kind, BlockContent::Text { text, .. } if text.is_empty())
+    })
+}
+
+/// Mark the user messages that need a blank model turn before them.
+/// A tool response keeps its entire user turn together, even across the threshold.
+fn dialogue(messages: &[SharedItem]) -> impl Iterator<Item = (&SharedItem, bool)> + Clone {
+    let mut user_bytes = 0_usize;
+    let mut has_response = false;
+    messages
+        .iter()
+        .filter(|m| m.role != MessageRole::System && parts(m).next().is_some())
+        .map(move |message| {
+            let split = message.role == MessageRole::User
+                && !has_response
+                && user_bytes >= CACHE_CHECKPOINT_MIN_BYTES;
+            if split || message.role == MessageRole::Assistant {
+                user_bytes = 0;
+                has_response = false;
+            }
+            has_response |= message.role == MessageRole::Tool;
+            if message.role == MessageRole::User && !has_response {
+                for part in parts(message) {
+                    if let BlockContent::Text { text, .. }
+                    | BlockContent::Refusal { text }
+                    | BlockContent::Reasoning { text: Some(text) } = &part.kind
+                    {
+                        user_bytes = user_bytes.saturating_add(text.len());
+                    }
+                }
+            }
+            (message, split)
+        })
+}
+
+fn generation_config(options: &InferenceOptions) -> Result<Value, Error> {
+    let mut generation = Value::Null;
     if let Some(value) = options.temperature {
-        body["generationConfig"]["temperature"] = json!(value);
+        generation["temperature"] = json!(value);
     }
     if let Some(value) = options.max_tokens {
-        body["generationConfig"]["maxOutputTokens"] = json!(value);
+        generation["maxOutputTokens"] = json!(value);
     }
     // includeThoughts requests a summary, not a depth. Mandatory level-based
     // models can use their active default without a thinkingConfig.
@@ -123,55 +186,86 @@ pub(crate) fn request(
         }
     };
     if let Some(config) = config {
-        body["generationConfig"]["thinkingConfig"] = config;
+        generation["thinkingConfig"] = config;
     }
-    if !tools.is_empty() {
-        let mut declarations = Vec::with_capacity(tools.len());
-        for tool in tools {
-            let schema = cleaned(&tool.input_schema, &tool.name)?;
-            declarations.push(json!({
-                "name":tool.name,"description":tool.description,"parametersJsonSchema":schema
-            }));
-        }
-        body["tools"] = json!([{"functionDeclarations":declarations}]);
-    }
-    Ok(body)
+    Ok(generation)
 }
 
-fn media(url: &str) -> Result<Value, Error> {
-    Ok(match inline_data(url)? {
-        Some((mime, bytes)) => json!({"inlineData":{"mimeType":mime,"data":bytes}}),
-        None => json!({"fileData":{"fileUri":url}}),
-    })
+fn start_media(json: &mut Json<'_>, url: &str) -> Result<(), Error> {
+    if let Some((mime, bytes)) = inline_data(url)? {
+        json.raw(r#"{"inlineData":{"mimeType":"#);
+        json.string(mime);
+        json.raw(r#","data":"#);
+        json.string(bytes);
+    } else {
+        json.raw(r#"{"fileData":{"fileUri":"#);
+        json.string(url);
+    }
+    json.raw("}");
+    Ok(())
 }
 
-fn response(result: &ToolReply, name: &str, has_id: bool) -> Result<Value, Error> {
-    let mut texts = Vec::new();
-    let mut media_parts = Vec::new();
-    for part in &result.content {
-        match part {
-            ToolReplyPart::Text { text } => texts.push(text.as_str()),
-            ToolReplyPart::Image(image) => media_parts.push(media(&image.url)?),
-        }
-    }
-    let key = if result.is_error { "error" } else { "content" };
-    let mut value = json!({"name":name,"response":{(key):texts.join("\n")}});
+fn response(
+    json: &mut Json<'_>,
+    result: &ToolReply,
+    name: &str,
+    has_id: bool,
+) -> Result<(), Error> {
+    json.raw(r#"{"functionResponse":{"name":"#);
+    json.string(name);
     if has_id {
-        value["id"] = json!(result.call_id);
+        json.raw(r#","id":"#);
+        json.string(&result.call_id);
     }
-    if !media_parts.is_empty() {
-        value["parts"] = Value::Array(media_parts);
+    json.raw(r#","response":{"#);
+    json.raw(if result.is_error {
+        r#""error":"#
+    } else {
+        r#""content":"#
+    });
+    json.open_string();
+    let mut first = true;
+    for part in &result.content {
+        if let ToolReplyPart::Text { text } = part {
+            if !first {
+                json.fragment("\n");
+            }
+            json.fragment(text);
+            first = false;
+        }
     }
-    Ok(json!({"functionResponse":value}))
+    json.close_string();
+    json.raw("}");
+    let mut has_media = false;
+    for part in &result.content {
+        if let ToolReplyPart::Image(image) = part {
+            json.raw(if has_media { "," } else { r#","parts":["# });
+            start_media(json, &image.url)?;
+            json.raw("}");
+            has_media = true;
+        }
+    }
+    if has_media {
+        json.raw("]");
+    }
+    json.raw("}");
+    Ok(())
 }
 
 fn encode_part<'a>(
+    json: &mut Json<'_>,
     block: &'a MessageBlock,
     names: &mut HashMap<&'a str, (&'a str, bool)>,
-) -> Result<Value, Error> {
-    let mut part = match &block.kind {
-        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => json!({"text":text}),
-        BlockContent::Reasoning { text: Some(text) } => json!({"thought":true,"text":text}),
+) -> Result<(), Error> {
+    match &block.kind {
+        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
+            json.raw(r#"{"text":"#);
+            json.string(text);
+        }
+        BlockContent::Reasoning { text: Some(text) } => {
+            json.raw(r#"{"thought":true,"text":"#);
+            json.string(text);
+        }
         BlockContent::Reasoning { text: None } => {
             return Err(Error::invalid_request("Gemini thought requires text"));
         }
@@ -182,7 +276,8 @@ fn encode_part<'a>(
             {
                 return Err(Error::invalid_request("unsupported Gemini provider tool"));
             }
-            json!({"executableCode":call.arguments})
+            json.raw(r#"{"executableCode":"#);
+            json.value(&call.arguments);
         }
         BlockContent::ToolCall(call) => {
             let has_id = block
@@ -190,30 +285,39 @@ fn encode_part<'a>(
                 .as_ref()
                 .is_some_and(|r| r.format == "function_call.v1");
             names.insert(call.id(), (call.name(), has_id));
-            let mut value = json!({"functionCall":{"name":call.name,"args":call.arguments}});
+            json.raw(r#"{"functionCall":{"name":"#);
+            json.string(call.name());
+            json.raw(r#","args":"#);
+            json.value(&call.arguments);
             if has_id {
-                value["functionCall"]["id"] = json!(call.id);
+                json.raw(r#","id":"#);
+                json.string(call.id());
             }
-            value
+            json.raw("}");
         }
         BlockContent::ToolReply(result) => {
             let (name, has_id) = names.remove(result.call_id.as_str()).ok_or_else(|| {
                 Error::invalid_request("Gemini result requires a matching function call")
             })?;
-            response(result, name, has_id)?
+            response(json, result, name, has_id)?;
         }
-        BlockContent::Image(image) => media(&image.url)?,
-        BlockContent::Document(doc) => media(&doc.url)?,
-        BlockContent::Opaque(data) => data.payload.clone(),
-    };
+        BlockContent::Image(image) => start_media(json, &image.url)?,
+        BlockContent::Document(doc) => start_media(json, &doc.url)?,
+        BlockContent::Opaque(data) => {
+            json.value(&data.payload);
+            return Ok(());
+        }
+    }
     if let Some(signature) = block
         .replay
         .as_ref()
         .and_then(|r| r.payload.get("signature"))
     {
-        part["thoughtSignature"] = signature.clone();
+        json.raw(r#","thoughtSignature":"#);
+        json.value(signature);
     }
-    Ok(part)
+    json.raw("}");
+    Ok(())
 }
 
 /// Non-keyword or draft metadata keys stripped from schema objects before
@@ -329,16 +433,36 @@ fn references_definitions(reference: &str) -> bool {
     false
 }
 
-fn cleaned(schema: &Value, tool: &str) -> Result<Value, Error> {
+fn write_schema(json: &mut Json<'_>, schema: &Value, tool: &str) -> Result<(), Error> {
     let map = match schema {
         Value::Object(map) => map,
-        Value::Array(items) => return items.iter().map(|item| cleaned(item, tool)).collect(),
-        other => return Ok(other.clone()),
+        Value::Array(items) => {
+            json.raw("[");
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    json.raw(",");
+                }
+                write_schema(json, item, tool)?;
+            }
+            json.raw("]");
+            return Ok(());
+        }
+        other => {
+            json.value(other);
+            return Ok(());
+        }
     };
-    let mut out = serde_json::Map::new();
-    for (key, value) in map {
-        let next = match (key.as_str(), value) {
-            (key, _) if REFUSED_KEYS.contains(&key) => continue,
+    json.raw("{");
+    let fields = map
+        .iter()
+        .filter(|(key, _)| !REFUSED_KEYS.contains(&key.as_str()));
+    for (i, (key, value)) in fields.enumerate() {
+        if i != 0 {
+            json.raw(",");
+        }
+        json.string(key);
+        json.raw(":");
+        match (key.as_str(), value) {
             ("$ref" | "$dynamicRef" | "$recursiveRef", Value::String(reference))
                 if references_definitions(reference) =>
             {
@@ -351,18 +475,23 @@ fn cleaned(schema: &Value, tool: &str) -> Result<Value, Error> {
                 ));
             }
             (key, Value::Object(properties)) if PROPERTY_MAP_KEYS.contains(&key) => {
-                let mut entries = serde_json::Map::new();
-                for (name, sub) in properties {
-                    entries.insert(name.clone(), cleaned(sub, tool)?);
+                json.raw("{");
+                for (i, (name, sub)) in properties.iter().enumerate() {
+                    if i != 0 {
+                        json.raw(",");
+                    }
+                    json.string(name);
+                    json.raw(":");
+                    write_schema(json, sub, tool)?;
                 }
-                Value::Object(entries)
+                json.raw("}");
             }
-            (key, _) if SUBSCHEMA_KEYS.contains(&key) => cleaned(value, tool)?,
-            _ => value.clone(),
-        };
-        out.insert(key.clone(), next);
+            (key, _) if SUBSCHEMA_KEYS.contains(&key) => write_schema(json, value, tool)?,
+            _ => json.value(value),
+        }
     }
-    Ok(Value::Object(out))
+    json.raw("}");
+    Ok(())
 }
 
 #[cfg(test)]

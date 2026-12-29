@@ -8,9 +8,10 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{MemoryRecorder, RecordKind};
 use runvil_harness::{Harness, RunSetup};
-use runvil_types::{ModelId, OfflineBroker, StreamDelta};
+use runvil_types::{ModelId, StreamDelta};
 
 use crate::support::{Started, SuiteBroker, launch};
 

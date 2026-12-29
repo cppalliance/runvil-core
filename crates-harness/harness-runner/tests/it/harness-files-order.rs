@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
+use runvil_context::InferenceResponse;
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_types::{InferenceResponse, ToolCall};
+use runvil_types::ToolCall;
 use serde_json::{Value, json};
 
 use super::files::files_host;

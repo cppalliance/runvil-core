@@ -12,6 +12,7 @@ license = "BSL-1.0"
 repository = "https://github.com/cppalliance/runvil-core"
 
 [workspace.dependencies]
+runvil-context = { path = "crates/runvil-context" }
 runvil-types = { path = "crates/runvil-types" }
 runvil-tools = { path = "crates/runvil-tools" }
 runvil-engine-types = { path = "crates-engine/runvil-engine-types" }

@@ -10,14 +10,14 @@ use std::error::Error;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
 use runvil_types::{
-    InferenceResponse, ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp, ToolId,
-    ToolOutput,
+    ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp, ToolId, ToolOutput,
 };
 
 /// Writes a note, asks the default model to reply, and shouts the reply.

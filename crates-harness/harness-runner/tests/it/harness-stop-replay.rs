@@ -7,8 +7,9 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
 };
 use harness_runner::{Host, RunControl};
+use runvil_context::InferenceResponse;
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
-use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, ToolCall};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
 

@@ -74,7 +74,7 @@ fn the_built_in_compactor_lets_the_retried_round_succeed_under_a_cap_of_one() {
         .messages
         .iter()
         .filter(|message| message.role() == MessageRole::User)
-        .map(Message::content)
+        .map(SharedItem::content)
         .collect();
     assert_eq!(
         users,

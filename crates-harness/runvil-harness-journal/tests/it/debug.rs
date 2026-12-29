@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
     FindTextPrompt, LiveServices, PromptSet, Record, RecordKind, RunId, RunMeta, Timer,
@@ -16,9 +17,8 @@ use runvil_harness_journal::{
 };
 use runvil_plugin_sdk as sdk;
 use runvil_types::{
-    BoxFuture, ClientTimings, Error, ErrorCode, InferenceBroker, InferenceMetrics,
-    InferenceRequest, InferenceResponse, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
-    StreamEventSink, ThinkingSupport, Timestamp, TokenUsage, ToolId,
+    BoxFuture, ClientTimings, Error, ErrorCode, InferenceMetrics, ModelCatalog, ModelDescriptor,
+    ModelId, ModelRole, StreamEventSink, ThinkingSupport, Timestamp, TokenUsage, ToolId,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
@@ -60,7 +60,7 @@ fn two_models() -> Result<ModelCatalog, Error> {
     }))
 }
 
-impl runvil_types::InferenceBroker for CountingBroker {
+impl runvil_context::InferenceBroker for CountingBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(two_models()))

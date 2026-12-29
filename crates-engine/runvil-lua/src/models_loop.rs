@@ -27,24 +27,22 @@ use mlua::{
 };
 use runvil_engine_types::model_checks::ModelChecks;
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceResponse, InferenceStopReason, MessageRole,
-    ModelBinding, ToolReply, ToolReplyPart,
+    Error, ErrorCode, ErrorFact, InferenceStopReason, ModelBinding, ToolReply, ToolReplyPart,
 };
 
-use crate::compactors::{
-    CompactionBudget, CompactionPlan, OverflowReason, SummaryPlan, estimate_tokens,
-    plan_compaction_with_budget,
-};
+use crate::compactors::RecordedBudget;
 use crate::error::{
     self, Result, authored, make_context_exhausted_error, make_lua_runtime_error,
     make_tool_loop_exhausted_error,
 };
 use crate::error_value::{error_table, lua_error_table};
 use crate::hardening::CancelHook;
-use crate::messages::{MessageList, Snapshot};
+use crate::messages::MessageList;
 use crate::models::{LuaModelHandle, model_checks, selection_poisoned};
-use crate::protocol::{
-    ChatOutcome, ChatResult, MessageContent, MessageRecord, ModelResult, ToolCallRecord,
+use crate::protocol::{ChatOutcome, ChatResult, ModelResult, ToolCallRecord};
+use runvil_context::{
+    Authored, Compaction as CompactionPlan, Conversation, InferenceResponse, MessageContent,
+    OverflowReason, Record, SummaryPlan,
 };
 
 /// The invariant an input the machine's phase does not await breaks.
@@ -227,10 +225,10 @@ impl Compaction {
                 {
                     model.effective_options(false)?;
                 }
-                Ok(CompactionBudget::from_binding(binding))
+                Ok(RecordedBudget::from_binding(binding))
             },
         )?;
-        Ok(plan_compaction_with_budget(&list.records_shared(), budget))
+        Ok(list.project()?.compact(budget.budget()))
     }
 }
 
@@ -386,8 +384,11 @@ fn act(lua: &Lua, then: Then<Value>) -> mlua::Result<MultiValue> {
         }
         Then::Arrivals => ("yield", vec![request(lua, "arrivals", [])?]),
         Then::ReturnText(reply) => {
-            let MessageContent::Text(content) = &reply.content else {
-                return Err(malformed("expected a text reply"));
+            let content: String = reply.visible_fragments().collect();
+            let content = if content.trim().is_empty() {
+                ""
+            } else {
+                &content
             };
             ("return", vec![Value::String(lua.create_string(content)?)])
         }
@@ -523,7 +524,6 @@ pub(super) struct Machine<V> {
     compaction: Compaction,
     turn: u32,
     pending: Option<Box<InferenceResponse>>,
-    calls: Vec<ToolCallRecord>,
     results: Vec<ToolReply>,
     rejected: bool,
     stop_state: StopState<V>,
@@ -553,10 +553,10 @@ pub(super) enum ReportKind<V> {
 /// next.
 #[derive(Debug)]
 pub(super) enum Phase<V> {
-    Chatting(Option<Snapshot>),
+    Chatting(Option<Conversation>),
     Compacting {
         reason: OverflowReason,
-        snapshot: Snapshot,
+        snapshot: Conversation,
         plan: SummaryPlan,
     },
     Batching,
@@ -566,7 +566,7 @@ pub(super) enum Phase<V> {
     },
     Reporting(Option<V>),
     Checking {
-        reply: Arc<MessageRecord>,
+        reply: Record,
     },
     Done,
 }
@@ -596,7 +596,7 @@ pub(super) enum Then<V> {
     },
     Report(ReportKind<V>),
     Arrivals,
-    ReturnText(Arc<MessageRecord>),
+    ReturnText(Record),
     Return(Option<V>),
     Raise(V),
     RaiseNew(Error),
@@ -702,7 +702,6 @@ impl<V: Clone> Machine<V> {
             compaction: Compaction::default(),
             turn: 0,
             pending: None,
-            calls: Vec::new(),
             results: Vec::new(),
             rejected: false,
             stop_state: StopState::Continue,
@@ -714,28 +713,40 @@ impl<V: Clone> Machine<V> {
         (machine, first)
     }
 
-    fn on_chat_arrived(&mut self, mut compacted: Option<Snapshot>, texts: Vec<String>) -> Then<V> {
-        let records: Vec<Arc<MessageRecord>> =
-            self.arrivals(texts).into_iter().map(Arc::new).collect();
+    fn on_chat_arrived(
+        &mut self,
+        mut compacted: Option<Conversation>,
+        texts: Vec<String>,
+    ) -> Then<V> {
+        let records = match self.arrivals(texts) {
+            Ok(records) => records,
+            Err(error) => return Then::RaiseNew(error),
+        };
         if let Some(snapshot) = compacted.as_mut() {
-            snapshot.extend_shared(records.iter().map(Arc::clone));
+            for record in &records {
+                if let Err(error) = snapshot.push(record.clone()) {
+                    return Then::RaiseNew(error);
+                }
+            }
         }
-        self.push_shared(records, |machine| machine.chat(compacted))
+        self.push(records, |machine| machine.chat(compacted))
     }
 
-    fn on_checked(&mut self, reply: Arc<MessageRecord>, texts: Vec<String>) -> Then<V> {
+    fn on_checked(&mut self, reply: Record, texts: Vec<String>) -> Then<V> {
         if texts.is_empty() {
             Then::ReturnText(reply)
         } else {
-            let records = self.arrivals(texts);
-            self.push(records, Self::next_round)
+            match self.arrivals(texts) {
+                Ok(records) => self.push(records, Self::next_round),
+                Err(error) => Then::RaiseNew(error),
+            }
         }
     }
 
     fn on_compacted(
         &mut self,
         reason: OverflowReason,
-        snapshot: Snapshot,
+        snapshot: Conversation,
         plan: SummaryPlan,
         outcome: std::result::Result<String, V>,
     ) -> Then<V> {
@@ -746,11 +757,13 @@ impl<V: Clone> Machine<V> {
                 return Then::Raise(failure);
             }
         };
-        let Some(compacted) = plan.try_into_records(&summary) else {
+        let Ok(compacted) = plan.finish(&summary) else {
             self.list.restore(snapshot);
             return Then::RaiseNew(make_context_exhausted_error(reason.tag()));
         };
-        self.list.set_records(compacted);
+        if let Err(error) = self.list.apply(compacted) {
+            return Then::RaiseNew(error);
+        }
         match check(&self.list, &snapshot, Some(reason)) {
             Ok(()) => self.chat(Some(snapshot)),
             Err(refused) => {
@@ -804,7 +817,11 @@ impl<V: Clone> Machine<V> {
     /// An adhoc handler reports only its text. Attach it to the original
     /// call before generating any list-local ids.
     fn take_text(&mut self, text: String) -> Then<V> {
-        let Some(call) = self.calls.get(self.results.len()) else {
+        let Some(call) = self
+            .pending
+            .as_ref()
+            .and_then(|reply| reply.iter_pending_calls().nth(self.results.len()))
+        else {
             return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
         };
         self.results.push(ToolReply {
@@ -826,7 +843,7 @@ impl<V: Clone> Machine<V> {
     }
 
     /// Sends the list in a `chat` without counting a round.
-    fn chat(&mut self, compacted: Option<Snapshot>) -> Then<V> {
+    fn chat(&mut self, compacted: Option<Conversation>) -> Then<V> {
         self.phase = Phase::Chatting(compacted);
         Then::Chat {
             messages: self.messages.clone(),
@@ -853,61 +870,68 @@ impl<V: Clone> Machine<V> {
     /// the final inbox check when no Static Set `stop = true` tool is offered,
     /// or nudges the model to call a `stop = true` tool and continues to the
     /// next round (raising `tool_loop_exhausted` once `max_rounds` is spent).
-    fn finish_reply(&mut self, reply: MessageRecord) -> Then<V> {
+    fn finish_reply(&mut self, reply: Option<&InferenceResponse>) -> Then<V> {
+        let result = match reply {
+            Some(reply) => self.list.append_exchange(reply, Vec::new()),
+            None => Record::authored(Authored::Assistant(MessageContent::Text(String::new())))
+                .and_then(|record| self.list.push(record)),
+        };
+        if let Err(error) = result {
+            return Then::RaiseNew(error);
+        }
         let stop_tools = self.stop_tools();
         if stop_tools.is_empty() {
-            let reply = Arc::new(reply);
-            return self.push_shared(vec![Arc::clone(&reply)], |machine| machine.check(reply));
+            let snapshot = self.list.snapshot();
+            let Some(record) = snapshot.records().last() else {
+                return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
+            };
+            return self.check(record.clone());
         }
-        let mut records = vec![reply];
-        if self.rounds < self.max_rounds {
-            records.push(text_record(MessageRole::User, stop_nudge(&stop_tools)));
+        if self.rounds < self.max_rounds
+            && let Err(error) =
+                user_fragment(stop_nudge(&stop_tools)).and_then(|record| self.list.push(record))
+        {
+            return Then::RaiseNew(error);
         }
-        self.push(records, Self::next_round)
+        self.next_round()
     }
 
     /// Judges a round's answer.
-    fn judge(&mut self, round: ChatResult, compacted: Option<Snapshot>) -> Then<V> {
+    fn judge(&mut self, round: ChatResult, compacted: Option<Conversation>) -> Then<V> {
         let detail = match round.outcome {
             ChatOutcome::Overflow(reason) => return self.overflow(reason, compacted),
             ChatOutcome::Reply(reply) => {
-                let calls: Vec<_> = reply
-                    .iter_pending_calls()
-                    .map(ToolCallRecord::from)
-                    .collect();
-                if !calls.is_empty() {
+                if reply.iter_pending_calls().next().is_some() {
                     self.turn = round.turn;
-                    self.calls = calls;
                     self.pending = Some(reply);
                     self.stop_state = StopState::Continue;
                     return self.next_call();
                 }
-                let text = reply.visible_text();
+                let visible = reply
+                    .output()
+                    .iter()
+                    .flat_map(|item| &item.blocks)
+                    .any(|block| match &block.kind {
+                        runvil_types::BlockContent::Text { text, .. }
+                        | runvil_types::BlockContent::Refusal { text } => !text.trim().is_empty(),
+                        _ => false,
+                    });
                 let has_provider_call = reply
                     .output()
                     .iter()
                     .any(|item| item.tool_calls().next().is_some());
-                if !text.trim().is_empty()
+                if visible
                     || has_provider_call
                     || (reply.stop_reason() == &InferenceStopReason::Stop && self.answered > 0)
                 {
-                    let mut record = text_record(
-                        MessageRole::Assistant,
-                        if text.trim().is_empty() {
-                            String::new()
-                        } else {
-                            text
-                        },
-                    );
-                    record.output = reply.output().to_vec();
-                    return self.finish_reply(record);
+                    return self.finish_reply(Some(&reply));
                 }
                 None
             }
             ChatOutcome::Empty(_)
                 if round.finish_reason.as_deref() == Some("stop") && self.answered > 0 =>
             {
-                return self.finish_reply(text_record(MessageRole::Assistant, String::new()));
+                return self.finish_reply(None);
             }
             ChatOutcome::Empty(detail) => detail,
         };
@@ -922,7 +946,7 @@ impl<V: Clone> Machine<V> {
     }
 
     /// Reads the chain's inbox once more after the final reply.
-    fn check(&mut self, reply: Arc<MessageRecord>) -> Then<V> {
+    fn check(&mut self, reply: Record) -> Then<V> {
         if self.rounds >= self.max_rounds {
             return Then::ReturnText(reply);
         }
@@ -931,15 +955,15 @@ impl<V: Clone> Machine<V> {
     }
 
     /// The user records for messages `texts` took from the chain's inbox.
-    fn arrivals(&self, texts: Vec<String>) -> Vec<MessageRecord> {
+    fn arrivals(&self, texts: Vec<String>) -> Result<Vec<Record>> {
         texts
             .into_iter()
-            .map(|text| text_record(MessageRole::User, format!("{}\n\n{text}", self.arrival)))
+            .map(|text| user_fragment(format!("{}\n\n{text}", self.arrival)))
             .collect()
     }
 
     /// Starts the round's compaction.
-    fn overflow(&mut self, reason: OverflowReason, compacted: Option<Snapshot>) -> Then<V> {
+    fn overflow(&mut self, reason: OverflowReason, compacted: Option<Conversation>) -> Then<V> {
         if let Some(snapshot) = compacted {
             self.list.restore(snapshot);
             return Then::RaiseNew(make_context_exhausted_error(reason.tag()));
@@ -952,7 +976,9 @@ impl<V: Clone> Machine<V> {
                 Then::RaiseNew(make_context_exhausted_error(reason.tag()))
             }
             Ok(CompactionPlan::Rewrite(records)) => {
-                self.list.set_records(records);
+                if let Err(error) = self.list.apply(records) {
+                    return Then::RaiseNew(error);
+                }
                 match check(&self.list, &snapshot, Some(reason)) {
                     Ok(()) => self.chat(Some(snapshot)),
                     Err(refused) => {
@@ -962,7 +988,7 @@ impl<V: Clone> Machine<V> {
                 }
             }
             Ok(CompactionPlan::Summarize(plan)) => {
-                let prompt = plan.prompt.clone();
+                let prompt = plan.prompt().to_owned();
                 self.phase = Phase::Compacting {
                     reason,
                     snapshot,
@@ -978,97 +1004,73 @@ impl<V: Clone> Machine<V> {
 
     /// Takes one result per call the scheduler issued.
     fn take_batch(&mut self, results: Vec<ToolReply>) -> Then<V> {
-        let unanswered = self.calls.len() - self.results.len();
+        let Some(reply) = self.pending.as_ref() else {
+            return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
+        };
+        let unanswered = reply.iter_pending_calls().count() - self.results.len();
         if results.len() > unanswered {
             return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
         }
         let short = results.len() < unanswered;
         self.results.extend(results);
-        match self.calls.get(self.results.len()) {
-            Some(call) if short => {
-                self.phase = Phase::Calling;
-                Then::ToolCall {
-                    call: Box::new(call.clone()),
-                    turn: self.turn,
-                }
-            }
-            _ => self.next_call(),
+        if short && let Some(call) = reply.iter_pending_calls().nth(self.results.len()) {
+            self.phase = Phase::Calling;
+            return Then::ToolCall {
+                call: Box::new(ToolCallRecord::from(call)),
+                turn: self.turn,
+            };
         }
+        self.next_call()
     }
 
     /// The batch's unanswered calls as one `tool_calls`, or the batch's
     /// records and the next round once every call has its result.
     fn next_call(&mut self) -> Then<V> {
-        let unanswered = self.calls.get(self.results.len()..).unwrap_or_default();
-        if !unanswered.is_empty() {
+        let Some(reply) = self.pending.as_ref() else {
+            return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
+        };
+        let calls: Vec<_> = reply
+            .iter_pending_calls()
+            .skip(self.results.len())
+            .map(ToolCallRecord::from)
+            .collect();
+        if !calls.is_empty() {
             self.phase = Phase::Batching;
             return Then::ToolCalls {
-                calls: unanswered.to_vec(),
+                calls,
                 turn: self.turn,
             };
         }
-        let Some(reply) = self.pending.take() else {
-            return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
-        };
-        let mut output = match reply.exchange(std::mem::take(&mut self.results)) {
-            Ok(exchange) => exchange,
-            Err(error) => return Then::RaiseNew(error),
-        };
-        let results = output.split_off(reply.output().len());
-        let mut calls = std::mem::take(&mut self.calls);
-        let stored_ids = self
-            .list
-            .unique_tool_call_ids(calls.iter().map(|call| call.id.as_str()));
-        let mut records = Vec::with_capacity(1 + calls.len());
-        for ((call, id), result) in calls.iter_mut().zip(stored_ids).zip(results) {
-            let Some(BlockContent::ToolReply(result)) =
-                result.blocks.into_iter().next().map(|block| block.kind)
-            else {
-                return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
-            };
-            let [ToolReplyPart::Text { text }] = result.content.as_slice() else {
-                return Then::RaiseNew(error::make_internal_error(
-                    "a local tool returns one text part",
-                ));
-            };
-            call.id.clone_from(&id);
-            let mut record = text_record(MessageRole::Tool, text.clone());
-            record.tool_call_id = Some(id);
-            record.is_error = result.is_error;
-            records.push(Arc::new(record));
+        if self
+            .results
+            .iter()
+            .any(|result| !matches!(result.content.as_slice(), [ToolReplyPart::Text { .. }]))
+        {
+            return Then::RaiseNew(error::make_internal_error(
+                "a local tool returns one text part",
+            ));
         }
-        self.answered += calls.len();
-        let mut assistant = text_record(MessageRole::Assistant, reply.visible_text());
-        assistant.output = output;
-        assistant.tool_calls = calls;
-        records.insert(0, Arc::new(assistant));
-        self.push_shared(records, |machine| {
-            match std::mem::take(&mut machine.stop_state) {
-                StopState::Stop(stop_value) => Then::Return(stop_value),
-                StopState::Continue => machine.next_round(),
+        let answered = self.results.len();
+        if let Err(error) = self
+            .list
+            .append_exchange(reply, std::mem::take(&mut self.results))
+        {
+            return Then::RaiseNew(error);
+        }
+        self.pending = None;
+        self.answered += answered;
+        match std::mem::take(&mut self.stop_state) {
+            StopState::Stop(stop_value) => Then::Return(stop_value),
+            StopState::Continue => self.next_round(),
+        }
+    }
+
+    fn push(&mut self, records: Vec<Record>, next: impl FnOnce(&mut Self) -> Then<V>) -> Then<V> {
+        for record in records {
+            if let Err(refused) = self.list.push(record) {
+                self.phase = Phase::Done;
+                return Then::RaiseNew(error::make_internal_error(refused.message));
             }
-        })
-    }
-
-    /// Pushes `records` onto the list in order, then runs `next`.
-    fn push(
-        &mut self,
-        records: Vec<MessageRecord>,
-        next: impl FnOnce(&mut Self) -> Then<V>,
-    ) -> Then<V> {
-        self.push_shared(records.into_iter().map(Arc::new).collect(), next)
-    }
-
-    /// Pushes already-shared `records` onto the list without cloning each
-    /// [`MessageRecord`], then runs `next`.
-    fn push_shared(
-        &mut self,
-        records: Vec<Arc<MessageRecord>>,
-        next: impl FnOnce(&mut Self) -> Then<V>,
-    ) -> Then<V> {
-        if let Err(refused) = self.list.extend_shared(records) {
-            self.phase = Phase::Done;
-            return Then::RaiseNew(error::make_internal_error(refused.message));
         }
         next(self)
     }
@@ -1078,15 +1080,15 @@ impl<V: Clone> Machine<V> {
 /// `overflow`, the shrink rule.
 fn check(
     list: &MessageList,
-    snapshot: &Snapshot,
+    snapshot: &Conversation,
     overflow: Option<OverflowReason>,
 ) -> std::result::Result<(), Error> {
     let projected = list.project()?;
     let Some(reason) = overflow else {
         return Ok(());
     };
-    let before = estimate_tokens(&snapshot.project()?);
-    if estimate_tokens(&projected) < before {
+    let before = snapshot.project()?.estimate_tokens();
+    if projected.estimate_tokens() < before {
         Ok(())
     } else {
         Err(make_context_exhausted_error(reason.tag()))
@@ -1102,17 +1104,9 @@ fn stop_nudge(stop_tools: &[String]) -> String {
     }
 }
 
-/// A record of `role` holding the plain text `content` and no `meta`.
-fn text_record(role: MessageRole, content: String) -> MessageRecord {
-    MessageRecord {
-        role,
-        content: MessageContent::Text(content),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        meta: None,
-        output: Vec::new(),
-        is_error: false,
-    }
+/// Internal arrivals and stop nudges follow authored fragment composition.
+fn user_fragment(content: String) -> Result<Record> {
+    Record::authored(Authored::User(MessageContent::Text(content)))
 }
 
 #[cfg(test)]

@@ -18,12 +18,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
-use runvil_types::{Error, ErrorCode, InferenceResponse, ModelDescriptor, ModelRole, Timestamp};
+use runvil_types::{Error, ErrorCode, ModelDescriptor, ModelRole, Timestamp};
 use serde_json::{Value, json};
 
 use super::{Reply, TestResult, Tool, canned, tool_info};

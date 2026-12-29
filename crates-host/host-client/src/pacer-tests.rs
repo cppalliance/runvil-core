@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, HeaderValue};
+use runvil_context::estimate_wire_tokens;
 use runvil_types::{InferenceMetrics, TokenUsage};
 use tokio::time::{self, Instant};
 
@@ -22,6 +23,22 @@ fn completion_with_usage(prompt_tokens: u32, cached_tokens: Option<u32>) -> Infe
     InferenceResponse::text("m", "ok")
         .expect("valid completion")
         .with_metrics(metrics)
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_positive_prompt_usage_replaces_the_wire_reservation() {
+    let estimate = estimate_wire_tokens(400);
+    for (reply, expected) in [
+        (InferenceResponse::text("m", "ok").unwrap(), estimate),
+        (completion_with_usage(0, Some(0)), estimate),
+        (completion_with_usage(50, None), 50),
+        (completion_with_usage(50, Some(50)), 0),
+        (completion_with_usage(50, Some(60)), 0),
+    ] {
+        let pacer = TokenRatePacer::new();
+        pacer.acquire(estimate).await.reconcile_completion(&reply);
+        assert_eq!(pacer.rolling_tokens(), expected);
+    }
 }
 
 #[tokio::test(start_paused = true)]

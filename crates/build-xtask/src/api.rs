@@ -1,13 +1,12 @@
 //! `cargo xtask api`: proves each facade's surface closed and snapshots
 //! it, from rustdoc JSON built on the pinned nightly. The facades are
-//! `runvil-engine`, the Engine's, and `runvil-harness`, the one a Host depends
-//! on.
+//! `runvil-engine`, `runvil-harness` and `runvil-host`.
 //!
 //! A facade and every internal crate behind it are documented once, with
 //! the facade's default features: each facade `use` must resolve to a
 //! single item defined in an internal crate, every path a surface item's
 //! signature, fields, bounds, impls, or doc links name must be a facade
-//! re-export, a `runvil_types` root item, std, core, alloc, or an
+//! re-export, a `runvil_types` or `runvil_context` root item, std, core, alloc, or an
 //! allowlisted crate, and no surface
 //! doc text may name an internal crate. The listing is compared with the
 //! `public-api.txt` in the facade's crate directory.
@@ -18,8 +17,8 @@
 //! and `runvil-plugin` is a public crate whose items `runvil-harness` may
 //! re-export. A surface item that names an Engine or Plugin contract
 //! item `runvil-harness` does not re-export is a violation, as one that names an
-//! internal item is. Both facades name shared types from `runvil_types`
-//! directly in signatures. Neither may re-export them, even through another crate.
+//! internal item is. Facades name shared types directly in signatures.
+//! They must not re-export them, even through another crate.
 //!
 //! A listing line is the item's facade path with its signature, in this
 //! notation:

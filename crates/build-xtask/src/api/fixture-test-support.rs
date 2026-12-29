@@ -34,7 +34,7 @@ pub(super) const FIXTURE: Facade = Facade {
 };
 
 pub(super) const WITH_TYPES: Facade = Facade {
-    public: &["runvil-types"],
+    public: &["runvil-types", "runvil-context"],
     ..FIXTURE
 };
 
@@ -86,10 +86,13 @@ pub(super) fn workspace_with_types(inner: &str, facade: &str) -> tempfile::TempD
     let root = workspace(inner, facade);
     let inner_manifest = INNER_MANIFEST.replace(
         "[dependencies]",
-        "[dependencies]\nrunvil-types = { path = \"../../runvil-types\" }",
+        "[dependencies]\nrunvil-types = { path = \"../../runvil-types\" }\n\
+         runvil-context = { path = \"../../runvil-context\" }",
     );
-    let facade_manifest =
-        format!("{FACADE_MANIFEST}runvil-types = {{ path = \"../runvil-types\" }}\n");
+    let facade_manifest = format!(
+        "{FACADE_MANIFEST}runvil-types = {{ path = \"../runvil-types\" }}\n\
+         runvil-context = {{ path = \"../runvil-context\" }}\n"
+    );
     for (path, text) in [
         ("crates/runvil/Cargo.toml", facade_manifest.as_str()),
         ("crates/runvil-internal/inner/Cargo.toml", &inner_manifest),
@@ -100,6 +103,14 @@ pub(super) fn workspace_with_types(inner: &str, facade: &str) -> tempfile::TempD
         (
             "crates/runvil-types/src/lib.rs",
             "mod tool { pub struct ToolDescriptor; }\npub use tool::ToolDescriptor;\n",
+        ),
+        (
+            "crates/runvil-context/Cargo.toml",
+            "[package]\nname = \"runvil-context\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "crates/runvil-context/src/lib.rs",
+            "mod history { pub struct Projection; }\npub use history::Projection;\n",
         ),
     ] {
         write(root.path(), path, text);

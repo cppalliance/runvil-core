@@ -4,7 +4,7 @@
 //! under their arrival line, and the loop reads its inbox once more before
 //! it returns, unless its round cap is spent.
 
-use runvil_types::{ErrorFact, InferenceResponse, ToolCall, ToolId, ToolReply, ToolReplyPart};
+use runvil_types::{ErrorFact, ToolCall, ToolId, ToolReply, ToolReplyPart};
 use serde_json::json;
 
 use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
@@ -15,7 +15,8 @@ use crate::error;
 use crate::error_value::error_kind;
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
-use crate::protocol::{ChatOutcome, ChatResult, MessageContent, MessageRecord};
+use crate::protocol::{ChatOutcome, ChatResult};
+use runvil_context::{InferenceResponse, Record};
 
 #[path = "machine-tests-compaction.rs"]
 mod compaction;
@@ -89,8 +90,11 @@ impl<V: Clone> Machine<V> {
                     .enumerate()
                     .map(|(offset, text)| ToolReply {
                         call_id: self
-                            .calls
-                            .get(self.results.len() + offset)
+                            .pending
+                            .as_ref()
+                            .and_then(|reply| {
+                                reply.iter_pending_calls().nth(self.results.len() + offset)
+                            })
                             .map(|call| call.id.clone())
                             .unwrap_or_default(),
                         is_error: false,
@@ -145,9 +149,8 @@ fn show(then: &Then<V>) -> String {
         Then::Report(ReportKind::Raised) => "report raised".to_owned(),
         Then::Arrivals => "arrivals".to_owned(),
         Then::ReturnText(reply) => {
-            let MessageContent::Text(text) = &reply.content else {
-                panic!()
-            };
+            let text = reply.visible_fragments().collect::<String>();
+            let text = if text.trim().is_empty() { "" } else { &text };
             format!("text {text}")
         }
         Then::Return(None) => "return".to_owned(),
@@ -168,17 +171,15 @@ fn show(then: &Then<V>) -> String {
 
 /// The list's records as lines: role, text, calls, and the answered id.
 fn records(list: &MessageList) -> Vec<String> {
-    let line = |record: &MessageRecord| {
-        let MessageContent::Text(text) = &record.content else {
-            panic!("the loop adds text records only");
+    let line = |record: &Record| {
+        let text = if record.role() == runvil_types::MessageRole::Tool {
+            record.items()[0].content().to_owned()
+        } else {
+            record.visible_fragments().collect::<String>()
         };
-        let calls: Vec<String> = record
-            .tool_calls
-            .iter()
-            .map(|call| call.id.clone())
-            .collect();
-        let id = record.tool_call_id.as_deref().unwrap_or("");
-        format!("{} {text}|{}|{id}", record.role.as_str(), calls.join(","))
+        let calls: Vec<_> = record.local_calls().map(|(id, _)| id).collect();
+        let id = record.local_reply_id().unwrap_or("");
+        format!("{} {text}|{}|{id}", record.role().as_str(), calls.join(","))
     };
     list.to_records().iter().map(line).collect()
 }
@@ -399,11 +400,11 @@ fn typed_results_are_paired_before_the_list_changes() {
     let projected = list.project().expect("paired results");
     assert_eq!(
         projected[1],
-        runvil_types::Message::tool_reply(answer("c1"))
+        runvil_context::SharedItem::tool_reply(answer("c1"))
     );
     assert_eq!(
         projected[2],
-        runvil_types::Message::tool_reply(answer("c2"))
+        runvil_context::SharedItem::tool_reply(answer("c2"))
     );
 }
 
@@ -715,7 +716,7 @@ fn a_tool_call_id_repeated_across_rounds_is_disambiguated_on_storage() {
             "assistant done||",
         ]
     );
-    crate::projection::project_messages(&list.to_records())
+    list.project()
         .expect("disambiguated ids project cleanly across rounds");
 }
 

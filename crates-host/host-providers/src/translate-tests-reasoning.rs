@@ -2,9 +2,10 @@ use super::{decode_reply, encode_for_provider, encode_request};
 use crate::Dialect::{Anthropic, Gemini, OpenAi};
 use crate::test_support::signed_turn;
 use crate::{Dialect, Endpoint, apply_profile, provider_by_name};
+use runvil_context::InferenceRequest;
 use runvil_types::{
-    ErrorFact, InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, ThinkingEffort,
-    ThinkingRequest, ThinkingSupport, ToolReply,
+    ErrorFact, InferenceOptions, ModelDescriptor, ModelId, ThinkingEffort, ThinkingRequest,
+    ThinkingSupport, ToolReply,
 };
 use serde_json::json;
 use std::num::NonZeroU32;

@@ -12,14 +12,15 @@ use std::sync::Arc;
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use host_plugins::HostResources;
+use runvil_context::InferenceBroker;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRound, ModelCatalog,
-    ModelDescriptor, ModelId, ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelCatalog, ModelDescriptor, ModelId,
+    ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
 };
 use serde_json::Value;
 
@@ -897,9 +898,10 @@ mod startup_tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use runvil_context::OfflineBroker;
     use runvil_engine::ids::Provenance;
     use runvil_engine::vfs::VfsOp;
-    use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
+    use runvil_types::{BoxFuture, Timestamp};
     use serde_json::Value;
 
     use super::*;

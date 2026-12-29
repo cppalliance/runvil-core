@@ -32,11 +32,11 @@ fn answer_round_trip(record: &AnswerRecord) -> AnswerRecord {
 
 /// Round 3's effect over `messages`, extending `after`, an earlier round
 /// with how many of the messages it shares.
-fn chat_effect(messages: Vec<Message>, after: Option<(InferenceRoundId, u64)>) -> Effect {
+fn chat_effect(messages: Vec<SharedItem>, after: Option<(InferenceRoundId, u64)>) -> Effect {
     let binding = test_binding("writer", "A general model for tests", "test-model");
     Effect::Chat {
         binding,
-        messages,
+        messages: messages.into(),
         after,
         tools: Vec::new(),
         round: InferenceRound::new(InferenceRoundId::new(3), InferenceRoundOrigin::Chat),
@@ -45,11 +45,11 @@ fn chat_effect(messages: Vec<Message>, after: Option<(InferenceRoundId, u64)>) -
 }
 
 /// The three-message request the record cases send.
-fn three_messages() -> Vec<Message> {
+fn three_messages() -> Vec<SharedItem> {
     vec![
-        Message::user("ask"),
-        Message::assistant("reply"),
-        Message::user("again"),
+        SharedItem::user("ask"),
+        SharedItem::assistant("reply"),
+        SharedItem::user("again"),
     ]
 }
 

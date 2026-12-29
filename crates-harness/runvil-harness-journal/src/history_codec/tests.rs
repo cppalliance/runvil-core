@@ -3,16 +3,16 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use runvil_context::{InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsReceipt};
 use runvil_harness::harness::{Record, RecordKind};
 use runvil_harness::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
 use runvil_types::{
     ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceMetrics,
-    InferenceRequest, InferenceResponse, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
-    Message, ModelBinding, ModelBindingOptions, ModelControlSupport, ModelControls,
-    ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId, RawProviderExchange,
-    SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage,
-    ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId, ToolOutput, ToolReply,
+    InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ModelBindingOptions,
+    ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId,
+    RawProviderExchange, SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport,
+    TokenUsage, ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId, ToolOutput, ToolReply,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -101,7 +101,7 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
                 "Chat",
                 Effect::Chat {
                     binding: binding.clone(),
-                    messages: vec![Message::user("review")],
+                    messages: vec![SharedItem::user("review")].into(),
                     after: None,
                     tools: vec![],
                     round: InferenceRound::new(
@@ -183,11 +183,11 @@ fn request_keeps_relative_effort_separate_from_the_live_route() {
         .unwrap_err();
     assert_eq!(failed.facts[&ErrorFact::Reason], "requirement_conflict");
 
-    let messages = vec![Message::user("review")];
+    let messages = vec![SharedItem::user("review")];
     let turn = InferenceRequest::from_binding(&selected, messages.clone(), &[]).unwrap();
     let effect = Effect::Chat {
         binding: selected.clone(),
-        messages,
+        messages: messages.into(),
         after: None,
         tools: vec![],
         round: InferenceRound::new(InferenceRoundId::new(1), InferenceRoundOrigin::Infer),
@@ -241,17 +241,17 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
     })
     .unwrap();
     assert_eq!(render["Render"]["offered"], json!(offered));
-    let chat = |messages, tools, after| {
+    let chat = |messages: Vec<SharedItem>, tools, after| {
         request(&Effect::Chat {
             binding: binding.clone(),
-            messages,
+            messages: messages.into(),
             after,
             tools,
             round: InferenceRound::new(InferenceRoundId::new(2), InferenceRoundOrigin::Chat),
             frozen_tools: None,
         })
     };
-    let plain = chat(vec![Message::user("hello")], vec![], None).unwrap();
+    let plain = chat(vec![SharedItem::user("hello")], vec![], None).unwrap();
     assert!(plain["Chat"]["binding"]["options"].is_object());
     let offered = chat(vec![], vec![Arc::new(tool())], None).unwrap();
     assert!(offered["Chat"]["binding"]["options"].is_null());
@@ -300,11 +300,11 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
     let delta = reply
         .exchange(vec![ToolReply::error(reply.pending_calls()[0], "missing")])
         .unwrap();
-    let mut messages = vec![Message::user("old")];
+    let mut messages = vec![SharedItem::user("old")];
     messages.extend_from_slice(&delta);
     let effect = Effect::Chat {
         binding: binding(),
-        messages,
+        messages: messages.into(),
         after: Some((InferenceRoundId::new(3), 1)),
         tools: vec![Arc::new(tool())],
         round: InferenceRound::new(InferenceRoundId::new(5), InferenceRoundOrigin::Chat),

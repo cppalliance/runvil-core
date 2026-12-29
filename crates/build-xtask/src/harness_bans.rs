@@ -147,7 +147,7 @@ fn check_manifest(harness_dir: &Path, dir: &Path) -> Vec<String> {
 }
 
 /// Checks resolved `normal,build` graphs across `--all-features --target all`
-/// for Harness, Host and the independent journal (including its storage leaf).
+/// for Harness, Host, the independent journal and shared context and tools.
 #[must_use]
 pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
     let workspace = root.join("Cargo.toml");
@@ -180,10 +180,14 @@ pub(crate) fn resolved_family_graph_bans(root: &Path) -> Vec<String> {
             "Journal",
         ));
     }
-    let tools_dir = root.join("crates").join("runvil-tools");
-    for forbidden in [FORBIDDEN_PROMPT_DEPS, FORBIDDEN_HARNESS_GRAPH] {
+    let forbidden = [FORBIDDEN_PROMPT_DEPS, FORBIDDEN_HARNESS_GRAPH].concat();
+    for (package, label) in [("runvil-context", "Context"), ("runvil-tools", "Tools")] {
         violations.extend(check_resolved_graph(
-            root, &workspace, &tools_dir, forbidden, "Tools",
+            root,
+            &workspace,
+            &root.join("crates").join(package),
+            &forbidden,
+            label,
         ));
     }
     violations

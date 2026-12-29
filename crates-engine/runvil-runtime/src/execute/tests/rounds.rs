@@ -3,12 +3,13 @@
 //! every content event a round's answer reports - its thinking, its reply,
 //! its tool-call batch - holds the id its `Chat` effect held.
 
+use runvil_context::{InferenceRequest, InferenceResponse};
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
 use runvil_types::{
-    BlockContent, InferenceMetrics, InferenceRequest, InferenceResponse, InferenceRound,
-    InferenceRoundId, InferenceRoundOrigin, InferenceStopReason, MessageBlock, ModelDescriptor,
-    ModelId, ProviderReplayData, TokenUsage, ToolCall, ToolExecutor, ToolReply,
+    BlockContent, InferenceMetrics, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
+    InferenceStopReason, MessageBlock, ModelDescriptor, ModelId, ProviderReplayData, TokenUsage,
+    ToolCall, ToolExecutor, ToolReply,
 };
 
 use super::fixtures::echo_tool;
@@ -40,7 +41,7 @@ fn round(id: u64, origin: InferenceRoundOrigin) -> InferenceRound {
 fn thinking(result: MessageBlock, thought: &str) -> EffectAnswer {
     let completion = InferenceResponse::new(
         "test-model",
-        vec![Message::new(
+        vec![SharedItem::new(
             MessageRole::Assistant,
             vec![
                 MessageBlock::new(BlockContent::Reasoning {
@@ -181,7 +182,7 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
             Box::new(
                 InferenceResponse::new(
                     "gemini",
-                    vec![Message::new(
+                    vec![SharedItem::new(
                         MessageRole::Assistant,
                         vec![
                             MessageBlock::tool_call(call_1).with_replay(signature.clone()),
@@ -227,7 +228,7 @@ fn signed_turn() -> InferenceResponse {
 #[test]
 fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
     let mut output = signed_turn().output().to_vec();
-    let mut more = Message::new(
+    let more = SharedItem::new(
         MessageRole::Assistant,
         vec![
             MessageBlock::new(BlockContent::Reasoning {
@@ -244,8 +245,8 @@ fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
                     .expect("valid call"),
             ),
         ],
-    );
-    more.replay = Some(ProviderReplayData {
+    )
+    .with_replay(ProviderReplayData {
         provider: "anthropic".into(),
         format: "item.v1".into(),
         payload: json!("private-item"),
@@ -311,17 +312,17 @@ fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
     assert_eq!(text_of(result), "done");
     let requests = scripted.requests();
     assert_eq!(requests.len(), 4);
-    let mut expected = vec![Message::user("go")];
+    let mut expected = vec![SharedItem::user("go")];
     for request in &requests[1..3] {
         expected.extend_from_slice(&output);
         expected.extend([
-            Message::tool("toolu_7", "VERSION"),
-            Message::tool("another", "README"),
+            SharedItem::tool("toolu_7", "VERSION"),
+            SharedItem::tool("another", "README"),
         ]);
         assert_eq!(request.messages, expected);
     }
-    expected.push(Message::assistant("finished"));
-    expected.push(Message::user("next"));
+    expected.push(SharedItem::assistant("finished"));
+    expected.push(SharedItem::user("next"));
     assert_eq!(requests[3].messages, expected);
     let mixed_replies: Vec<_> = events
         .iter()
@@ -362,7 +363,7 @@ fn provider_only_turns_are_replayed_without_local_dispatch() {
     assert_eq!(trace.text(), "done");
     assert_eq!(
         scripted.requests()[1].messages,
-        [Message::user("go"), original, Message::user("again")]
+        [SharedItem::user("go"), original, SharedItem::user("again")]
     );
 }
 
@@ -408,7 +409,7 @@ fn interrupted_batches_never_reach_the_handler_or_the_list() {
 fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
     let mut output = signed_turn().output().to_vec();
     let rogue = ToolCall::from_parts("late", "unoffered", json!({})).expect("valid call");
-    output.push(Message::new(
+    output.push(SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::tool_call(rogue)],
     ));
@@ -449,7 +450,7 @@ fn failed_tool_results_keep_the_error_flag_across_loops() {
     let detail = requests[1].messages[2].content();
     assert!(detail.contains("Invalid arguments"), "{detail}");
     let turn = signed_turn();
-    let expected = Message::tool_reply(ToolReply::error(turn.pending_calls()[0], detail));
+    let expected = SharedItem::tool_reply(ToolReply::error(turn.pending_calls()[0], detail));
     for request in &scripted.requests()[1..] {
         assert_eq!(request.messages[2], expected);
     }

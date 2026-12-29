@@ -16,7 +16,8 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
     make_recorder_error,
 };
-use runvil_types::{BoxFuture, Error, InferenceResponse, ToolCall};
+use runvil_context::InferenceResponse;
+use runvil_types::{BoxFuture, Error, ToolCall};
 use serde_json::json;
 
 use super::{

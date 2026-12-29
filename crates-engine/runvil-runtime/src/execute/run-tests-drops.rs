@@ -6,8 +6,9 @@
 //! A `Timer` drop is covered for the timed `tasks.join_any` and
 //! `tasks.join` waits, and under a run cancel, where the drop wakes no one.
 
+use runvil_context::InferenceResponse;
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_types::{InferenceResponse, InferenceRoundId, InferenceRoundOrigin, ThinkingSupport};
+use runvil_types::{InferenceRoundId, InferenceRoundOrigin, ThinkingSupport};
 
 use super::*;
 use crate::test_support::scenario::{chat_answer, test_model_with};

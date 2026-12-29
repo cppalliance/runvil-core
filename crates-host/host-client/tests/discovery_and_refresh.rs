@@ -11,7 +11,8 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use host_client::{Broker, BrokerPool};
 use host_keys::{KeyStore, ModelSourceState};
-use runvil_types::{ErrorCode, InferenceOptions, InferenceRequest};
+use runvil_context::InferenceRequest;
+use runvil_types::{ErrorCode, InferenceOptions};
 
 #[tokio::test]
 async fn saved_local_server_discovery_and_refresh_enforce_latest_limit() {

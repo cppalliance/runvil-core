@@ -139,6 +139,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use futures_util::future::{AbortHandle, Abortable, Aborted, FutureExt as _};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use futures_util::task::AtomicWaker;
+use runvil_context::InferenceRequest;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
@@ -146,8 +147,8 @@ use runvil_engine::ids::{ChainId, Provenance, TaskId};
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Run, Step};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRequest, InferenceRoundOrigin, StreamEvent,
-    StreamEventSink, ToolId,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRoundOrigin, StreamEvent, StreamEventSink,
+    ToolId,
 };
 use tracing::Instrument as _;
 

@@ -1,46 +1,14 @@
-//! Message construction and role validation.
-
-use serde_json::json;
+//! Role names and block wire formats.
 
 use super::*;
 
 #[test]
-fn ordered_multimodal_blocks_survive_the_wire() {
-    let multimodal = Message::new(
-        MessageRole::User,
-        vec![
-            MessageBlock::text("look at this"),
-            MessageBlock::new(BlockContent::Image(ImageSource {
-                url: "data:image/png;base64,AAAA".into(),
-            })),
-        ],
-    );
-    let wire = json!({"role": "user", "blocks": [
-        { "type": "text", "text": "look at this" },
-        { "type": "image", "url": "data:image/png;base64,AAAA" },
-    ]});
-    assert_eq!(json!(multimodal), wire);
-    assert_eq!(
-        serde_json::from_value::<Message>(wire).expect("image and text"),
-        multimodal
-    );
-    assert_eq!(multimodal.content(), "");
-    assert_eq!(multimodal.visible_text(), "look at this");
-    let system = Message::system("be terse");
-    assert_eq!(system.content(), "be terse");
-    let plain = Message::user("hello");
-    assert_eq!(
-        json!(plain),
-        json!({ "role": "user", "blocks": [{"type":"text","text":"hello"}] }),
-    );
-}
-
-#[test]
-fn each_constructor_names_its_role() {
-    assert_eq!(Message::system("s").role(), MessageRole::System);
-    assert_eq!(Message::user("u").role(), MessageRole::User);
-    assert_eq!(Message::assistant("a").role(), MessageRole::Assistant);
-    assert_eq!(Message::tool("call_1", "t").role(), MessageRole::Tool);
+fn media_block_tags_describe_the_content() {
+    for kind in ["image", "document"] {
+        let wire = serde_json::json!({"type":kind, "url":"https://example.com/file"});
+        let block = serde_json::from_value::<MessageBlock>(wire.clone()).unwrap();
+        assert_eq!(serde_json::json!(block), wire);
+    }
 }
 
 #[test]

@@ -14,7 +14,8 @@ fn assert_offline(request: impl Future<Output = Result<String, runvil_types::Err
 
 #[test]
 fn text_prompt() {
-    use runvil_types::{Error, InferenceBroker, InferenceRequest, ModelId};
+    use runvil_context::{InferenceBroker, InferenceRequest};
+    use runvil_types::{Error, ModelId};
 
     async fn ask(broker: &dyn InferenceBroker, model: ModelId) -> Result<String, Error> {
         let request = InferenceRequest::prompt(model, "Which version do we ship?");
@@ -22,14 +23,14 @@ fn text_prompt() {
     }
 
     let model = ModelId::new("local", "reviewer").unwrap();
-    assert_offline(ask(&runvil_types::OfflineBroker, model));
+    assert_offline(ask(&runvil_context::OfflineBroker, model));
 }
 
 #[test]
 fn highest_effort() {
+    use runvil_context::InferenceRequest;
     use runvil_types::{
-        Error, InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, ThinkingEffort,
-        ThinkingSupport,
+        Error, InferenceOptions, ModelDescriptor, ModelId, ThinkingEffort, ThinkingSupport,
     };
 
     fn review() -> Result<InferenceRequest, Error> {
@@ -56,10 +57,8 @@ fn highest_effort() {
 
 #[test]
 fn tool_round() {
-    use runvil_types::{
-        Error, InferenceBroker, InferenceOptions, InferenceRequest, Message, ModelDescriptor,
-        ToolCall, ToolOffer, ToolReply,
-    };
+    use runvil_context::{Conversation, InferenceBroker, InferenceRequest, Record};
+    use runvil_types::{Error, InferenceOptions, ModelDescriptor, ToolCall, ToolOffer, ToolReply};
 
     async fn follow_up(
         broker: &dyn InferenceBroker,
@@ -67,10 +66,11 @@ fn tool_round() {
         tools: Vec<ToolOffer>,
         run_local: impl Fn(&ToolCall) -> ToolReply,
     ) -> Result<String, Error> {
-        let mut history = vec![Message::user("Check VERSION.")];
+        let mut history = Conversation::default();
+        history.push(Record::user("Check VERSION."))?;
         let request = InferenceRequest::new(
             info.id().clone(),
-            history.clone(),
+            history.project()?,
             tools,
             InferenceOptions::default(),
         )?
@@ -81,8 +81,8 @@ fn tool_round() {
             return Ok(reply.visible_text());
         }
         let replies = calls.into_iter().map(run_local).collect();
-        history.extend(reply.exchange(replies)?);
-        let next = request.with_messages(history)?;
+        history.append_exchange(&reply, replies)?;
+        let next = request.with_messages(history.project()?)?;
         Ok(broker.infer(next, None).await?.visible_text())
     }
 
@@ -93,7 +93,7 @@ fn tool_round() {
         None,
     );
     assert_offline(follow_up(
-        &runvil_types::OfflineBroker,
+        &runvil_context::OfflineBroker,
         &info,
         vec![],
         |call| ToolReply::error(call, "Permission denied"),

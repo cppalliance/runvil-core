@@ -1,9 +1,10 @@
 use crate::test_support::{assistant, body, call, request};
 use crate::{Dialect::OpenAi, encode_request};
+use runvil_context::{InferenceRequest, SharedItem};
 use runvil_types::{
-    BlockContent, ErrorCode, ErrorFact, ImageSource, InferenceOptions, InferenceRequest, Message,
-    MessageBlock, MessageRole, ModelId, ProviderReplayData, SamplingTemperature, ThinkingRequest,
-    ToolCall, ToolDescriptor, ToolExecutor, ToolOffer, ToolReply,
+    BlockContent, ErrorCode, ErrorFact, ImageSource, InferenceOptions, MessageBlock, MessageRole,
+    ModelId, ProviderReplayData, SamplingTemperature, ThinkingRequest, ToolCall, ToolDescriptor,
+    ToolExecutor, ToolOffer, ToolReply,
 };
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
@@ -132,14 +133,14 @@ fn adjacent_user_and_assistant_fragments_use_different_separators() {
     let encoded = body(
         OpenAi,
         vec![
-            Message::system("rule"),
-            Message::system("two"),
-            Message::user("draft"),
-            Message::user(""),
-            Message::user("text"),
-            Message::assistant("do"),
-            Message::assistant("ne"),
-            Message::user("next"),
+            SharedItem::system("rule"),
+            SharedItem::system("two"),
+            SharedItem::user("draft"),
+            SharedItem::user(""),
+            SharedItem::user("text"),
+            SharedItem::assistant("do"),
+            SharedItem::assistant("ne"),
+            SharedItem::user("next"),
         ],
     );
     assert_eq!(
@@ -161,14 +162,14 @@ fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
         })
     };
     let history = request(vec![
-        Message::user("calculate"),
+        SharedItem::user("calculate"),
         assistant(vec![
             thought("first"),
             MessageBlock::text("one"),
             thought("second"),
             MessageBlock::text("two"),
         ]),
-        Message::user("continue"),
+        SharedItem::user("continue"),
     ]);
     let body = crate::encode_for_provider("mistral", OpenAi, &history).unwrap();
     assert_eq!(
@@ -189,7 +190,7 @@ fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
     }
     let misplaced = request(vec![
         assistant(vec![call("id", "f"), thought("too late")]),
-        Message::tool("id", "ok"),
+        SharedItem::tool("id", "ok"),
     ]);
     assert!(crate::encode_for_provider("mistral", OpenAi, &misplaced).is_err());
 }
@@ -205,7 +206,7 @@ fn mistral_signature_and_closed_flag_belong_on_the_thinking_chunk() {
         payload: json!({"signature":"sig","closed":true}),
     });
     let mut turn = vec![assistant(vec![thought, MessageBlock::text("answer")])];
-    let encode = |provider: &str, messages: &[Message]| {
+    let encode = |provider: &str, messages: &[SharedItem]| {
         crate::encode_for_provider(provider, OpenAi, &request(messages.to_vec()))
     };
     assert_eq!(
@@ -222,7 +223,9 @@ fn mistral_signature_and_closed_flag_belong_on_the_thinking_chunk() {
         json!({"closed":"false"}),
         json!({"closed":true,"other":"extra"}),
     ] {
-        turn[0].blocks[0].replay.as_mut().unwrap().payload = invalid;
+        let mut blocks: Vec<_> = turn[0].blocks.iter().map(|b| (**b).clone()).collect();
+        blocks[0].replay.as_mut().unwrap().payload = invalid;
+        turn[0] = assistant(blocks);
         assert!(encode("mistral", &turn).is_err());
     }
 }
@@ -233,14 +236,14 @@ fn typed_multimodal_parts_use_openai_content_arrays() {
     let encoded = body(
         OpenAi,
         vec![
-            Message::new(
+            SharedItem::new(
                 MessageRole::User,
                 vec![
                     MessageBlock::text("look"),
                     MessageBlock::new(BlockContent::Image(ImageSource { url: url.into() })),
                 ],
             ),
-            Message::user("now"),
+            SharedItem::user("now"),
         ],
     );
     assert_eq!(
@@ -283,7 +286,7 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
         ToolDescriptor::new("echo", "Echo.", json!({"type":"object"})).with_pack("example/test");
     let req = InferenceRequest::new(
         ModelId::new("test", "m").unwrap(),
-        vec![Message::user("go")],
+        vec![SharedItem::user("go")],
         vec![ToolOffer::from(&fetch), ToolOffer::from(&echo)],
         InferenceOptions {
             temperature: Some(SamplingTemperature::new(0.0).unwrap()),
@@ -325,7 +328,7 @@ fn invalid_wire_names_schemas_and_collisions_fail_at_request_construction() {
     let build = |tools: Vec<ToolDescriptor>| {
         InferenceRequest::new(
             ModelId::new("test", "m").unwrap(),
-            vec![Message::user("go")],
+            vec![SharedItem::user("go")],
             tools.iter().map(ToolOffer::from).collect(),
             InferenceOptions::default(),
         )
@@ -359,14 +362,14 @@ fn replayed() -> Value {
     body(
         OpenAi,
         vec![
-            Message::user("go"),
-            Message::assistant("checking"),
+            SharedItem::user("go"),
+            SharedItem::assistant("checking"),
             assistant(vec![
                 MessageBlock::tool_call(first),
                 MessageBlock::tool_call(second),
             ]),
-            Message::tool("call_1", "echoed: one"),
-            Message::tool_reply(failed),
+            SharedItem::tool("call_1", "echoed: one"),
+            SharedItem::tool_reply(failed),
         ],
     )
 }
@@ -398,7 +401,7 @@ fn compatibility_signatures_require_the_exact_format_position_and_payload_size()
     let encode = |data| {
         let history = vec![
             assistant(vec![call("id", "f").with_replay(data)]),
-            Message::tool("id", "ok"),
+            SharedItem::tool("id", "ok"),
         ];
         encode_request(OpenAi, &request(history))
     };
@@ -437,12 +440,12 @@ fn unrepresentable_calls_and_untyped_messages_are_rejected() {
         ])],
         vec![
             assistant(vec![call("id", "f"), MessageBlock::text("after")]),
-            Message::tool("id", "done"),
+            SharedItem::tool("id", "done"),
         ],
     ] {
         assert!(encode_request(OpenAi, &request(history)).is_err());
     }
     for malformed in [json!("hello"), json!({"content":"hi"})] {
-        assert!(serde_json::from_value::<Message>(malformed).is_err());
+        assert!(serde_json::from_value::<SharedItem>(malformed).is_err());
     }
 }

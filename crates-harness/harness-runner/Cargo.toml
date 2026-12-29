@@ -13,6 +13,7 @@ publish = false
 # the run's cancel.
 futures-util.workspace = true
 # Shared model, tool, streaming, and error types.
+runvil-context.workspace = true
 runvil-types.workspace = true
 # Shared loads, Host attachments, run handles and installation reports.
 host-plugins.workspace = true

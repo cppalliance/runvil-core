@@ -2,9 +2,10 @@ use crate::{
     BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, apply_profile, decode_reply,
     provider_by_name,
 };
+use runvil_context::{InferenceRequest, SharedItem};
 use runvil_types::{
-    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, InferenceStopReason, Message,
-    ModelDescriptor, ModelId, StreamEvent, ThinkingRequest, ToolOffer, ToolReply,
+    ErrorCode, ErrorFact, InferenceOptions, InferenceStopReason, ModelDescriptor, ModelId,
+    StreamEvent, ThinkingRequest, ToolOffer, ToolReply,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ fn route(id: &str, url: &str) -> Endpoint {
 fn encode(
     ep: &Endpoint,
     name: &str,
-    msgs: Vec<Message>,
+    msgs: Vec<SharedItem>,
     options: InferenceOptions,
 ) -> Result<Value, runvil_types::Error> {
     let id = ModelId::new(ep.id(), name).unwrap();
@@ -80,12 +81,12 @@ fn ordered_round_trip_and_endpoint_ownership() {
         ToolReply::error(calls[1], "failed"),
         ToolReply::text(calls[0], "ok"),
     ];
-    let mut msgs = vec![Message::system("sys"), Message::user("question")];
+    let mut msgs = vec![SharedItem::system("sys"), SharedItem::user("question")];
     msgs.extend(reply.exchange(results.clone()).unwrap());
-    let restored: Vec<Message> =
+    let restored: Vec<SharedItem> =
         serde_json::from_value(serde_json::to_value(&msgs).unwrap()).unwrap();
     let send =
-        |e: &Endpoint, m: &str, v: Vec<Message>| encode(e, m, v, InferenceOptions::default());
+        |e: &Endpoint, m: &str, v: Vec<SharedItem>| encode(e, m, v, InferenceOptions::default());
     let wire = send(&ep, "gpt-5.4-mini", restored.clone()).unwrap();
     assert_eq!(
         wire["input"],
@@ -222,7 +223,7 @@ fn invalid_terminals_never_authorize_work() {
 #[test]
 fn controls_distinguish_off_default_and_explicit_effort() {
     let ep = route("lab", "https://example.test");
-    let send = |name, opts| encode(&ep, name, vec![Message::user("hi")], opts);
+    let send = |name, opts| encode(&ep, name, vec![SharedItem::user("hi")], opts);
     let opts = InferenceOptions::default();
     assert!(
         send("gpt-5.4", opts.clone())

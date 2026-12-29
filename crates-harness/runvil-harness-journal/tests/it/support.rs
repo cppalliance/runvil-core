@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::harness::{DiscardRecorder, Record, RecordObserver, RunId, StopAt, Timer};
 use runvil_harness::vfs::{Op, Origin, Policy, Verdict, VfsPath, VfsRef};
 use runvil_harness::{Harness, Host, PromptFinder, RunControl, RunReport, RunSetup};
 use runvil_harness_journal::{Journal, Launch, Session};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{
-    BlockContent, BoxFuture, ClientTimings, Error, ErrorCode, InferenceBroker, InferenceMetrics,
-    InferenceRequest, InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole,
-    ModelCatalog, ModelDescriptor, ModelId, ProviderReplayData, StreamEventSink, ThinkingSupport,
-    Timestamp, ToolCall,
+    BlockContent, BoxFuture, ClientTimings, Error, ErrorCode, InferenceMetrics,
+    InferenceStopReason, MessageBlock, MessageRole, ModelCatalog, ModelDescriptor, ModelId,
+    ProviderReplayData, StreamEventSink, ThinkingSupport, Timestamp, ToolCall,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -625,7 +625,7 @@ impl InferenceBroker for Script {
                 Some(Reply::Text(text) | Reply::Held(text)) => {
                     let metrics =
                         InferenceMetrics::new().with_client(Some(ClientTimings::new(AWKWARD)));
-                    let output = Message::new(
+                    let output = SharedItem::new(
                         MessageRole::Assistant,
                         vec![
                             MessageBlock::new(BlockContent::Reasoning {
@@ -919,7 +919,7 @@ fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<InferenceResponse
         .collect::<Result<Vec<_>, _>>()?;
     InferenceResponse::new(
         MODEL,
-        vec![Message::new(MessageRole::Assistant, blocks)],
+        vec![SharedItem::new(MessageRole::Assistant, blocks)],
         InferenceStopReason::ToolCalls,
     )
 }

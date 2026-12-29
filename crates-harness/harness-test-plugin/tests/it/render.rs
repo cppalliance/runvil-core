@@ -9,11 +9,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunReport, RunSetup};
 use runvil_types::{
-    BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
-    ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport, ToolCall,
+    BoxFuture, Error, ModelCatalog, ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport,
+    ToolCall,
 };
 use serde_json::json;
 

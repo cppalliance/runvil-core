@@ -1,12 +1,14 @@
 //! Chat Completions request encoding. Keep ordinary messages in string form.
 
-use crate::{Dialect, apply_profile};
+use crate::{Dialect, apply_profile, writer::Json};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, Error, InferenceOptions, Message, MessageRole, ModelDescriptor, ModelId,
+    BlockContent, Error, InferenceOptions, MessageRole, ModelDescriptor, ModelId,
     ThinkingActivation, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolOffer, ToolReply,
     ToolReplyPart,
 };
-use serde_json::{Value, json};
+use serde::Serialize;
+use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Switch {
@@ -43,56 +45,83 @@ pub(crate) fn apply_defaults(provider: &str, info: &mut ModelDescriptor) {
 pub(crate) fn request(
     provider: &str,
     model_id: &ModelId,
-    messages_in: &[Message],
+    messages_in: &[SharedItem],
     tools: &[ToolOffer],
     options: &InferenceOptions,
     deployment: Option<&ModelDescriptor>,
-) -> Result<Value, Error> {
-    let mut body = json!({
-        "model":model_id.name(),
-        "stream":true,
-        "stream_options":{"include_usage":true}
-    });
-    let mut messages = Vec::new();
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut body = Json::new(out);
+    body.raw(r#"{"model":"#);
+    body.string(model_id.name());
+    body.raw(r#","stream":true,"stream_options":{"include_usage":true},"messages":["#);
+    let mut first = true;
     for group in messages_in.chunk_by(|a, b| a.role == b.role) {
         if group[0].role == MessageRole::Tool {
             for block in group.iter().flat_map(|m| &m.blocks) {
                 if let BlockContent::ToolReply(result) = &block.kind {
-                    messages.push(tool_message(result)?);
+                    separate(&mut body, &mut first);
+                    tool_message(&mut body, result)?;
                 }
             }
         } else {
-            messages.push(message(provider, group)?);
+            separate(&mut body, &mut first);
+            message(&mut body, provider, group)?;
         }
     }
-    body["messages"] = Value::Array(messages);
+    body.raw("]");
     if !tools.is_empty() {
-        body["tools"] = tools.iter().map(|tool| json!({
-            "type":"function",
-            "function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}
-        })).collect();
-        body["tool_choice"] = json!("auto");
+        body.raw(r#","tools":["#);
+        for (index, tool) in tools.iter().enumerate() {
+            if index != 0 {
+                body.raw(",");
+            }
+            body.raw(r#"{"type":"function","function":{"name":"#);
+            body.string(&tool.name);
+            body.raw(r#","description":"#);
+            body.string(&tool.description);
+            body.raw(r#","parameters":"#);
+            body.value(&tool.input_schema);
+            body.raw("}}");
+        }
+        body.raw(r#"],"tool_choice":"auto""#);
     }
     if let Some(value) = options.temperature {
-        body["temperature"] = json!(value);
+        field(&mut body, "temperature", &value);
     }
     if let Some(value) = options.max_tokens {
-        let field = if provider == "openai" {
+        let name = if provider == "openai" {
             "max_completion_tokens"
         } else {
             "max_tokens"
         };
-        body[field] = json!(value);
+        field(&mut body, name, &value);
     }
     if let Some(mode) = options.thinking {
         if deployment.is_some_and(|info| info.controls.verified_template_switch) {
-            body["chat_template_kwargs"] =
-                json!({"enable_thinking": mode == ThinkingRequest::Enabled});
+            body.raw(r#","chat_template_kwargs":{"enable_thinking":"#);
+            body.value(&(mode == ThinkingRequest::Enabled));
+            body.raw("}");
         } else {
             reasoning(provider, model_id, options, deployment, mode, &mut body)?;
         }
     }
-    Ok(body)
+    body.raw("}");
+    body.finish()
+}
+
+fn separate(out: &mut Json<'_>, first: &mut bool) {
+    if !*first {
+        out.raw(",");
+    }
+    *first = false;
+}
+
+fn field<T: Serialize + ?Sized>(out: &mut Json<'_>, name: &str, value: &T) {
+    out.raw(",");
+    out.string(name);
+    out.raw(":");
+    out.value(value);
 }
 
 fn reasoning(
@@ -101,7 +130,7 @@ fn reasoning(
     options: &InferenceOptions,
     deployment: Option<&ModelDescriptor>,
     mode: ThinkingRequest,
-    body: &mut Value,
+    body: &mut Json<'_>,
 ) -> Result<(), Error> {
     use ThinkingRequest::{Adaptive, Disabled, Enabled};
 
@@ -129,38 +158,44 @@ fn reasoning(
     }
     match (provider, mode, effort, options.thinking_budget) {
         ("openrouter", Enabled, Some(level), None) => {
-            body["reasoning"] = json!({"effort":level});
+            body.raw(r#","reasoning":{"effort":"#);
+            body.value(level);
+            body.raw("}");
         }
         ("openrouter", Enabled, None, Some(tokens)) => {
-            body["reasoning"] = json!({"max_tokens":tokens});
+            body.raw(r#","reasoning":{"max_tokens":"#);
+            body.value(&tokens);
+            body.raw("}");
         }
         ("openrouter", Enabled | Disabled, None, None) => {
-            body["reasoning"] = json!({"enabled":enabled});
+            body.raw(r#","reasoning":{"enabled":"#);
+            body.value(&enabled);
+            body.raw("}");
         }
         ("deepseek", Enabled | Disabled, level, None) => {
-            body["thinking"] = json!({"type":toggle});
+            thinking(body, toggle);
             if let Some(level) = level {
-                body["reasoning_effort"] = json!(level);
+                field(body, "reasoning_effort", level);
             }
         }
         ("qwen", Enabled | Disabled, None, budget) => {
-            body["enable_thinking"] = json!(enabled);
+            field(body, "enable_thinking", &enabled);
             if let Some(tokens) = budget {
-                body["thinking_budget"] = json!(tokens);
+                field(body, "thinking_budget", &tokens);
             }
         }
         ("qwen", Enabled, Some(level), None) => {
-            body["enable_thinking"] = json!(true);
-            body["reasoning_effort"] = json!(level);
+            field(body, "enable_thinking", &true);
+            field(body, "reasoning_effort", level);
         }
         (_, Enabled | Disabled, None, None) if wire == Switch::Kimi => {
-            body["thinking"] = json!({"type":toggle});
+            thinking(body, toggle);
         }
         ("minimax", Adaptive | Enabled | Disabled, level, None) => {
             let kind = if enabled { "adaptive" } else { "disabled" };
-            body["thinking"] = json!({"type":kind});
+            thinking(body, kind);
             if let Some(level) = level {
-                body["reasoning_effort"] = json!(level);
+                field(body, "reasoning_effort", level);
             }
         }
         ("openai" | "xai" | "cohere" | "groq" | "stepfun", Disabled, None, None) => {
@@ -175,13 +210,13 @@ fn reasoning(
                     ));
                 }
                 Some(ThinkingSupport::Switchable) | None => {
-                    body["reasoning_effort"] = json!("none");
+                    field(body, "reasoning_effort", "none");
                 }
             }
         }
         (_, Enabled, level, None) if matches!(wire, Switch::Effort | Switch::Kimi) => {
             if let Some(level) = level {
-                body["reasoning_effort"] = json!(level);
+                field(body, "reasoning_effort", level);
             } else {
                 // Omission only enables thinking on a known default-on route.
                 let (thinking, default_on) = facts();
@@ -208,115 +243,145 @@ fn reasoning(
     Ok(())
 }
 
-fn tool_message(result: &ToolReply) -> Result<Value, Error> {
-    let mut texts = Vec::new();
-    for part in &result.content {
-        let ToolReplyPart::Text { text } = part else {
-            return Err(Error::invalid_request(
-                "Chat Completions requires text tool results",
-            ));
-        };
-        texts.push(text.as_str());
-    }
-    let text = texts.join("\n");
-    // The protocol has no error bit on a tool message. Keep the distinction
-    // in the tool output, not in an unrecognized top-level field.
-    let content = if result.is_error {
-        json!({"error":text}).to_string()
-    } else {
-        text
-    };
-    Ok(json!({"role":"tool","tool_call_id":result.call_id,"content":content}))
+fn thinking(out: &mut Json<'_>, kind: &str) {
+    out.raw(r#","thinking":{"type":"#);
+    out.string(kind);
+    out.raw("}");
 }
 
-fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
+// Serde streams Display fragments through its string escaper even when the
+// entire error object is itself encoded as a JSON string.
+struct ToolText<'a>(&'a [ToolReplyPart]);
+
+impl fmt::Display for ToolText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, part) in self.0.iter().enumerate() {
+            if index != 0 {
+                f.write_str("\n")?;
+            }
+            if let ToolReplyPart::Text { text } = part {
+                f.write_str(text)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn tool_message(out: &mut Json<'_>, result: &ToolReply) -> Result<(), Error> {
+    #[derive(Serialize)]
+    struct Failure<'a> {
+        error: fmt::Arguments<'a>,
+    }
+
+    if result
+        .content
+        .iter()
+        .any(|p| !matches!(p, ToolReplyPart::Text { .. }))
+    {
+        return Err(Error::invalid_request(
+            "Chat Completions requires text tool results",
+        ));
+    }
+    out.raw(r#"{"role":"tool","tool_call_id":"#);
+    out.string(&result.call_id);
+    out.raw(r#","content":"#);
+    let text = ToolText(&result.content);
+    if result.is_error {
+        out.quoted_json(&Failure {
+            error: format_args!("{text}"),
+        });
+    } else {
+        out.value(&format_args!("{text}"));
+    }
+    out.raw("}");
+    Ok(())
+}
+
+fn message(out: &mut Json<'_>, provider: &str, group: &[SharedItem]) -> Result<(), Error> {
     let role = group[0].role;
     let mistral = provider == "mistral" && role == MessageRole::Assistant;
-    let mut value = json!({"role":role});
-    let mut calls = Vec::new();
-    let mut parts = Vec::new();
-    let mut text = String::new();
-    let mut reasoning = String::new();
-    let mut refusal = String::new();
-    let multipart = group.iter().flat_map(|m| &m.blocks).any(|b| {
+    let blocks = || group.iter().flat_map(|m| &m.blocks);
+    let multipart = blocks().any(|b| {
         matches!(b.kind, BlockContent::Image(_) | BlockContent::Document(_))
             || (mistral && matches!(b.kind, BlockContent::Reasoning { .. }))
     });
+    out.raw(r#"{"role":"#);
+    out.value(&role);
+    out.raw(r#","content":"#);
+    if multipart {
+        out.raw("[");
+    } else {
+        out.open_string();
+    }
+    let mut first_part = true;
+    let mut has_text = false;
+    let mut has_reasoning = false;
+    let mut has_refusal = false;
+    let mut has_calls = false;
     for item in group {
-        if role != MessageRole::Assistant && !parts.is_empty() {
-            parts.push(json!({"type":"text","text":"\n\n"}));
+        if role != MessageRole::Assistant && !first_part {
+            out.raw(r#",{"type":"text","text":"\n\n"}"#);
         }
-        if role != MessageRole::Assistant
-            && !text.is_empty()
-            && item
-                .blocks
-                .iter()
-                .any(|b| matches!(&b.kind, BlockContent::Text {text,..} if !text.is_empty()))
-        {
-            text.push_str("\n\n");
-        }
+        let mut paragraph = role != MessageRole::Assistant && has_text;
         for block in &item.blocks {
             match &block.kind {
-                BlockContent::Text { text: piece, .. }
-                    if calls.is_empty() && refusal.is_empty() =>
-                {
+                BlockContent::Text { text, .. } if !has_calls && !has_refusal => {
                     if multipart {
-                        parts.push(json!({"type":"text","text":piece}));
-                    } else {
-                        text.push_str(piece);
+                        separate(out, &mut first_part);
+                        out.raw(r#"{"type":"text","text":"#);
+                        out.string(text);
+                        out.raw("}");
+                    } else if !text.is_empty() {
+                        if paragraph {
+                            out.fragment("\n\n");
+                            paragraph = false;
+                        }
+                        out.fragment(text);
+                        has_text = true;
                     }
                 }
                 BlockContent::Image(image) if role == MessageRole::User => {
-                    parts.push(json!({"type":"image_url","image_url":{"url":image.url}}));
+                    separate(out, &mut first_part);
+                    out.raw(r#"{"type":"image_url","image_url":{"url":"#);
+                    out.string(&image.url);
+                    out.raw("}}");
                 }
                 BlockContent::Document(doc)
                     if role == MessageRole::User && doc.url.starts_with("data:") =>
                 {
-                    parts.push(
-                        json!({"type":"file","file":{"filename":"document","file_data":doc.url}}),
-                    );
+                    separate(out, &mut first_part);
+                    out.raw(r#"{"type":"file","file":{"filename":"document","file_data":"#);
+                    out.string(&doc.url);
+                    out.raw("}}");
                 }
                 // Mistral replays the complete ordered chunk list, including
                 // a thinking-only prefix to a tool call.
                 BlockContent::Reasoning { text: Some(piece) }
-                    if mistral && calls.is_empty() && refusal.is_empty() =>
+                    if mistral && !has_calls && !has_refusal =>
                 {
-                    let mut chunk = json!({
-                        "type":"thinking","thinking":[{"type":"text","text":piece}]
-                    });
+                    separate(out, &mut first_part);
+                    out.raw(r#"{"type":"thinking","thinking":[{"type":"text","text":"#);
+                    out.string(piece);
+                    out.raw("}]");
                     if let Some(data) = &block.replay {
                         for key in ["signature", "closed"] {
                             if let Some(value) = data.payload.get(key) {
-                                chunk[key] = value.clone();
+                                field(out, key, value);
                             }
                         }
                     }
-                    parts.push(chunk);
+                    out.raw("}");
                 }
                 BlockContent::Reasoning { text: Some(piece) }
-                    if block.replay.is_none()
-                        && calls.is_empty()
-                        && text.is_empty()
-                        && refusal.is_empty() =>
+                    if block.replay.is_none() && !has_calls && !has_text && !has_refusal =>
                 {
-                    reasoning.push_str(piece);
+                    has_reasoning |= !piece.is_empty();
                 }
-                BlockContent::Refusal { text: piece } if calls.is_empty() => {
-                    refusal.push_str(piece);
+                BlockContent::Refusal { text } if !has_calls => {
+                    has_refusal |= !text.is_empty();
                 }
                 BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
-                    let mut item = json!({"type":"function","id":call.id,"function":{
-                        "name":call.name,"arguments":call.arguments().to_json_string()
-                    }});
-                    if let Some(data) = &block.replay {
-                        let target = if data.format == "google_thought_signature.v1" {
-                            &mut item["extra_content"]["google"]
-                        } else {
-                            &mut item
-                        };
-                        target["thought_signature"] = data.payload["signature"].clone();
-                    }
-                    calls.push(item);
+                    has_calls = true;
                 }
                 _ => {
                     return Err(Error::invalid_request(
@@ -326,21 +391,61 @@ fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
             }
         }
     }
-    value["content"] = if multipart {
-        Value::Array(parts)
+    if multipart {
+        out.raw("]");
     } else {
-        Value::String(text)
-    };
-    if !reasoning.is_empty() {
-        value["reasoning_content"] = Value::String(reasoning);
+        out.close_string();
     }
-    if !refusal.is_empty() {
-        value["refusal"] = Value::String(refusal);
+    if has_reasoning {
+        out.raw(r#","reasoning_content":"#);
+        out.open_string();
+        for block in blocks() {
+            if let BlockContent::Reasoning { text: Some(text) } = &block.kind {
+                out.fragment(text);
+            }
+        }
+        out.close_string();
     }
-    if !calls.is_empty() {
-        value["tool_calls"] = Value::Array(calls);
+    if has_refusal {
+        out.raw(r#","refusal":"#);
+        out.open_string();
+        for block in blocks() {
+            if let BlockContent::Refusal { text } = &block.kind {
+                out.fragment(text);
+            }
+        }
+        out.close_string();
     }
-    Ok(value)
+    if has_calls {
+        out.raw(r#","tool_calls":["#);
+        let mut first = true;
+        for block in blocks() {
+            let BlockContent::ToolCall(call) = &block.kind else {
+                continue;
+            };
+            separate(out, &mut first);
+            out.raw(r#"{"type":"function","id":"#);
+            out.string(&call.id);
+            out.raw(r#","function":{"name":"#);
+            out.string(&call.name);
+            out.raw(r#","arguments":"#);
+            out.quoted_json(&call.arguments);
+            out.raw("}");
+            if let Some(data) = &block.replay {
+                if data.format == "google_thought_signature.v1" {
+                    out.raw(r#","extra_content":{"google":{"thought_signature":"#);
+                    out.value(&data.payload["signature"]);
+                    out.raw("}}");
+                } else {
+                    field(out, "thought_signature", &data.payload["signature"]);
+                }
+            }
+            out.raw("}");
+        }
+        out.raw("]");
+    }
+    out.raw("}");
+    Ok(())
 }
 
 #[cfg(test)]

@@ -158,8 +158,8 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
 
 #[test]
 fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
+    use runvil_context::InferenceResponse;
     use runvil_harness::effect::EffectAnswer;
-    use runvil_types::InferenceResponse;
 
     let mut db = Db::open(Path::new(":memory:")).unwrap();
     let run = start(&mut db, &manifest(), None).unwrap();

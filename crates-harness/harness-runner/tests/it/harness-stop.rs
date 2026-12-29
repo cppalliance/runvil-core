@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use harness_runner::recorder::MemoryRecorder;
-use runvil_types::{Error, InferenceResponse, ToolCall};
+use runvil_context::InferenceResponse;
+use runvil_types::{Error, ToolCall};
 use serde_json::json;
 
 use super::{

@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{Lua, UserData, UserDataMethods, Value, Variadic};
+use runvil_context::{Conversation, InferenceResponse, Projection, Record, Rewrite};
 use runvil_engine_types::model_checks::input_digest;
-use runvil_types::{Error, InferenceRoundId, Message, MessageRole, ModelDescriptor};
-use serde_json::{Map, Value as Json};
+use runvil_types::{InferenceRoundId, MessageRole, ModelDescriptor, ToolReply};
+use serde_json::Value as Json;
 
 use crate::bindings::{OfferMode, RenderedTools, ToolBinding};
 use crate::data::data_of;
 use crate::error::{self, Result, author_refusal, make_lua_runtime_error};
-use crate::projection::project_messages;
-use crate::protocol::{MessageRecord, parse_record};
+use crate::protocol::parse_record;
 use crate::walk_budget::WalkBudget;
 
 /// Assignment refusal for the protected context global.
@@ -35,22 +35,13 @@ pub(crate) fn install_messages(lua: &Lua, list: &MessageList) -> Result<()> {
 #[derive(Clone, Debug, Default)]
 pub struct MessageList(Arc<Mutex<ListState>>);
 
-/// The refusal of an edit that would put the system record at the 1-based
-/// `index` behind a non-system record, which leaves the list unchanged.
-pub(crate) fn make_late_system_error(index: usize) -> Error {
-    make_lua_runtime_error(format!(
-        "messages[{index}] is a system message after a non-system message; system messages \
-         lead the list"
-    ))
-}
-
 /// What a list holds.
 #[derive(Debug, Default)]
 struct ListState {
     /// The records, in order, shared with snapshots.
-    records: Vec<Arc<MessageRecord>>,
+    conversation: Conversation,
     /// The last issued send: its round, model, and wire request.
-    last_send: Option<(InferenceRoundId, Option<ModelDescriptor>, Vec<Message>)>,
+    last_send: Option<(InferenceRoundId, Option<ModelDescriptor>, Projection)>,
     /// Attached at the first successful build and never detached.
     rendered: Option<Arc<RenderedTools>>,
     /// The section VM's flag set while `models.loop` runs.
@@ -79,45 +70,28 @@ impl MessageList {
         self.state().loop_running.store(running, Ordering::Relaxed);
     }
 
-    /// Returns a clone of the shared records, for compaction planning.
-    #[must_use]
-    pub(crate) fn records_shared(&self) -> Vec<Arc<MessageRecord>> {
-        self.state().records.clone()
-    }
-
-    /// Identifies the actual records used for compaction, including metadata,
-    /// original assistant output, tool ids and error status lost in projection.
+    /// Identifies the complete input, including aliases, summary markers and replay.
     ///
     /// # Errors
     /// Returns a recorder failure if the records cannot be serialized.
     pub fn input_digest(&self) -> Result<String> {
-        let state = self.state();
-        input_digest(&state.records)
+        input_digest(&self.snapshot().records())
     }
 
-    /// Replaces the list's records wholesale; the last send and the frozen
-    /// sets stay.
-    pub(crate) fn set_records(&self, records: Vec<Arc<MessageRecord>>) {
-        self.state().records = records;
-    }
-
-    /// Returns a copy of the records in order, for a round's projection.
+    /// Shallow record handles in conversation order.
     #[must_use]
-    pub fn to_records(&self) -> Vec<MessageRecord> {
-        self.state()
-            .records
-            .iter()
-            .map(|record| MessageRecord::clone(record))
-            .collect()
+    pub fn to_records(&self) -> Vec<Record> {
+        self.snapshot().records().to_vec()
     }
 
-    /// Projects the list's records under the lock without deep-cloning
-    /// [`MessageRecord`] values.
+    /// Freeze the current conversation, then validate outside the section lock.
     ///
     /// # Errors
-    /// Returns a Lua error if calls and results do not pair.
-    pub fn project(&self) -> Result<Vec<Message>> {
-        project_messages(&self.state().records)
+    /// Reports invalid fragment combinations and incomplete tool batches.
+    pub fn project(&self) -> Result<Projection> {
+        self.snapshot()
+            .project()
+            .map_err(|error| make_lua_runtime_error(error.message))
     }
 
     /// Whether a loop would start without any messages.
@@ -126,85 +100,39 @@ impl MessageList {
         self.len() == 0
     }
 
-    /// How many records the list holds.
     fn len(&self) -> usize {
-        self.state().records.len()
+        self.state().conversation.records().len()
     }
 
-    /// Returns one unique tool-call id for each id in `raw`, preserving every
-    /// id that neither this list nor an earlier entry in `raw` already holds
-    /// and adding a numeric suffix (`_2`, `_3`, ...) to each collision.
-    pub(crate) fn unique_tool_call_ids<'a>(
+    pub(crate) fn push(&self, record: Record) -> Result<()> {
+        self.state()
+            .conversation
+            .push(record)
+            .map_err(|error| make_lua_runtime_error(error.message))
+    }
+
+    pub(crate) fn append_exchange(
         &self,
-        raw: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<String> {
-        let state = self.state();
-        let raw = raw.into_iter();
-        let (lower, _) = raw.size_hint();
-        let mut out: Vec<String> = Vec::with_capacity(lower);
-        for id in raw {
-            let taken = |candidate: &str| {
-                out.iter().any(|prev| prev == candidate)
-                    || state.records.iter().any(|record| {
-                        record.tool_call_id.as_deref() == Some(candidate)
-                            || record.tool_calls.iter().any(|call| call.id == candidate)
-                    })
-            };
-            if !taken(id) {
-                out.push(id.to_owned());
-                continue;
-            }
-            let mut suffix = 2u64;
-            loop {
-                let candidate = format!("{id}_{suffix}");
-                if !taken(&candidate) {
-                    out.push(candidate);
-                    break;
-                }
-                suffix += 1;
-            }
+        response: &InferenceResponse,
+        replies: Vec<ToolReply>,
+    ) -> Result<()> {
+        self.state().conversation.append_exchange(response, replies)
+    }
+
+    pub(crate) fn apply(&self, rewrite: Rewrite) -> Result<()> {
+        self.state()
+            .conversation
+            .apply(rewrite)
+            .map_err(|error| make_lua_runtime_error(error.to_string()))
+    }
+
+    #[cfg(test)]
+    fn set_records(&self, records: Vec<Record>) {
+        let mut conversation = Conversation::default();
+        for record in records {
+            conversation.push(record).unwrap();
         }
-        out
-    }
-
-    /// Appends `record`. A system record after any non-system record is
-    /// refused.
-    ///
-    /// # Errors
-    /// Returns the [`make_late_system_error`] refusal naming a late system record's
-    /// position.
-    pub(crate) fn push(&self, record: MessageRecord) -> Result<()> {
-        self.push_shared(Arc::new(record))
-    }
-
-    /// Appends an already-shared record, refusing a system record after any
-    /// non-system record.
-    pub(crate) fn push_shared(&self, record: Arc<MessageRecord>) -> Result<()> {
-        self.extend_shared(vec![record])
-    }
-
-    /// Publish the complete exchange under one lock, after checking every
-    /// record. A refused append never leaves a partial assistant turn.
-    pub(crate) fn extend_shared(&self, records: Vec<Arc<MessageRecord>>) -> Result<()> {
-        let mut state = self.state();
-        if records
-            .iter()
-            .any(|record| record.role == MessageRole::System)
-        {
-            let mut leading = state
-                .records
-                .iter()
-                .all(|record| record.role == MessageRole::System);
-            for (offset, record) in records.iter().enumerate() {
-                if record.role != MessageRole::System {
-                    leading = false;
-                } else if !leading {
-                    return Err(make_late_system_error(state.records.len() + offset + 1));
-                }
-            }
-        }
-        state.records.extend(records);
-        Ok(())
+        self.restore(conversation);
     }
 
     /// Records `sent` as the list's send in `round` to `model`, and
@@ -215,9 +143,9 @@ impl MessageList {
         &self,
         round: InferenceRoundId,
         model: impl Into<Option<ModelDescriptor>>,
-        sent: &[Message],
+        sent: &Projection,
     ) -> Option<(InferenceRoundId, u64)> {
-        let latest = (round, model.into(), sent.to_vec());
+        let latest = (round, model.into(), sent.clone());
         let previous = self.state().last_send.replace(latest);
         previous.map(|(after, _, earlier)| {
             let keep = earlier
@@ -272,31 +200,14 @@ impl MessageList {
         Arc::clone(self.state().rendered.get_or_insert_with(|| Arc::new(tools)))
     }
 
-    /// The list's records as they stand.
-    pub(crate) fn snapshot(&self) -> Snapshot {
-        Snapshot(self.state().records.clone())
+    /// A cheap snapshot of history only. Loop ownership, frozen tools and
+    /// previous-send tracking remain with the section across rollback.
+    pub(crate) fn snapshot(&self) -> Conversation {
+        self.state().conversation.clone()
     }
 
-    /// Puts the records back; the last send and the frozen sets stay.
-    pub(crate) fn restore(&self, snapshot: Snapshot) {
-        self.state().records = snapshot.0;
-    }
-}
-
-/// Shared records from before compaction, for rollback.
-#[derive(Debug)]
-pub(crate) struct Snapshot(Vec<Arc<MessageRecord>>);
-
-impl Snapshot {
-    /// Projects the snapshot's records without cloning [`MessageRecord`] values.
-    pub(crate) fn project(&self) -> Result<Vec<Message>> {
-        project_messages(&self.0)
-    }
-
-    /// Adds already-shared `records` after the snapshot's own, so putting it
-    /// back keeps them without cloning each [`MessageRecord`].
-    pub(crate) fn extend_shared(&mut self, records: impl IntoIterator<Item = Arc<MessageRecord>>) {
-        self.0.extend(records);
+    pub(crate) fn restore(&self, snapshot: Conversation) {
+        self.state().conversation = snapshot;
     }
 }
 
@@ -335,13 +246,9 @@ impl UserData for MessageList {
                 let content = json(lua, args.remove(0), |reason| {
                     format!("messages[{index}] content must be JSON-representable: {reason}")
                 })?;
-                let mut entry = Map::new();
-                entry.insert("role".to_owned(), Json::from(role.as_str()));
-                entry.insert("content".to_owned(), content);
                 let budget = WalkBudget::for_vm(lua);
-                let record =
-                    parse_record(index, &Json::Object(entry), budget.values(), budget.bytes())
-                        .map_err(author_refusal)?;
+                let record = parse_record(index, role, content, budget.values(), budget.bytes())
+                    .map_err(author_refusal)?;
                 list.push(record).map_err(mlua::Error::external)
             });
         }

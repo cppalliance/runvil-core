@@ -55,6 +55,7 @@ mod sse;
 #[cfg(test)]
 mod test_support;
 mod translate;
+mod writer;
 
 pub use self::catalog::{
     ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,

@@ -11,13 +11,14 @@ use std::time::Duration;
 use axum::http::{HeaderMap, header};
 use axum::routing::post;
 use axum::{Json, Router};
+use runvil_context::{InferenceBroker, OfflineBroker};
 use runvil_harness::harness::{
     BrokerSource, FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, Timer,
 };
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_host::client::{BaseUrl, Endpoint, Model, WebSearchResource, provider_by_name};
 use runvil_host::provide_web_search;
-use runvil_types::{ErrorCode, InferenceBroker, ModelId, OfflineBroker, SecretString, StreamDelta};
+use runvil_types::{ErrorCode, ModelId, SecretString, StreamDelta};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 use tokio::time::Instant;

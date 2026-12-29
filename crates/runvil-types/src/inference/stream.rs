@@ -74,8 +74,7 @@ pub enum StreamBlockKind {
 ///
 /// Use message and block positions to place incoming fragments. An argument
 /// fragment can be incomplete JSON, and a usage update is a snapshot, not an
-/// amount to add. Always use the final
-/// [`InferenceResponse`](crate::InferenceResponse) for the answer and for
+/// amount to add. Always use the finished response for the answer and for
 /// decisions about running tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

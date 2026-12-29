@@ -10,6 +10,7 @@ publish = false
 # The facade links to shared values in runvil-types. Each `pub use`
 # names the Engine crate that defines the item.
 [dependencies]
+runvil-context.workspace = true
 runvil-types.workspace = true
 runvil-prelude.workspace = true
 runvil-lua.workspace = true

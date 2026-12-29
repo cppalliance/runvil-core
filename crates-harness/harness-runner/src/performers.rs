@@ -1,5 +1,5 @@
-//! Performer traits for chat effects ([`runvil_types::InferenceBroker`]) and timer
-//! effects ([`Timer`]), plus [`runvil_types::OfflineBroker`], the stock broker of a Host
+//! Performer traits for chat effects ([`runvil_context::InferenceBroker`]) and timer
+//! effects ([`Timer`]), plus [`runvil_context::OfflineBroker`], the stock broker of a Host
 //! that runs prompts without a model.
 //!
 //! The Engine issues an [`Effect`](runvil_engine::effect::Effect) as a

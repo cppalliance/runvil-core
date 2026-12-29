@@ -3,8 +3,10 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::error::{ErrorCode, ErrorFact};
-use crate::{ClientTimings, ImageSource, ProviderReplayData, ToolReplyPart};
+use runvil_types::{
+    ClientTimings, ErrorCode, ErrorFact, ImageSource, ProviderReplayData, StreamBlockKind,
+    ToolReplyPart, phrase,
+};
 
 const EMPTY_REPLY_PHRASE: &str = "the model replied with no text and no tool calls";
 
@@ -26,7 +28,7 @@ fn responses_refuse_empty_batches_and_duplicate_ids_and_accept_text() {
         duplicate.to_string(),
         format!(
             "{}: duplicate tool call id at call 2 (matches call 1) within one turn",
-            crate::phrase(ErrorCode::InvalidParts)
+            phrase(ErrorCode::InvalidParts)
         )
     );
     assert!(
@@ -74,7 +76,7 @@ fn only_usage_crosses_the_wire_and_journal_fields_restore_exactly() {
     assert_eq!(
         wire,
         json!({
-            "model":"m","output":[Message::assistant("pong")],"stop_reason":"stop","usage":usage
+            "model":"m","output":[SharedItem::assistant("pong")],"stop_reason":"stop","usage":usage
         })
     );
     let decoded: InferenceResponse = serde_json::from_value(wire).expect("wire reply");
@@ -115,10 +117,7 @@ fn relabeling_preserves_the_provider_name_locally() {
 
 #[test]
 fn signed_turn_becomes_the_next_request_without_losing_the_empty_reasoning() {
-    let fixture = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/signed-turn.json"
-    ));
+    let fixture = include_str!("../../runvil-types/tests/fixtures/signed-turn.json");
     let turn: InferenceResponse = serde_json::from_str(fixture).expect("mixed reply");
     let wire: Value = serde_json::from_str(fixture).expect("fixture");
     assert_eq!(json!(turn), wire);
@@ -128,15 +127,19 @@ fn signed_turn_becomes_the_next_request_without_losing_the_empty_reasoning() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].arguments["path"], "VERSION");
     let result = ToolReply::text(calls[0], "1.4.0");
-    let mut history = vec![Message::user("Which version do we ship?")];
+    let mut history = vec![SharedItem::user("Which version do we ship?")];
     history.extend(turn.exchange(vec![result]).expect("complete"));
     let next = InferenceRequest::new(
         ModelId::new("test", "claude").expect("id"),
         history,
         vec![],
-        crate::InferenceOptions::default(),
+        InferenceOptions::default(),
     )
     .expect("next turn");
+    assert!(std::ptr::eq(
+        &raw const *next.messages()[1],
+        &raw const *turn.output()[0]
+    ));
     assert_eq!(json!(next.messages())[1], wire["output"][0]);
     assert_eq!(
         json!(next.messages())[2],
@@ -145,14 +148,14 @@ fn signed_turn_becomes_the_next_request_without_losing_the_empty_reasoning() {
                 "content":[{"type":"text","text":"1.4.0"}]}]
         })
     );
-    let decoded: Vec<Message> = serde_json::from_value(json!(next.messages())).unwrap();
+    let decoded: Vec<SharedItem> = serde_json::from_value(json!(next.messages())).unwrap();
     assert_eq!(decoded, next.messages());
 }
 
 #[test]
 fn failed_tool_answer_and_stream_use_the_same_block_tag() {
     let call = ToolCall::from_parts("call_1", "fetch", json!({})).unwrap();
-    let message = Message::tool_reply(ToolReply::error(&call, "denied"));
+    let message = SharedItem::tool_reply(ToolReply::error(&call, "denied"));
     let expected = json!({
         "role": "tool",
         "blocks": [{
@@ -162,22 +165,13 @@ fn failed_tool_answer_and_stream_use_the_same_block_tag() {
     });
     assert_eq!(json!(message), expected);
     assert_eq!(
-        json!(crate::StreamBlockKind::ToolReply),
+        json!(StreamBlockKind::ToolReply),
         expected["blocks"][0]["type"]
     );
     assert_eq!(
-        serde_json::from_value::<Message>(expected).unwrap(),
+        serde_json::from_value::<SharedItem>(expected).unwrap(),
         message
     );
-}
-
-#[test]
-fn media_block_tags_describe_the_content() {
-    for kind in ["image", "document"] {
-        let wire = json!({"type":kind, "url":"https://example.com/file"});
-        let block = serde_json::from_value::<MessageBlock>(wire.clone()).unwrap();
-        assert_eq!(json!(block), wire);
-    }
 }
 
 #[test]
@@ -193,7 +187,7 @@ fn a_gemini_signature_stays_on_the_call_block() {
         payload: json!({"signature":"c2lnXzE="}),
     };
     let signed = MessageBlock::tool_call(plain).with_replay(data.clone());
-    let message = Message::new(
+    let message = SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::text("Checking"), signed],
     );
@@ -219,9 +213,9 @@ fn parallel_results_follow_client_call_order_across_output_items() {
         payload: json!({"id":"opaque"}),
     };
     let provider = call("remote").with_executor(ToolExecutor::Provider);
-    let first = Message {
-        role: MessageRole::Assistant,
-        blocks: vec![
+    let first = SharedItem::new(
+        MessageRole::Assistant,
+        vec![
             MessageBlock::new(BlockContent::Reasoning {
                 text: Some("one".into()),
             }),
@@ -230,9 +224,9 @@ fn parallel_results_follow_client_call_order_across_output_items() {
             MessageBlock::new(BlockContent::Opaque(data.clone())),
             MessageBlock::tool_call(provider.clone()),
         ],
-        replay: Some(data),
-    };
-    let second = Message::new(
+    )
+    .with_replay(data);
+    let second = SharedItem::new(
         MessageRole::Assistant,
         vec![
             MessageBlock::tool_call(call("b")),
@@ -266,10 +260,13 @@ fn parallel_results_follow_client_call_order_across_output_items() {
         .exchange(vec![b.clone(), a.clone()])
         .expect("out of order");
     assert_eq!(&exchange[..2], output);
-    assert_eq!(exchange[2], Message::tool_reply(a.clone()));
-    assert_eq!(exchange[3], Message::tool_reply(b.clone()));
+    for (original, continued) in output.iter().zip(&exchange) {
+        assert!(std::ptr::eq(&raw const **original, &raw const **continued));
+    }
+    assert_eq!(exchange[2], SharedItem::tool_reply(a.clone()));
+    assert_eq!(exchange[3], SharedItem::tool_reply(b.clone()));
     assert_eq!(
-        serde_json::from_value::<Vec<Message>>(json!(exchange)).expect("replay"),
+        serde_json::from_value::<Vec<SharedItem>>(json!(exchange)).expect("replay"),
         exchange
     );
     let mut malformed = b.clone();
@@ -294,7 +291,7 @@ fn parallel_results_follow_client_call_order_across_output_items() {
 
 #[test]
 fn malformed_or_interrupted_output_is_rejected_on_both_paths() {
-    let item = Message::new(
+    let item = SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::tool_call(call("a"))],
     );
@@ -308,15 +305,15 @@ fn malformed_or_interrupted_output_is_rejected_on_both_paths() {
     for (output, reason) in [
         (vec![], InferenceStopReason::Stop),
         (
-            vec![Message::new(MessageRole::Assistant, vec![])],
+            vec![SharedItem::new(MessageRole::Assistant, vec![])],
             InferenceStopReason::Stop,
         ),
         (
-            vec![Message::user("wrong speaker")],
+            vec![SharedItem::user("wrong speaker")],
             InferenceStopReason::Stop,
         ),
         (
-            vec![Message::assistant("text")],
+            vec![SharedItem::assistant("text")],
             InferenceStopReason::ToolCalls,
         ),
         (vec![item.clone(), item.clone()], InferenceStopReason::Stop),
@@ -324,21 +321,21 @@ fn malformed_or_interrupted_output_is_rejected_on_both_paths() {
         (vec![item.clone()], InferenceStopReason::ContentFilter),
         (vec![item], InferenceStopReason::Unknown("other".into())),
         (
-            vec![Message::new(
+            vec![SharedItem::new(
                 MessageRole::Assistant,
                 vec![MessageBlock::tool_call(invalid)],
             )],
             InferenceStopReason::Stop,
         ),
         (
-            vec![Message::new(
+            vec![SharedItem::new(
                 MessageRole::Assistant,
                 vec![MessageBlock::text("x").with_replay(bad_data.clone())],
             )],
             InferenceStopReason::Stop,
         ),
         (
-            vec![Message::new(
+            vec![SharedItem::new(
                 MessageRole::Assistant,
                 vec![MessageBlock::new(BlockContent::Opaque(bad_data))],
             )],
@@ -357,7 +354,7 @@ fn malformed_or_interrupted_output_is_rejected_on_both_paths() {
     }
     let unknown = InferenceResponse::new(
         "m",
-        vec![Message::assistant("ok")],
+        vec![SharedItem::assistant("ok")],
         InferenceStopReason::Unknown("other".into()),
     )
     .expect("unknown label on text");
@@ -389,12 +386,5 @@ fn decoding_requires_complete_typed_data_and_disallows_local_metadata() {
         let mut wire = json!(reply);
         wire[field] = json!({});
         assert!(serde_json::from_value::<InferenceResponse>(wire).is_err());
-    }
-    for result in [
-        json!({"call_id":"a","is_error":false,"content":[]}),
-        json!({"call_id":"a","is_error":false,"content":[{"type":"tool_call"}]}),
-        json!({"call_id":" ","is_error":false,"content":[{"type":"text","text":""}]}),
-    ] {
-        assert!(serde_json::from_value::<ToolReply>(result).is_err());
     }
 }

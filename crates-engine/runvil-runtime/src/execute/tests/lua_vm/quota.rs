@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{HookTriggers, MultiValue, Value, VmState};
-use runvil_types::{InferenceResponse, ToolCall, ToolReply};
+use runvil_context::InferenceResponse;
+use runvil_types::{ToolCall, ToolReply};
 use serde_json::json;
 
 use runvil_lua::{Answer, ChatOutcome, ChatResult, Request};

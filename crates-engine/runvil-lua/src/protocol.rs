@@ -15,7 +15,7 @@
 //! validation, `answer` the answer vocabulary (the [`Answer`] enum and its
 //! payload types), and `parse` the yield-to-request validation; this module
 //! holds the answer-to-envelope rendering and the [`NonEmpty`] sequence
-//! that `request`, `record`, and `parse` use.
+//! that `request` and `parse` use.
 
 mod answer;
 mod parse;
@@ -35,8 +35,8 @@ pub use answer::{
     Answer, Blocked, ChatOutcome, ChatResult, TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome,
 };
 pub use parse::YieldParse;
+pub use record::ToolCallRecord;
 pub(crate) use record::parse_record;
-pub use record::{ContentPart, MessageContent, MessageRecord, ToolCallRecord};
 pub use request::{AdhocToolOutcome, ModelCall, Request};
 
 /// A vector holding at least one element.
@@ -44,16 +44,6 @@ pub use request::{AdhocToolOutcome, ModelCall, Request};
 pub struct NonEmpty<T>(Vec<T>);
 
 impl<T> NonEmpty<T> {
-    /// The sequence of `first` followed by `rest`.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn new(first: T, rest: Vec<T>) -> Self {
-        let mut items = Vec::with_capacity(rest.len() + 1);
-        items.push(first);
-        items.extend(rest);
-        Self(items)
-    }
-
     /// `items` as a non-empty sequence, or `None` when it holds nothing.
     #[must_use]
     pub(crate) fn from_vec(items: Vec<T>) -> Option<Self> {
@@ -313,8 +303,7 @@ pub(crate) fn fixture_list(lua: &mlua::Lua, records: &str) -> crate::MessageList
         .unwrap();
     for (i, entry) in array.sequence_values::<mlua::Value>().enumerate() {
         let json = crate::data::data_of(lua, entry.unwrap()).unwrap();
-        list.push(parse_record(i + 1, &json, usize::MAX, usize::MAX).unwrap())
-            .unwrap();
+        list.push(record::fixture_record(i + 1, json)).unwrap();
     }
     list
 }

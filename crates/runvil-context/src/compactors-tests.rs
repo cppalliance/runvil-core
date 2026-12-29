@@ -2,23 +2,20 @@
 //! compaction planner.
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
-
-use runvil_types::{
-    ErrorCode, ErrorFact, Message, MessageBlock, MessageRole, ModelDescriptor, ModelId,
-    ProviderReplayData, TokenUsage, ToolCall,
-};
-use serde_json::{Value, json};
 
 use super::{
-    CHARS_PER_TOKEN, CompactionPlan, MESSAGE_OVERHEAD_TOKENS, OverflowReason, UsageAnchor,
-    estimate_records_tokens, estimate_tokens, exhaustion_detail, output_reserve, plan_compaction,
-    precheck, record_chars,
+    CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, OverflowReason, Plan, UsageAnchor,
+    estimate_records_tokens, estimate_tokens, plan_compaction, record_chars,
 };
-use crate::error::make_context_exhausted_error;
-use crate::projection::project_messages;
-use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty, ToolCallRecord};
-use crate::tests::{assistant, system, tool_result, user};
+use crate::projection::project_records;
+use crate::{
+    Authored, ContentPart, Conversation, MessageContent, Projection, Record, SharedItem,
+    TokenBudget, output_reserve,
+};
+use runvil_types::{
+    MessageBlock, MessageRole, ModelDescriptor, ModelId, ProviderReplayData, TokenUsage, ToolCall,
+};
+use serde_json::{Value, json};
 
 #[path = "compactors-tests-prompt.rs"]
 mod prompt;
@@ -26,39 +23,70 @@ mod prompt;
 #[path = "compactors-tests-prune.rs"]
 mod prune;
 
-fn with_meta(mut record: MessageRecord, meta: Value) -> Arc<MessageRecord> {
-    record.meta = Some(meta);
-    Arc::new(record)
+fn user(text: &str) -> Record {
+    Record::authored(Authored::User(MessageContent::Text(text.to_owned()))).unwrap()
+}
+fn system(text: &str) -> Record {
+    Record::authored(Authored::System(MessageContent::Text(text.to_owned()))).unwrap()
+}
+fn assistant(text: &str) -> Record {
+    Record::authored(Authored::Assistant(MessageContent::Text(text.to_owned()))).unwrap()
+}
+fn tool_result(id: &str, text: &str) -> Record {
+    Record::exact(SharedItem::tool(id, text)).unwrap()
+}
+fn tool_batch(id: &str, name: &str, args: Value, result: &str) -> Vec<Record> {
+    let call = ToolCall::from_parts(id, name, args).unwrap();
+    vec![
+        Record::exact(SharedItem::new(
+            MessageRole::Assistant,
+            vec![MessageBlock::tool_call(call)],
+        ))
+        .unwrap(),
+        tool_result(id, result),
+    ]
 }
 
-fn tool_batch(call_id: &str, name: &str, args: Value, result: &str) -> Vec<Arc<MessageRecord>> {
-    vec![
-        Arc::new(MessageRecord {
-            tool_calls: vec![ToolCallRecord::new(call_id, name, args)],
-            ..assistant("")
-        }),
-        Arc::new(tool_result(call_id, result)),
-    ]
+fn deployment() -> ModelId {
+    ModelId::new("test", "test").unwrap()
+}
+fn precheck(
+    items: &[SharedItem],
+    limit: u32,
+    anchor: Option<&UsageAnchor>,
+) -> Result<(), OverflowReason> {
+    Projection::from(items.to_vec()).precheck(
+        &deployment(),
+        TokenBudget::from_input_limit(Some(limit)),
+        anchor,
+    )
+}
+fn projected(records: Vec<Record>) -> Projection {
+    let mut history = Conversation::default();
+    for record in records {
+        history.push(record).unwrap();
+    }
+    history.project().unwrap()
 }
 
 #[test]
 fn record_estimate_matches_projected_turns_calls_and_replay() {
-    let parts = MessageContent::Parts(NonEmpty::new(
-        ContentPart::ImageUrl("ignored image bytes".into()),
-        vec![ContentPart::Text("café".into())],
-    ));
     let replay = ProviderReplayData {
         provider: "test".into(),
         format: "item.v1".into(),
         payload: json!({"private": "signature"}),
     };
-    let mut item = Message::assistant("visible");
-    item.replay = Some(replay.clone());
-    item.blocks[0].replay = Some(replay);
-    // Shift the total through each rounding boundary so even one lost byte matters.
+    let item = SharedItem::new(
+        MessageRole::Assistant,
+        vec![MessageBlock::text("visible").with_replay(replay.clone())],
+    )
+    .with_replay(replay);
     for pad in ["", "a", "ab", "abc"] {
-        let id = "call\"\\\n";
-        let records = [
+        let parts = MessageContent::Parts(vec![
+            ContentPart::ImageUrl("ignored image bytes".into()),
+            ContentPart::Text("café".into()),
+        ]);
+        let mut records = vec![
             system(pad),
             system(""),
             system("rules"),
@@ -66,33 +94,23 @@ fn record_estimate_matches_projected_turns_calls_and_replay() {
             user("before"),
             user(""),
             user("after"),
-            MessageRecord {
-                content: parts.clone(),
-                ..user("")
-            },
+            Record::authored(Authored::User(parts)).unwrap(),
             user(""),
             user("last"),
             assistant("stream"),
-            MessageRecord {
-                tool_calls: vec![
-                    ToolCallRecord::new(id, "read\t\"", json!({"path": ["a\\b", "\n", "é"]})),
-                    ToolCallRecord::new("two", "list", json!({})),
-                ],
-                ..assistant("ing")
-            },
-            tool_result("two", "done"),
-            MessageRecord {
-                content: parts.clone(),
-                ..tool_result(id, "")
-            },
-            assistant("before replay"),
-            MessageRecord {
-                output: vec![item.clone(), Message::assistant("another item")],
-                ..assistant("local text only")
-            },
-        ]
-        .map(Arc::new);
-        let projected = project_messages(&records).expect("valid records");
+            assistant("ing"),
+        ];
+        records.extend(tool_batch(
+            "call",
+            "read",
+            json!({"path":["a","é"]}),
+            "done",
+        ));
+        records.push(Record::output(
+            vec![item.clone(), SharedItem::assistant("another item")],
+            Vec::new(),
+        ));
+        let projected = project_records(&records, None).unwrap();
         assert_eq!(
             estimate_records_tokens(&records),
             estimate_tokens(&projected)
@@ -102,80 +120,47 @@ fn record_estimate_matches_projected_turns_calls_and_replay() {
 
 #[test]
 fn record_estimate_falls_back_on_invalid_lists_and_invalid_call_fields() {
-    for mut records in [
-        vec![Arc::new(assistant("continued")), Arc::new(system("late"))],
-        tool_batch("c", "read", json!([]), "ok"),
-        tool_batch(" ", "read", json!({}), "ok"),
-        tool_batch("c", "\t", json!({}), "ok"),
+    for records in [
+        vec![assistant("prefix"), assistant("continued"), system("late")],
+        vec![assistant("prefix"), tool_result("a", "orphan")],
     ] {
-        records.insert(0, Arc::new(assistant("prefix")));
-        assert!(project_messages(&records).is_err());
-        let chars: u64 = records.iter().map(|record| record_chars(record)).sum();
+        assert!(project_records(&records, None).is_err());
+        let chars: u64 = records.iter().map(record_chars).sum();
         assert_eq!(
             estimate_records_tokens(&records),
             chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * records.len() as u64
         );
     }
-}
-
-#[test]
-fn exhaustion_detail_formats_overflow_reasons() {
-    for reason in [OverflowReason::Precheck, OverflowReason::Provider] {
-        let error = make_context_exhausted_error(reason.tag());
-        assert_eq!(error.code, ErrorCode::ContextExhausted);
-        assert_eq!(
-            error.facts.get(&ErrorFact::Reason),
-            Some(&Value::from(reason.tag()))
-        );
-        assert_eq!(exhaustion_detail(reason.tag()), reason.to_string());
-    }
-    assert_eq!(exhaustion_detail("manual"), "manual");
-    assert_eq!(exhaustion_detail("provider "), "provider ");
-    for (reason, expected) in [
-        (
-            "precheck",
-            "context exhausted: the request precheck overflowed the model's context window",
-        ),
-        (
-            "provider",
-            "context exhausted: the provider rejected the request as exceeding the model's context window",
-        ),
-        ("manual", "context exhausted: manual"),
-        ("Precheck", "context exhausted: Precheck"),
+    for (id, name, args) in [
+        ("a", "read", json!([])),
+        (" ", "read", json!({})),
+        ("a", " ", json!({})),
     ] {
-        assert_eq!(make_context_exhausted_error(reason).message, expected);
+        assert!(ToolCall::from_parts(id, name, args).is_err());
     }
 }
 
 #[test]
 fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_turns() {
     let records = vec![
-        Arc::new(system("be brief")),
-        Arc::new(user("q1")),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+        system("be brief"),
+        user("q1"),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+        user("q3"),
     ];
-    let CompactionPlan::Summarize(plan) = plan_compaction(&records) else {
+    let Plan::Summarize(plan) = plan_compaction(&records) else {
         panic!("expected a summarization plan");
     };
     assert_eq!(
         plan.prompt,
         "Summarize this conversation:\nuser: \"q1\"\nassistant: \"a1\""
     );
-    let compacted = plan.into_records("condensed");
-    let summary_expected = MessageRecord {
-        role: MessageRole::User,
-        content: MessageContent::Text("Summary of the earlier conversation: condensed".to_owned()),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        meta: Some(json!({ "summary": true })),
-        output: Vec::new(),
-        is_error: false,
-    };
+    let compacted = plan.build_records("condensed");
+    let summary_expected = Record::summary("Summary of the earlier conversation: condensed".into());
     assert_eq!(
-        compacted.iter().map(|r| (**r).clone()).collect::<Vec<_>>(),
+        compacted,
         vec![
             system("be brief"),
             summary_expected,
@@ -186,21 +171,14 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
     );
 
     let with_tools = vec![
-        Arc::new(user("set safe mode")),
-        Arc::new(MessageRecord {
-            tool_calls: vec![ToolCallRecord::new(
-                "c1",
-                "set_config",
-                json!({ "mode": "safe" }),
-            )],
-            ..assistant("")
-        }),
-        Arc::new(tool_result("c1", "ok")),
-        Arc::new(assistant("configured")),
-        Arc::new(user("q2")),
-        Arc::new(user("q3")),
+        user("set safe mode"),
+        tool_batch("c1", "set_config", json!({"mode":"safe"}), "ok").remove(0),
+        tool_result("c1", "ok"),
+        assistant("configured"),
+        user("q2"),
+        user("q3"),
     ];
-    let CompactionPlan::Summarize(tool_plan) = plan_compaction(&with_tools) else {
+    let Plan::Summarize(tool_plan) = plan_compaction(&with_tools) else {
         panic!("expected a summarization plan for tool-call turn");
     };
     assert_eq!(
@@ -219,14 +197,14 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
 fn plan_compaction_truncates_long_records_on_char_boundaries() {
     let long = "é".repeat(2_000);
     let records = vec![
-        Arc::new(system("rules")),
-        Arc::new(user(&long)),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+        system("rules"),
+        user(&long),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+        user("q3"),
     ];
-    let CompactionPlan::Summarize(plan) = plan_compaction(&records) else {
+    let Plan::Summarize(plan) = plan_compaction(&records) else {
         panic!("expected Summarize");
     };
     for line in plan.prompt.lines().skip(1) {
@@ -236,36 +214,30 @@ fn plan_compaction_truncates_long_records_on_char_boundaries() {
             line.len()
         );
     }
-    let out = plan.into_records("sum");
+    let out = plan.build_records("sum");
     assert_eq!(out.len(), 5);
-    assert_eq!(out[0].as_ref(), &system("rules"));
+    assert_eq!(out[0], system("rules"));
     assert_eq!(
-        out[1].content,
-        MessageContent::Text("Summary of the earlier conversation: sum".to_owned())
+        out[1].items()[0].content(),
+        "Summary of the earlier conversation: sum"
     );
-    assert_eq!(out[2].as_ref(), &user("q2"));
-    assert_eq!(out[3].as_ref(), &assistant("a2"));
-    assert_eq!(out[4].as_ref(), &user("q3"));
+    assert_eq!(out[2], user("q2"));
+    assert_eq!(out[3], assistant("a2"));
+    assert_eq!(out[4], user("q3"));
 }
 
 #[test]
 fn plan_compaction_returns_unchanged_when_nothing_is_summarizable() {
-    let only_two_turns = vec![
-        Arc::new(user("q1")),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-    ];
-    assert_eq!(plan_compaction(&only_two_turns), CompactionPlan::Unchanged);
+    let only_two_turns = vec![user("q1"), assistant("a1"), user("q2")];
+    assert_eq!(plan_compaction(&only_two_turns), Plan::Unchanged);
 
     // 1,000 forty-character user records plus two kept user turns: the
     // complete prompt (prefix and newline separators included) must never
     // exceed `SUMMARY_ROOM_BYTES` (48,000 bytes).
-    let mut many: Vec<Arc<MessageRecord>> = (0..1_000)
-        .map(|_| Arc::new(user(&"a".repeat(40))))
-        .collect();
-    many.push(Arc::new(user("q_prev")));
-    many.push(Arc::new(user("q_last")));
-    let CompactionPlan::Summarize(plan) = plan_compaction(&many) else {
+    let mut many: Vec<Record> = (0..1_000).map(|_| user(&"a".repeat(40))).collect();
+    many.push(user("q_prev"));
+    many.push(user("q_last"));
+    let Plan::Summarize(plan) = plan_compaction(&many) else {
         panic!("expected Summarize");
     };
     assert!(
@@ -293,13 +265,13 @@ fn reserve(context: u32, max_tokens: Option<u32>) -> u32 {
 
 #[test]
 fn precheck_passes_a_request_within_the_window() {
-    let messages = vec![Message::user("a short prompt")];
+    let messages = vec![SharedItem::user("a short prompt")];
     precheck(&messages, 4096 - reserve(4096, None), None).expect("a small request fits the window");
 }
 
 #[test]
 fn precheck_overflows_a_request_past_the_window() {
-    let messages = vec![Message::user("x".repeat(4096))];
+    let messages = vec![SharedItem::user("x".repeat(4096))];
     let reason =
         precheck(&messages, 16, None).expect_err("a huge request cannot fit a tiny window");
     assert_eq!(reason, OverflowReason::Precheck);
@@ -310,7 +282,7 @@ fn precheck_boundary_admits_an_exact_fit() {
     // One message of 396 characters estimates to 396/4 + 4 overhead = 103
     // tokens. A `max_tokens` of 20 reserves 20, so a 123-token window
     // admits it exactly and 122 refuses it.
-    let messages = vec![Message::user("x".repeat(396))];
+    let messages = vec![SharedItem::user("x".repeat(396))];
     precheck(&messages, 123 - reserve(123, Some(20)), None)
         .expect("a count plus reserve equal to the window is admitted");
     let reason = precheck(&messages, 122 - reserve(122, Some(20)), None)
@@ -326,7 +298,7 @@ fn the_default_reserve_moves_the_boundary_by_an_eighth_of_the_window() {
     // A 117-token window reserves 117 / 8 = 14 tokens, so the 103-token
     // estimate plus the reserve fits it exactly; 116 reserves the same 14
     // and falls one short.
-    let messages = vec![Message::user("x".repeat(396))];
+    let messages = vec![SharedItem::user("x".repeat(396))];
     precheck(&messages, 117 - reserve(117, None), None)
         .expect("count plus the default reserve equal to the window is admitted");
     let reason = precheck(&messages, 116 - reserve(116, None), None)
@@ -357,29 +329,29 @@ fn output_reserve_estimates_an_eighth_capped_at_8192_or_uses_the_full_explicit_c
             "{context} {max_tokens:?}"
         );
     }
-    let small = vec![Message::user("hi")];
+    let small = vec![SharedItem::user("hi")];
     precheck(&small, 100 - reserve(100, Some(99)), None)
         .expect_err("even a short message needs space for framing");
 }
 
 /// The request a served round carried: one 396-character user message,
 /// estimated at 103 tokens.
-fn sent_request() -> Vec<Message> {
-    vec![Message::user("x".repeat(396))]
+fn sent_request() -> Vec<SharedItem> {
+    vec![SharedItem::user("x".repeat(396))]
 }
 
 /// The reply a served round produced (`reply_chars` characters).
-fn reply_of(reply_chars: usize) -> Message {
-    Message::assistant("y".repeat(reply_chars))
+fn reply_of(reply_chars: usize) -> SharedItem {
+    SharedItem::assistant("y".repeat(reply_chars))
 }
 
 /// The next round's request: the sent message, the reply the model gave
 /// (`reply_chars` characters), and a new user message of `tail_chars`.
-fn next_request(reply_chars: usize, tail_chars: usize) -> Vec<Message> {
+fn next_request(reply_chars: usize, tail_chars: usize) -> Vec<SharedItem> {
     vec![
-        Message::user("x".repeat(396)),
+        SharedItem::user("x".repeat(396)),
         reply_of(reply_chars),
-        Message::user("z".repeat(tail_chars)),
+        SharedItem::user("z".repeat(tail_chars)),
     ]
 }
 
@@ -388,45 +360,60 @@ fn usage(prompt: u32, completion: u32, reasoning: Option<u32>) -> TokenUsage {
 }
 
 /// Whether `messages` fit `context` with no reserve beside `anchor`.
-fn admits(messages: &[Message], context: u32, anchor: Option<&UsageAnchor>) -> bool {
+fn admits(messages: &[SharedItem], context: u32, anchor: Option<&UsageAnchor>) -> bool {
     precheck(messages, context, anchor).is_ok()
 }
 
 #[test]
 fn admission_measures_the_anchor_once() {
-    use super::{ANCHOR_CHECKS, ContextAdmission, context_admission};
+    use super::{ANCHOR_CHECKS, ContextAdmission};
 
-    let list = crate::MessageList::new(Arc::default());
-    list.set_records(vec![
-        Arc::new(user(&"x".repeat(2600))),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+    let messages = projected(vec![
+        user(&"x".repeat(2600)),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+        user("q3"),
     ]);
-    let messages = list.project().expect("valid history");
+
     for (tokens, expected) in [
         (850, ContextAdmission::Fit),
         (851, ContextAdmission::Soft),
         (1000, ContextAdmission::Soft),
         (1001, ContextAdmission::Hard),
     ] {
-        let anchor = UsageAnchor::new(messages.clone(), &[], &usage(tokens, 0, None));
+        let anchor = UsageAnchor::new(
+            &deployment(),
+            messages.clone(),
+            &[],
+            &usage(tokens, 0, None),
+        );
         ANCHOR_CHECKS.set(0);
         assert_eq!(
-            context_admission(&list, &messages, 1000, Some(&anchor)),
+            messages.admission(
+                &deployment(),
+                TokenBudget::from_input_limit(Some(1000)),
+                Some(&anchor)
+            ),
             expected
         );
         assert_eq!(ANCHOR_CHECKS.get(), 1);
     }
-    list.set_records(vec![Arc::new(user(&"x".repeat(3984)))]);
-    let exact = list.project().expect("single turn");
+    let exact = projected(vec![user(&"x".repeat(3984))]);
     assert_eq!(
-        context_admission(&list, &exact, 1000, None),
+        exact.admission(
+            &deployment(),
+            TokenBudget::from_input_limit(Some(1000)),
+            None
+        ),
         ContextAdmission::Fit
     );
     assert_eq!(
-        context_admission(&list, &exact, 999, None),
+        exact.admission(
+            &deployment(),
+            TokenBudget::from_input_limit(Some(999)),
+            None
+        ),
         ContextAdmission::Hard
     );
 }
@@ -437,7 +424,12 @@ fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
     // anchor is 1050 and already covers the 4000-character reply. The
     // 40-character tail adds 10 + 4, so the count is 1064; counting the
     // reply again would add 1004 and refuse the 1064-token window.
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(1000, 50, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(1000, 50, None),
+    );
     assert_eq!(anchor.tokens(), 1050);
     let next = next_request(4000, 40);
     assert!(admits(&next, 1064, Some(&anchor)));
@@ -451,7 +443,12 @@ fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
 
 #[test]
 fn the_anchor_leaves_the_reserve_on_top_of_its_count() {
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(1000, 50, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(1000, 50, None),
+    );
     let next = next_request(4000, 40);
     precheck(&next, 1164 - 100, Some(&anchor))
         .expect("an anchored count plus the reserve equal to the window is admitted");
@@ -463,7 +460,12 @@ fn the_anchor_leaves_the_reserve_on_top_of_its_count() {
 #[test]
 fn cached_input_occupies_context_exactly_once() {
     let cached = usage(1000, 50, None).with_cached_tokens(Some(900));
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(40)], &cached);
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(40)],
+        &cached,
+    );
     let next = next_request(40, 40);
     assert!(admits(&next, 1064, Some(&anchor)));
     assert!(!admits(&next, 1063, Some(&anchor)));
@@ -474,7 +476,8 @@ fn reported_reasoning_tokens_come_off_the_anchor() {
     // This reply omits reasoning, so 30 of the 50 completion
     // tokens do not count: 1000 + 50 - 30 = 1020, and the count is 1034.
     let anchor = UsageAnchor::new(
-        sent_request(),
+        &deployment(),
+        sent_request().into(),
         &[reply_of(4000)],
         &usage(1000, 50, Some(30)),
     );
@@ -482,8 +485,12 @@ fn reported_reasoning_tokens_come_off_the_anchor() {
     let next = next_request(4000, 40);
     assert!(admits(&next, 1034, Some(&anchor)));
     assert!(!admits(&next, 1033, Some(&anchor)));
-    let more_than_all =
-        UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(5, 5, Some(100)));
+    let more_than_all = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(5, 5, Some(100)),
+    );
     assert_eq!(
         more_than_all.tokens(),
         5,
@@ -496,7 +503,12 @@ fn an_anchor_fits_a_request_the_full_estimate_would_refuse() {
     // A provider that counts far fewer tokens than chars/4 lets a long
     // conversation through: the tiny anchor admits where the estimate
     // of 1121 tokens refuses a 200-token window.
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(10, 5, None),
+    );
     let next = next_request(4000, 40);
     assert!(admits(&next, 200, Some(&anchor)));
     assert!(!admits(&next, 200, None));
@@ -504,40 +516,50 @@ fn an_anchor_fits_a_request_the_full_estimate_would_refuse() {
 
 #[test]
 fn a_different_prefix_falls_back_to_the_full_estimate() {
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(10, 5, None),
+    );
     let matching = next_request(4000, 40);
     assert!(admits(&matching, 200, Some(&anchor)), "the control anchors");
 
     // A rewritten first message.
     let mut rewritten = next_request(4000, 40);
-    rewritten[0] = Message::user("w".repeat(396));
+    rewritten[0] = SharedItem::user("w".repeat(396));
     assert!(!admits(&rewritten, 200, Some(&anchor)));
     // The same text under another role.
     let mut other_role = next_request(4000, 40);
-    other_role[0] = Message::assistant("x".repeat(396));
+    other_role[0] = SharedItem::assistant("x".repeat(396));
     assert!(!admits(&other_role, 200, Some(&anchor)));
     // A compacted history: a summary replaced the sent message, and the
     // reply still sits at index `n`.
     let mut compacted = next_request(4000, 40);
-    compacted[0] = Message::user("summary");
+    compacted[0] = SharedItem::user("summary");
     assert!(!admits(&compacted, 200, Some(&anchor)));
     // A modified or coalesced assistant reply at index `n`.
     let mut modified_reply = next_request(4000, 40);
-    modified_reply[1] = Message::assistant(format!("{}\n\nextra", "y".repeat(4000)));
+    modified_reply[1] = SharedItem::assistant(format!("{}\n\nextra", "y".repeat(4000)));
     assert!(!admits(&modified_reply, 200, Some(&anchor)));
     // A merged history: the projection folded the reply into the sent
     // message, so the first message is no longer the one that was sent.
     let merged = vec![
-        Message::user(format!("{}{}", "x".repeat(396), "y".repeat(4000))),
-        Message::user("z".repeat(40)),
-        Message::assistant("a"),
+        SharedItem::user(format!("{}{}", "x".repeat(396), "y".repeat(4000))),
+        SharedItem::user("z".repeat(40)),
+        SharedItem::assistant("a"),
     ];
     assert!(!admits(&merged, 200, Some(&anchor)));
 }
 
 #[test]
 fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(10, 5, None),
+    );
     // Exactly the sent request again: nothing follows the prefix, so
     // message `n` does not exist. Its estimate of 103 tokens is refused by
     // a 100-token window, while the anchor alone (15) would pass.
@@ -545,8 +567,9 @@ fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
     // Fewer messages than were sent: the anchor covers three messages,
     // the request holds one.
     let longer = UsageAnchor::new(
-        next_request(4000, 40),
-        &[Message::assistant("ok")],
+        &deployment(),
+        next_request(4000, 40).into(),
+        &[SharedItem::assistant("ok")],
         &usage(10, 5, None),
     );
     assert!(!admits(&sent_request(), 100, Some(&longer)));
@@ -554,16 +577,21 @@ fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
 
 #[test]
 fn a_message_after_the_prefix_that_is_not_the_assistants_reply_falls_back() {
-    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &[reply_of(4000)],
+        &usage(10, 5, None),
+    );
     let user_after = vec![
-        Message::user("x".repeat(396)),
-        Message::user("y".repeat(4000)),
-        Message::user("z".repeat(40)),
+        SharedItem::user("x".repeat(396)),
+        SharedItem::user("y".repeat(4000)),
+        SharedItem::user("z".repeat(40)),
     ];
     assert!(!admits(&user_after, 200, Some(&anchor)));
     let tool_after = vec![
-        Message::user("x".repeat(396)),
-        Message::tool("call_1", "y".repeat(4000)),
+        SharedItem::user("x".repeat(396)),
+        SharedItem::tool("call_1", "y".repeat(4000)),
     ];
     assert!(!admits(&tool_after, 200, Some(&anchor)));
 }
@@ -575,7 +603,7 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
     // its arguments onto the wire; the estimate must count them.
     let call = ToolCall::from_parts("call_1", "echo", json!({"text":"x".repeat(4096)}))
         .expect("valid call");
-    let calls = vec![Message::new(
+    let calls = vec![SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::tool_call(call)],
     )];
@@ -583,7 +611,7 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
         precheck(&calls, context, None).expect_err("tool-call arguments count toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
     // A multimodal parts array contributes its text parts.
-    let parts = vec![Message::new(
+    let parts = vec![SharedItem::new(
         MessageRole::User,
         vec![
             MessageBlock::text("x".repeat(4096)),
@@ -596,8 +624,8 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
 
 #[test]
 fn usage_requires_the_complete_ordered_reply_including_its_replay_data() {
-    let first = Message::assistant("checking");
-    let second = Message::new(
+    let first = SharedItem::assistant("checking");
+    let second = SharedItem::new(
         MessageRole::Assistant,
         vec![
             MessageBlock::text("x".repeat(4096)).with_replay(ProviderReplayData {
@@ -608,15 +636,20 @@ fn usage_requires_the_complete_ordered_reply_including_its_replay_data() {
         ],
     );
     let reply = vec![first, second];
-    let anchor = UsageAnchor::new(sent_request(), &reply, &usage(10, 5, None));
+    let anchor = UsageAnchor::new(
+        &deployment(),
+        sent_request().into(),
+        &reply,
+        &usage(10, 5, None),
+    );
     let mut next = sent_request();
     next.push(reply[0].clone());
-    assert_eq!(anchor.count(&next), None);
+    assert_eq!(anchor.count(&deployment(), &next), None);
     next.push(reply[1].clone());
-    assert_eq!(anchor.count(&next), Some(15));
-    next.push(Message::user("more"));
-    assert_eq!(anchor.count(&next), Some(20));
-    next[2].blocks[0].replay = None;
-    assert_eq!(anchor.count(&next), None);
+    assert_eq!(anchor.count(&deployment(), &next), Some(15));
+    next.push(SharedItem::user("more"));
+    assert_eq!(anchor.count(&deployment(), &next), Some(20));
+    next[2] = SharedItem::assistant("x".repeat(4096));
+    assert_eq!(anchor.count(&deployment(), &next), None);
     assert!(!admits(&next, 200, Some(&anchor)));
 }

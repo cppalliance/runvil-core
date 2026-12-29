@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use runvil_context::OfflineBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{FindTextPrompt, Record, RecordKind, RunId, RunMeta, Timer};
 use runvil_harness::{Harness, Host, RunSeed, RunSetup};
-use runvil_types::{BoxFuture, Error, ErrorCode, OfflineBroker, Timestamp};
+use runvil_types::{BoxFuture, Error, ErrorCode, Timestamp};
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::time::timeout;

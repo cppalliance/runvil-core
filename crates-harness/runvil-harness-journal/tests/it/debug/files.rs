@@ -4,16 +4,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::harness::{FindTextPrompt, LiveServices, PromptSet, RecordKind};
 use runvil_harness::vfs::{Op, Origin, VfsRef};
 use runvil_harness::{Harness, Host, PromptFinder, RunReport, RunSetup};
 use runvil_harness_journal::{ForkPoint, Journal, Launch, RunStatus, Session, StopCondition};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{
-    BlockContent, BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest,
-    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelCatalog,
-    ModelId, ModelRole, PackId, ProviderReplayData, RawProviderExchange, StreamEventSink, ToolCall,
-    ToolId,
+    BlockContent, BoxFuture, Error, ErrorCode, ErrorFact, InferenceStopReason, MessageBlock,
+    MessageRole, ModelCatalog, ModelId, ModelRole, PackId, ProviderReplayData, RawProviderExchange,
+    StreamEventSink, ToolCall, ToolId,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -399,16 +399,16 @@ impl InferenceBroker for Broker {
                     let [before, call, after] = message.blocks.as_slice() else {
                         panic!("expected text, a signed call and text");
                     };
-                    assert_eq!(*before, MessageBlock::text("Checking the file."));
+                    assert_eq!(**before, MessageBlock::text("Checking the file."));
                     assert!(matches!(call.kind, BlockContent::ToolCall(_)));
                     assert_eq!(call.replay.as_ref(), Some(&signature));
-                    assert_eq!(*after, MessageBlock::text("One moment."));
+                    assert_eq!(**after, MessageBlock::text("One moment."));
                     assert_eq!(last, "[0, 254, 255, 0]");
                     InferenceResponse::text(model, "verified")
                 } else {
                     assert_eq!(last, "Append and read");
                     let call = ToolCall::from_parts("signed-1", wire, json!({"phase":"prefix"}))?;
-                    let output = Message::new(
+                    let output = SharedItem::new(
                         MessageRole::Assistant,
                         vec![
                             MessageBlock::text("Checking the file."),

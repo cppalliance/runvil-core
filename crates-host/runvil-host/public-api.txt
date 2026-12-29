@@ -225,7 +225,7 @@ impl core::convert::From<&alloc::string::String> for runvil_host::client::ModelC
 impl core::convert::From<&str> for runvil_host::client::ModelChoice
 impl core::convert::From<alloc::string::String> for runvil_host::client::InferInput<'_>
 impl core::convert::From<alloc::string::String> for runvil_host::client::ModelChoice
-impl core::convert::From<alloc::vec::Vec<runvil_types::Message>> for runvil_host::client::InferInput<'_>
+impl core::convert::From<alloc::vec::Vec<runvil_context::SharedItem>> for runvil_host::client::InferInput<'_>
 impl core::convert::From<runvil_host::client::BaseUrl> for alloc::string::String
 impl core::convert::From<runvil_host::client::Model> for runvil_host::client::ModelChoice
 impl core::convert::From<runvil_host::vfs::VfsPath> for runvil_host::vfs::VfsPathBuf
@@ -240,23 +240,24 @@ impl core::fmt::Display for runvil_host::vfs::VfsError
 impl core::fmt::Display for runvil_host::vfs::VfsPath
 impl core::fmt::Display for runvil_host::vfs::VfsPathBuf
 impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_>
-impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type IntoFuture = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>> + core::marker::Send>> }
-impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type Output = core::result::Result<runvil_types::InferenceResponse, runvil_types::Error> }
+impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type IntoFuture = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>> + core::marker::Send>> }
+impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type Output = core::result::Result<runvil_context::InferenceResponse, runvil_types::Error> }
 impl core::ops::drop::Drop for runvil_host::plugins::Attachment
 impl core::ops::drop::Drop for runvil_host::plugins::RunHandle
 impl core::ops::drop::Drop for runvil_host::vfs::Access
+impl runvil_context::InferenceBroker for runvil_host::client::Broker
+impl runvil_context::InferenceBroker for runvil_host::client::Model
 impl runvil_host::vfs::Policy for runvil_host::vfs::AllowAll
 impl runvil_host::vfs::Policy for runvil_host::vfs::ModePolicy
 impl runvil_host::vfs::Vfs for runvil_host::vfs::MemoryBackend
 impl runvil_host::vfs::Vfs for runvil_host::vfs::RealBackend
 impl runvil_host::vfs::Vfs for runvil_host::vfs::VfsRef
-impl runvil_types::InferenceBroker for runvil_host::client::Broker
-impl runvil_types::InferenceBroker for runvil_host::client::Model
-impl<'a, const N: usize> core::convert::From<&'a [runvil_types::Message; N]> for runvil_host::client::InferInput<'a>
-impl<'a> core::convert::From<&'a [runvil_types::Message]> for runvil_host::client::InferInput<'a>
+impl<'a, const N: usize> core::convert::From<&'a [runvil_context::SharedItem; N]> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a [runvil_context::SharedItem]> for runvil_host::client::InferInput<'a>
 impl<'a> core::convert::From<&'a alloc::string::String> for runvil_host::client::InferInput<'a>
-impl<'a> core::convert::From<&'a alloc::sync::Arc<[runvil_types::Message]>> for runvil_host::client::InferInput<'a>
-impl<'a> core::convert::From<&'a alloc::vec::Vec<runvil_types::Message>> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a alloc::sync::Arc<[runvil_context::SharedItem]>> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a alloc::vec::Vec<runvil_context::SharedItem>> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a runvil_context::Projection> for runvil_host::client::InferInput<'a>
 impl<'a> core::convert::From<&'a str> for runvil_host::client::InferInput<'a>
 impl<'a> runvil_host::client::InferCall<'a>
 impl<'a> runvil_host::keys::McpEnv<'a>
@@ -385,11 +386,13 @@ pub fn runvil_host::client::Client::share_pacer_from(self, other: &runvil_host::
 pub fn runvil_host::client::Client::with_request_limits(self, receive_timeout: core::time::Duration, max_response_bytes: core::num::nonzero::NonZeroU64) -> Self
 pub fn runvil_host::client::Endpoint::apply_transport_defaults(&self, info: &mut runvil_types::ModelDescriptor)
 pub fn runvil_host::client::Endpoint::base_url(&self) -> &runvil_host::client::BaseUrl
-pub fn runvil_host::client::Endpoint::decode_reply(&self, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::decode_reply(&self, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>
 pub fn runvil_host::client::Endpoint::dialect(&self) -> runvil_host::client::Dialect
-pub fn runvil_host::client::Endpoint::encode_parts(&self, info: &runvil_types::ModelDescriptor, model_id: &runvil_types::ModelId, messages: &[runvil_types::Message], tools: &[runvil_types::ToolOffer], options: &runvil_types::InferenceOptions) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
-pub fn runvil_host::client::Endpoint::encode_request(&self, info: &runvil_types::ModelDescriptor, request: runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
-pub fn runvil_host::client::Endpoint::encode_request_shared(&self, info: &alloc::sync::Arc<runvil_types::ModelDescriptor>, request: runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_parts(&self, info: &runvil_types::ModelDescriptor, model_id: &runvil_types::ModelId, messages: &[runvil_context::SharedItem], tools: &[runvil_types::ToolOffer], options: &runvil_types::InferenceOptions) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_parts_into(&self, info: &runvil_types::ModelDescriptor, model_id: &runvil_types::ModelId, messages: &[runvil_context::SharedItem], tools: &[runvil_types::ToolOffer], options: &runvil_types::InferenceOptions, out: &mut alloc::vec::Vec<u8>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_request(&self, info: &runvil_types::ModelDescriptor, request: runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_request_shared(&self, info: &alloc::sync::Arc<runvil_types::ModelDescriptor>, request: runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_request_shared_into(&self, info: &alloc::sync::Arc<runvil_types::ModelDescriptor>, request: runvil_context::InferenceRequest, out: &mut alloc::vec::Vec<u8>) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_host::client::Endpoint::from_provider(provider: alloc::sync::Arc<runvil_host::client::ProviderSpec>, key: core::option::Option<runvil_types::SecretString>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_host::client::Endpoint::id(&self) -> &str
 pub fn runvil_host::client::Endpoint::key(&self) -> core::option::Option<&runvil_types::SecretString>
@@ -562,7 +565,7 @@ pub fn runvil_host::plugins::load_plugin_file(path: &std::path::Path) -> core::r
 pub fn runvil_host::plugins::load_plugin_file_with(path: &std::path::Path, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
 pub fn runvil_host::plugins::load_plugin_with(entry: runvil_plugin_sys::PluginEntry, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
 pub fn runvil_host::provide_web_search(resources: &mut runvil_host::HostResources, current: impl core::ops::function::Fn() -> core::option::Option<runvil_host::client::WebSearchResource> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_host::providers::NativeStream::finish(self) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::providers::NativeStream::finish(self) -> core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>
 pub fn runvil_host::providers::NativeStream::finished(&self) -> bool
 pub fn runvil_host::providers::NativeStream::for_endpoint(endpoint: &runvil_host::client::Endpoint, model: &str) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_host::providers::NativeStream::new(dialect: runvil_host::client::Dialect, model: &str) -> core::result::Result<Self, runvil_types::Error>
@@ -573,9 +576,9 @@ pub fn runvil_host::providers::SseSplitter::push(&mut self, bytes: &[u8]) -> cor
 pub fn runvil_host::providers::SseSplitter::take(&mut self) -> alloc::vec::Vec<u8>
 pub fn runvil_host::providers::SseSplitter::with_max_event_bytes(self, max_event_bytes: usize) -> Self
 pub fn runvil_host::providers::apply_profile(provider: &str, dialect: runvil_host::client::Dialect, info: &mut runvil_types::ModelDescriptor)
-pub fn runvil_host::providers::decode_reply(dialect: runvil_host::client::Dialect, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
-pub fn runvil_host::providers::encode_for_provider(provider: &str, dialect: runvil_host::client::Dialect, request: &runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
-pub fn runvil_host::providers::encode_request(dialect: runvil_host::client::Dialect, request: &runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::providers::decode_reply(dialect: runvil_host::client::Dialect, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::providers::encode_for_provider(provider: &str, dialect: runvil_host::client::Dialect, request: &runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::providers::encode_request(dialect: runvil_host::client::Dialect, request: &runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
 pub fn runvil_host::providers::ends_sse_event(bytes: &[u8]) -> bool
 pub fn runvil_host::providers::gemini_address(base_url: &str, upstream: &str, stream: bool) -> core::result::Result<alloc::string::String, runvil_types::Error>
 pub fn runvil_host::providers::sse_data(event: &[u8]) -> core::option::Option<alloc::string::String>
@@ -669,9 +672,9 @@ pub runvil_host::client::Dialect::Gemini
 pub runvil_host::client::Dialect::OpenAi
 pub runvil_host::client::Dialect::OpenAiResponses
 pub runvil_host::client::InferInput::Messages(..)
-pub runvil_host::client::InferInput::Messages::0: &'a [runvil_types::Message]
+pub runvil_host::client::InferInput::Messages::0: &'a [runvil_context::SharedItem]
 pub runvil_host::client::InferInput::OwnedMessages(..)
-pub runvil_host::client::InferInput::OwnedMessages::0: alloc::vec::Vec<runvil_types::Message>
+pub runvil_host::client::InferInput::OwnedMessages::0: alloc::vec::Vec<runvil_context::SharedItem>
 pub runvil_host::client::InferInput::OwnedText(..)
 pub runvil_host::client::InferInput::OwnedText::0: alloc::string::String
 pub runvil_host::client::InferInput::Text(..)

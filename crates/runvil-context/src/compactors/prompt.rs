@@ -3,15 +3,15 @@
 
 use std::collections::BTreeSet;
 
-use runvil_types::MessageRole;
+use runvil_types::{BlockContent, MessageRole, ToolCall, ToolReplyPart};
 use serde_json::Value;
 
 use super::prune::RecordUnit;
 use super::{
-    CompactionBudget, SUMMARY_PROMPT_PREFIX, SUMMARY_RECORD_MAX_BYTES, SUMMARY_RECORD_PREFIX,
-    SUMMARY_ROOM_BYTES,
+    SUMMARY_PROMPT_PREFIX, SUMMARY_RECORD_MAX_BYTES, SUMMARY_RECORD_PREFIX, SUMMARY_ROOM_BYTES,
+    TokenBudget,
 };
-use crate::protocol::{MessageContent, MessageRecord, ToolCallRecord};
+use crate::{InferenceRef, Record, SharedItem};
 
 /// Minimum summarization prompt budget in bytes for small-window models.
 const MIN_SUMMARY_PROMPT_BYTES: usize = 2_400;
@@ -95,7 +95,7 @@ pub(crate) enum ShrinkLevel {
 /// Partitioned pre-tail compaction window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PartitionedWindow {
-    /// Text of an earlier `meta.summary == true` record, if one was present
+    /// Text of an earlier generated summary record, if one was present
     /// alongside newer summarizable units.
     pub(crate) previous_summary: Option<String>,
     /// Units to summarize. Empty when nothing new can be
@@ -117,7 +117,7 @@ pub(crate) struct PartitionedWindow {
 #[must_use]
 pub(crate) fn select_cut_point(
     units: &[RecordUnit],
-    budget: CompactionBudget,
+    budget: TokenBudget,
     keep_recent_tokens: Option<u64>,
     recent_tool_batches: usize,
 ) -> usize {
@@ -184,13 +184,13 @@ pub(crate) fn select_cut_point(
 }
 
 /// If the only record in `window_units` is an existing
-/// `meta.summary == true` record with no newer turns beside it, returns an
+/// generated summary record with no newer turns beside it, returns an
 /// empty `summarizable` vector so back-to-back compactions are idempotent.
 #[must_use]
 pub(crate) fn partition_window(window_units: &[RecordUnit]) -> PartitionedWindow {
     if window_units.len() == 1
         && let RecordUnit::Single(record) = &window_units[0]
-        && is_summary_record(record)
+        && record.is_summary()
     {
         return PartitionedWindow {
             previous_summary: None,
@@ -201,11 +201,11 @@ pub(crate) fn partition_window(window_units: &[RecordUnit]) -> PartitionedWindow
     let mut previous_summary = None;
     for unit in window_units {
         if let RecordUnit::Single(record) = unit
-            && is_summary_record(record)
-            && let MessageContent::Text(text) = &record.content
+            && record.is_summary()
         {
+            let text = record.items()[0].content();
             let body = text.strip_prefix(SUMMARY_RECORD_PREFIX).unwrap_or(text);
-            previous_summary = Some(body.to_owned());
+            previous_summary = Some(body[..body.floor_char_boundary(1200)].to_owned());
         }
     }
 
@@ -215,23 +215,12 @@ pub(crate) fn partition_window(window_units: &[RecordUnit]) -> PartitionedWindow
     }
 }
 
-/// Whether `record` was produced by an earlier compaction summary.
-#[must_use]
-fn is_summary_record(record: &MessageRecord) -> bool {
-    record
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.get("summary"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// Computes the byte budget for the `infer` summarization prompt under
 /// `budget`. Scales down for small windows (`<= 32k`) so the summary prompt
 /// cannot overflow a 4k-16k model, while capping at [`SUMMARY_ROOM_BYTES`]
 /// (`48,000` bytes) on large or unbounded windows.
 #[must_use]
-pub(crate) fn summary_prompt_budget(budget: CompactionBudget) -> usize {
+pub(crate) fn summary_prompt_budget(budget: TokenBudget) -> usize {
     let Some(usable) = budget.usable_input() else {
         return SUMMARY_ROOM_BYTES;
     };
@@ -258,12 +247,13 @@ pub(crate) fn extract_standing_instructions(
         let RecordUnit::Single(record) = unit else {
             continue;
         };
-        if record.role != MessageRole::User || is_summary_record(record) {
+        if record.role() != MessageRole::User || record.is_summary() {
             continue;
         }
-        let MessageContent::Text(text) = &record.content else {
+        if matches!(record.inference(), InferenceRef::Authored(view) if view.is_multipart()) {
             continue;
-        };
+        }
+        let text = record.items()[0].content();
         let trimmed = text.trim();
         if !(STANDING_INSTRUCTION_MIN_LEN..=STANDING_INSTRUCTION_MAX_LEN).contains(&trimmed.len())
             || !trimmed.contains(char::is_whitespace)
@@ -288,7 +278,7 @@ pub(crate) fn extract_file_activity(units: &[RecordUnit]) -> Option<String> {
     let mut modified_files = BTreeSet::new();
     for unit in units {
         for record in unit.records() {
-            for call in &record.tool_calls {
+            for (_, call) in record.local_calls() {
                 collect_call_files(call, &mut read_files, &mut modified_files);
             }
         }
@@ -320,13 +310,11 @@ pub(crate) fn extract_file_activity(units: &[RecordUnit]) -> Option<String> {
 }
 
 fn collect_call_files(
-    call: &ToolCallRecord,
+    call: &ToolCall,
     read_files: &mut BTreeSet<String>,
     modified_files: &mut BTreeSet<String>,
 ) {
-    let Some(map) = call.arguments.as_object() else {
-        return;
-    };
+    let map = &call.arguments;
     let is_write = ["write", "edit", "replace", "delete", "create"]
         .iter()
         .any(|verb| call.name.contains(verb));
@@ -377,19 +365,70 @@ fn encode_excerpt(value: &impl serde::Serialize, limit: usize) -> String {
     })
 }
 
-/// Borrow unmodified message text instead of copying it into a JSON value.
+/// Restrict summaries to visible data. A multi-item answer can be much
+/// larger than the excerpt, so collect only a bounded text prefix.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum SummaryContent<'a> {
-    Text(&'a str),
-    Json(Value),
+    Text(std::borrow::Cow<'a, str>),
+    Parts(Vec<SummaryPart<'a>>),
+    Results(&'a [ToolReplyPart]),
 }
 
-fn summary_content(content: &MessageContent) -> SummaryContent<'_> {
-    match content {
-        MessageContent::Text(text) => SummaryContent::Text(text),
-        MessageContent::Parts(_) => SummaryContent::Json(content.to_json()),
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum SummaryPart<'a> {
+    Text {
+        text: &'a str,
+    },
+    ImageUrl {
+        image_url: &'a runvil_types::ImageSource,
+    },
+}
+
+fn summary_content(record: &Record) -> SummaryContent<'_> {
+    if let Some(result) = record.result() {
+        return match result.content.as_slice() {
+            [ToolReplyPart::Text { text }] => SummaryContent::Text(text.as_str().into()),
+            parts => SummaryContent::Results(parts),
+        };
     }
+    let item = &record.items()[0];
+    if matches!(record.inference(), InferenceRef::Authored(view) if view.is_multipart())
+        || (record.role() == MessageRole::User && item.blocks.len() > 1)
+    {
+        let parts = item
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockContent::Text { text, .. } => Some(SummaryPart::Text { text }),
+                BlockContent::Image(image_url) => Some(SummaryPart::ImageUrl { image_url }),
+                _ => None,
+            })
+            .take(SUMMARY_RECORD_MAX_BYTES)
+            .collect();
+        return SummaryContent::Parts(parts);
+    }
+    let mut pieces = record
+        .items()
+        .iter()
+        .flat_map(SharedItem::visible_fragments);
+    let first = pieces.next().unwrap_or_default();
+    // Let the JSON writer truncate after escaping. Rounding down here could
+    // leave space for a closing quote in the middle of the original string.
+    let mut text = std::borrow::Cow::Borrowed(first);
+    for piece in pieces {
+        if text.len() >= SUMMARY_RECORD_MAX_BYTES {
+            break;
+        }
+        let room = SUMMARY_RECORD_MAX_BYTES.saturating_sub(text.len());
+        let take = piece.ceil_char_boundary(room.min(piece.len()));
+        text.to_mut().push_str(&piece[..take]);
+        if take < piece.len() {
+            break;
+        }
+    }
+    SummaryContent::Text(text)
 }
 
 /// One tool call in an assistant record's summary representation.
@@ -397,7 +436,7 @@ fn summary_content(content: &MessageContent) -> SummaryContent<'_> {
 struct SummaryToolCall<'a> {
     id: &'a str,
     name: &'a str,
-    arguments: &'a Value,
+    arguments: &'a serde_json::Map<String, Value>,
 }
 
 /// An assistant tool-call record's summary representation, placing
@@ -423,26 +462,26 @@ struct SummaryToolResult<'a> {
 /// The JSON excerpt at [`ShrinkLevel::Full`].
 #[cfg(test)]
 #[must_use]
-pub(crate) fn encode_summary_record(record: &MessageRecord) -> String {
+pub(crate) fn encode_summary_record(record: &Record) -> String {
     encode_record_at_level(record, ShrinkLevel::Full)
 }
 
 /// Encodes the bounded JSON excerpt at the given [`ShrinkLevel`].
 #[must_use]
-pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel) -> String {
-    if !record.tool_calls.is_empty() {
-        let tool_calls: Vec<SummaryToolCall<'_>> = record
-            .tool_calls
-            .iter()
-            .map(|call| SummaryToolCall {
-                id: &call.id,
+pub(crate) fn encode_record_at_level(record: &Record, level: ShrinkLevel) -> String {
+    if record.local_calls().next().is_some() {
+        let tool_calls = record
+            .local_calls()
+            .take(SUMMARY_RECORD_MAX_BYTES)
+            .map(|(id, call)| SummaryToolCall {
+                id,
                 name: &call.name,
                 arguments: &call.arguments,
             })
             .collect();
-        let content = match &record.content {
-            MessageContent::Text(text) if text.is_empty() => None,
-            content => Some(summary_content(content)),
+        let content = match summary_content(record) {
+            SummaryContent::Text(text) if text.is_empty() => None,
+            content => Some(content),
         };
         let limit = if level >= ShrinkLevel::OutputsRemoved {
             LEVEL2_ARGS_MAX_BYTES.min(SUMMARY_RECORD_MAX_BYTES)
@@ -456,32 +495,32 @@ pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel)
             },
             limit,
         )
-    } else if let Some(tool_call_id) = record.tool_call_id.as_deref() {
-        let content = match (level, &record.content) {
+    } else if let Some(tool_call_id) = record.local_reply_id() {
+        let content = match (level, summary_content(record)) {
             (ShrinkLevel::OutputsRemoved | ShrinkLevel::UserOnly, _) => {
-                SummaryContent::Text("[tool output omitted]")
+                SummaryContent::Text("[tool output omitted]".into())
             }
-            (ShrinkLevel::OutputsClipped, MessageContent::Text(text))
+            (ShrinkLevel::OutputsClipped, SummaryContent::Text(text))
                 if text.len() > LEVEL1_TOOL_HEAD_BYTES + LEVEL1_TOOL_TAIL_BYTES =>
             {
                 let head = &text[..text.floor_char_boundary(LEVEL1_TOOL_HEAD_BYTES)];
                 let tail_start =
                     text.ceil_char_boundary(text.len().saturating_sub(LEVEL1_TOOL_TAIL_BYTES));
                 let tail = &text[tail_start..];
-                SummaryContent::Json(Value::String(format!("{head}...[clipped]...{tail}")))
+                SummaryContent::Text(format!("{head}...[clipped]...{tail}").into())
             }
-            (_, content) => summary_content(content),
+            (_, content) => content,
         };
         encode_excerpt(
             &SummaryToolResult {
                 tool_call_id,
-                is_error: record.is_error,
+                is_error: record.result().is_some_and(|result| result.is_error),
                 content,
             },
             SUMMARY_RECORD_MAX_BYTES,
         )
     } else {
-        encode_excerpt(&summary_content(&record.content), SUMMARY_RECORD_MAX_BYTES)
+        encode_excerpt(&summary_content(record), SUMMARY_RECORD_MAX_BYTES)
     }
 }
 
@@ -494,7 +533,7 @@ pub(crate) fn format_unit_lines(unit: &RecordUnit, level: ShrinkLevel) -> Vec<St
     let mut lines = Vec::with_capacity(unit.records().len());
     for record in unit.records() {
         let excerpt = encode_record_at_level(record, level);
-        lines.push(format!("{}: {excerpt}", record.role.as_str()));
+        lines.push(format!("{}: {excerpt}", record.role().as_str()));
     }
     lines
 }

@@ -55,7 +55,8 @@ async fn external_caller_can_drop_borrowed_inputs_before_polling() {
     use axum::Router;
     use axum::routing::post;
     use host_client::{Broker, BrokerPool, Client, Endpoint, provider_by_name};
-    use runvil_types::{InferenceBroker, InferenceRequest, Message, ToolOffer};
+    use runvil_context::{InferenceBroker, InferenceRequest, SharedItem};
+    use runvil_types::ToolOffer;
     use serde_json::{Value, json};
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -86,7 +87,7 @@ async fn external_caller_can_drop_borrowed_inputs_before_polling() {
     let pool = BrokerPool::default();
     let client: Client = pool.client(endpoint).unwrap();
     let model = client.model("gpt-5.4-mini").unwrap();
-    let messages = vec![Message::user("hello")];
+    let messages = vec![SharedItem::user("hello")];
     let tools = vec![ToolOffer {
         name: "ping".into(),
         description: "Ping".into(),

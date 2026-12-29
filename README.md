@@ -6,10 +6,11 @@
 The Rust libraries that power [Runvil](https://github.com/cppalliance/runvil) applications and prompt runners.
 
 - **`runvil-host`** gives an application everything needed to host models, credentials, virtual filesystems, and linked and dynamically loaded Plugins in its own Rust loop, with zero Engine, Lua VM, or prompt Harness dependencies.
+- **`runvil-context`** gives the Engine and standalone Rust applications the same conversation snapshots, inference requests, token budgets and compaction rules.
 - **`runvil-engine`** parses Runvil Markdown prompts and steps their deterministic Lua and task state machine, emitting outside work as effects.
 - **`runvil-harness`** drives `runvil-engine` prompt runs on any async executor over a `PluginSet` and an `InferenceBroker`, recording events, effects, and answers.
 
-For a model call on its own, use `runvil_host::client::Model` or build a `runvil_host::client::Client` for an endpoint to list models first. Call `model.infer("...")` for prompt text or `model.infer(&messages).tools(&tools)` for a conversation, then read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns, and replay.
+For a model call on its own, use `runvil_host::client::Model` or build a `runvil_host::client::Client` for an endpoint to list models first. Call `model.infer("...")` for prompt text. For a conversation, take a snapshot with `let sent = history.project()?;` and call `model.infer(&sent).tools(&tools).await?`. Read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns, and replay.
 
 For Lua prompt authoring, start with [models](docs/engine/models.md). The bundled prompts demonstrate [one review at the highest supported effort](prompts/review-effort.md), [selective fallback](prompts/review-portable.md), and [a native thinking budget followed by a reset](prompts/budgeted-draft.md).
 
@@ -25,15 +26,16 @@ The workspace is grouped into five flat top-level directories with directory-sco
 | `crates-engine/` (`runvil-engine`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine`. |
 | `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [SQLite prompt recording and replay](crates-harness/runvil-harness-journal/README.md). A prompt Host imports `runvil-harness`. The journal adapter uses Tokio. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `journal-storage`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, virtual filesystem, native preludes, Pack runtime types, [independent Host journal](crates/runvil-journal/README.md), internal SQLite mechanics, the `lexical` Plugin and workspace structural checks. |
+| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `journal-storage`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, [independent Host journal](crates/runvil-journal/README.md), internal SQLite mechanics, the `lexical` Plugin and workspace structural checks. |
 
 ## Using `runvil-host` in an application
 
-No crate here is published to crates.io. Pin `runvil-host` and `runvil-types` at one git commit:
+Pin `runvil-host`, `runvil-context` and `runvil-types` at one git commit:
 
 ```toml
 [dependencies]
 runvil-host = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
+runvil-context = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 runvil-types = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 ```
 
@@ -50,12 +52,13 @@ let search = run.pack("acme/search").await?;
 
 ## Running prompts with `runvil-harness`
 
-A prompt runner adds `runvil-harness` alongside `runvil-host` and `runvil-types`, passing `Arc::new(tokio::time::sleep)` as the run timer on Tokio:
+A prompt runner adds `runvil-harness` to the same dependencies, passing `Arc::new(tokio::time::sleep)` as the run timer on Tokio:
 
 ```toml
 [dependencies]
 runvil-harness = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 runvil-host = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
+runvil-context = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 runvil-types = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 ```
 
@@ -77,7 +80,7 @@ let report = Harness::new(host, prompt, setup).run().await?;
 let text = report.result?;
 ```
 
-`run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` postpones broker lookup until live work needs a model; see [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+`run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_context::OfflineBroker)`. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` postpones broker lookup until live work needs a model; see [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 All installed Plugins follow [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), pinned here as `runvil-plugin-sys`. Because `runvil-plugin-sys` sets `links`, a Host or Plugin crate that also names `runvil-plugin-sdk` pins that same commit.
 
@@ -88,6 +91,8 @@ Examples:
 
 ## Downstream migration
 
+- Replace `Message` with `runvil_context::SharedItem`. Import `InferenceRequest`, `InferenceResponse`, `InferenceBroker`, `OfflineBroker`, `validate_history`, `validate_tool_offers` and `chat_has_tools` from `runvil_context`. Keep model settings, protocol types, usage and errors in `runvil_types`.
+- For [conversation turns](docs/inference.md#send-a-conversation-snapshot), replace `Vec<Message>` with `Conversation`, pass a borrowed `Projection` to `Model::infer` and commit each complete reply with `append_exchange`. Start with fresh databases and journals for the new record format.
 - For Rust Plugins, pass `runvil_plugin_sdk::entry::<Example>` to `with_plugin`. Use `Host::builder(finder)` for private installation or `Host::from_plugins(set)` to reuse a set. Standalone loaders live in `runvil_host::plugins`.
 - Import prompt `Journal`, `Launch` and `Session` from `runvil_harness_journal`. Use `runvil_journal` for independent Host facts.
 - Install the [standalone MCP client](https://github.com/cppalliance/runvil-plugin-mcp/blob/master/docs/plugin-mcp.md) and declare `uses: [mcp]`. Prompts calling `mcp/get_dynamic_tools` or `mcp/call_dynamic_tool` must change. List with `mcp:servers()` and `mcp:tools(server)`, inspect with `mcp:describe(server, name)` and invoke with `tools.call(mcp:tool(server, name), args)`. Engine discovery uses model-visible names, so the old server-specific calls cannot be aliases.

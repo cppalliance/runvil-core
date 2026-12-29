@@ -2,20 +2,26 @@
 #[cfg(test)]
 #[path = "responses-tests.rs"]
 mod tests;
+use crate::writer::{Json, json_len};
 use crate::{Dialect, Endpoint, apply_profile, replay::MAX_REPLAY_BYTES};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, Error, InferenceOptions, Message, MessageRole, ModelDescriptor, ModelId,
-    ProviderReplayData, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolOffer, ToolReply,
-    ToolReplyPart,
+    BlockContent, Error, InferenceOptions, MessageBlock, MessageRole, ModelDescriptor, ModelId,
+    ProviderReplayData, ThinkingRequest, ThinkingSupport, ToolCall, ToolExecutor, ToolOffer,
+    ToolReply, ToolReplyPart,
 };
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fmt;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Origin {
-    endpoint: String,
+pub(crate) struct Origin<S = String> {
+    endpoint: S,
     root: [u8; 32],
 }
 
@@ -26,30 +32,38 @@ impl Origin {
             root: Sha256::digest(endpoint.base_url().url().as_bytes()).into(),
         }
     }
+
+    fn borrowed(&self) -> Origin<&str> {
+        Origin {
+            endpoint: &self.endpoint,
+            root: self.root,
+        }
+    }
 }
 
+// Decode owns the strings. Resending borrows them from the same replay payload.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Metadata {
-    pub(crate) origin: Option<Origin>,
-    pub(crate) id: String,
-    pub(crate) item: Item,
+pub(crate) struct Metadata<S = String> {
+    pub(crate) origin: Option<Origin<S>>,
+    pub(crate) id: S,
+    pub(crate) item: Item<S>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Item {
+pub(crate) enum Item<S = String> {
     Message {
-        phase: Option<String>,
+        phase: Option<S>,
         completed: bool,
         annotations: Vec<Vec<(u32, u32)>>,
     },
     Reasoning {
-        encrypted_content: Option<String>,
-        summary: Vec<String>,
+        encrypted_content: Option<S>,
+        summary: Vec<S>,
     },
     Call {
-        arguments: String,
+        arguments: S,
     },
 }
 
@@ -58,12 +72,12 @@ fn invalid() -> Error {
 }
 
 impl Metadata {
-    pub(crate) fn attach(self, message: &mut Message) -> Result<(), Error> {
+    pub(crate) fn attach(self, message: &mut SharedItem) -> Result<(), Error> {
         let payload = serde_json::to_value(self).map_err(|_| invalid())?;
-        if payload.to_string().len() > MAX_REPLAY_BYTES {
+        if json_len(&payload) > MAX_REPLAY_BYTES {
             return Err(Error::malformed("Responses replay item exceeds size limit"));
         }
-        message.replay = Some(ProviderReplayData {
+        *message = message.clone().with_replay(ProviderReplayData {
             provider: Dialect::OpenAiResponses.as_str().into(),
             format: "item.v1".into(),
             payload,
@@ -72,7 +86,10 @@ impl Metadata {
     }
 }
 
-fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadata>, Error> {
+fn metadata<'a>(
+    message: &'a SharedItem,
+    origin: Option<&Origin>,
+) -> Result<Option<Metadata<&'a str>>, Error> {
     if message.blocks.iter().any(|block| block.replay.is_some()) {
         return Err(invalid());
     }
@@ -82,12 +99,13 @@ fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadat
     if message.role != MessageRole::Assistant
         || data.provider != Dialect::OpenAiResponses.as_str()
         || data.format != "item.v1"
-        || data.payload.to_string().len() > MAX_REPLAY_BYTES
+        || json_len(&data.payload) > MAX_REPLAY_BYTES
     {
         return Err(invalid());
     }
-    let meta: Metadata = serde_json::from_value(data.payload.clone()).map_err(|_| invalid())?;
-    if origin.is_none() || meta.origin.as_ref() != origin || meta.id.trim().is_empty() {
+    let meta: Metadata<&str> = Metadata::deserialize(&data.payload).map_err(|_| invalid())?;
+    if origin.is_none() || meta.origin != origin.map(Origin::borrowed) || meta.id.trim().is_empty()
+    {
         return Err(invalid());
     }
     Ok(Some(meta))
@@ -95,35 +113,47 @@ fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadat
 
 pub(crate) fn request(
     model_id: &ModelId,
-    messages: &[Message],
+    messages: &[SharedItem],
     tools: &[ToolOffer],
     options: &InferenceOptions,
     provider: &str,
     info: Option<&ModelDescriptor>,
     origin: Option<&Origin>,
-) -> Result<Value, Error> {
-    let mut input = Vec::new();
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut body = Json::new(out);
+    body.raw(r#"{"model":"#);
+    body.string(model_id.name());
+    body.raw(r#","input":["#);
+    let mut first = true;
     for message in messages {
         let meta = metadata(message, origin)?;
-        append(&mut input, message, meta)?;
+        append(&mut body, &mut first, message, meta.as_ref())?;
     }
-    let mut body = json!({"model":model_id.name(),"input":input,"store":false,"stream":true});
+    body.raw(r#"],"store":false,"stream":true"#);
     if !tools.is_empty() {
-        body["tools"] = tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type":"function","name":tool.name,"description":tool.description,
-                    "parameters":tool.input_schema,"strict":false
-                })
-            })
-            .collect();
+        body.raw(r#","tools":["#);
+        for (index, tool) in tools.iter().enumerate() {
+            if index != 0 {
+                body.raw(",");
+            }
+            body.raw(r#"{"type":"function","name":"#);
+            body.string(&tool.name);
+            body.raw(r#","description":"#);
+            body.string(&tool.description);
+            body.raw(r#","parameters":"#);
+            body.value(&tool.input_schema);
+            body.raw(r#","strict":false}"#);
+        }
+        body.raw("]");
     }
     if let Some(max) = options.max_tokens {
-        body["max_output_tokens"] = json!(max);
+        body.raw(r#","max_output_tokens":"#);
+        body.value(&max);
     }
     if let Some(t) = options.temperature {
-        body["temperature"] = json!(t);
+        body.raw(r#","temperature":"#);
+        body.value(&t);
     }
     if options.thinking_budget.is_some() || options.thinking == Some(ThinkingRequest::Adaptive) {
         return Err(Error::invalid_request(
@@ -163,12 +193,15 @@ pub(crate) fn request(
         }
     };
     if let Some(level) = effort {
-        body["reasoning"] = json!({"effort":level});
+        body.raw(r#","reasoning":{"effort":"#);
+        body.string(level);
+        body.raw("}");
     }
-    Ok(body)
+    body.raw("}");
+    body.finish()
 }
 
-fn image(url: &str) -> Result<Value, Error> {
+fn image(out: &mut Json<'_>, url: &str) -> Result<(), Error> {
     if !url.starts_with("https://")
         && !url.starts_with("http://")
         && !url.starts_with("data:image/")
@@ -177,104 +210,176 @@ fn image(url: &str) -> Result<Value, Error> {
             "Responses requires an image URL or inline image",
         ));
     }
-    Ok(json!({"type":"input_image","image_url":url,"detail":"auto"}))
+    out.raw(r#"{"type":"input_image","image_url":"#);
+    out.string(url);
+    out.raw(r#","detail":"auto"}"#);
+    Ok(())
 }
 
-fn result_output(result: &ToolReply) -> Result<Value, Error> {
-    let mut parts = Vec::new();
-    for part in &result.content {
-        let item = match part {
-            ToolReplyPart::Text { text } => {
-                let value = if result.is_error {
-                    json!({"error":text}).to_string()
-                } else {
-                    text.clone()
-                };
-                if result.content.len() == 1 {
-                    return Ok(Value::String(value));
-                }
-                json!({"type":"input_text","text":value})
-            }
-            ToolReplyPart::Image(img) => image(&img.url)?,
-        };
-        parts.push(item);
+fn result_output(out: &mut Json<'_>, result: &ToolReply) -> Result<(), Error> {
+    #[derive(Serialize)]
+    struct Failure<'a> {
+        error: &'a str,
     }
-    if result.is_error
+    let write_text = |out: &mut Json<'_>, text: &str| {
+        if result.is_error {
+            out.quoted_json(&Failure { error: text });
+        } else {
+            out.string(text);
+        }
+    };
+    if let [ToolReplyPart::Text { text }] = result.content.as_slice() {
+        write_text(out, text);
+        return Ok(());
+    }
+    out.raw("[");
+    let fallback = result.is_error
         && !result
             .content
             .iter()
-            .any(|p| matches!(p, ToolReplyPart::Text { .. }))
-    {
-        parts.insert(0, json!({"type":"input_text","text":"Tool failed"}));
+            .any(|p| matches!(p, ToolReplyPart::Text { .. }));
+    if fallback {
+        out.raw(r#"{"type":"input_text","text":"Tool failed"}"#);
     }
-    Ok(Value::Array(parts))
+    for (index, part) in result.content.iter().enumerate() {
+        if fallback || index != 0 {
+            out.raw(",");
+        }
+        match part {
+            ToolReplyPart::Text { text } => {
+                out.raw(r#"{"type":"input_text","text":"#);
+                write_text(out, text);
+                out.raw("}");
+            }
+            ToolReplyPart::Image(img) => image(out, &img.url)?,
+        }
+    }
+    out.raw("]");
+    Ok(())
 }
 
 fn append(
-    input: &mut Vec<Value>,
-    message: &Message,
-    mut meta: Option<Metadata>,
+    out: &mut Json<'_>,
+    first: &mut bool,
+    message: &SharedItem,
+    meta: Option<&Metadata<&str>>,
 ) -> Result<(), Error> {
-    let mut parts = Vec::new();
-    for (index, block) in message.blocks.iter().enumerate() {
-        match &block.kind {
-            BlockContent::ToolReply(result) => input.push(json!({
-                "type":"function_call_output",
-                "call_id":result.call_id,
-                "output":result_output(result)?
-            })),
+    // Calls, results and reasoning are standalone input items. Each contiguous
+    // run of ordinary blocks between them is a single message.
+    let content = |b: &MessageBlock| {
+        !matches!(
+            b.kind,
+            BlockContent::ToolCall(_) | BlockContent::ToolReply(_) | BlockContent::Reasoning { .. }
+        )
+    };
+    for blocks in message.blocks.chunk_by(|a, b| content(a) && content(b)) {
+        if !*first {
+            out.raw(",");
+        }
+        *first = false;
+        match &blocks[0].kind {
+            BlockContent::ToolReply(result) => {
+                out.raw(r#"{"type":"function_call_output","call_id":"#);
+                out.string(&result.call_id);
+                out.raw(r#","output":"#);
+                result_output(out, result)?;
+                out.raw("}");
+            }
             BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
                 if meta.is_some() && message.blocks.len() != 1 {
                     return Err(invalid());
                 }
-                if !parts.is_empty() {
-                    input.push(json!({"role":"assistant","content":std::mem::take(&mut parts)}));
-                }
-                input.push(function_call(call, meta.take())?);
+                function_call(out, call, meta)?;
             }
             BlockContent::Reasoning { text } => {
                 if message.blocks.len() != 1 {
                     return Err(invalid());
                 }
-                input.push(reasoning(
-                    meta.take().ok_or_else(invalid)?,
-                    text.as_deref(),
-                )?);
+                reasoning(out, meta.ok_or_else(invalid)?, text.as_deref())?;
             }
-            BlockContent::Text { text, citations } if meta.is_some() => {
-                let Some(Metadata {
-                    item: Item::Message { annotations, .. },
-                    ..
-                }) = &meta
-                else {
-                    return Err(invalid());
-                };
-                let sources = annotations.get(index).ok_or_else(invalid)?;
-                if sources.len() != citations.len() {
-                    return Err(invalid());
+            _ => message_item(out, message.role, blocks, meta)?,
+        }
+    }
+    Ok(())
+}
+
+fn message_item(
+    out: &mut Json<'_>,
+    role: MessageRole,
+    blocks: &[std::sync::Arc<MessageBlock>],
+    meta: Option<&Metadata<&str>>,
+) -> Result<(), Error> {
+    out.raw(r#"{"role":"#);
+    out.string(role.as_str());
+    let ranges = if let Some(data) = meta {
+        let Item::Message {
+            phase,
+            annotations,
+            completed,
+        } = &data.item
+        else {
+            return Err(invalid());
+        };
+        if annotations.len() != blocks.len() {
+            return Err(invalid());
+        }
+        out.raw(r#","type":"message","id":"#);
+        out.string(data.id);
+        out.raw(r#","status":"#);
+        out.string(if *completed {
+            "completed"
+        } else {
+            "incomplete"
+        });
+        if let Some(value) = phase {
+            out.raw(r#","phase":"#);
+            out.string(value);
+        }
+        Some(annotations)
+    } else {
+        None
+    };
+    out.raw(r#","content":["#);
+    for (index, block) in blocks.iter().enumerate() {
+        if index != 0 {
+            out.raw(",");
+        }
+        match &block.kind {
+            BlockContent::Text { text, citations } => {
+                if let Some(ranges) = ranges {
+                    let sources = &ranges[index];
+                    if sources.len() != citations.len() {
+                        return Err(invalid());
+                    }
+                    out.raw(r#"{"type":"output_text","annotations":["#);
+                    for (i, (range, citation)) in sources.iter().zip(citations).enumerate() {
+                        if i != 0 {
+                            out.raw(",");
+                        }
+                        out.raw(r#"{"type":"url_citation","url":"#);
+                        out.string(&citation.url);
+                        out.raw(r#","title":"#);
+                        out.value(&citation.title);
+                        out.raw(r#","start_index":"#);
+                        out.value(&range.0);
+                        out.raw(r#","end_index":"#);
+                        out.value(&range.1);
+                        out.raw("}");
+                    }
+                    out.raw(r#"],"text":"#);
+                } else {
+                    out.raw(r#"{"type":"input_text","text":"#);
                 }
-                let annotations = sources
-                    .iter()
-                    .zip(citations)
-                    .map(|(range, c)| {
-                        json!({
-                            "type":"url_citation","url":c.url,"title":c.title,
-                            "start_index":range.0,"end_index":range.1
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                parts.push(json!({"type":"output_text","text":text,"annotations":annotations}));
+                out.string(text);
+                out.raw("}");
             }
-            BlockContent::Text { text, .. } => parts.push(json!({"type":"input_text","text":text})),
             BlockContent::Refusal { text } if meta.is_some() => {
-                parts.push(json!({"type":"refusal","refusal":text}));
+                out.raw(r#"{"type":"refusal","refusal":"#);
+                out.string(text);
+                out.raw("}");
             }
-            BlockContent::Image(img) if message.role == MessageRole::User => {
-                parts.push(image(&img.url)?);
-            }
-            BlockContent::Document(doc) if message.role == MessageRole::User => {
-                parts.push(document(&doc.url)?);
-            }
+            BlockContent::Image(img) if role == MessageRole::User => image(out, &img.url)?,
+            BlockContent::Document(doc) if role == MessageRole::User => document(out, &doc.url)?,
             _ => {
                 return Err(Error::invalid_request(
                     "unsupported block in Responses input",
@@ -282,82 +387,179 @@ fn append(
             }
         }
     }
-    if !parts.is_empty() {
-        let mut item = json!({"role":message.role.as_str(),"content":parts});
-        if let Some(data) = meta {
-            let Item::Message {
-                phase,
-                annotations,
-                completed,
-            } = data.item
-            else {
-                return Err(invalid());
-            };
-            if annotations.len() != parts.len() {
-                return Err(invalid());
-            }
-            item["id"] = data.id.into();
-            item["type"] = "message".into();
-            item["status"] = if completed { "completed" } else { "incomplete" }.into();
-            if let Some(value) = phase {
-                item["phase"] = value.into();
-            }
-        }
-        input.push(item);
-    }
+    out.raw("]}");
     Ok(())
 }
 
-fn document(url: &str) -> Result<Value, Error> {
+fn document(out: &mut Json<'_>, url: &str) -> Result<(), Error> {
     if url.starts_with("https://") || url.starts_with("http://") {
-        Ok(json!({"type":"input_file","file_url":url}))
+        out.raw(r#"{"type":"input_file","file_url":"#);
     } else if url.starts_with("data:application/pdf;base64,") {
-        Ok(json!({"type":"input_file","filename":"document.pdf","file_data":url}))
+        out.raw(r#"{"type":"input_file","filename":"document.pdf","file_data":"#);
     } else {
-        Err(Error::invalid_request(
+        return Err(Error::invalid_request(
             "Responses requires a document URL or inline PDF",
-        ))
+        ));
     }
+    out.string(url);
+    out.raw("}");
+    Ok(())
 }
 
-fn function_call(call: &runvil_types::ToolCall, meta: Option<Metadata>) -> Result<Value, Error> {
-    let args = Value::Object(call.arguments.clone());
-    let mut item = json!({"type":"function_call","call_id":call.id,"name":call.name});
+fn function_call(
+    out: &mut Json<'_>,
+    call: &ToolCall,
+    meta: Option<&Metadata<&str>>,
+) -> Result<(), Error> {
+    out.raw(r#"{"type":"function_call","call_id":"#);
+    out.string(&call.id);
+    out.raw(r#","name":"#);
+    out.string(&call.name);
+    out.raw(r#","arguments":"#);
     if let Some(data) = meta {
-        let Item::Call { arguments } = data.item else {
+        let Item::Call { arguments } = &data.item else {
             return Err(invalid());
         };
-        // Keep the provider's original whitespace without trusting stale arguments.
-        if serde_json::from_str::<Value>(&arguments).map_err(|_| invalid())? != args {
+        let mut parser = serde_json::Deserializer::from_str(arguments);
+        if !Expected::Object(&call.arguments)
+            .deserialize(&mut parser)
+            .map_err(|_| invalid())?
+            || parser.end().is_err()
+        {
             return Err(invalid());
         }
-        item["arguments"] = arguments.into();
-        item["id"] = data.id.into();
-        item["status"] = "completed".into();
+        out.string(arguments);
+        out.raw(r#","status":"completed","id":"#);
+        out.string(data.id);
     } else {
-        item["arguments"] = args.to_string().into();
+        out.quoted_json(&call.arguments);
     }
-    Ok(item)
+    out.raw("}");
+    Ok(())
 }
 
-fn reasoning(data: Metadata, text: Option<&str>) -> Result<Value, Error> {
+fn reasoning(out: &mut Json<'_>, data: &Metadata<&str>, text: Option<&str>) -> Result<(), Error> {
     let Item::Reasoning {
         encrypted_content,
         summary,
-    } = data.item
+    } = &data.item
     else {
         return Err(invalid());
     };
-    if summary.concat() != text.unwrap_or_default() {
+    let mut remaining = text.unwrap_or_default();
+    out.raw(r#"{"type":"reasoning","id":"#);
+    out.string(data.id);
+    out.raw(r#","summary":["#);
+    for (index, &piece) in summary.iter().enumerate() {
+        remaining = remaining.strip_prefix(piece).ok_or_else(invalid)?;
+        if index != 0 {
+            out.raw(",");
+        }
+        out.raw(r#"{"type":"summary_text","text":"#);
+        out.string(piece);
+        out.raw("}");
+    }
+    if !remaining.is_empty() {
         return Err(invalid());
     }
-    let parts = summary
-        .iter()
-        .map(|s| json!({"type":"summary_text","text":s}))
-        .collect::<Vec<_>>();
-    let mut item = json!({"type":"reasoning","id":data.id,"summary":parts});
+    out.raw("]");
     if let Some(encrypted) = encrypted_content {
-        item["encrypted_content"] = encrypted.into();
+        out.raw(r#","encrypted_content":"#);
+        out.string(encrypted);
     }
-    Ok(item)
+    out.raw("}");
+    Ok(())
+}
+
+// Replay keeps the original spelling, including whitespace and key order.
+// Compare tokens against the current call without building another JSON tree.
+enum Expected<'a> {
+    Object(&'a Map<String, Value>),
+    Value(&'a Value),
+    // Superseded values still have to parse, including numbers and escapes.
+    Skip,
+}
+
+impl<'de> DeserializeSeed<'de> for Expected<'_> {
+    type Value = bool;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<bool, D::Error> {
+        de.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Expected<'_> {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the current call arguments")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<bool, A::Error> {
+        #[derive(Deserialize)]
+        struct Key<'a>(#[serde(borrow)] Cow<'a, str>);
+
+        let expected = match self {
+            Self::Object(map) | Self::Value(Value::Object(map)) => Some(map),
+            Self::Value(_) | Self::Skip => None,
+        };
+        // Track borrowed keys, not a count: a repeated key replaces its
+        // earlier value when serde_json decodes the provider's original call.
+        let mut matching = HashSet::new();
+        let mut extra = false;
+        while let Some(Key(key)) = input.next_key()? {
+            if let Some((name, value)) = expected.and_then(|map| map.get_key_value(key.as_ref())) {
+                if input.next_value_seed(Self::Value(value))? {
+                    matching.insert(name);
+                } else {
+                    matching.remove(name);
+                }
+            } else {
+                input.next_value_seed(Self::Skip)?;
+                extra = true;
+            }
+        }
+        Ok(!extra && expected.is_some_and(|map| matching.len() == map.len()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<bool, A::Error> {
+        let mut matches = false;
+        if let Self::Value(Value::Array(expected)) = self {
+            matches = true;
+            for value in expected {
+                let Some(equal) = input.next_element_seed(Self::Value(value))? else {
+                    return Ok(false);
+                };
+                matches &= equal;
+            }
+        }
+        while input.next_element_seed(Self::Skip)?.is_some() {
+            matches = false;
+        }
+        Ok(matches)
+    }
+
+    fn visit_unit<E>(self) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(Value::Null)))
+    }
+
+    fn visit_bool<E>(self, actual: bool) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(Value::Bool(value)) if *value == actual))
+    }
+
+    fn visit_str<E>(self, actual: &str) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(Value::String(value)) if value == actual))
+    }
+
+    fn visit_i64<E>(self, actual: i64) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(value) if value.as_i64() == Some(actual)))
+    }
+
+    fn visit_u64<E>(self, actual: u64) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(value) if value.as_u64() == Some(actual)))
+    }
+
+    fn visit_f64<E>(self, actual: f64) -> Result<bool, E> {
+        Ok(matches!(self, Self::Value(value) if value == &Value::from(actual)))
+    }
 }

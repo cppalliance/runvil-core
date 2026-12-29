@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 journal-storage = { path = "../../crates/journal-storage" }
 runvil-harness.workspace = true
+runvil-context.workspace = true
 runvil-types.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

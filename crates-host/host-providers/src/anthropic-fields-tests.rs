@@ -1,14 +1,13 @@
 use crate::test_support::request;
 use crate::{Dialect::Anthropic, encode_request};
-use runvil_types::{
-    InferenceOptions, InferenceRequest, Message, SamplingTemperature, ThinkingRequest, ToolOffer,
-};
+use runvil_context::{InferenceRequest, SharedItem};
+use runvil_types::{InferenceOptions, SamplingTemperature, ThinkingRequest, ToolOffer};
 use serde_json::json;
 use std::num::NonZeroU32;
 
 #[test]
 fn model_settings_and_tools_use_messages_fields() {
-    let req = request(vec![Message::user("hi")]);
+    let req = request(vec![SharedItem::user("hi")]);
     let plain = encode_request(Anthropic, &req).unwrap();
     assert_eq!(
         plain,
@@ -47,7 +46,7 @@ fn adaptive_and_budgeted_thinking_are_distinct() {
     let encode = |thinking, max| {
         encode_request(
             Anthropic,
-            &request(vec![Message::user("hi")]).with_options(InferenceOptions {
+            &request(vec![SharedItem::user("hi")]).with_options(InferenceOptions {
                 thinking: Some(thinking),
                 max_tokens: NonZeroU32::new(max),
                 ..InferenceOptions::default()

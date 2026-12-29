@@ -7,7 +7,12 @@ use mlua::IntoLua;
 use runvil_types::MessageRole;
 
 use super::*;
-use crate::NonEmpty;
+fn calls(record: &runvil_context::Record) -> Vec<ToolCallRecord> {
+    record
+        .local_calls()
+        .map(|(_, call)| ToolCallRecord::from(call))
+        .collect()
+}
 
 /// A list holding the records of the Lua array `records`.
 fn record_list(lua: &Lua, records: &str) -> AnyUserData {
@@ -68,29 +73,24 @@ fn chat_parses_every_message_shape() {
             assert!(binding.is_none(), "a round without a handle has no binding");
             let messages = list.to_records();
             assert_eq!(messages.len(), 4);
-            assert_eq!(messages[0].role, MessageRole::System);
-            assert_eq!(
-                messages[0].content,
-                MessageContent::Text("be terse".to_owned())
+            assert_eq!(messages[0].role(), MessageRole::System);
+            assert_eq!(messages[0].items()[0].content(), "be terse");
+            let blocks = &messages[1].items()[0].blocks;
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(*blocks[0], runvil_types::MessageBlock::text("look"));
+            assert!(
+                matches!(&blocks[1].kind, runvil_types::BlockContent::Image(image) if image.url == "data:image/png;base64,AA")
             );
+            assert_eq!(messages[2].role(), MessageRole::Assistant);
             assert_eq!(
-                messages[1].content,
-                MessageContent::Parts(NonEmpty::new(
-                    ContentPart::Text("look".to_owned()),
-                    vec![ContentPart::ImageUrl("data:image/png;base64,AA".to_owned())],
-                )),
-                "content parts must survive the parse as typed variants"
-            );
-            assert_eq!(messages[2].role, MessageRole::Assistant);
-            assert_eq!(
-                messages[2].tool_calls,
+                calls(&messages[2]),
                 vec![ToolCallRecord::new(
                     "call_1",
                     "echo",
                     json!({ "value": "hi" }),
                 )]
             );
-            assert_eq!(messages[3].tool_call_id.as_deref(), Some("call_1"));
+            assert_eq!(messages[3].local_reply_id(), Some("call_1"));
         }
         other => panic!("expected a chat request, got {other:?}"),
     }
@@ -113,12 +113,12 @@ fn an_assistant_message_holds_visible_text_plus_multiple_normalized_tool_calls()
         Request::Chat { list, .. } => {
             let messages = list.to_records();
             assert_eq!(
-                messages[0].content,
-                MessageContent::Text("working on it".to_owned()),
+                messages[0].items()[0].visible_text(),
+                "working on it",
                 "visible text stays on the same turn as the calls"
             );
             assert_eq!(
-                messages[0].tool_calls,
+                calls(&messages[0]),
                 vec![
                     ToolCallRecord::new("call_1", "echo", json!({ "value": "hi" })),
                     ToolCallRecord::new("call_2", "search", json!({})),
@@ -148,8 +148,8 @@ fn correlated_tool_results_hold_the_matching_call_ids() {
     match request {
         Request::Chat { list, .. } => {
             let messages = list.to_records();
-            assert_eq!(messages[1].tool_call_id.as_deref(), Some("call_1"));
-            assert_eq!(messages[2].tool_call_id.as_deref(), Some("call_2"));
+            assert_eq!(messages[1].local_reply_id(), Some("call_1"));
+            assert_eq!(messages[2].local_reply_id(), Some("call_2"));
         }
         other => panic!("expected a chat request, got {other:?}"),
     }

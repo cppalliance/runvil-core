@@ -16,6 +16,7 @@ runvil-plugin-sdk.workspace = true
 
 [dev-dependencies]
 runvil-harness.workspace = true
+runvil-context.workspace = true
 runvil-types.workspace = true
 runvil-plugin-sdk = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt"] }

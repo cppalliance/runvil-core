@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+use runvil_context::{InferenceResponse, SharedItem};
 use runvil_harness::effect::EffectAnswer;
 use runvil_harness::harness::make_recorder_error;
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse, InferenceStopReason, Message,
-    ModelDescriptor, SourceSpan, ToolOutput, ToolOutputTrust,
+    Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceStopReason, ModelDescriptor,
+    SourceSpan, ToolOutput, ToolOutputTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,7 +84,7 @@ pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
 struct StoredResponse {
     model: String,
     dispatch_model: ModelDescriptor,
-    output: Vec<Message>,
+    output: Vec<SharedItem>,
     stop_reason: InferenceStopReason,
     metrics: Option<InferenceMetrics>,
     metadata_diagnostics: Vec<String>,
@@ -214,8 +215,9 @@ fn fact(name: &str) -> Option<ErrorFact> {
 
 #[cfg(test)]
 mod tests {
+    use runvil_context::InferenceResponse;
     use runvil_harness::effect::EffectAnswer;
-    use runvil_types::{InferenceResponse, RawProviderExchange, ToolCall};
+    use runvil_types::{RawProviderExchange, ToolCall};
     use serde_json::json;
 
     use super::{chat, of_chat};

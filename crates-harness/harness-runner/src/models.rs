@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use futures_util::future::{FutureExt as _, Shared};
+use runvil_context::{InferenceBroker, InferenceRequest};
 use runvil_engine::cancel::CancelHandle;
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest, ModelBinding,
-    ModelCatalog, ModelDescriptor, ModelRole, ModelSelection,
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelDescriptor, ModelRole,
+    ModelSelection,
 };
 
 use crate::harness::{BrokerSource, RunSetup, list_models, lookup_catalog_model};
@@ -100,13 +101,12 @@ pub(crate) fn check_context(
     binding: &ModelBinding,
     request: &InferenceRequest,
 ) -> Result<(), Error> {
-    let Some(limit) = binding
-        .render_info()
-        .input_limit(request.options().max_tokens)
+    let Some(limit) =
+        runvil_context::input_limit(&binding.render_info(), request.options().max_tokens)
     else {
         return Ok(());
     };
-    let tokens = runvil_engine::estimate_tokens(request.messages());
+    let tokens = runvil_context::estimate_tokens(request.messages());
     if tokens > u64::from(limit) {
         let mut error = Error::from_text(
             ErrorCode::ContextExhausted,

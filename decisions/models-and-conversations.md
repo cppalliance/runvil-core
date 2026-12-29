@@ -74,6 +74,14 @@ The cap skips the withdrawn request because the request ended before it produced
 
 ## Context and request boundaries
 
+### A round uses one immutable projection
+
+The Engine and a standalone Host use the same validated snapshot for admission, inference and usage accounting. A suspended round must keep the exact input it checked, even if another message arrives. Cloning a conversation or projection shares unchanged payloads so that retaining a previous send or trying a temporary branch costs less than copying the history.
+
+Only authored fragments can merge. Exact messages and original model output keep their boundaries because private replay data can depend on them. Adding a fragment can change the last projected message even when every earlier record is unchanged. Compare projected messages for prefix reuse.
+
+Compaction plans belong to the snapshot they examined. Applying a stale rewrite would discard intervening input, so the caller must project and plan again. The caller chooses when to run a summary request and how to handle cancellation. This keeps conversation policy usable independently of Lua, an executor or a provider connection.
+
 ### Lua appends and the Engine owns history
 
 `context:system(content)`, `context:user(content)` and `context:assistant(content)` each validate exactly one argument before appending and return no values. Only the Engine appends during an active loop, including while adhoc handlers run. Every exit releases the guard. This keeps tool batches and private provider output under Engine control.
@@ -97,6 +105,8 @@ A record of the whole list for every round would make the run log grow with the 
 Before each loop round the Engine compares estimated input with the known allowance. Above 85 percent and up to an exact fit, compactable history can trigger early compaction. Only an estimate above the allowance counts as a failed turn at this check. A request with nothing older to compact passes up to and including the limit. A `models.infer` request validates its settings but skips the conversation precheck. A provider rejection for excessive input then raises `model_failure`.
 
 The estimate includes reasoning and private replay data. Cached input still counts. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
+
+Context occupancy, rate accounting and journal totals answer different questions. Cached input can reduce the rate charge while still occupying the window. The journal counts each completed call once, subtracting cached input within that call. Adding successive prompt counts would count a shared prefix repeatedly and overstate the space needed for the next round.
 
 ### Replay checks the exact input before reusing a compaction budget
 

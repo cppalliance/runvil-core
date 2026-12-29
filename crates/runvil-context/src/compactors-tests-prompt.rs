@@ -3,31 +3,29 @@
 //! `Detailed`), `<previous_summary>` / `<standing_instructions>` /
 //! `<file_activity>` extraction, and `sanitize_summary`.
 
-use std::sync::Arc;
-
 use serde_json::json;
 
 use super::super::{
-    CompactionBudget, CompactionPlan, SUMMARY_RECORD_PREFIX, ShrinkLevel, SummaryProfile,
-    build_handover_prompt, encode_record_at_level, encode_summary_record, extract_file_activity,
+    Plan, SUMMARY_RECORD_PREFIX, ShrinkLevel, SummaryProfile, TokenBudget, build_handover_prompt,
+    encode_record_at_level, encode_summary_record, extract_file_activity,
     extract_standing_instructions, group_units, partition_window, plan_compaction_with_budget,
     sanitize_summary, select_cut_point, serialize_for_summary, summary_prompt_budget,
 };
-use super::{tool_batch, with_meta};
-use crate::tests::{assistant, system, user};
+use super::{assistant, system, tool_batch, user};
+use crate::Record;
 
 #[test]
 fn select_cut_point_cuts_at_oversized_second_to_last_turn_or_mid_turn_tool_batches() {
-    let budget = CompactionBudget::new(Some(3_584));
+    let budget = TokenBudget::from_input_limit(Some(3_584));
     // Usable = 3,584 tokens; small keep_recent_tokens = 716 tokens.
     // 1. When turn 2 ('q2' + 'a2') is huge (~1,000 tokens > 716), cut lands on turn 3 ('q3')
     //    so turn 2 is summarized along with turn 1.
     let oversized_prev = vec![
-        Arc::new(user("q1")),
-        Arc::new(assistant("a1")),
-        Arc::new(user(&"m".repeat(4_000))),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+        user("q1"),
+        assistant("a1"),
+        user(&"m".repeat(4_000)),
+        assistant("a2"),
+        user("q3"),
     ];
     let units = group_units(&oversized_prev);
     let cut = select_cut_point(&units, budget, Some(716), 2);
@@ -38,7 +36,7 @@ fn select_cut_point_cuts_at_oversized_second_to_last_turn_or_mid_turn_tool_batch
 
     // 2. When a single user prompt is followed by 4 tool batches (> recent_tool_batches = 2),
     //    cuts mid-turn before the newest 2 tool batches.
-    let mut single_turn_tools = vec![Arc::new(user("investigate"))];
+    let mut single_turn_tools = vec![user("investigate")];
     for idx in 1..=4 {
         single_turn_tools.extend(tool_batch(
             &format!("c{idx}"),
@@ -58,11 +56,8 @@ fn select_cut_point_cuts_at_oversized_second_to_last_turn_or_mid_turn_tool_batch
 #[test]
 fn partition_window_is_idempotent_on_a_lone_summary_and_extracts_previous_summary_when_new_turns_join()
  {
-    let summary_record = with_meta(
-        user(&format!("{SUMMARY_RECORD_PREFIX}earlier state")),
-        json!({ "summary": true }),
-    );
-    let lone = group_units(&[Arc::clone(&summary_record)]);
+    let summary_record = Record::summary(format!("{SUMMARY_RECORD_PREFIX}earlier state"));
+    let lone = group_units(std::slice::from_ref(&summary_record));
     let partitioned_lone = partition_window(&lone);
     assert!(
         partitioned_lone.summarizable.is_empty(),
@@ -71,8 +66,8 @@ fn partition_window_is_idempotent_on_a_lone_summary_and_extracts_previous_summar
 
     let with_new = group_units(&[
         summary_record,
-        Arc::new(user("new question")),
-        Arc::new(assistant("new answer")),
+        user("new question"),
+        assistant("new answer"),
     ]);
     let partitioned_new = partition_window(&with_new);
     assert_eq!(partitioned_new.summarizable.len(), 3);
@@ -84,19 +79,19 @@ fn partition_window_is_idempotent_on_a_lone_summary_and_extracts_previous_summar
 
 #[test]
 fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exceed_usable_input() {
-    let budget = CompactionBudget::new(Some(3_584));
+    let budget = TokenBudget::from_input_limit(Some(3_584));
     // Usable = 3,584 tokens; system record alone is 16,000 bytes (~4,004 tokens > 3,584).
     let records = vec![
-        Arc::new(system(&"p".repeat(16_000))),
-        Arc::new(user("q1")),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+        system(&"p".repeat(16_000)),
+        user("q1"),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+        user("q3"),
     ];
     assert_eq!(
         plan_compaction_with_budget(&records, budget),
-        CompactionPlan::Unchanged,
+        Plan::Unchanged,
         "when system + tail already exceeds usable_input, summarizing q1/a1 is futile"
     );
 }
@@ -104,17 +99,17 @@ fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exc
 #[test]
 fn a_tiny_input_allowance_cannot_fit_the_summary_instructions() {
     let records = vec![
-        Arc::new(user("q1")),
-        Arc::new(assistant("a1")),
-        Arc::new(user("q2")),
-        Arc::new(assistant("a2")),
-        Arc::new(user("q3")),
+        user("q1"),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+        user("q3"),
     ];
-    let budget = CompactionBudget::new(Some(32));
+    let budget = TokenBudget::from_input_limit(Some(32));
     assert_eq!(summary_prompt_budget(budget), (32 - 4) * 4);
     assert_eq!(
         plan_compaction_with_budget(&records, budget),
-        CompactionPlan::Unchanged
+        Plan::Unchanged
     );
 }
 
@@ -190,18 +185,15 @@ fn progressive_shrink_measures_only_changed_units_and_stops_at_the_first_fit() {
 
 #[test]
 fn five_level_progressive_shrink_degrades_old_tool_outputs_before_dropping_units() {
-    let mut records = vec![
-        Arc::new(user("first goal")),
-        Arc::new(assistant("starting")),
-    ];
+    let mut records = vec![user("first goal"), assistant("starting")];
     records.extend(tool_batch(
         "c1",
         "read",
         json!({ "path": "src/lib.rs" }),
         &"x".repeat(1_400),
     ));
-    records.push(Arc::new(user("second goal")));
-    records.push(Arc::new(assistant("done")));
+    records.push(user("second goal"));
+    records.push(assistant("done"));
 
     let units = group_units(&records);
     let full_tool = encode_summary_record(&records[3]);
@@ -222,10 +214,7 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
  {
     let instruction =
         "Always preserve exact error codes and never remove existing unit tests when refactoring.";
-    let mut records = vec![
-        Arc::new(system("system rules")),
-        Arc::new(user(instruction)),
-    ];
+    let mut records = vec![system("system rules"), user(instruction)];
     records.extend(tool_batch(
         "c1",
         "store_read",
@@ -238,10 +227,10 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
         json!({ "path": "src/compactors/prune.rs", "contents": "fn x() {}" }),
         "ok",
     ));
-    records.push(Arc::new(assistant("refactored")));
-    records.push(Arc::new(user("q2")));
-    records.push(Arc::new(assistant("a2")));
-    records.push(Arc::new(user("q3")));
+    records.push(assistant("refactored"));
+    records.push(user("q2"));
+    records.push(assistant("a2"));
+    records.push(user("q3"));
 
     let units = group_units(&records[1..6]);
     assert_eq!(
@@ -254,19 +243,17 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
     );
 
     // Small window driver (16k window): uses Compact profile and <standing_instructions>.
-    let small_budget = CompactionBudget::new(Some(16_384 - 2_048));
+    let small_budget = TokenBudget::from_input_limit(Some(16_384 - 2_048));
     assert!(summary_prompt_budget(small_budget) < 48_000);
-    let CompactionPlan::Summarize(small_plan) = plan_compaction_with_budget(&records, small_budget)
-    else {
+    let Plan::Summarize(small_plan) = plan_compaction_with_budget(&records, small_budget) else {
         panic!("expected small Summarize plan");
     };
     assert!(small_plan.prompt.contains("<standing_instructions>"));
     assert!(small_plan.prompt.contains("- Open items"));
 
     // Large window driver (128k window): uses Detailed profile and <file_activity>.
-    let large_budget = CompactionBudget::new(Some(131_072 - 8_192));
-    let CompactionPlan::Summarize(large_plan) = plan_compaction_with_budget(&records, large_budget)
-    else {
+    let large_budget = TokenBudget::from_input_limit(Some(131_072 - 8_192));
+    let Plan::Summarize(large_plan) = plan_compaction_with_budget(&records, large_budget) else {
         panic!("expected large Summarize plan");
     };
     assert!(large_plan.prompt.contains("<file_activity>"));

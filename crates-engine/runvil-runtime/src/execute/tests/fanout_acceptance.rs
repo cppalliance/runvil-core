@@ -241,7 +241,7 @@ fn three_arms_running_models_loop_hold_three_model_rounds_in_flight_at_once() {
     first_round_prompts.sort_unstable();
     assert_eq!(first_round_prompts, vec!["a", "b", "c"]);
     for body in &bodies[3..] {
-        let roles: Vec<MessageRole> = body.messages.iter().map(Message::role).collect();
+        let roles: Vec<MessageRole> = body.messages.iter().map(SharedItem::role).collect();
         assert_eq!(
             roles,
             vec![MessageRole::User, MessageRole::Assistant, MessageRole::Tool]

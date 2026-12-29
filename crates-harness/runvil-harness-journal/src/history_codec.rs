@@ -4,12 +4,13 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use runvil_context::chat_has_tools;
 use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsAsker, VfsReceipt};
 use runvil_harness::harness::{RecordKind, make_recorder_error};
 use runvil_harness::vfs::{VfsError, VfsOutcome};
 use runvil_types::{
     Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ModelDescriptor,
-    ModelId, ToolCallOrigin, ToolDescriptor, ToolId, chat_has_tools,
+    ModelId, ToolCallOrigin, ToolDescriptor, ToolId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

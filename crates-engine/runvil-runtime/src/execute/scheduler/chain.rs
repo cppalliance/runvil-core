@@ -7,10 +7,12 @@ use std::ops::{Index, IndexMut};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::Thread;
+use runvil_context::SharedItem;
+use runvil_context::UsageAnchor;
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
-use runvil_lua::{Answer, Blocked, LibraryKey, Request, UsageAnchor};
+use runvil_lua::{Answer, Blocked, LibraryKey, Request};
 use runvil_prompt::{Block, BodyText, Section};
-use runvil_types::{ErrorCode, Message, ModelBinding, ModelId, TokenUsage, place};
+use runvil_types::{ErrorCode, ModelBinding, ModelId, TokenUsage, place};
 use runvil_vfs::Access;
 
 use super::{GENERIC_COMPLETION, Scheduler, prompt_origin};
@@ -265,7 +267,7 @@ impl Walk {
 /// counts: the provider's numbers for the newest round that reported usage.
 #[derive(Debug, Default)]
 pub(in crate::execute::scheduler) struct ChatAnchor {
-    in_flight: Option<(ModelId, Vec<Message>)>,
+    in_flight: Option<(ModelId, runvil_context::Projection)>,
     measured: Option<(ModelId, UsageAnchor)>,
 }
 
@@ -284,9 +286,9 @@ impl ChatAnchor {
     pub(in crate::execute::scheduler) fn sending(
         &mut self,
         model: ModelId,
-        messages: Vec<Message>,
+        messages: impl Into<runvil_context::Projection>,
     ) {
-        self.in_flight = Some((model, messages));
+        self.in_flight = Some((model, messages.into()));
     }
 
     /// Settles the parked round: its model, sent messages, projected `reply`,
@@ -295,12 +297,13 @@ impl ChatAnchor {
     /// sent messages.
     pub(in crate::execute::scheduler) fn settle(
         &mut self,
-        reply: Option<&[Message]>,
+        reply: Option<&[SharedItem]>,
         usage: Option<&TokenUsage>,
     ) {
         let sent = self.in_flight.take();
         if let (Some((model, messages)), Some(reply), Some(usage)) = (sent, reply, usage) {
-            self.measured = Some((model, UsageAnchor::new(messages, reply, usage)));
+            let measurement = UsageAnchor::new(&model, messages, reply, usage);
+            self.measured = Some((model, measurement));
         }
     }
 
@@ -1045,9 +1048,11 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
+    use runvil_context::SharedItem;
+    use runvil_context::UsageAnchor;
     use runvil_engine_types::ids::ChainId;
-    use runvil_lua::{Blocked, UsageAnchor};
-    use runvil_types::{Message, ModelId, TokenUsage};
+    use runvil_lua::Blocked;
+    use runvil_types::{ModelId, TokenUsage};
 
     use super::{Chain, ChainArena, ChainIndex, ChainKind, ChainLabel, ChatAnchor, Parked, Walk};
     use crate::section_path::{JumpTarget, SectionIndex, SectionPos};
@@ -1056,8 +1061,8 @@ mod tests {
         TokenUsage::new(prompt, completion, prompt + completion)
     }
 
-    fn request(text: &str) -> Vec<Message> {
-        vec![Message::user(text)]
+    fn request(text: &str) -> Vec<SharedItem> {
+        vec![SharedItem::user(text)]
     }
 
     fn model(name: &str) -> ModelId {
@@ -1069,8 +1074,8 @@ mod tests {
         assert!(ChatAnchor::default().measured(&model("a")).is_none());
     }
 
-    fn reply() -> Message {
-        Message::assistant("ok")
+    fn reply() -> SharedItem {
+        SharedItem::assistant("ok")
     }
 
     #[test]

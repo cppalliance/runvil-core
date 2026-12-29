@@ -80,7 +80,7 @@
 //! - The executor issues catalog tool calls as effects. Apply answers via
 //!   `prepare_dispatch` for scripts or `prepare_model_dispatch` for models.
 //!   The coroutine runs adhoc Lua handlers after scheduler routing.
-//! - May depend on: `runvil-types`, `runvil-prelude`, `runvil-engine-types`,
+//! - May depend on: `runvil-types`, `runvil-context`, `runvil-prelude`, `runvil-engine-types`,
 //!   `runvil-markdown`, and `runvil-vfs`. `cargo test -p build-xtask`
 //!   enforces the product and container boundaries.
 //! - Scheduler state changes only through a typed `Request` yielded by the
@@ -116,6 +116,7 @@ mod order;
 mod packs;
 mod prelude;
 mod program;
+#[cfg(test)]
 mod projection;
 mod prose;
 mod protocol;
@@ -141,10 +142,6 @@ pub use crate::bindings::{
     ToolCallCounts, ToolOutputKind, ToolSet,
 };
 pub use crate::collection::{append_item, render_item};
-pub use crate::compactors::{
-    ContextAdmission, OverflowReason, UsageAnchor, binding_output_reserve, context_admission,
-    estimate_tokens, near_limit, output_reserve, precheck,
-};
 pub use crate::dispatch::{ScriptReport, ToolDispatch, prepare_dispatch, prepare_model_dispatch};
 pub use crate::error::{
     QuotaResource, make_context_exhausted_error, make_internal_at_error, make_internal_error,
@@ -166,12 +163,10 @@ pub use crate::prelude::native::{
     MAX_USER_VALUES, MAX_VALUES, NativeCallback, PreludeFrame, PreludeOps, UserdataSpec,
 };
 pub use crate::program::LuaProgram;
-pub use crate::projection::project_messages;
 pub use crate::prose::{GlobalLookup, ProseState};
 pub use crate::protocol::{
-    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, ContentPart, MessageContent,
-    MessageRecord, ModelCall, NonEmpty, Request, TaskDelivery, TaskPhase, TaskStatus,
-    ToolCallOutcome, ToolCallRecord, YieldParse,
+    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, ModelCall, NonEmpty, Request,
+    TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome, ToolCallRecord, YieldParse,
 };
 pub use crate::section::{
     Library, LibraryBlock, LibraryKey, LuaBlockResult, SectionRead, SectionText,

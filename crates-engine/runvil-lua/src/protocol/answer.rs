@@ -1,8 +1,9 @@
 //! The answer vocabulary: one dispatched request's successful outcome and
 //! the payload types its variants hold.
 
+use runvil_context::InferenceResponse;
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{Error, ErrorCode, InferenceResponse, ToolReply};
+use runvil_types::{Error, ErrorCode, ToolReply};
 use runvil_vfs::VfsOutcome;
 
 use crate::compactors::OverflowReason;

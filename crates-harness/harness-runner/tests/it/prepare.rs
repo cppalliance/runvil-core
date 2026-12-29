@@ -26,12 +26,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, RunReport, RunSetup};
+use runvil_context::InferenceResponse;
 use runvil_engine::vfs::{Origin, VfsRef};
 use runvil_engine::{RunLimits, RunSeed};
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
-use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, Timestamp, ToolCall,
-};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp, ToolCall};
 use serde_json::{Value, json};
 
 use crate::harness::launch;

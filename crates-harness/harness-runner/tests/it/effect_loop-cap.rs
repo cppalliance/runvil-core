@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, RunControl, RunSetup};
+use runvil_context::InferenceResponse;
 use runvil_engine::Prompt;
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
-use runvil_types::{BoxFuture, Error, InferenceResponse, ToolCall};
+use runvil_types::{BoxFuture, Error, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 

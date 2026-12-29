@@ -78,7 +78,7 @@ async fn call_dynamic_tool_runs_a_model_only_tool_the_render_put_in_the_dynamic_
     let (text, records) = run(&source, broker, &seen, &Value::Null).await;
     let entry = text.as_str();
     let chats = answered(&records, "Chat");
-    let result: runvil_types::Message = serde_json::from_value(
+    let result: runvil_context::SharedItem = serde_json::from_value(
         chats[1].0["messages"]
             .as_array()
             .unwrap()

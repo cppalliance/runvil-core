@@ -4,19 +4,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use runvil_context::{
+    ContextAdmission, InferenceResponse, OverflowReason, Projection, SharedItem, TokenBudget,
+    chat_has_tools,
+};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event::Event;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_engine_types::model_checks::{ModelChecks, input_digest};
-use runvil_lua::{
-    Answer, ChatOutcome, ChatResult, ContextAdmission, MessageList, OverflowReason, RenderedTools,
-    context_admission,
-};
+use runvil_lua::{Answer, ChatOutcome, ChatResult, MessageList, RenderedTools};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceResponse, InferenceRoundId, InferenceRoundOrigin,
-    InferenceStopReason, Message, ModelBinding, ModelDescriptor, RawProviderExchange,
-    ToolDescriptor, ToolOffer, chat_has_tools,
+    Error, ErrorCode, ErrorFact, InferenceRoundId, InferenceRoundOrigin, InferenceStopReason,
+    ModelBinding, ModelDescriptor, RawProviderExchange, ToolDescriptor, ToolOffer,
 };
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ use crate::{Result, error};
 pub(super) fn debug_request_body(
     emitter: &Emitter,
     binding: &ModelBinding,
-    messages: &[Message],
+    messages: &[SharedItem],
     tools: &[Arc<ToolDescriptor>],
 ) -> Option<Box<Value>> {
     if !emitter.captures_debug() {
@@ -226,7 +226,7 @@ impl Chain {
         &self,
         binding: &ModelBinding,
         list: &MessageList,
-        conversation: &[Message],
+        conversation: &Projection,
         tools: &[Arc<ToolDescriptor>],
     ) -> Result<(ContextAdmission, bool)> {
         let checks = self.ctx.model_checks();
@@ -244,11 +244,9 @@ impl Chain {
                 self.validate_model(&checks, binding, chat_has_tools(conversation, tools))?;
                 live = true;
                 let info = binding.render_info();
-                let Some(limit) = info.input_limit(binding.invocation().max_tokens) else {
-                    return Ok(ContextAdmission::Fit);
-                };
+                let budget = TokenBudget::new(&info, binding.invocation().max_tokens);
                 let anchor = self.anchor.measured(binding.id());
-                Ok(context_admission(list, conversation, limit, anchor))
+                Ok(conversation.admission(binding.id(), budget, anchor))
             },
         )?;
         Ok((admission, live))
@@ -302,7 +300,7 @@ impl Scheduler {
                 || Ok(input_digest(&prompt)?.into()),
                 || chain.validate_model(&checks, &binding, false),
             )?;
-            let messages = vec![Message::user(prompt)];
+            let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(InferenceRoundOrigin::Infer);
             let effect = Effect::Chat {

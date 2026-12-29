@@ -1,7 +1,8 @@
 //! Messages steering a running `models.loop`, at the run's boundary.
 
+use runvil_context::InferenceResponse;
 use runvil_prompt::test_support::prompt;
-use runvil_types::{InferenceResponse, ThinkingSupport, ToolCall, ToolOutput};
+use runvil_types::{ThinkingSupport, ToolCall, ToolOutput};
 use runvil_vfs::VfsOutcome;
 use serde_json::json;
 
@@ -18,7 +19,7 @@ fn sent(effect: &Effect) -> Vec<&str> {
     };
     messages
         .iter()
-        .map(runvil_types::Message::content)
+        .map(runvil_context::SharedItem::content)
         .collect()
 }
 

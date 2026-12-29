@@ -4,15 +4,15 @@
 //! Choose a model with a single `<endpoint>/<model>` string or build a
 //! [`Client`] for an [`Endpoint`] to discover deployments first. Call
 //! [`Model::infer`] for prompt text or a full conversation with tools.
-//! Authorize only [`runvil_types::InferenceResponse::pending_calls`] and use
-//! [`runvil_types::InferenceResponse::exchange`] to append the complete model
+//! Authorize only [`runvil_context::InferenceResponse::pending_calls`] and use
+//! [`runvil_context::InferenceResponse::exchange`] to append the complete model
 //! reply and its matching tool replies to history.
 //!
 //! For a configured set of models, build a [`Broker`] with [`Broker::builder`]
 //! using strings, configured [`Model`] handles, or both. Retrieve an exact
 //! handle back with [`Broker::model`]. [`BrokerPool`] shares HTTP connections
 //! and quota state across clients and brokers. Use
-//! [`runvil_types::OfflineBroker`] when model access is disabled.
+//! [`runvil_context::OfflineBroker`] when model access is disabled.
 //!
 //! ```text
 //! use runvil_host::client::{Broker, BrokerPool, Client};
@@ -52,7 +52,7 @@
 //!     .await?;
 //! ```
 //!
-//! [`runvil_types::Message`] preserves the order of blocks and provider replay data.
+//! [`runvil_context::SharedItem`] preserves the order of blocks and provider replay data.
 //! [`runvil_types::ToolOffer`] and [`runvil_types::InferenceOptions`] describe tools and settings.
 //!
 //! ## Invariants

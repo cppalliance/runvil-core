@@ -7,7 +7,8 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use runvil_types::{ErrorFact, InferenceOptions, Message, StreamDelta, ThinkingRequest, ToolReply};
+use runvil_context::{Conversation, Record, TokenBudget};
+use runvil_types::{ErrorFact, InferenceOptions, StreamDelta, ThinkingRequest, ToolReply};
 
 use super::*;
 use crate::Endpoint;
@@ -868,7 +869,7 @@ async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
         let body: Value = serde_json::from_slice(&sent).expect("request JSON");
         assert_eq!(body["thinking"]["type"], "adaptive");
         assert_eq!(body["messages"][0]["content"][0]["text"], "Read VERSION");
-        estimated_tokens += estimate_prompt_tokens(sent.len());
+        estimated_tokens += estimate_wire_tokens(sent.len());
         assert_eq!(client.pacer().rolling_tokens(), estimated_tokens);
     }
     let events = events.lock().expect("events");
@@ -1267,16 +1268,20 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
     assert!(blocks[0].replay.is_some());
     assert!(blocks[1].replay.is_none());
 
-    let mut history = vec![Message::user("search")];
-    history.extend(
-        round1
-            .exchange(vec![
+    let mut history = Conversation::default();
+    history.push(Record::user("search")).unwrap();
+    history
+        .append_exchange(
+            &round1,
+            vec![
                 ToolReply::text(calls[0], "found rust"),
                 ToolReply::text(calls[1], "bare ok"),
-            ])
-            .expect("paired results"),
-    );
-    let request = frozen.with_messages(history).expect("history");
+            ],
+        )
+        .expect("paired results");
+    let request = frozen
+        .with_messages(history.project().unwrap())
+        .expect("history");
 
     let round2 = InferenceBroker::infer(&gemini_client, request.clone(), None)
         .await
@@ -2064,7 +2069,10 @@ fn discovery_uses_only_reported_or_pinned_facts() {
     );
     assert_eq!(gemini[2].effort_levels(), ["low", "medium", "high"]);
     assert_eq!(gemini[2].default_effort(), Some("medium"));
-    assert_eq!(gemini[2].input_limit(NonZeroU32::new(4096)), Some(32_768));
+    assert_eq!(
+        TokenBudget::new(&gemini[2], NonZeroU32::new(4096)).input_limit(),
+        Some(32_768)
+    );
 
     let router = parse(
         "openrouter",
@@ -2427,6 +2435,9 @@ async fn model_from_info_rejects_non_chat_and_accepts_openai_responses_sibling()
     let chat = oai_client.model_from_info(route_models[0].clone()).unwrap();
     let resp = oai_client.model_from_info(route_models[1].clone()).unwrap();
     assert!(std::ptr::eq(chat.pacer(), resp.pacer()));
+    drop(chat.infer("warm").into_future());
+    assert!(oai_client.buffers.idle_capacity() > 0);
+    assert_eq!(resp.client.buffers.idle_capacity(), 0);
     assert_eq!(chat.infer("hi").await.unwrap().visible_text(), "chat");
     assert_eq!(resp.infer("hi").await.unwrap().visible_text(), "resp");
     assert_eq!(
@@ -2490,6 +2501,9 @@ async fn share_pacer_from_preserves_endpoint_credentials_and_limits() {
     .share_pacer_from(&client_a);
 
     assert!(std::ptr::eq(client_a.pacer(), client_b.pacer()));
+    drop(client_a.model("m").unwrap().infer("warm").into_future());
+    assert!(client_a.buffers.idle_capacity() > 0);
+    assert_eq!(client_b.buffers.idle_capacity(), 0);
     assert_eq!(client_a.request_limits().1, 1024);
     assert_eq!(client_b.request_limits().1, 8);
     client_a.model("m").unwrap().infer("hi").await.unwrap();
@@ -2501,6 +2515,52 @@ async fn share_pacer_from_preserves_endpoint_credentials_and_limits() {
             ("a".into(), "Bearer key-a".into()),
             ("b".into(), "Bearer key-b".into()),
         ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_and_broker_uploads_reuse_the_client_buffer_after_the_last_retry_or_cancellation() {
+    let endpoint = Endpoint::new(
+        "openai",
+        provider_by_name("openai").unwrap(),
+        BaseUrl::new("http://127.0.0.1:8080").unwrap(),
+        None,
+    )
+    .unwrap();
+    let client = Client::new(endpoint).unwrap();
+    let direct = client.model("gpt-5.4-mini").unwrap();
+    let broker = client.clone().model("gpt-5.4").unwrap();
+    let long = direct
+        .prepare_parts(
+            &[SharedItem::user("x".repeat(8192))],
+            &[],
+            &InferenceOptions::default(),
+        )
+        .unwrap();
+    let retry = long.body_bytes.clone();
+    let allocation = retry.as_ptr();
+    drop(long);
+    assert_eq!(client.buffers.idle_capacity(), 0);
+
+    let overlap = broker.prepare_request(prompt(&broker, "hi")).unwrap();
+    assert_ne!(overlap.body_bytes.as_ptr(), allocation);
+    assert_eq!(retry.as_ptr(), allocation);
+    drop(overlap);
+    drop(retry);
+    let capacity = client.buffers.idle_capacity();
+    assert!(capacity >= 8192);
+
+    let cancelled = direct.infer("cancelled").into_future();
+    assert_eq!(client.buffers.idle_capacity(), 0);
+    drop(cancelled);
+    assert_eq!(client.buffers.idle_capacity(), capacity);
+    let short = broker.prepare_request(prompt(&broker, "hi")).unwrap();
+    assert_eq!(short.body_bytes.as_ptr(), allocation);
+    let json: Value = serde_json::from_slice(&short.body_bytes).unwrap();
+    assert_eq!(json["messages"][0]["content"], "hi");
+    assert_eq!(
+        short.est_prompt_tokens,
+        estimate_wire_tokens(short.body_bytes.len())
     );
 }
 
@@ -2545,7 +2605,7 @@ async fn model_infer_matches_owned_broker_across_tool_rounds_and_checks_synchron
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
     let mut bad_history = model
-        .infer(vec![Message::tool("orphan", "x")])
+        .infer(vec![SharedItem::tool("orphan", "x")])
         .into_future();
     let std::task::Poll::Ready(Err(history_err)) = bad_history.as_mut().poll(&mut cx) else {
         panic!("expected immediate history error");
@@ -2566,21 +2626,21 @@ async fn model_infer_matches_owned_broker_across_tool_rounds_and_checks_synchron
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // Borrowed path across two rounds.
-    let mut history_a = vec![Message::user("go")];
+    let mut history_a = Conversation::default();
+    history_a.push(Record::user("go")).unwrap();
+    let mut history_b = history_a.clone();
     let reply1 = model
-        .infer(&history_a)
+        .infer(&history_a.project().unwrap())
         .tools(&tools)
         .options(options.clone())
         .await
         .unwrap();
     let call = reply1.pending_calls()[0];
-    history_a.extend(
-        reply1
-            .exchange(vec![ToolReply::text(call, "pong")])
-            .unwrap(),
-    );
+    history_a
+        .append_exchange(&reply1, vec![ToolReply::text(call, "pong")])
+        .unwrap();
     let reply2 = model
-        .infer(&history_a)
+        .infer(&history_a.project().unwrap())
         .tools(&tools)
         .options(options.clone())
         .await
@@ -2588,22 +2648,25 @@ async fn model_infer_matches_owned_broker_across_tool_rounds_and_checks_synchron
     assert_eq!(reply2.visible_text(), "done");
 
     // Owned trait path across two rounds.
-    let mut history_b = vec![Message::user("go")];
     let req1 = InferenceRequest::new(
         model.model_id().clone(),
-        history_b.clone(),
+        history_b.project().unwrap(),
         tools.clone(),
         options.clone(),
     )
     .unwrap();
     let reply1 = InferenceBroker::infer(&model, req1, None).await.unwrap();
     let call = reply1.pending_calls()[0];
-    history_b.extend(
-        reply1
-            .exchange(vec![ToolReply::text(call, "pong")])
-            .unwrap(),
-    );
-    let req2 = InferenceRequest::new(model.model_id().clone(), history_b, tools, options).unwrap();
+    history_b
+        .append_exchange(&reply1, vec![ToolReply::text(call, "pong")])
+        .unwrap();
+    let req2 = InferenceRequest::new(
+        model.model_id().clone(),
+        history_b.project().unwrap(),
+        tools,
+        options,
+    )
+    .unwrap();
     let reply2 = InferenceBroker::infer(&model, req2, None).await.unwrap();
     assert_eq!(reply2.visible_text(), "done");
 

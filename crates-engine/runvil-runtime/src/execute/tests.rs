@@ -4,11 +4,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use runvil_context::SharedItem;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{LuaProgram, SectionVm};
 use runvil_prompt::Prompt;
 use runvil_types::{
-    Error, ErrorCode, InferenceRound, Message, MessageRole, ModelBindings, SamplingTemperature,
+    Error, ErrorCode, InferenceRound, MessageRole, ModelBindings, SamplingTemperature,
     ToolCallOrigin, ToolCaller, ToolId, ToolOutput,
 };
 use runvil_vfs::{Access, VfsError, VfsOp, VfsOutcome};

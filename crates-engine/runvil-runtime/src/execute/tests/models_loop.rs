@@ -96,7 +96,7 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
         .messages
         .iter()
         .filter(|message| message.role() == MessageRole::Tool)
-        .map(Message::content)
+        .map(SharedItem::content)
         .collect();
     assert_eq!(
         tool_turns,

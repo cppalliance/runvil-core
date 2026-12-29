@@ -3,7 +3,7 @@
 //! This crate provides the Harness, the Plugin contract, and the Engine
 //! items a Host uses to parse a [`Prompt`], handle events, and access files.
 //! Import shared items such as [`runvil_types::Error`],
-//! [`runvil_types::InferenceBroker`], and [`runvil_types::ToolDescriptor`]
+//! [`runvil_context::InferenceBroker`], and [`runvil_types::ToolDescriptor`]
 //! directly from `runvil_types`.
 //!
 //! [`PluginSetBuilder::build`] installs queued Plugins in order and returns a shared
@@ -69,7 +69,7 @@ pub use runvil_engine::engine_help;
 pub mod harness {
     //! Services and records a Host uses to run a prompt. A Host supplies
     //! a timer, recorder, and broker. For prompts that run without a model,
-    //! use [`runvil_types::OfflineBroker`].
+    //! use [`runvil_context::OfflineBroker`].
     //!
     //! The recorder receives every effect, answer, and event, each stop
     //! the loop acts on, and the final result. [`MemoryRecorder`] keeps
@@ -81,7 +81,7 @@ pub mod harness {
     //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
     //! configured broker across runs. This constructor takes the run's
-    //! [`runvil_types::ModelSelection`] from [`runvil_types::InferenceBroker::model_selection`].
+    //! [`runvil_types::ModelSelection`] from [`runvil_context::InferenceBroker::model_selection`].
     //! [`crate::RunSetup::restored`] takes a [`Recording`] paired with its history
     //! and a [`BrokerSource`]. Deferred startup requires saved Pack preparation.
     //! Use [`crate::RunSetup::observe`] to display accepted records and borrowed
@@ -90,7 +90,7 @@ pub mod harness {
     //! With [`BrokerSource::Deferred`], the Harness asks [`LiveServices`]
     //! for the saved model's broker only when a round needs live inference.
     //! A streaming broker sends [`runvil_types::StreamEvent`] previews to the
-    //! [`runvil_types::StreamEventSink`] passed to [`runvil_types::InferenceBroker::infer`].
+    //! [`runvil_types::StreamEventSink`] passed to [`runvil_context::InferenceBroker::infer`].
     //! A Host that sets [`crate::RunSetup::streaming`] receives each displayable
     //! [`runvil_types::StreamDelta`] of a section's own model rounds with its
     //! round, through a [`HostSink`] that returns at once and never calls into

@@ -357,13 +357,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use runvil_context::OfflineBroker;
     use runvil_harness::harness::{
         FindTextPrompt, HostResources, MemoryRecorder, PromptSet, Record, Timer,
     };
     use runvil_harness::vfs::{VfsError, VfsOutcome};
     use runvil_harness::{Harness, Host, RunSeed};
     use runvil_plugin_sdk as sdk;
-    use runvil_types::{BoxFuture, ModelId, ModelRole, OfflineBroker};
+    use runvil_types::{BoxFuture, ModelId, ModelRole};
 
     use super::*;
     use crate::{ForkPoint, Journal, Launch};

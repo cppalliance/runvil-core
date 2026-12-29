@@ -270,47 +270,64 @@ fn plugin_crate_may_dev_depend_on_runvil_harness_facade() {
 }
 
 #[test]
-fn runvil_tools_depends_only_on_runvil_types_and_is_usable_across_families() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "runvil-types", "runvil-types", "");
-    write_crate(root.path(), "runvil-vfs", "runvil-vfs", "");
+fn context_and_tools_depend_only_on_types_and_are_usable_across_families() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+    write_crate(root, "runvil-types", "runvil-types", "");
+    write_crate(root, "runvil-vfs", "runvil-vfs", "");
+    for package in ["runvil-context", "runvil-tools"] {
+        write_crate(
+            root,
+            package,
+            package,
+            "[dependencies]\nrunvil-types.workspace = true\nrunvil-vfs.workspace = true",
+        );
+    }
+    let deps = "[dependencies]\nrunvil-context.workspace = true\nrunvil-tools.workspace = true";
+    for (path, package) in [
+        ("crates-engine/runvil-lua", "runvil-lua"),
+        ("crates-host/runvil-host", "runvil-host"),
+        ("crates-harness/harness-runner", "harness-runner"),
+        ("crates-harness/runvil-harness-journal", JOURNAL_ADAPTER),
+        ("crates/outside-host", "outside-host"),
+    ] {
+        write_crate_at(root, path, package, deps);
+    }
+    let violations = product_boundary_violations(root);
+    assert_eq!(violations.len(), 3, "{violations:?}");
+    for edge in [
+        "runvil-context depends on runvil-vfs:",
+        "runvil-tools depends on runvil-vfs:",
+        "runvil-harness-journal depends on runvil-tools:",
+    ] {
+        assert!(
+            violations.iter().any(|v| v.starts_with(edge)),
+            "{violations:?}"
+        );
+    }
+}
+
+#[test]
+fn context_cannot_depend_on_tools_or_be_imported_by_types_even_in_tests() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+    write_crate(root, "runvil-tools", "runvil-tools", "");
     write_crate(
-        root.path(),
-        "runvil-tools",
-        "runvil-tools",
-        "[dependencies]\nrunvil-types = { path = \"../runvil-types\" }\n\
-         runvil-vfs = { path = \"../runvil-vfs\" }\n",
-    );
-    write_crate_at(
-        root.path(),
-        "crates-engine/runvil-lua",
-        "runvil-lua",
-        "[dependencies]\nrunvil-tools = { path = \"../../crates/runvil-tools\" }\n",
-    );
-    write_crate_at(
-        root.path(),
-        "crates-host/runvil-host",
-        "runvil-host",
-        "[dependencies]\nrunvil-tools = { path = \"../../crates/runvil-tools\" }\n",
-    );
-    write_crate_at(
-        root.path(),
-        "crates-harness/harness-runner",
-        "harness-runner",
-        "[dependencies]\nrunvil-tools = { path = \"../../crates/runvil-tools\" }\n",
+        root,
+        "runvil-context",
+        "runvil-context",
+        "[dev-dependencies]\nrunvil-tools.workspace = true",
     );
     write_crate(
-        root.path(),
-        "outside-host",
-        "outside-host",
-        "[dependencies]\nrunvil-tools = { path = \"../runvil-tools\" }\n",
+        root,
+        "runvil-types",
+        "runvil-types",
+        "[dev-dependencies]\nrunvil-context.workspace = true",
     );
-    let violations = product_boundary_violations(root.path());
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].contains("runvil-tools") && violations[0].contains("runvil-vfs"),
-        "{violations:?}"
-    );
+    let violations = product_boundary_violations(root);
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert!(violations[0].starts_with("runvil-context dev-depends on runvil-tools:"));
+    assert!(violations[1].starts_with("runvil-types dev-depends on runvil-context:"));
 }
 
 #[test]
@@ -394,6 +411,10 @@ fn family_classification_follows_directory_and_prefix_rules() {
     );
     assert_eq!(
         family(Path::new("crates/runvil-tools"), "runvil-tools"),
+        Family::Contract
+    );
+    assert_eq!(
+        family(Path::new("crates/runvil-context"), "runvil-context"),
         Family::Contract
     );
     assert_eq!(

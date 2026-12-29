@@ -2,13 +2,13 @@
 //! grouping, completed tool-argument
 //! elision, and old tool-output clipping.
 
-use std::sync::Arc;
-
-use runvil_types::{BlockContent, Message, MessageBlock, MessageRole, ToolCall, ToolExecutor};
+use runvil_types::{
+    BlockContent, MessageBlock, MessageRole, ToolCall, ToolExecutor, ToolReply, ToolReplyPart,
+};
 use serde_json::{Map, Value};
 
 use super::{CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, record_chars};
-use crate::protocol::{MessageContent, MessageRecord, ToolCallRecord};
+use crate::{InferenceRef, Record, SharedItem};
 
 /// Minimum UTF-8 byte length of a JSON string argument leaf before
 /// [`elide_completed_tool_args`] replaces it on an older completed tool batch.
@@ -46,9 +46,9 @@ const PRESERVED_ARG_KEYS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RecordUnit {
     /// A single message record without attached `tool` result records.
-    Single(Arc<MessageRecord>),
+    Single(Record),
     /// An `assistant` tool-call record followed by its `tool` result records.
-    ToolBatch(Vec<Arc<MessageRecord>>),
+    ToolBatch(Vec<Record>),
 }
 
 impl RecordUnit {
@@ -58,7 +58,7 @@ impl RecordUnit {
         !self
             .records()
             .iter()
-            .flat_map(|record| &record.output)
+            .flat_map(Record::items)
             .any(|message| {
                 message.replay.is_some()
                     || message.blocks.iter().any(|block| {
@@ -69,7 +69,7 @@ impl RecordUnit {
 
     /// The records this unit contains, in conversation order.
     #[must_use]
-    pub(crate) fn records(&self) -> &[Arc<MessageRecord>] {
+    pub(crate) fn records(&self) -> &[Record] {
         match self {
             RecordUnit::Single(record) => std::slice::from_ref(record),
             RecordUnit::ToolBatch(batch) => batch,
@@ -79,7 +79,7 @@ impl RecordUnit {
     /// Whether this unit is a `MessageRole::User` record.
     #[must_use]
     pub(crate) fn is_user_turn(&self) -> bool {
-        matches!(self, RecordUnit::Single(record) if record.role == MessageRole::User)
+        matches!(self, RecordUnit::Single(record) if record.role() == MessageRole::User)
     }
 
     /// Whether this unit is an atomic `assistant` + `tool` batch.
@@ -91,7 +91,7 @@ impl RecordUnit {
     /// Estimated token weight of this unit under the precheck heuristic.
     #[must_use]
     pub(crate) fn estimate_tokens(&self) -> u64 {
-        let chars: u64 = self.records().iter().map(|r| record_chars(r)).sum();
+        let chars: u64 = self.records().iter().map(record_chars).sum();
         chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * self.records().len() as u64
     }
 }
@@ -99,26 +99,39 @@ impl RecordUnit {
 /// Splits `records` into the leading `MessageRole::System` prefix and the remaining
 /// conversation body.
 #[must_use]
-pub(crate) fn split_leading_system(
-    records: &[Arc<MessageRecord>],
-) -> (Vec<Arc<MessageRecord>>, &[Arc<MessageRecord>]) {
+pub(crate) fn split_leading_system(records: &[Record]) -> (Vec<Record>, &[Record]) {
     let system_end = records
         .iter()
-        .take_while(|record| record.role == MessageRole::System)
+        .take_while(|record| record.role() == MessageRole::System)
         .count();
-    let leading_system = records[..system_end].iter().map(Arc::clone).collect();
+    let leading_system = records[..system_end].to_vec();
     (leading_system, &records[system_end..])
 }
 
 /// Borrow a whole exchange before deciding whether any of it should be kept.
-fn unit_slices(mut records: &[Arc<MessageRecord>]) -> impl Iterator<Item = &[Arc<MessageRecord>]> {
+fn unit_slices(mut records: &[Record]) -> impl Iterator<Item = &[Record]> {
     std::iter::from_fn(move || {
         let first = records.first()?;
         let mut end = 1;
-        if starts_batch(first) {
-            while end < records.len() && records[end].role == MessageRole::Tool {
+        // A standalone caller may import one provider turn as consecutive
+        // exact assistant items. A signature on any item protects the batch.
+        if first.role() == MessageRole::Assistant
+            && matches!(first.inference(), InferenceRef::Exact(_))
+        {
+            end = records
+                .iter()
+                .take_while(|record| {
+                    record.role() == MessageRole::Assistant
+                        && matches!(record.inference(), InferenceRef::Exact(_))
+                })
+                .count();
+        }
+        if records[..end].iter().any(starts_batch) {
+            while end < records.len() && records[end].role() == MessageRole::Tool {
                 end += 1;
             }
+        } else {
+            end = 1;
         }
         let (unit, rest) = records.split_at(end);
         records = rest;
@@ -126,27 +139,25 @@ fn unit_slices(mut records: &[Arc<MessageRecord>]) -> impl Iterator<Item = &[Arc
     })
 }
 
-fn starts_batch(record: &MessageRecord) -> bool {
-    record.role == MessageRole::Assistant && !record.tool_calls.is_empty()
+fn starts_batch(record: &Record) -> bool {
+    record.role() == MessageRole::Assistant && record.local_calls().next().is_some()
 }
 
-fn own_unit(unit: &[Arc<MessageRecord>]) -> RecordUnit {
-    if starts_batch(&unit[0]) {
+fn own_unit(unit: &[Record]) -> RecordUnit {
+    if unit.iter().any(starts_batch) {
         RecordUnit::ToolBatch(unit.to_vec())
     } else {
-        RecordUnit::Single(Arc::clone(&unit[0]))
+        RecordUnit::Single(unit[0].clone())
     }
 }
 
-pub(crate) fn group_units(records: &[Arc<MessageRecord>]) -> Vec<RecordUnit> {
+pub(crate) fn group_units(records: &[Record]) -> Vec<RecordUnit> {
     unit_slices(records).map(own_unit).collect()
 }
 
-/// Flattens `units` back into a `Vec<Arc<MessageRecord>>`.
+/// Flattens `units` back into a `Vec<Record>`.
 #[must_use]
-pub(crate) fn flatten_units(
-    units: impl IntoIterator<Item = RecordUnit>,
-) -> Vec<Arc<MessageRecord>> {
+pub(crate) fn flatten_units(units: impl IntoIterator<Item = RecordUnit>) -> Vec<Record> {
     let mut out = Vec::new();
     for unit in units {
         match unit {
@@ -166,14 +177,24 @@ pub(crate) fn elide_completed_tool_args(
     keep_recent_batches: usize,
 ) -> bool {
     trim_old_batches(units, keep_recent_batches, |batch| {
-        let Some(record) = batch.first_mut() else {
-            return false;
-        };
-        let Some(calls) = elided_calls(&record.tool_calls) else {
-            return false;
-        };
-        *record = Arc::new(with_elided_calls(record, calls));
-        true
+        let mut changed = false;
+        for record in batch.iter_mut().filter(|record| starts_batch(record)) {
+            let mut replacements = None;
+            for (position, item) in record.items().iter().enumerate() {
+                if item.tool_calls().any(needs_call_elision) {
+                    let items = replacements.get_or_insert_with(|| record.items().to_vec());
+                    items[position] = SharedItem::from_blocks(
+                        item.role,
+                        item.blocks.iter().map(elide_block).collect(),
+                    );
+                }
+            }
+            if let Some(items) = replacements {
+                *record = record.replace_items(items);
+                changed = true;
+            }
+        }
+        changed
     })
 }
 
@@ -182,7 +203,7 @@ pub(crate) fn elide_completed_tool_args(
 fn trim_old_batches(
     units: &mut [RecordUnit],
     keep: usize,
-    mut edit: impl FnMut(&mut [Arc<MessageRecord>]) -> bool,
+    mut edit: impl FnMut(&mut [Record]) -> bool,
 ) -> bool {
     let mut older = units
         .iter()
@@ -206,64 +227,40 @@ fn trim_old_batches(
     changed
 }
 
-/// The client calls in the original messages and the Lua view must agree.
-/// Build both from the shortened arguments without copying the discarded ones.
-fn with_elided_calls(record: &MessageRecord, calls: Vec<ToolCallRecord>) -> MessageRecord {
-    let mut views = calls.iter();
-    let mut output = Vec::with_capacity(record.output.len());
-    for message in &record.output {
-        let mut blocks = Vec::with_capacity(message.blocks.len());
-        for block in &message.blocks {
-            if let BlockContent::ToolCall(call) = &block.kind
-                && call.executor == ToolExecutor::Client
-                && let Some(view) = views.next()
-                && let Value::Object(args) = &view.arguments
-            {
-                blocks.push(MessageBlock {
-                    kind: BlockContent::ToolCall(ToolCall {
-                        id: call.id.clone(),
-                        name: call.name.clone(),
-                        arguments: args.clone(),
-                        executor: call.executor,
-                    }),
-                    replay: block.replay.clone(),
-                });
-            } else {
-                blocks.push(block.clone());
-            }
-        }
-        output.push(Message {
-            role: message.role,
-            blocks,
-            replay: message.replay.clone(),
-        });
-    }
-    MessageRecord {
-        role: record.role,
-        content: record.content.clone(),
-        tool_calls: calls,
-        tool_call_id: record.tool_call_id.clone(),
-        meta: record.meta.clone(),
-        output,
-        is_error: record.is_error,
-    }
+fn needs_call_elision(call: &ToolCall) -> bool {
+    call.executor == ToolExecutor::Client
+        && call
+            .arguments
+            .iter()
+            .any(|(key, value)| !PRESERVED_ARG_KEYS.contains(&key.as_str()) && needs_elision(value))
 }
 
-/// Borrow the whole batch until one call actually needs a replacement.
-fn elided_calls(calls: &[ToolCallRecord]) -> Option<Vec<ToolCallRecord>> {
-    if !calls.iter().any(|call| needs_elision(&call.arguments)) {
-        return None;
+fn elide_block(block: &std::sync::Arc<MessageBlock>) -> std::sync::Arc<MessageBlock> {
+    if let BlockContent::ToolCall(call) = &block.kind
+        && needs_call_elision(call)
+    {
+        return MessageBlock::tool_call(ToolCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            executor: call.executor,
+            arguments: elide_map(&call.arguments),
+        })
+        .into();
     }
-    Some(
-        calls
-            .iter()
-            .map(|call| ToolCallRecord {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments: elide_json_value(&call.arguments),
-            })
-            .collect(),
-    )
+    block.clone()
+}
+
+fn elide_map(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(key, item)| {
+            let next = if PRESERVED_ARG_KEYS.contains(&key.as_str()) {
+                item.clone()
+            } else {
+                elide_json_value(item)
+            };
+            (key.clone(), next)
+        })
+        .collect()
 }
 
 fn needs_elision(value: &Value) -> bool {
@@ -283,18 +280,7 @@ fn elide_json_value(value: &Value) -> Value {
         Value::String(text) if text.len() >= ELIDE_ARG_MIN_BYTES => {
             Value::String(format!("[elided {} bytes]", text.len()))
         }
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (key, item) in map {
-                let next = if PRESERVED_ARG_KEYS.contains(&key.as_str()) {
-                    item.clone()
-                } else {
-                    elide_json_value(item)
-                };
-                out.insert(key.clone(), next);
-            }
-            Value::Object(out)
-        }
+        Value::Object(map) => Value::Object(elide_map(map)),
         Value::Array(items) => Value::Array(items.iter().map(elide_json_value).collect()),
         other => other.clone(),
     }
@@ -308,11 +294,12 @@ pub(crate) fn clip_old_tool_outputs(units: &mut [RecordUnit], keep_recent_batche
     trim_old_batches(units, keep_recent_batches, clip_batch)
 }
 
-fn clip_batch(batch: &mut [Arc<MessageRecord>]) -> bool {
+fn clip_batch(batch: &mut [Record]) -> bool {
     let mut changed = false;
     for record in batch {
-        if record.role == MessageRole::Tool
-            && let MessageContent::Text(text) = &record.content
+        if record.role() == MessageRole::Tool
+            && let Some(result) = record.result()
+            && let [ToolReplyPart::Text { text }] = result.content.as_slice()
             && text.len() > CLIP_OUTPUT_MIN_BYTES
         {
             let head_end = text.floor_char_boundary(CLIP_OUTPUT_HEAD_BYTES);
@@ -327,16 +314,11 @@ fn clip_batch(batch: &mut [Arc<MessageRecord>]) -> bool {
                 );
                 if clipped.len() < text.len() {
                     changed = true;
-                    // Cloning the whole record would copy the discarded text too.
-                    *record = Arc::new(MessageRecord {
-                        role: record.role,
-                        content: MessageContent::Text(clipped),
-                        tool_calls: record.tool_calls.clone(),
-                        tool_call_id: record.tool_call_id.clone(),
-                        meta: record.meta.clone(),
-                        output: record.output.clone(),
-                        is_error: record.is_error,
-                    });
+                    *record = record.replace_items(vec![SharedItem::tool_reply(ToolReply {
+                        call_id: result.call_id.clone(),
+                        content: vec![ToolReplyPart::Text { text: clipped }],
+                        is_error: result.is_error,
+                    })]);
                 }
             }
         }

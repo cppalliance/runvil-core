@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
+use runvil_context::InferenceResponse;
 use runvil_engine_types::event::Event;
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::parse_ok;
 use runvil_types::{
-    ErrorCode, InferenceResponse, ModelBinding, ModelDescriptor, ModelId, ModelRole,
-    SamplingTemperature, ThinkingSupport,
+    ErrorCode, ModelBinding, ModelDescriptor, ModelId, ModelRole, SamplingTemperature,
+    ThinkingSupport,
 };
 use runvil_vfs::VfsRef;
 

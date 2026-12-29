@@ -17,10 +17,10 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use runvil_context::InferenceResponse;
 use runvil_types::{
-    ClientTimings, Error, InferenceMetrics, InferenceResponse, MessageRole, ProviderReplayData,
-    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, classify_stream_error,
-    escape_controls,
+    ClientTimings, Error, InferenceMetrics, MessageRole, ProviderReplayData, StreamBlockKind,
+    StreamBlockPosition, StreamDelta, StreamEvent, classify_stream_error, escape_controls,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

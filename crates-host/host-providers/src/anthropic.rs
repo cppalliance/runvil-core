@@ -1,11 +1,13 @@
 //! Anthropic Messages: ordered content blocks and ephemeral cache breakpoints.
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
+use crate::writer::{Json, json_len};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, Error, InferenceOptions, Message, MessageBlock, MessageRole, ModelDescriptor,
-    ModelId, ThinkingRequest, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart,
+    BlockContent, Error, InferenceOptions, MessageBlock, MessageRole, ModelDescriptor, ModelId,
+    ThinkingRequest, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::num::NonZeroU32;
 
 pub(crate) use crate::anthropic_reply::Decoder;
@@ -23,58 +25,54 @@ pub(crate) fn default_max_tokens(info: &ModelDescriptor) -> NonZeroU32 {
 
 pub(crate) fn request(
     model_id: &ModelId,
-    messages_in: &[Message],
+    messages_in: &[SharedItem],
     tools: &[ToolOffer],
     options: &InferenceOptions,
-) -> Result<Value, Error> {
-    let mut system = Vec::new();
-    let mut turns: Vec<(&str, Vec<Value>)> = Vec::new();
-    for message in messages_in {
-        let role = match message.role {
-            MessageRole::System => {
-                system.push(message.visible_text());
-                continue;
-            }
-            MessageRole::Assistant => "assistant",
-            MessageRole::Tool | MessageRole::User => "user",
-        };
-        for block in &message.blocks {
-            if matches!(&block.kind, BlockContent::Text {text,..} if text.is_empty()) {
-                continue;
-            }
-            let content = encode_block(block)?;
-            match turns.last_mut() {
-                Some((previous, blocks)) if *previous == role => blocks.push(content),
-                _ => turns.push((role, vec![content])),
-            }
-        }
-    }
-    let mut messages: Vec<_> = turns
-        .into_iter()
-        .map(|(role, blocks)| json!({"role":role,"content":blocks}))
-        .collect();
-    stamp_message_cache_checkpoints(&mut messages);
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut json = Json::new(out);
     let max = options.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).get();
-    let mut body = json!({"model":model_id.name(),"max_tokens":max,"stream":true});
-    body["messages"] = Value::Array(messages);
-    if !system.is_empty() {
-        let text = system.join("\n\n");
-        body["system"] = if text.len() >= CACHE_CHECKPOINT_MIN_BYTES && !text.trim().is_empty() {
-            json!([{"type":"text","text":text,"cache_control":{"type":"ephemeral"}}])
+    json.raw(r#"{"model":"#);
+    json.string(model_id.name());
+    json.raw(r#","max_tokens":"#);
+    json.value(&max);
+    json.raw(r#","stream":true,"messages":["#);
+    let checkpoints = cache_checkpoints(messages_in);
+    let mut previous = None;
+    for (index, (role, block)) in dialogue(messages_in).enumerate() {
+        if previous == Some(role) {
+            json.raw(",");
         } else {
-            Value::String(text)
-        };
+            if previous.is_some() {
+                json.raw("]},");
+            }
+            json.raw(r#"{"role":"#);
+            json.string(role);
+            json.raw(r#","content":["#);
+            previous = Some(role);
+        }
+        encode_block(&mut json, block, checkpoints.contains(&Some(index)))?;
     }
+    if previous.is_some() {
+        json.raw("]}");
+    }
+    json.raw("]");
+    system(&mut json, messages_in);
     if !tools.is_empty() {
-        body["tools"] = tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "name":tool.name,"description":tool.description,"input_schema":tool.input_schema
-                })
-            })
-            .collect();
-        body["tool_choice"] = json!({"type":"auto"});
+        json.raw(r#","tools":["#);
+        for (index, tool) in tools.iter().enumerate() {
+            if index != 0 {
+                json.raw(",");
+            }
+            json.raw(r#"{"name":"#);
+            json.string(&tool.name);
+            json.raw(r#","description":"#);
+            json.string(&tool.description);
+            json.raw(r#","input_schema":"#);
+            json.value(&tool.input_schema);
+            json.raw("}");
+        }
+        json.raw(r#"],"tool_choice":{"type":"auto"}"#);
     }
     if let Some(temperature) = options.temperature {
         if temperature.get() > 1.0 {
@@ -89,10 +87,11 @@ pub(crate) fn request(
                 "Anthropic requires temperature to be unset or 1 when thinking is enabled",
             ));
         }
-        body["temperature"] = json!(temperature);
+        json.raw(r#","temperature":"#);
+        json.value(&temperature);
     }
     if let Some(thinking) = options.thinking {
-        body["thinking"] = match thinking {
+        let config = match thinking {
             ThinkingRequest::Adaptive => json!({"type":"adaptive"}),
             ThinkingRequest::Disabled => json!({"type":"disabled"}),
             ThinkingRequest::Enabled => {
@@ -110,52 +109,126 @@ pub(crate) fn request(
                 json!({"type":"enabled","budget_tokens":budget})
             }
         };
+        json.raw(r#","thinking":"#);
+        json.value(&config);
     }
     if let Some(effort) = &options.effort {
-        body["output_config"]["effort"] = json!(effort);
+        json.raw(r#","output_config":{"effort":"#);
+        json.value(effort);
+        json.raw("}");
     }
-    Ok(body)
+    json.raw("}");
+    json.finish()
 }
 
-fn media(kind: &str, url: &str) -> Result<Value, Error> {
-    let source = match inline_data(url)? {
-        Some((mime, bytes)) => json!({"type":"base64","media_type":mime,"data":bytes}),
-        None => json!({"type":"url","url":url}),
-    };
-    Ok(json!({"type":kind,"source":source}))
+const CACHE_CONTROL: &str = r#","cache_control":{"type":"ephemeral"}"#;
+
+fn system(json: &mut Json<'_>, messages: &[SharedItem]) {
+    let fragments = messages
+        .iter()
+        .filter(|m| m.role == MessageRole::System)
+        .enumerate()
+        .flat_map(|(index, message)| {
+            let separator = if index == 0 { "" } else { "\n\n" };
+            std::iter::once(separator).chain(message.blocks.iter().filter_map(|block| {
+                match &block.kind {
+                    BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                }
+            }))
+        });
+    let mut bytes = 0_usize;
+    let mut nonblank = false;
+    let mut present = false;
+    for piece in fragments.clone() {
+        present = true;
+        bytes = bytes.saturating_add(piece.len());
+        nonblank |= !piece.trim().is_empty();
+        if nonblank && bytes >= CACHE_CHECKPOINT_MIN_BYTES {
+            break;
+        }
+    }
+    if !present {
+        return;
+    }
+    let cache = bytes >= CACHE_CHECKPOINT_MIN_BYTES && nonblank;
+    json.raw(r#","system":"#);
+    if cache {
+        json.raw(r#"[{"type":"text","text":"#);
+    }
+    json.open_string();
+    for piece in fragments {
+        json.fragment(piece);
+    }
+    json.close_string();
+    if cache {
+        json.raw(CACHE_CONTROL);
+        json.raw("}]");
+    }
 }
 
-fn tool_result(result: &ToolReply) -> Result<Value, Error> {
-    let mut value = json!({"type":"tool_result","tool_use_id":result.call_id});
-    value["content"] = match result.content.as_slice() {
-        [ToolReplyPart::Text { text }] => json!(text),
-        parts => Value::Array(
-            parts
-                .iter()
-                .map(|part| match part {
-                    ToolReplyPart::Text { text } => Ok(json!({"type":"text","text":text})),
-                    ToolReplyPart::Image(image) => media("image", &image.url),
-                })
-                .collect::<Result<_, Error>>()?,
-        ),
-    };
+fn start_media(json: &mut Json<'_>, kind: &str, url: &str) -> Result<(), Error> {
+    json.raw(r#"{"type":"#);
+    json.string(kind);
+    if let Some((mime, bytes)) = inline_data(url)? {
+        json.raw(r#","source":{"type":"base64","media_type":"#);
+        json.string(mime);
+        json.raw(r#","data":"#);
+        json.string(bytes);
+    } else {
+        json.raw(r#","source":{"type":"url","url":"#);
+        json.string(url);
+    }
+    json.raw("}");
+    Ok(())
+}
+
+fn start_tool_result(json: &mut Json<'_>, result: &ToolReply) -> Result<(), Error> {
+    json.raw(r#"{"type":"tool_result","tool_use_id":"#);
+    json.string(&result.call_id);
+    json.raw(r#","content":"#);
+    if let [ToolReplyPart::Text { text }] = result.content.as_slice() {
+        json.string(text);
+    } else {
+        json.raw("[");
+        for (index, part) in result.content.iter().enumerate() {
+            if index != 0 {
+                json.raw(",");
+            }
+            match part {
+                ToolReplyPart::Text { text } => {
+                    json.raw(r#"{"type":"text","text":"#);
+                    json.string(text);
+                }
+                ToolReplyPart::Image(image) => start_media(json, "image", &image.url)?,
+            }
+            json.raw("}");
+        }
+        json.raw("]");
+    }
     if result.is_error {
-        value["is_error"] = Value::Bool(true);
+        json.raw(r#","is_error":true"#);
     }
-    Ok(value)
+    Ok(())
 }
 
-fn encode_block(block: &MessageBlock) -> Result<Value, Error> {
-    Ok(match &block.kind {
+fn encode_block(json: &mut Json<'_>, block: &MessageBlock, cache: bool) -> Result<(), Error> {
+    match &block.kind {
         BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
-            json!({"type":"text","text":text})
+            json.raw(r#"{"type":"text","text":"#);
+            json.string(text);
         }
         BlockContent::Reasoning { text: Some(text) } => {
             let data = block
                 .replay
                 .as_ref()
                 .ok_or_else(|| Error::invalid_request("Anthropic thinking requires a signature"))?;
-            json!({"type":"thinking","thinking":text,"signature":data.payload["signature"]})
+            json.raw(r#"{"type":"thinking","thinking":"#);
+            json.string(text);
+            json.raw(r#","signature":"#);
+            json.value(&data.payload["signature"]);
         }
         BlockContent::Reasoning { text: None } => {
             return Err(Error::invalid_request(
@@ -168,111 +241,112 @@ fn encode_block(block: &MessageBlock) -> Result<Value, Error> {
             } else {
                 "server_tool_use"
             };
-            json!({"type":kind,"id":call.id,"name":call.name,"input":call.arguments})
+            json.raw(r#"{"type":"#);
+            json.string(kind);
+            json.raw(r#","id":"#);
+            json.string(call.id());
+            json.raw(r#","name":"#);
+            json.string(call.name());
+            json.raw(r#","input":"#);
+            json.value(&call.arguments);
         }
-        BlockContent::ToolReply(result) => tool_result(result)?,
-        BlockContent::Image(image) => media("image", &image.url)?,
-        BlockContent::Document(doc) => media("document", &doc.url)?,
-        BlockContent::Opaque(data) => data.payload.clone(),
-    })
-}
-
-/// Attaches ephemeral `cache_control` breakpoints on multi-turn history and
-/// multi-block trailing messages once their leading content reaches
-/// [`CACHE_CHECKPOINT_MIN_BYTES`].
-fn stamp_message_cache_checkpoints(messages: &mut [Value]) {
-    if messages.len() >= 2 {
-        let history_bytes = messages[..messages.len() - 1]
-            .iter()
-            .map(message_content_bytes)
-            .fold(0_usize, usize::saturating_add);
-        if history_bytes >= CACHE_CHECKPOINT_MIN_BYTES
-            && let Some(blocks) = messages[messages.len() - 2]
-                .get_mut("content")
-                .and_then(Value::as_array_mut)
-            && let Some(target) = blocks.iter_mut().rev().find(|b| is_cacheable_block(b))
-        {
-            stamp_ephemeral(target);
+        BlockContent::ToolReply(result) => start_tool_result(json, result)?,
+        BlockContent::Image(image) => start_media(json, "image", &image.url)?,
+        BlockContent::Document(doc) => start_media(json, "document", &doc.url)?,
+        BlockContent::Opaque(data) => {
+            json.value(&data.payload);
+            return Ok(());
         }
     }
-    if let Some(last_blocks) = messages
-        .last_mut()
-        .and_then(|msg| msg.get_mut("content"))
-        .and_then(Value::as_array_mut)
-        && last_blocks.len() >= 2
-    {
-        let split = last_blocks.len() - 1;
-        let leading_bytes = last_blocks[..split]
-            .iter()
-            .map(block_content_bytes)
-            .fold(0_usize, usize::saturating_add);
-        if leading_bytes >= CACHE_CHECKPOINT_MIN_BYTES
-            && let Some(target) = last_blocks[..split]
-                .iter_mut()
-                .rev()
-                .find(|b| is_cacheable_block(b))
-        {
-            stamp_ephemeral(target);
+    if cache {
+        json.raw(CACHE_CONTROL);
+    }
+    json.raw("}");
+    Ok(())
+}
+
+fn dialogue(messages: &[SharedItem]) -> impl Iterator<Item = (&'static str, &MessageBlock)> {
+    messages
+        .iter()
+        .filter(|m| m.role != MessageRole::System)
+        .flat_map(|m| {
+            let role = if m.role == MessageRole::Assistant {
+                "assistant"
+            } else {
+                "user"
+            };
+            m.blocks.iter().filter_map(move |block| {
+                if matches!(&block.kind, BlockContent::Text { text, .. } if text.is_empty()) {
+                    None
+                } else {
+                    Some((role, block.as_ref()))
+                }
+            })
+        })
+}
+
+/// The penultimate turn uses the size of all completed turns, but its
+/// target must belong to that turn. The final turn excludes its last block.
+fn cache_checkpoints(messages: &[SharedItem]) -> [Option<usize>; 2] {
+    let mut blocks = dialogue(messages).enumerate().peekable();
+    let mut history_bytes = 0_usize;
+    let mut turn_bytes = 0_usize;
+    let mut history_target = None;
+    let mut turn_target = None;
+    while let Some((index, (role, block))) = blocks.next() {
+        let Some((_, (next_role, _))) = blocks.peek() else {
+            break;
+        };
+        if turn_bytes < CACHE_CHECKPOINT_MIN_BYTES {
+            turn_bytes = turn_bytes.saturating_add(block_content_bytes(&block.kind));
+        }
+        if is_cacheable(&block.kind) {
+            turn_target = Some(index);
+        }
+        if role != *next_role {
+            history_bytes = history_bytes.saturating_add(turn_bytes);
+            history_target = turn_target.take();
+            turn_bytes = 0;
         }
     }
+    [
+        history_target.filter(|_| history_bytes >= CACHE_CHECKPOINT_MIN_BYTES),
+        turn_target.filter(|_| turn_bytes >= CACHE_CHECKPOINT_MIN_BYTES),
+    ]
 }
 
-fn stamp_ephemeral(block: &mut Value) {
-    if let Some(map) = block.as_object_mut() {
-        map.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
-    }
-}
-
-fn is_cacheable_block(block: &Value) -> bool {
-    match block.get("type").and_then(Value::as_str) {
-        Some("text") => block
-            .get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty()),
-        Some("tool_result" | "tool_use" | "image") => true,
+fn is_cacheable(kind: &BlockContent) -> bool {
+    match kind {
+        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => !text.trim().is_empty(),
+        BlockContent::ToolCall(call) => call.executor == ToolExecutor::Client,
+        BlockContent::ToolReply(_) | BlockContent::Image(_) => true,
         _ => false,
     }
 }
 
-fn message_content_bytes(message: &Value) -> usize {
-    message
-        .get("content")
-        .and_then(Value::as_array)
-        .map_or(0, |blocks| {
-            blocks
-                .iter()
-                .map(block_content_bytes)
-                .fold(0_usize, usize::saturating_add)
-        })
+fn image_bytes(url: &str) -> usize {
+    // Encoding reports malformed media in block order.
+    inline_data(url)
+        .ok()
+        .flatten()
+        .map_or(url.len(), |(_, data)| data.len())
 }
 
-fn block_content_bytes(block: &Value) -> usize {
-    match block.get("type").and_then(Value::as_str) {
-        Some("text") => block
-            .get("text")
-            .and_then(Value::as_str)
-            .map_or(0, str::len),
-        Some("tool_result") => block["content"]
-            .as_str()
-            .map_or_else(|| message_content_bytes(block), str::len),
-        Some("tool_use") => {
-            let name_len = block
-                .get("name")
-                .and_then(Value::as_str)
-                .map_or(0, str::len);
-            let input_len = block
-                .get("input")
-                .map_or(0, |input| input.to_string().len());
-            name_len.saturating_add(input_len)
+fn block_content_bytes(kind: &BlockContent) -> usize {
+    match kind {
+        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => text.len(),
+        BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
+            call.name().len().saturating_add(json_len(&call.arguments))
         }
-        Some("image") => block
-            .get("source")
-            .and_then(|src| {
-                src.get("data")
-                    .or_else(|| src.get("url"))
-                    .and_then(Value::as_str)
+        BlockContent::ToolReply(result) => result
+            .content
+            .iter()
+            .map(|part| match part {
+                ToolReplyPart::Text { text } => text.len(),
+                ToolReplyPart::Image(image) => image_bytes(&image.url),
             })
-            .map_or(0, str::len),
+            .fold(0_usize, usize::saturating_add),
+        BlockContent::Image(image) => image_bytes(&image.url),
         _ => 0,
     }
 }

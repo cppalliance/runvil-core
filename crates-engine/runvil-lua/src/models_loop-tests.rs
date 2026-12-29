@@ -325,7 +325,7 @@ fn a_chat_answer_resumes_as_a_chat_result_userdata_the_step_takes_whole() {
     let lua = Lua::new();
     let served = ChatResult {
         outcome: ChatOutcome::Reply(Box::new(
-            serde_json::from_str::<runvil_types::InferenceResponse>(include_str!(
+            serde_json::from_str::<runvil_context::InferenceResponse>(include_str!(
                 "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
             ))
             .expect("valid signed turn"),
@@ -374,7 +374,7 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
         );
         if checking {
             machine.phase = Phase::Checking {
-                reply: Arc::new(crate::tests::user("candidate")),
+                reply: crate::tests::user("candidate"),
             };
         }
         let then = machine.step_values(&lua, envelope).unwrap();
@@ -391,7 +391,7 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
         CancelHook::default(),
     );
     machine.phase = Phase::Checking {
-        reply: Arc::new(crate::tests::user("candidate")),
+        reply: crate::tests::user("candidate"),
     };
     let refusal = machine
         .step_values(&lua, failed)

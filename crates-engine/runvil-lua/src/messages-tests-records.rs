@@ -1,6 +1,6 @@
 //! Author validation at the context boundary.
-use crate::protocol::MessageContent;
 use crate::test_vm::TestVm;
+use runvil_context::InferenceRef;
 
 #[test]
 fn invalid_calls_leave_context_unchanged() {
@@ -17,8 +17,8 @@ fn invalid_calls_leave_context_unchanged() {
     assert!(vm.messages().is_empty());
     vm.exec("context:user({{type='text', text='look'}, {type='text', text='again'}})");
     assert!(matches!(
-        vm.messages().to_records()[0].content,
-        MessageContent::Parts(_)
+        vm.messages().to_records()[0].inference(),
+        InferenceRef::Authored(view) if view.is_multipart()
     ));
 }
 

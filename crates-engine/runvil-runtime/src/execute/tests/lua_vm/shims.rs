@@ -4,10 +4,11 @@
 //! handshake, the loop's batch and its requesting turn, `models.infer` with a
 //! leading model handle, and a model handle's fields and lack of methods.
 
+use runvil_context::InferenceResponse;
 use runvil_lua::{
     AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, YieldParse,
 };
-use runvil_types::{InferenceResponse, ModelBindings, ToolCall, ToolReply};
+use runvil_types::{ModelBindings, ToolCall, ToolReply};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::json;
 

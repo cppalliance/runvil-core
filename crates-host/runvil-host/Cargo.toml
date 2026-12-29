@@ -16,6 +16,7 @@ host-plugins.workspace = true
 host-providers.workspace = true
 host-resources.workspace = true
 runvil-plugin.workspace = true
+runvil-context.workspace = true
 runvil-types.workspace = true
 runvil-vfs.workspace = true
 

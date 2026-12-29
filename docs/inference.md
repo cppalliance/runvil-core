@@ -1,6 +1,6 @@
 # One model turn through a provider endpoint
 
-For model calls without the Harness, depend on `runvil-host` and `runvil-types`. Import the client and endpoint from `runvil_host::client` and shared items such as `Error`, `InferenceBroker` and `InferenceRequest` directly from `runvil_types`. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../decisions/harness-and-host.md) uses this same API to run prompts.
+For model calls without the Harness, import the client and endpoint from `runvil_host::client`. Import `Conversation`, `Projection`, `InferenceRequest`, `InferenceResponse` and `InferenceBroker` from `runvil_context`. Model settings, tool definitions, `TokenUsage` and `Error` come from `runvil_types`. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../decisions/harness-and-host.md) uses this same API to run prompts.
 
 ## Ask a question
 
@@ -15,7 +15,7 @@ Use Anthropic Messages, Gemini, OpenAI Chat Completions or OpenAI Responses. For
 
 `Model::with_endpoint(provider, dialect, root, name, key)?` constructs a fresh model and requires a key. When the name and dialect match a built-in provider, it uses that provider's settings at the supplied root. To choose the settings yourself, pass an explicit `ProviderSpec` to `Model::new(&spec, name, key)?`. For a keyless local server, use `Endpoint::from_provider(Arc::new(spec), None)?` with `Model::from_endpoint`.
 
-Responses streams each request with `store: false`. Use `reply.exchange(results)` to keep reasoning items, message phases and function calls in order. Private items require the original endpoint ID and effective API root. Changing the model on that route is allowed. The provider may discard reasoning after a model switch, edits or compaction. Runvil supports client functions and local history here. Hosted tools, background jobs and server-managed conversations are outside this interface.
+Responses streams each request with `store: false`. Use `history.append_exchange(&reply, results)?` to keep reasoning items, message phases and function calls in order. Private items require the original endpoint ID and effective API root. Changing the model on that route is allowed. The provider may discard reasoning after a model switch, edits or compaction. Runvil supports client functions and local history here. Hosted tools, background jobs and server-managed conversations are outside this interface.
 
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
@@ -34,17 +34,34 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 
 `reply.model()` is the local label, normally the requested model name. `reply.reported_model.as_deref()` gives the nonblank name the service reported, if any. `with_model` changes only the label. The reported name is diagnostic and ordinary reply serialization omits it. The journal saves it separately with the answer.
 
-## Borrow messages and tools
+## Send a conversation snapshot
 
-For a conversation, use `let reply = model.infer(&messages).tools(&tools).await?;` and edit the vectors after the call. The `InferCall` builder borrows them until you await it, convert it to a future or drop it.
+Keep a `Conversation` between turns. `project()` validates the history and returns an immutable `Projection`. Pass `&Projection` to `Model::infer`. Later edits to the conversation leave the snapshot intact.
 
-To reuse or drop the vectors before polling, call `into_future()` explicitly. It validates and serializes the request just as `.await` does. The resulting future owns the prepared turn and reports any preparation error when polled.
+```rust
+use runvil_context::{Conversation, Record};
+
+let mut history = Conversation::default();
+history.push(Record::user("What is a byte?"))?;
+let sent = history.project()?;
+let reply = model.infer(&sent).await?;
+history.append_exchange(&reply, Vec::new())?;
+history.push(Record::user("How many bits is that?"))?;
+let next = history.project()?;
+let answer = model.infer(&next).await?;
+history.append_exchange(&answer, Vec::new())?;
+```
+
+`Record::user` keeps one exact message boundary. Use `Record::exact(item)?` for a `SharedItem` with structured blocks. Put system instructions first. To try a turn before committing it, clone the conversation and edit the branch. Both branches share unchanged payloads.
+
+The `InferCall` builder borrows the snapshot and tool offers. To release either before polling, call `into_future()` explicitly. It validates and serializes the request just as `.await` does. The resulting future owns the prepared turn and reports any preparation error when polled.
 
 ```rust
 use std::future::IntoFuture;
 
-let pending = model.infer(&messages).tools(&tools).into_future();
-drop(messages);
+let sent = history.project()?;
+let pending = model.infer(&sent).tools(&tools).into_future();
+drop(sent);
 drop(tools);
 let reply = pending.await?;
 ```
@@ -54,8 +71,9 @@ let reply = pending.await?;
 `Model::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
 
 ```rust
+use runvil_context::InferenceRequest;
 use runvil_host::client::Model;
-use runvil_types::{Error, InferenceOptions, InferenceRequest, ThinkingEffort};
+use runvil_types::{Error, InferenceOptions, ThinkingEffort};
 use std::num::NonZeroU32;
 
 fn review(client: &Model, text: &str, cap: NonZeroU32) -> Result<InferenceRequest, Error> {
@@ -77,8 +95,9 @@ Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. On
 If a task permits `high` instead of `xhigh`, retry only selection. `Error::is_unsupported_effort()` distinguishes a missing literal level from a model without named levels, unknown capabilities, conflicting controls or a different rejected setting.
 
 ```rust
+use runvil_context::InferenceRequest;
 use runvil_host::client::Model;
-use runvil_types::{Error, InferenceOptions, InferenceRequest};
+use runvil_types::{Error, InferenceOptions};
 
 fn preferred(client: &Model, text: &str) -> Result<InferenceRequest, Error> {
     let select = |level: &str| {
@@ -93,7 +112,7 @@ fn preferred(client: &Model, text: &str) -> Result<InferenceRequest, Error> {
 }
 ```
 
-For an ongoing exchange use `request.clone().with_messages(history)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. This selection belongs to the direct request. A journaled run resolves the role again for live work.
+For an ongoing exchange use `request.clone().with_messages(history.project()?)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. This selection belongs to the direct request. A journaled run resolves the role again for live work.
 
 Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `ThinkingRequest::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
 
@@ -107,9 +126,17 @@ For Gemini, inline tool parameter schemas that refer to local `$defs`. The encod
 
 Anthropic Messages requires `max_tokens`. If you omit it, the client uses the deployment default (4096 tokens unless configured otherwise), bounded by `max_output`. With a 1024-token output limit and the standard default, the client sends 1024. An explicit 1025 fails before dispatch.
 
-Use `Model::with_context_window(limit)` and `Model::with_max_output(limit)` for local limits. `with_max_output` sets the model's local output ceiling used to validate requests and compute defaults; `InferenceOptions::with_max_tokens` sets the maximum requested for one particular answer. Changing a local limit on a `Model` always recalculates from the underlying deployment description, and `BrokerPool::prepare` compares both the underlying description and local limits when deciding whether to reuse a broker. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
+Use `Model::with_context_window(limit)` and `Model::with_max_output(limit)` for local limits. `with_max_output` sets the model's local output ceiling used to validate requests and compute defaults; `InferenceOptions::with_max_tokens` sets the maximum requested for one particular answer. Changing a local limit on a `Model` always recalculates from the underlying deployment description, and `BrokerPool::prepare` compares both the underlying description and local limits when deciding whether to reuse a broker. On `BrokerConfig` pass the model ID before the limit.
 
 Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingSupport::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
+
+## Check the input budget
+
+An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `runvil_context::TokenBudget::new(model.model_info(), request.options().max_tokens).input_limit()` reserves output once and applies any separate input ceiling. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. `None` means unknown capacity and `Some(0)` means exhausted. Cached input still takes space.
+
+The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider. In Rust, check `sent.precheck(model.model_id(), budget, None)` before sending the same snapshot. An exact fit passes. After a reply, `sent.anchor(model.model_id(), &reply)` lets the next check reuse reported usage when the deployment and prefix still match. `budget.tool_reply_bytes(&sent, &reply)` gives a per-result allowance. Check again after appending the results.
+
+For automatic compaction, inspect `sent.admission(...)`: `Fit` can proceed, `Soft` signals a chance to compact early and `Hard` means the input exceeds the allowance. `sent.compact(budget)` can return a rewrite, a summary plan requiring a separate model call, or `Unchanged`. Apply a rewrite with `history.apply(rewrite)` and project again. If the history changed during summarization, replan from the new snapshot. Stop on overflow if the rewrite cannot shrink the input.
 
 ## Show progress and handle interruption
 
@@ -129,31 +156,30 @@ Keep one `BrokerPool` across runs to share direct limits by service, port and cr
 
 ## Continue a tool turn
 
-With an owned `InferenceRequest` and a concrete `Model`, call the trait method explicitly. The shorter `model.infer(...)` takes prompt text or messages.
+With an owned `InferenceRequest` and a concrete `Model`, call the trait method explicitly. The shorter `model.infer(...)` takes prompt text or a borrowed projection.
 
 ```rust
-use runvil_types::InferenceBroker;
+use runvil_context::InferenceBroker;
 
 let reply = InferenceBroker::infer(&model, request, Some(sink)).await?;
 ```
 
 With `&dyn InferenceBroker`, call `broker.infer(request, None)` directly to wait for the validated turn without previews.
 
-This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and pass a `ToolOffer` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
+This example allows one local operation with empty arguments. Start a `Conversation` with `history.push(Record::user("Which build is running?"))?` and pass a `ToolOffer` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
 
 ```rust
-use runvil_types::{
-    Error, InferenceBroker, InferenceRequest, Message, ModelId, ToolOffer, ToolReply,
-};
+use runvil_context::{Conversation, InferenceBroker, InferenceRequest};
+use runvil_types::{Error, ModelId, ToolOffer, ToolReply};
 
 async fn step(
     broker: &dyn InferenceBroker,
     model: &ModelId,
-    history: &mut Vec<Message>,
+    history: &mut Conversation,
     tools: &[ToolOffer],
 ) -> Result<Option<String>, Error> {
     let request = InferenceRequest::new(
-        model.clone(), history.clone(), tools.to_vec(), Default::default(),
+        model.clone(), history.project()?, tools.to_vec(), Default::default(),
     )?;
     let reply = broker.infer(request, None).await?;
     let calls = reply.pending_calls();
@@ -167,18 +193,20 @@ async fn step(
             ToolReply::error(call, "Expected the offered build_id tool with no arguments")
         }
     }).collect();
-    history.extend(reply.exchange(results)?);
+    history.append_exchange(&reply, results)?;
     Ok(done.then(|| reply.visible_text()))
 }
 ```
 
-Text can accompany calls. `pending_calls()` lists only client work. `exchange` checks for one `ToolReply` per pending ID, orders parallel replies by call order and places them after the complete assistant output. This preserves provider work, signatures (even on empty thinking blocks) and tool failures. Send the full history each turn. A route that cannot preserve required replay data fails before the upstream request.
+Text can accompany calls. `pending_calls()` lists only client work. `append_exchange` checks for one `ToolReply` per pending ID, orders parallel replies by call order and places them after the complete assistant output. This preserves provider work, signatures (even on empty thinking blocks) and tool failures. If validation fails, the conversation stays unchanged but the call consumes the replies. Recover results from the application's activity log before retrying to avoid executing a tool twice.
+
+Send the full projection each turn. A route that cannot preserve required replay data fails before the upstream request.
 
 Runvil uses `tool_reply` for both the message block (`BlockContent::ToolReply`) and the stream block kind (`StreamBlockKind::ToolReply`). The reply's `call_id` identifies the original call. Anthropic Messages uses its own spelling, `tool_result` with `tool_use_id`.
 
 ## Restore a journaled run
 
-With a ready broker, use `session.setup(broker, timer)` for a start, resume or fork. For offline playback, `session.setup(Arc::new(OfflineBroker), timer)` can replay recorded model calls. The session supplies the recorder and history.
+With a ready broker, use `session.setup(broker, timer)` for a start, resume or fork. For offline playback, `session.setup(Arc::new(runvil_context::OfflineBroker), timer)` can replay recorded model calls. The session supplies the recorder and history.
 
 To defer opening a broker, supply `services` as an `Arc<dyn runvil_harness::harness::LiveServices>`. This example uses the same services for fresh discovery and for live tools and renders:
 

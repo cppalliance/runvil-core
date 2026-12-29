@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
+use runvil_context::InferenceResponse;
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
-use runvil_types::{BoxFuture, InferenceResponse, ToolCall};
+use runvil_types::{BoxFuture, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 

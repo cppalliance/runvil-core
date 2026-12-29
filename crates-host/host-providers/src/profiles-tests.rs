@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
+use runvil_context::InferenceRequest;
 use runvil_types::ThinkingSupport::{Always, Never, Switchable};
 use runvil_types::{
-    InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, SamplingTemperature,
-    ThinkingRequest,
+    InferenceOptions, ModelDescriptor, ModelId, SamplingTemperature, ThinkingRequest,
 };
 
 use super::*;
@@ -209,7 +209,10 @@ fn gemini_numeric_depth_and_input_accounting() {
         let info = profile("gemini", name);
         assert_eq!(info.thinking, Some(mode));
         assert_eq!(info.controls.budget_range, Some(tokens(min)..=tokens(max)));
-        assert_eq!(info.input_limit(Some(tokens(4096))), Some(1_048_576));
+        assert_eq!(
+            runvil_context::input_limit(&info, Some(tokens(4096))),
+            Some(1_048_576)
+        );
         assert_eq!(info.max_output, Some(tokens(65_536)));
         assert_eq!(
             InferenceOptions::default()
@@ -221,9 +224,15 @@ fn gemini_numeric_depth_and_input_accounting() {
         );
     }
     let lite = profile("gemini", "gemini-3.5-flash-lite");
-    assert_eq!(lite.input_limit(Some(tokens(4096))), Some(1_048_576));
+    assert_eq!(
+        runvil_context::input_limit(&lite, Some(tokens(4096))),
+        Some(1_048_576)
+    );
     let carbon = profile("gemini", "gemini-4-carbon");
-    assert_eq!(carbon.input_limit(Some(tokens(4096))), Some(1_044_480));
+    assert_eq!(
+        runvil_context::input_limit(&carbon, Some(tokens(4096))),
+        Some(1_044_480)
+    );
     assert_eq!(carbon.max_output, Some(tokens(65_536)));
     assert!(carbon.controls.budget_range.is_none());
 }
@@ -270,7 +279,7 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
         let info = profile("openai", name);
         assert_eq!(info.context, Some(tokens(400_000)));
         assert_eq!(info.max_output, Some(tokens(128_000)));
-        assert_eq!(info.input_limit(None), Some(272_000));
+        assert_eq!(runvil_context::input_limit(&info, None), Some(272_000));
         assert_eq!(info.controls.default_thinking, Some(false));
         assert_eq!(plain.resolve_for(&info, true).unwrap(), plain);
         assert_eq!(

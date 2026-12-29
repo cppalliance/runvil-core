@@ -10,9 +10,10 @@
 //! by hand, so it sees exactly what each step issued and withdrew, and
 //! answers each section's render with its tools unchanged.
 
+use runvil_context::InferenceResponse;
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
-use runvil_types::{InferenceResponse, InferenceRoundOrigin, ToolCall};
+use runvil_types::{InferenceRoundOrigin, ToolCall};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -114,7 +115,7 @@ fn tool_messages(effect: &Effect) -> Vec<String> {
             let id = format!("c{}", i + 1);
             assert_eq!(
                 message,
-                &runvil_types::Message::tool(&id, message.content())
+                &runvil_context::SharedItem::tool(&id, message.content())
             );
             message.content().to_owned()
         })

@@ -95,10 +95,9 @@ pub enum ToolExecutor {
 /// A model's request to run a named tool with arguments parsed as a JSON
 /// object.
 ///
-/// Check [`ToolExecutor`] to see who runs it. For local work, take calls from
-/// the finished response's
-/// [`pending_calls`](crate::InferenceResponse::pending_calls) and authorize
-/// each one. Copy [`ToolCall::id`] into [`ToolReply::call_id`] so the model can
+/// Check [`ToolExecutor`] to see who runs it. For local work, authorize each
+/// pending client call from the finished response.
+/// Copy [`ToolCall::id`] into [`ToolReply::call_id`] so the model can
 /// match each answer to its request. Keep any signature on the original message
 /// block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +145,11 @@ impl ToolCall {
         Ok(call)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    /// Checks the identifying fields after construction or editing.
+    ///
+    /// # Errors
+    /// Returns `InvalidParts` if the call id or name is blank.
+    pub fn validate(&self) -> Result<(), Error> {
         if self.id.trim().is_empty() {
             return Err(make_invalid_parts_error("tool call id was blank"));
         }
@@ -272,10 +275,8 @@ pub enum ToolReplyPart {
 ///
 /// Use [`Self::text`] for success or [`Self::error`] for failure. Both copy
 /// [`ToolCall::id`] into [`ToolReply::call_id`] so the model can match the
-/// reply to its request. Include at least one content part. Pass one reply per
-/// pending call to
-/// [`InferenceResponse::exchange`](crate::InferenceResponse::exchange) to build
-/// the next messages.
+/// reply to its request. Include at least one content part and provide one
+/// reply per pending client call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolReply {
@@ -313,7 +314,9 @@ impl ToolReply {
         }
     }
 
-    pub(crate) fn for_id(call_id: String, text: String) -> Self {
+    /// Builds a successful text result when only the call id is available.
+    #[must_use]
+    pub fn for_id(call_id: String, text: String) -> Self {
         Self {
             call_id,
             content: vec![ToolReplyPart::Text { text }],
@@ -321,7 +324,11 @@ impl ToolReply {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    /// Checks the result after construction or editing.
+    ///
+    /// # Errors
+    /// Returns `InvalidParts` if the call id is blank or content is empty.
+    pub fn validate(&self) -> Result<(), Error> {
         if self.call_id.trim().is_empty() || self.content.is_empty() {
             return Err(make_invalid_parts_error(
                 "tool result requires a call id and at least one part",

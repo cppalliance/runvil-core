@@ -646,65 +646,6 @@ impl serde_core::ser::Serialize for runvil_types::InferenceOptions
 pub fn runvil_types::InferenceOptions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::InferenceOptions
 pub fn runvil_types::InferenceOptions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub struct runvil_types::InferenceRequest
-impl runvil_types::InferenceRequest
-pub fn runvil_types::InferenceRequest::from_binding(&runvil_types::ModelBinding, alloc::vec::Vec<runvil_types::Message>, &[alloc::sync::Arc<runvil_types::ToolDescriptor>]) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::messages(&self) -> &[runvil_types::Message]
-pub fn runvil_types::InferenceRequest::model(&self) -> &runvil_types::ModelId
-pub fn runvil_types::InferenceRequest::new(runvil_types::ModelId, alloc::vec::Vec<runvil_types::Message>, alloc::vec::Vec<runvil_types::ToolOffer>, runvil_types::InferenceOptions) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::options(&self) -> &runvil_types::InferenceOptions
-pub fn runvil_types::InferenceRequest::prompt(runvil_types::ModelId, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::InferenceRequest::requested_options(&self) -> &runvil_types::InferenceOptions
-pub fn runvil_types::InferenceRequest::resolve_for(self, &runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::resolve_for_shared(self, &alloc::sync::Arc<runvil_types::ModelDescriptor>) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::tools(&self) -> &[runvil_types::ToolOffer]
-pub fn runvil_types::InferenceRequest::with_messages(self, alloc::vec::Vec<runvil_types::Message>) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::with_model(self, runvil_types::ModelId) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceRequest::with_options(self, runvil_types::InferenceOptions) -> Self
-impl core::clone::Clone for runvil_types::InferenceRequest
-pub fn runvil_types::InferenceRequest::clone(&self) -> runvil_types::InferenceRequest
-impl core::cmp::Eq for runvil_types::InferenceRequest
-impl core::cmp::PartialEq for runvil_types::InferenceRequest
-pub fn runvil_types::InferenceRequest::eq(&self, &runvil_types::InferenceRequest) -> bool
-impl core::fmt::Debug for runvil_types::InferenceRequest
-pub fn runvil_types::InferenceRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for runvil_types::InferenceRequest
-pub struct runvil_types::InferenceResponse
-pub runvil_types::InferenceResponse::metadata_diagnostics: alloc::vec::Vec<alloc::string::String>
-pub runvil_types::InferenceResponse::metrics: core::option::Option<runvil_types::InferenceMetrics>
-pub runvil_types::InferenceResponse::raw: core::option::Option<runvil_types::RawProviderExchange>
-pub runvil_types::InferenceResponse::reported_model: core::option::Option<alloc::string::String>
-impl runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::exchange(&self, alloc::vec::Vec<runvil_types::ToolReply>) -> core::result::Result<alloc::vec::Vec<runvil_types::Message>, runvil_types::Error>
-pub fn runvil_types::InferenceResponse::iter_pending_calls(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_types::ToolCall>
-pub fn runvil_types::InferenceResponse::metadata_diagnostics(&self) -> &[alloc::string::String]
-pub fn runvil_types::InferenceResponse::metrics(&self) -> core::option::Option<&runvil_types::InferenceMetrics>
-pub fn runvil_types::InferenceResponse::model(&self) -> &str
-pub fn runvil_types::InferenceResponse::new(impl core::convert::Into<alloc::string::String>, alloc::vec::Vec<runvil_types::Message>, runvil_types::InferenceStopReason) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceResponse::output(&self) -> &[runvil_types::Message]
-pub fn runvil_types::InferenceResponse::pending_calls(&self) -> alloc::vec::Vec<&runvil_types::ToolCall>
-pub fn runvil_types::InferenceResponse::raw(&self) -> core::option::Option<&runvil_types::RawProviderExchange>
-pub fn runvil_types::InferenceResponse::reasoning_content(&self) -> core::option::Option<alloc::string::String>
-pub fn runvil_types::InferenceResponse::stop_reason(&self) -> &runvil_types::InferenceStopReason
-pub fn runvil_types::InferenceResponse::text(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceResponse::tool_calls(impl core::convert::Into<alloc::string::String>, alloc::vec::Vec<runvil_types::ToolCall>) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceResponse::usage(&self) -> core::option::Option<&runvil_types::TokenUsage>
-pub fn runvil_types::InferenceResponse::visible_text(&self) -> alloc::string::String
-pub fn runvil_types::InferenceResponse::with_metadata_diagnostics(self, alloc::vec::Vec<alloc::string::String>) -> Self
-pub fn runvil_types::InferenceResponse::with_metrics(self, runvil_types::InferenceMetrics) -> Self
-pub fn runvil_types::InferenceResponse::with_model(self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
-pub fn runvil_types::InferenceResponse::with_raw(self, runvil_types::RawProviderExchange) -> Self
-impl core::clone::Clone for runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::clone(&self) -> runvil_types::InferenceResponse
-impl core::cmp::PartialEq for runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::eq(&self, &runvil_types::InferenceResponse) -> bool
-impl core::fmt::Debug for runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for runvil_types::InferenceResponse
-impl serde_core::ser::Serialize for runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
-impl<'de> serde_core::de::Deserialize<'de> for runvil_types::InferenceResponse
-pub fn runvil_types::InferenceResponse::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub struct runvil_types::InferenceRound
 pub runvil_types::InferenceRound::id: runvil_types::InferenceRoundId
 pub runvil_types::InferenceRound::origin: runvil_types::InferenceRoundOrigin
@@ -766,34 +707,6 @@ impl serde_core::ser::Serialize for runvil_types::LlamaCppMetrics
 pub fn runvil_types::LlamaCppMetrics::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::LlamaCppMetrics
 pub fn runvil_types::LlamaCppMetrics::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub struct runvil_types::Message
-pub runvil_types::Message::blocks: alloc::vec::Vec<runvil_types::MessageBlock>
-pub runvil_types::Message::replay: core::option::Option<runvil_types::ProviderReplayData>
-pub runvil_types::Message::role: runvil_types::MessageRole
-impl runvil_types::Message
-pub fn runvil_types::Message::assistant(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::Message::content(&self) -> &str
-pub fn runvil_types::Message::new(runvil_types::MessageRole, alloc::vec::Vec<runvil_types::MessageBlock>) -> Self
-pub fn runvil_types::Message::role(&self) -> runvil_types::MessageRole
-pub fn runvil_types::Message::system(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::Message::text(runvil_types::MessageRole, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::Message::tool(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::Message::tool_calls(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_types::ToolCall>
-pub fn runvil_types::Message::tool_reply(runvil_types::ToolReply) -> Self
-pub fn runvil_types::Message::user(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn runvil_types::Message::visible_text(&self) -> alloc::string::String
-impl core::clone::Clone for runvil_types::Message
-pub fn runvil_types::Message::clone(&self) -> runvil_types::Message
-impl core::cmp::Eq for runvil_types::Message
-impl core::cmp::PartialEq for runvil_types::Message
-pub fn runvil_types::Message::eq(&self, &runvil_types::Message) -> bool
-impl core::fmt::Debug for runvil_types::Message
-pub fn runvil_types::Message::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for runvil_types::Message
-impl serde_core::ser::Serialize for runvil_types::Message
-pub fn runvil_types::Message::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for runvil_types::Message
-pub fn runvil_types::Message::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub struct runvil_types::MessageBlock
 pub runvil_types::MessageBlock::kind: runvil_types::BlockContent
 pub runvil_types::MessageBlock::replay: core::option::Option<runvil_types::ProviderReplayData>
@@ -818,6 +731,7 @@ pub struct runvil_types::ModelBinding
 impl runvil_types::ModelBinding
 pub fn runvil_types::ModelBinding::alias(&self) -> &str
 pub fn runvil_types::ModelBinding::anonymous(runvil_types::ModelRole, core::option::Option<bool>) -> Self
+pub fn runvil_types::ModelBinding::catalog_info(&self) -> core::option::Option<&alloc::sync::Arc<runvil_types::ModelDescriptor>>
 pub fn runvil_types::ModelBinding::configure(&self, runvil_types::ModelBindingOptions, bool) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_types::ModelBinding::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelBinding::deployment(&self) -> core::option::Option<&runvil_types::ModelId>
@@ -959,11 +873,9 @@ pub fn runvil_types::ModelDescriptor::description(&self) -> &str
 pub fn runvil_types::ModelDescriptor::effort_levels(&self) -> &[alloc::string::String]
 pub fn runvil_types::ModelDescriptor::id(&self) -> &runvil_types::ModelId
 pub fn runvil_types::ModelDescriptor::images(&self) -> bool
-pub fn runvil_types::ModelDescriptor::input_limit(&self, core::option::Option<core::num::nonzero::NonZeroU32>) -> core::option::Option<u32>
 pub fn runvil_types::ModelDescriptor::kind(&self) -> core::option::Option<runvil_types::ModelWorkload>
 pub fn runvil_types::ModelDescriptor::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelDescriptor::new(runvil_types::ModelId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>, impl core::convert::Into<core::option::Option<runvil_types::ThinkingSupport>>) -> runvil_types::ModelDescriptor
-pub fn runvil_types::ModelDescriptor::output_reserve(&self, core::option::Option<core::num::nonzero::NonZeroU32>) -> u32
 pub fn runvil_types::ModelDescriptor::parallel_tool_calls(&self) -> bool
 pub fn runvil_types::ModelDescriptor::provider(&self) -> core::option::Option<&str>
 pub fn runvil_types::ModelDescriptor::thinking(&self) -> core::option::Option<runvil_types::ThinkingSupport>
@@ -979,6 +891,9 @@ pub fn runvil_types::ModelDescriptor::with_max_output(self, impl core::convert::
 pub fn runvil_types::ModelDescriptor::with_parallel_tool_calls(self, bool) -> Self
 pub fn runvil_types::ModelDescriptor::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_types::ModelDescriptor::with_voices(self, alloc::vec::Vec<alloc::string::String>) -> Self
+impl runvil_types::ModelDescriptor
+pub fn runvil_types::ModelDescriptor::same_route(&self, &Self) -> bool
+pub fn runvil_types::ModelDescriptor::validate_tools(&self, &runvil_types::InferenceOptions) -> core::result::Result<(), runvil_types::Error>
 impl core::clone::Clone for runvil_types::ModelDescriptor
 pub fn runvil_types::ModelDescriptor::clone(&self) -> runvil_types::ModelDescriptor
 impl core::cmp::Eq for runvil_types::ModelDescriptor
@@ -996,6 +911,8 @@ impl runvil_types::ModelId
 pub fn runvil_types::ModelId::name(&self) -> &str
 pub fn runvil_types::ModelId::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_types::ModelId, runvil_types::Error>
 pub fn runvil_types::ModelId::server(&self) -> &str
+impl runvil_types::ModelId
+pub fn runvil_types::ModelId::requirement_conflict(&self, impl core::fmt::Display) -> runvil_types::Error
 impl core::clone::Clone for runvil_types::ModelId
 pub fn runvil_types::ModelId::clone(&self) -> runvil_types::ModelId
 impl core::cmp::Eq for runvil_types::ModelId
@@ -1013,7 +930,7 @@ impl core::marker::StructuralPartialEq for runvil_types::ModelId
 impl serde_core::ser::Serialize for runvil_types::ModelId
 pub fn runvil_types::ModelId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelId
-pub fn runvil_types::ModelId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn runvil_types::ModelId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub struct runvil_types::ModelSelection
 pub runvil_types::ModelSelection::role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>
 pub runvil_types::ModelSelection::selected_model: core::option::Option<runvil_types::ModelId>
@@ -1023,15 +940,6 @@ impl core::default::Default for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::default() -> runvil_types::ModelSelection
 impl core::fmt::Debug for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct runvil_types::OfflineBroker
-impl core::fmt::Debug for runvil_types::OfflineBroker
-pub fn runvil_types::OfflineBroker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl runvil_types::InferenceBroker for runvil_types::OfflineBroker
-pub fn runvil_types::OfflineBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
-pub fn runvil_types::OfflineBroker::local_catalog(&self) -> runvil_types::ModelCatalog
-pub fn runvil_types::OfflineBroker::model_selection(&self) -> runvil_types::ModelSelection
-pub fn runvil_types::OfflineBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
-pub fn runvil_types::OfflineBroker::supports_streaming(&self) -> bool
 #[non_exhaustive] pub struct runvil_types::PackId(_)
 impl runvil_types::PackId
 pub fn runvil_types::PackId::as_str(&self) -> &str
@@ -1064,6 +972,8 @@ pub struct runvil_types::ProviderReplayData
 pub runvil_types::ProviderReplayData::format: alloc::string::String
 pub runvil_types::ProviderReplayData::payload: serde_json::value::Value
 pub runvil_types::ProviderReplayData::provider: alloc::string::String
+impl runvil_types::ProviderReplayData
+pub fn runvil_types::ProviderReplayData::validate(&self) -> core::result::Result<(), runvil_types::Error>
 impl core::clone::Clone for runvil_types::ProviderReplayData
 pub fn runvil_types::ProviderReplayData::clone(&self) -> runvil_types::ProviderReplayData
 impl core::cmp::Eq for runvil_types::ProviderReplayData
@@ -1257,6 +1167,7 @@ pub fn runvil_types::ToolCall::arguments(&self) -> runvil_types::ToolArguments<'
 pub fn runvil_types::ToolCall::from_parts(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> core::result::Result<runvil_types::ToolCall, runvil_types::Error>
 pub fn runvil_types::ToolCall::id(&self) -> &str
 pub fn runvil_types::ToolCall::name(&self) -> &str
+pub fn runvil_types::ToolCall::validate(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ToolCall::with_executor(self, runvil_types::ToolExecutor) -> Self
 impl core::clone::Clone for runvil_types::ToolCall
 pub fn runvil_types::ToolCall::clone(&self) -> runvil_types::ToolCall
@@ -1429,7 +1340,9 @@ pub runvil_types::ToolReply::content: alloc::vec::Vec<runvil_types::ToolReplyPar
 pub runvil_types::ToolReply::is_error: bool
 impl runvil_types::ToolReply
 pub fn runvil_types::ToolReply::error(&runvil_types::ToolCall, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_types::ToolReply::for_id(alloc::string::String, alloc::string::String) -> Self
 pub fn runvil_types::ToolReply::text(&runvil_types::ToolCall, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_types::ToolReply::validate(&self) -> core::result::Result<(), runvil_types::Error>
 impl core::clone::Clone for runvil_types::ToolReply
 pub fn runvil_types::ToolReply::clone(&self) -> runvil_types::ToolReply
 impl core::cmp::Eq for runvil_types::ToolReply
@@ -1468,22 +1381,9 @@ impl serde_core::ser::Serialize for runvil_types::VllmMetrics
 pub fn runvil_types::VllmMetrics::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::VllmMetrics
 pub fn runvil_types::VllmMetrics::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub trait runvil_types::InferenceBroker: core::marker::Send + core::marker::Sync
-pub fn runvil_types::InferenceBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
-pub fn runvil_types::InferenceBroker::local_catalog(&self) -> runvil_types::ModelCatalog
-pub fn runvil_types::InferenceBroker::model_selection(&self) -> runvil_types::ModelSelection
-pub fn runvil_types::InferenceBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
-pub fn runvil_types::InferenceBroker::supports_streaming(&self) -> bool
-impl runvil_types::InferenceBroker for runvil_types::OfflineBroker
-pub fn runvil_types::OfflineBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
-pub fn runvil_types::OfflineBroker::local_catalog(&self) -> runvil_types::ModelCatalog
-pub fn runvil_types::OfflineBroker::model_selection(&self) -> runvil_types::ModelSelection
-pub fn runvil_types::OfflineBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
-pub fn runvil_types::OfflineBroker::supports_streaming(&self) -> bool
 pub trait runvil_types::ModelDecisions: core::marker::Send + core::marker::Sync
 pub fn runvil_types::ModelDecisions::decide(&self, &str, u32, serde_json::value::Value, &mut dyn core::ops::function::FnMut() -> core::result::Result<serde_json::value::Value, runvil_types::Error>) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
 pub fn runvil_types::ModelDecisions::invalid_outcome(&self, &runvil_types::Error)
-pub fn runvil_types::chat_has_tools<T>(&[runvil_types::Message], &[T]) -> bool
 pub fn runvil_types::classify_http_failure(u16, &str, &str, bool) -> runvil_types::Error
 pub fn runvil_types::classify_stream_error(&str, &str) -> runvil_types::Error
 pub fn runvil_types::coordinates(&runvil_types::SourceSpan) -> alloc::string::String
@@ -1501,9 +1401,7 @@ pub fn runvil_types::make_schema_error(&'static str, alloc::string::String, &str
 pub fn runvil_types::phrase(runvil_types::ErrorCode) -> &'static str
 pub fn runvil_types::place(runvil_types::Error, &str, core::option::Option<core::num::nonzero::NonZeroU32>) -> runvil_types::Error
 pub fn runvil_types::prose_retry_seconds(&str) -> core::option::Option<f64>
-pub fn runvil_types::validate_history(&[runvil_types::Message]) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::validate_name_segment(&str) -> core::result::Result<(), &'static str>
-pub fn runvil_types::validate_tool_offers(&[runvil_types::ToolOffer]) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::validate_tool_schema(&str, &serde_json::value::Value) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::with_fact(runvil_types::Error, runvil_types::ErrorFact, impl core::convert::Into<serde_json::value::Value>) -> runvil_types::Error
 pub type runvil_types::BoxFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = T> + core::marker::Send + 'a)>>

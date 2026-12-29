@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Value};
 use runvil_engine_types::emitter::Emitter;
-use runvil_types::{Error, ErrorCode, MessageRole, ModelBindings, ToolDescriptor, ToolId};
+use runvil_types::{Error, ErrorCode, ModelBindings, ToolDescriptor, ToolId};
 use runvil_vfs::{Access, VfsOp, VfsOutcome};
 use serde_json::{Value as Json, json};
 
@@ -173,42 +173,28 @@ fn fixture_set(tools: &[(&str, &str)]) -> ToolSet {
     }))
 }
 
-/// A text record under `role`, with no tool calls.
 #[track_caller]
-pub(crate) fn text(role: MessageRole, content: &str) -> MessageRecord {
-    MessageRecord {
-        role,
-        content: MessageContent::Text(content.to_owned()),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        meta: None,
-        output: Vec::new(),
-        is_error: false,
-    }
+pub(crate) fn system(content: &str) -> runvil_context::Record {
+    runvil_context::Record::authored(runvil_context::Authored::System(
+        runvil_context::MessageContent::Text(content.into()),
+    ))
+    .unwrap()
 }
 
 #[track_caller]
-pub(crate) fn system(content: &str) -> MessageRecord {
-    text(MessageRole::System, content)
+pub(crate) fn user(content: &str) -> runvil_context::Record {
+    runvil_context::Record::authored(runvil_context::Authored::User(
+        runvil_context::MessageContent::Text(content.into()),
+    ))
+    .unwrap()
 }
 
 #[track_caller]
-pub(crate) fn user(content: &str) -> MessageRecord {
-    text(MessageRole::User, content)
-}
-
-#[track_caller]
-pub(crate) fn assistant(content: &str) -> MessageRecord {
-    text(MessageRole::Assistant, content)
-}
-
-/// A tool result answering the call `id`, holding the text `content`.
-#[track_caller]
-pub(crate) fn tool_result(id: &str, content: &str) -> MessageRecord {
-    MessageRecord {
-        tool_call_id: Some(id.to_owned()),
-        ..text(MessageRole::Tool, content)
-    }
+pub(crate) fn assistant(content: &str) -> runvil_context::Record {
+    runvil_context::Record::authored(runvil_context::Authored::Assistant(
+        runvil_context::MessageContent::Text(content.into()),
+    ))
+    .unwrap()
 }
 
 /// The 1-based number of the first line where two texts differ. When one is

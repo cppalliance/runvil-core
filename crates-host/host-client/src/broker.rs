@@ -6,9 +6,10 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest, InferenceResponse,
-    ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection, StreamEventSink, with_fact,
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    ModelSelection, StreamEventSink, with_fact,
 };
 
 use crate::direct::{ModelConfig, ModelLimits};

@@ -101,8 +101,7 @@ impl ModelId {
 ///
 /// With `Shared` (the default), input and output share that limit. With
 /// `Independent`, the window limits only input and output has its own limit.
-/// Use [`ModelDescriptor::input_limit`] to see how much input fits after
-/// allowing for the reply and any separate input limit.
+/// [`ModelControls::max_input`] can further restrict input in either layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextWindowLayout {
@@ -240,10 +239,8 @@ impl fmt::Display for ModelWorkload {
 /// What the catalog reports about one model on one server.
 ///
 /// Check the kind of work it does, the number of tokens it can handle, and the
-/// settings it accepts before choosing it. Pass this entry to
-/// [`InferenceRequest::resolve_for`](crate::InferenceRequest::resolve_for) to
-/// check a request against those limits. An optional field set to `None` means
-/// the catalog did not supply that fact.
+/// settings it accepts before choosing it. An optional field set to `None`
+/// means the catalog did not supply that fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelDescriptor {
@@ -316,45 +313,6 @@ impl ModelDescriptor {
     pub fn with_controls(mut self, controls: ModelControls) -> Self {
         self.controls = controls;
         self
-    }
-
-    /// Returns the reply reserve deducted from the input window.
-    ///
-    /// Shared windows reserve the entire explicit or required transport cap.
-    /// With provider-managed generation this is an estimate, bounded by half
-    /// the window, the advertised output limit and the normal reply allowance.
-    /// Independent windows charge generation separately.
-    #[must_use]
-    pub fn output_reserve(&self, max_tokens: Option<NonZeroU32>) -> u32 {
-        if self.controls.context_kind == ContextWindowLayout::Independent {
-            return 0;
-        }
-        if let Some(cap) = max_tokens.or(self.controls.default_max_tokens) {
-            return cap.get();
-        }
-        let Some(window) = self.context.map(NonZeroU32::get) else {
-            return 0;
-        };
-        let estimate = match self.max_output {
-            Some(limit) => limit.get().min((window / 4).clamp(8192, 20_000)),
-            None => (window / 8).min(8192),
-        };
-        estimate.min(window / 2)
-    }
-
-    /// Returns the usable input allowance, or `None` if unbounded by known
-    /// facts. Pass the selected `max_tokens`. This subtracts the reply reserve
-    /// once, then applies the input-only cap. A zero result means exhausted.
-    /// Use the reported window itself for role requirements, never an estimate.
-    #[must_use]
-    pub fn input_limit(&self, max_tokens: Option<NonZeroU32>) -> Option<u32> {
-        let window = self
-            .context
-            .map(|n| n.get().saturating_sub(self.output_reserve(max_tokens)));
-        match (window, self.controls.max_input.map(NonZeroU32::get)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
     }
 
     /// Sets the workload kind the catalog names for this model.

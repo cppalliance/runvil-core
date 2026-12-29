@@ -121,6 +121,7 @@ fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
             }),
             MessageBlock::text("answer"),
         ]
+        .map(std::sync::Arc::new)
     );
     for (provider, limit) in [("mistral", cap - 1), ("openai", cap), ("", cap)] {
         assert_eq!(
@@ -133,7 +134,8 @@ fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
 #[test]
 fn mistral_thinking_before_a_tool_round_replays_with_results() {
     use host_providers::{Dialect, encode_for_provider};
-    use runvil_types::{InferenceOptions, InferenceRequest, ModelId, ToolReply};
+    use runvil_context::InferenceRequest;
+    use runvil_types::{InferenceOptions, ModelId, ToolReply};
 
     let content = json!([{"type":"thinking","thinking":[{"type":"text","text":"look up"}]}]);
     let body = sse_body(&[

@@ -2,11 +2,12 @@
 
 #![cfg(test)]
 
+use runvil_context::InferenceRequest;
 use std::num::NonZeroU32;
 
 use runvil_types::{
-    Error, InferenceOptions, InferenceRequest, ModelControls, ModelDescriptor, ModelId,
-    ThinkingEffort, ThinkingSupport,
+    Error, InferenceOptions, ModelControls, ModelDescriptor, ModelId, ThinkingEffort,
+    ThinkingSupport,
 };
 
 fn tokens(n: u32) -> NonZeroU32 {
@@ -76,7 +77,10 @@ fn move_the_same_review_to_a_smaller_deployment() -> Result<(), Error> {
             review.options().effort,
             Some(ThinkingEffort::from(expected))
         );
-        assert_eq!(model.input_limit(review.options().max_tokens), Some(input));
+        assert_eq!(
+            runvil_context::input_limit(model, review.options().max_tokens),
+            Some(input)
+        );
     }
     Ok(())
 }

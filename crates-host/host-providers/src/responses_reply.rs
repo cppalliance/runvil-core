@@ -1,10 +1,11 @@
 //! Responses events are previews. Only a validated terminal snapshot supplies calls.
 use crate::responses::{Item, Metadata, Origin};
 use crate::translate::{capture_model, count, string};
+use runvil_context::{InferenceResponse, SharedItem};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceResponse, InferenceStopReason,
-    Message, MessageBlock, MessageRole, StreamBlockKind, StreamBlockPosition, StreamDelta,
-    StreamEvent, TextCitation, TokenUsage, ToolCall, classify_http_failure,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceStopReason, MessageBlock,
+    MessageRole, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, TextCitation,
+    TokenUsage, ToolCall, classify_http_failure,
 };
 use serde_json::Value;
 
@@ -52,7 +53,7 @@ fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<MessageBlock, Erro
     }))
 }
 
-fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Message, Error> {
+fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<SharedItem, Error> {
     let id = string(data, "id")?;
     if id.trim().is_empty() {
         return Err(malformed());
@@ -126,7 +127,7 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Messa
         }
         _ => return Err(Error::malformed("unsupported Responses output item type")),
     };
-    let mut result = Message::new(MessageRole::Assistant, blocks);
+    let mut result = SharedItem::new(MessageRole::Assistant, blocks);
     Metadata {
         origin,
         id: id.into(),

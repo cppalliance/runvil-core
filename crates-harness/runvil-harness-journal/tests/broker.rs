@@ -10,11 +10,12 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, Uri};
+use runvil_context::InferenceBroker;
 use runvil_harness::harness::{BrokerSource, FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_harness_journal::{Journal, Launch};
 use runvil_host::client::{BaseUrl, Broker, BrokerConfig, Endpoint, provider_by_name};
-use runvil_types::{InferenceBroker, ModelDescriptor, ModelId, ModelRole, SecretString};
+use runvil_types::{ModelDescriptor, ModelId, ModelRole, SecretString};
 use serde_json::json;
 
 const PRO: &str = "gemini-2.5-pro";

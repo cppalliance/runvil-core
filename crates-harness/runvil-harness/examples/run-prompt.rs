@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunSetup};
-use runvil_types::OfflineBroker;
 
 /// The name the Host finds the greeting prompt by.
 const GREET_NAME: &str = "greet.md";

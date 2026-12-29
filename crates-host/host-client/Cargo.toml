@@ -13,6 +13,7 @@ publish = false
 bytes.workspace = true
 host-providers.workspace = true
 host-resources.workspace = true
+runvil-context.workspace = true
 runvil-types.workspace = true
 reqwest.workspace = true
 # Retry-After can specify an absolute HTTP date instead of a delay.

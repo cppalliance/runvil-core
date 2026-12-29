@@ -58,7 +58,7 @@ fn the_chat_agent_shape_completes_both_turns() {
     assert_eq!(trace.text(), "first reply|second reply");
     let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "one request per turn");
-    let second: Vec<&str> = bodies[1].messages.iter().map(Message::content).collect();
+    let second: Vec<&str> = bodies[1].messages.iter().map(SharedItem::content).collect();
     assert_eq!(
         second,
         ["first question", "first reply", "second question"],
@@ -113,7 +113,7 @@ fn the_chat_agent_shape_cuts_a_multibyte_excerpt_on_a_character_boundary() {
     let prompts: Vec<&str> = bodies
         .iter()
         .flat_map(|body| &body.messages)
-        .map(Message::content)
+        .map(SharedItem::content)
         .filter(|content| content.starts_with("Summarize this conversation:"))
         .collect();
     let [prompt] = prompts[..] else {
@@ -202,7 +202,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
     let prompts: Vec<&str> = bodies
         .iter()
         .flat_map(|body| &body.messages)
-        .map(Message::content)
+        .map(SharedItem::content)
         .filter(|content| content.starts_with("Summarize this conversation:"))
         .collect();
     let [prompt] = prompts[..] else {

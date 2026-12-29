@@ -2,10 +2,11 @@
 
 #![cfg(test)]
 
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{PromptSet, RunId, Timer};
 use runvil_harness::{Harness, Host, RunReport};
 use runvil_harness_journal::{ForkPoint, Journal, JournalError, RunStatus, Session};
-use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
+use runvil_types::{BoxFuture, Timestamp};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs, process, sync::Arc, time::Duration};

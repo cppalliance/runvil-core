@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer};
 use runvil_harness::{PromptFinder, RunSeed};
-use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
+use runvil_types::{BoxFuture, Timestamp};
 use serde_json::{Value, json};
 
 use super::{ForkPoint, Journal, Launch, lineage, replay};

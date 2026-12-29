@@ -1,7 +1,8 @@
 use crate::Dialect::Gemini;
 use crate::test_support::{assistant, body, call};
+use runvil_context::SharedItem;
 use runvil_types::{
-    BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
+    BlockContent, ImageSource, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
 };
 use serde_json::json;
 
@@ -13,13 +14,13 @@ fn contents_merge_adjacent_roles_and_preserve_media() {
     let result = body(
         Gemini,
         vec![
-            Message::system("one"),
-            Message::system("two"),
-            Message::user("a"),
-            Message::assistant(""),
-            Message::new(MessageRole::User, vec![image, MessageBlock::text("b")]),
-            Message::assistant("c"),
-            Message::assistant("d"),
+            SharedItem::system("one"),
+            SharedItem::system("two"),
+            SharedItem::user("a"),
+            SharedItem::assistant(""),
+            SharedItem::new(MessageRole::User, vec![image, MessageBlock::text("b")]),
+            SharedItem::assistant("c"),
+            SharedItem::assistant("d"),
         ],
     );
     assert_eq!(
@@ -39,16 +40,19 @@ fn implicit_cache_shaping_is_limited_to_large_plain_prefixes() {
     let short = body(
         Gemini,
         vec![
-            Message::system(&small),
-            Message::user(&small),
-            Message::user("next"),
+            SharedItem::system(&small),
+            SharedItem::user(&small),
+            SharedItem::user("next"),
         ],
     );
     assert_eq!(
         short["contents"],
         json!([{"role":"user","parts":[{"text":small},{"text":"next"}]}])
     );
-    let warm = body(Gemini, vec![Message::system(&large), Message::user("hi")]);
+    let warm = body(
+        Gemini,
+        vec![SharedItem::system(&large), SharedItem::user("hi")],
+    );
     assert_eq!(
         warm["contents"],
         json!([
@@ -56,20 +60,23 @@ fn implicit_cache_shaping_is_limited_to_large_plain_prefixes() {
         ])
     );
     assert_eq!(
-        body(Gemini, vec![Message::system(&large)])["contents"],
+        body(Gemini, vec![SharedItem::system(&large)])["contents"],
         json!([])
     );
     let multi = body(
         Gemini,
         vec![
-            Message::system(&large),
-            Message::user("a"),
-            Message::assistant("b"),
-            Message::user("c"),
+            SharedItem::system(&large),
+            SharedItem::user("a"),
+            SharedItem::assistant("b"),
+            SharedItem::user("c"),
         ],
     );
     assert_eq!(multi["contents"].as_array().unwrap().len(), 3);
-    let split = body(Gemini, vec![Message::user(&large), Message::user("next")]);
+    let split = body(
+        Gemini,
+        vec![SharedItem::user(&large), SharedItem::user("next")],
+    );
     assert_eq!(
         split["contents"],
         json!([
@@ -96,11 +103,11 @@ fn parallel_function_responses_stay_paired_despite_size_and_errors() {
     let encoded = body(
         Gemini,
         vec![
-            Message::user("go"),
+            SharedItem::user("go"),
             assistant(vec![call("a", "first"), call("b", "second")]),
-            Message::tool("a", &large),
-            Message::tool_reply(result),
-            Message::user("continue"),
+            SharedItem::tool("a", &large),
+            SharedItem::tool_reply(result),
+            SharedItem::user("continue"),
         ],
     );
     assert_eq!(

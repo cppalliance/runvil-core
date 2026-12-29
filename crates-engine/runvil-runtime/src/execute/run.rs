@@ -9,13 +9,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use runvil_context::{InferenceResponse, chat_has_tools};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
 use runvil_prompt::Prompt;
 use runvil_types::{
-    Error, InferenceResponse, InferenceRound, InferenceRoundId, Message, ModelBinding,
-    ModelDescriptor, PackId, SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId,
-    ToolOutput, chat_has_tools,
+    Error, InferenceRound, InferenceRoundId, ModelBinding, ModelDescriptor, PackId,
+    SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutput,
 };
 use runvil_vfs::{Access, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
@@ -385,7 +385,7 @@ pub enum Effect {
         /// The binding the round runs under.
         binding: ModelBinding,
         /// The conversation to send, in wire order.
-        messages: Vec<Message>,
+        messages: runvil_context::Projection,
         /// The earlier round whose request this one extends, the previous
         /// send of the same section's `messages` list, with how many
         /// leading messages this request shares with that round's request.

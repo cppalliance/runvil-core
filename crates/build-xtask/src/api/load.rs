@@ -17,8 +17,8 @@ use rustdoc_types::{Crate, FORMAT_VERSION};
 
 use super::toolchain::PINNED;
 
-/// Both facades refer to these items by their own crate's root paths.
-pub(super) const SHARED: &str = "runvil_types";
+/// Facades refer to these items by their defining crate's root paths.
+pub(super) const SHARED: [&str; 2] = ["runvil_types", "runvil_context"];
 
 /// One facade the command checks.
 #[derive(Debug)]
@@ -32,7 +32,7 @@ pub(super) struct Facade {
     /// re-exported item. Surface docs may name none of those crates.
     pub(super) containers: &'static [&'static str],
     /// Public packages to document outside the containers. The facade
-    /// may pass on their items except for those defined in `runvil_types`.
+    /// may pass on their items except for those defined in [`SHARED`].
     pub(super) public: &'static [&'static str],
     /// The crates the surface may mention beside the shared allowlist, by
     /// crate name.
@@ -57,7 +57,12 @@ pub(super) const FACADES: [Facade; 3] = [
         package: "runvil-engine",
         dir: crate::facade_shape::FACADE_DIR,
         containers: &[crate::engine_guards::ENGINE_DIR],
-        public: &["runvil-types", "runvil-vfs", "runvil-prelude"],
+        public: &[
+            "runvil-types",
+            "runvil-context",
+            "runvil-vfs",
+            "runvil-prelude",
+        ],
         allowed: &[],
     },
     Facade {
@@ -70,6 +75,7 @@ pub(super) const FACADES: [Facade; 3] = [
         ],
         public: &[
             "runvil-types",
+            "runvil-context",
             "runvil-vfs",
             "runvil-prelude",
             "runvil-plugin",
@@ -82,6 +88,7 @@ pub(super) const FACADES: [Facade; 3] = [
         containers: &[crate::doc_hidden::HOST_DIR],
         public: &[
             "runvil-types",
+            "runvil-context",
             "runvil-vfs",
             "runvil-prelude",
             "runvil-plugin",
@@ -117,7 +124,7 @@ pub(super) struct Loaded {
     /// crates.
     pub(super) internal: BTreeMap<String, Crate>,
     /// Kept separate from re-export targets, even for an indirect `use`.
-    pub(super) shared: Option<Crate>,
+    pub(super) shared: BTreeMap<String, Crate>,
     /// The container crates' names, which surface docs may not hold.
     pub(super) private: BTreeSet<String>,
     /// The crates the surface may mention beside the shared allowlist.
@@ -184,15 +191,20 @@ pub(super) fn load(root: &Path, facade: &Facade) -> Result<Loaded, String> {
     let name = facade.crate_name();
     let krate = read_crate(&doc, &name)?;
     let mut internal = BTreeMap::new();
+    let mut shared = BTreeMap::new();
     for package in &packages {
         let name = package.replace('-', "_");
         let krate = read_crate(&doc, &name)?;
-        internal.insert(name, krate);
+        if SHARED.contains(&name.as_str()) {
+            shared.insert(name, krate);
+        } else {
+            internal.insert(name, krate);
+        }
     }
     Ok(Loaded {
         name,
         facade: krate,
-        shared: internal.remove(SHARED),
+        shared,
         internal,
         private: private
             .iter()

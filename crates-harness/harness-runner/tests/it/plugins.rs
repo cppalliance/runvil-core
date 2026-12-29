@@ -408,7 +408,7 @@ async fn model_calls_use_the_same_review_mode_and_file_policy() {
                     return crate::scripted::reply("done");
                 }
                 let call = runvil_types::ToolCall::from_parts("one", "left_read", json!({}))?;
-                runvil_types::InferenceResponse::tool_calls(crate::scripted::MODEL, vec![call])
+                runvil_context::InferenceResponse::tool_calls(crate::scripted::MODEL, vec![call])
             })
         });
         let mut setup = crate::harness::setup(Arc::new(MemoryRecorder::new()), broker)

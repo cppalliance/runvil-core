@@ -5,8 +5,9 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use runvil_context::uncached_prompt_tokens;
 use runvil_harness::harness::{Record, RecordKind, RunId};
-use runvil_types::{InferenceMetrics, Timestamp};
+use runvil_types::{InferenceMetrics, Timestamp, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -174,32 +175,44 @@ pub struct TokenTotals {
 impl TokenTotals {
     /// Returns cached prompt tokens as a percentage (`0.0..=100.0`) of `prompt_tokens`.
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "token totals fit comfortably within f64 mantissa for percentage display"
-    )]
     pub fn cache_hit_pct(&self) -> f64 {
-        if self.prompt_tokens == 0 {
-            0.0
-        } else {
-            let cached = self.cached_tokens.min(self.prompt_tokens);
-            (cached as f64 / self.prompt_tokens as f64) * 100.0
+        runvil_context::cached_percent(self.prompt_tokens, self.cached_tokens)
+    }
+}
+
+#[derive(Default)]
+struct UsageAccum {
+    calls: u64,
+    failed_calls: u64,
+    tokens: runvil_context::TokenTotals,
+    model_ms: f64,
+    max_call_ms: f64,
+}
+
+impl UsageAccum {
+    fn record_call(&mut self, usage: Option<&TokenUsage>, e2e_ms: Option<f64>) {
+        self.calls += 1;
+        if let Some(usage) = usage {
+            self.tokens.record(usage);
+        }
+        if let Some(ms) = e2e_ms {
+            self.model_ms += ms;
+            self.max_call_ms = self.max_call_ms.max(ms);
         }
     }
 
-    fn record_call(&mut self, call: &CallUsage) {
-        self.calls += 1;
-        self.prompt_tokens += u64::from(call.prompt_tokens);
-        self.cached_tokens += u64::from(call.cached_tokens);
-        self.uncached_prompt_tokens += u64::from(call.uncached_prompt_tokens);
-        self.completion_tokens += u64::from(call.completion_tokens);
-        self.reasoning_tokens += u64::from(call.reasoning_tokens);
-        self.total_tokens += u64::from(call.total_tokens);
-        if let Some(ms) = call.e2e_ms {
-            self.model_ms += ms;
-            if ms > self.max_call_ms {
-                self.max_call_ms = ms;
-            }
+    fn finish(self) -> TokenTotals {
+        TokenTotals {
+            calls: self.calls,
+            failed_calls: self.failed_calls,
+            prompt_tokens: self.tokens.prompt_tokens(),
+            cached_tokens: self.tokens.cached_tokens(),
+            uncached_prompt_tokens: self.tokens.uncached_prompt_tokens(),
+            completion_tokens: self.tokens.completion_tokens(),
+            reasoning_tokens: self.tokens.reasoning_tokens(),
+            total_tokens: self.tokens.total_tokens(),
+            model_ms: self.model_ms,
+            max_call_ms: self.max_call_ms,
         }
     }
 }
@@ -449,7 +462,7 @@ struct SectionAccum {
     task_set: HashSet<String>,
     spans: usize,
     tool_calls: usize,
-    usage: TokenTotals,
+    usage: UsageAccum,
 }
 
 fn ensure_section_accum<'a>(
@@ -468,7 +481,7 @@ fn ensure_section_accum<'a>(
             task_set: HashSet::new(),
             spans: 0,
             tool_calls: 0,
-            usage: TokenTotals::default(),
+            usage: UsageAccum::default(),
         });
         next
     };
@@ -495,7 +508,7 @@ pub fn summarize_usage(
     let mut section_builders = Vec::<SectionAccum>::new();
     let mut run_tasks = HashSet::<String>::new();
 
-    let mut totals = TokenTotals::default();
+    let mut totals = UsageAccum::default();
     let mut total_tool_calls = 0usize;
     let mut calls = Vec::<CallUsage>::new();
 
@@ -617,12 +630,6 @@ pub fn summarize_usage(
                     .map(str::to_owned);
                 let metrics = stored.metrics();
                 let usage = metrics.as_ref().and_then(|m| m.usage.as_ref());
-                let prompt_tokens = usage.map_or(0, |u| u.prompt_tokens);
-                let cached_tokens = usage.and_then(|u| u.cached_tokens).unwrap_or(0);
-                let uncached_prompt_tokens = prompt_tokens.saturating_sub(cached_tokens);
-                let completion_tokens = usage.map_or(0, |u| u.completion_tokens);
-                let reasoning_tokens = usage.and_then(|u| u.reasoning_tokens).unwrap_or(0);
-                let total_tokens = usage.map_or(0, |u| u.total_tokens);
                 let client = metrics.as_ref().and_then(|m| m.client.as_ref());
                 let e2e_ms = client.map(|c| c.e2e_ms).filter(|v| v.is_finite());
                 let ttft_ms = client.and_then(|c| c.ttft_ms).filter(|v| v.is_finite());
@@ -633,24 +640,24 @@ pub fn summarize_usage(
                     task_id: record.task_id.clone(),
                     section: section.clone(),
                     model,
-                    prompt_tokens,
-                    cached_tokens,
-                    uncached_prompt_tokens,
-                    completion_tokens,
-                    reasoning_tokens,
-                    total_tokens,
+                    prompt_tokens: usage.map_or(0, |u| u.prompt_tokens),
+                    cached_tokens: usage.and_then(|u| u.cached_tokens).unwrap_or(0),
+                    uncached_prompt_tokens: usage.map_or(0, uncached_prompt_tokens),
+                    completion_tokens: usage.map_or(0, |u| u.completion_tokens),
+                    reasoning_tokens: usage.and_then(|u| u.reasoning_tokens).unwrap_or(0),
+                    total_tokens: usage.map_or(0, |u| u.total_tokens),
                     e2e_ms,
                     ttft_ms,
                 };
 
-                totals.record_call(&call);
+                totals.record_call(usage, e2e_ms);
                 let acc = ensure_section_accum(
                     &section,
                     &record.task_id,
                     &mut section_indices,
                     &mut section_builders,
                 );
-                acc.usage.record_call(&call);
+                acc.usage.record_call(usage, e2e_ms);
                 calls.push(call);
             }
         }
@@ -663,14 +670,14 @@ pub fn summarize_usage(
             tasks: acc.task_set.len(),
             spans: acc.spans,
             tool_calls: acc.tool_calls,
-            usage: acc.usage,
+            usage: acc.usage.finish(),
         })
         .collect();
 
     let live_calls = totals.calls;
     RunUsageReport {
         tasks: run_tasks.len(),
-        totals,
+        totals: totals.finish(),
         tool_calls: total_tool_calls,
         replayed_calls: 0,
         live_calls,
@@ -823,9 +830,10 @@ impl From<io::Error> for JournalError {
 
 #[cfg(test)]
 mod tests {
+    use runvil_context::InferenceResponse;
     use runvil_harness::effect::EffectAnswer;
     use runvil_harness::harness::{Record, RecordKind};
-    use runvil_types::{ClientTimings, InferenceMetrics, InferenceResponse, TokenUsage};
+    use runvil_types::{ClientTimings, InferenceMetrics, TokenUsage};
     use serde_json::json;
 
     use super::{
@@ -1210,6 +1218,36 @@ mod tests {
             ..TokenTotals::default()
         };
         assert!((over_cached.cache_hit_pct() - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn missing_usage_counts_as_a_call_and_excess_cache_stays_local_to_each_call() {
+        let answer = |seq: u32, usage: Option<TokenUsage>| StoredRecord {
+            record: Record {
+                task_id: String::from("0"),
+                task_seq: seq,
+                kind: RecordKind::Answer,
+                effect_id: Some(u64::from(seq)),
+                payload: json!({ "Chat": { "Ok": {} } }),
+            },
+            answer: Some(json!({ "Ok": { "metrics": { "usage": usage } } })),
+        };
+        let records = [
+            answer(
+                1,
+                Some(TokenUsage::new(10, 2, 13).with_cached_tokens(Some(20))),
+            ),
+            answer(2, None),
+            answer(3, Some(TokenUsage::new(10, 1, 11))),
+        ];
+        let report = summarize_usage(&records, None, None);
+        assert_eq!(report.totals.calls, 3);
+        assert_eq!(report.totals.uncached_prompt_tokens, 10);
+        assert_eq!(report.totals.total_tokens, 24);
+        assert_eq!(report.sections[0].usage, report.totals);
+        assert_eq!(report.calls[0].uncached_prompt_tokens, 0);
+        assert_eq!(report.calls[1].total_tokens, 0);
+        assert_eq!(report.calls[2].uncached_prompt_tokens, 10);
     }
 
     #[test]

@@ -7,9 +7,8 @@ use std::task::Poll;
 
 use harness_runner::recorder::{MemoryRecorder, RunId};
 use harness_runner::{Harness, RunReport, RunSetup};
-use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceResponse, OfflineBroker, StreamDelta, phrase,
-};
+use runvil_context::{InferenceResponse, OfflineBroker};
+use runvil_types::{Error, ErrorCode, ErrorFact, StreamDelta, phrase};
 
 use super::{
     PendingTimer, answers_to, bare_host, hooked_end_recorder, launch, lua_prompt, plain_harness,

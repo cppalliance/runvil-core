@@ -106,7 +106,7 @@ fn thinking() -> InferenceResponse {
     use runvil_types::{BlockContent, MessageBlock, MessageRole};
     InferenceResponse::new(
         "canned-model",
-        vec![Message::new(
+        vec![SharedItem::new(
             MessageRole::Assistant,
             vec![
                 MessageBlock::new(BlockContent::Reasoning {

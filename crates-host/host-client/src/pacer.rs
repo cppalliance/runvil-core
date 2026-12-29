@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::HeaderMap;
-use runvil_types::InferenceResponse;
+use runvil_context::{InferenceResponse, uncached_prompt_tokens};
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::time::{self, Instant};
@@ -78,12 +78,6 @@ const FULL_TPM_SCALE_BPS: u64 = 10_000;
 
 /// Floor (`10% == 1_000`) on `effective_tpm` AIMD scaling.
 const MIN_TPM_SCALE_BPS: u64 = 1_000;
-
-/// Estimates prompt tokens from serialized JSON request bytes (`bytes / 4`, minimum `1`).
-#[must_use]
-pub(crate) fn estimate_prompt_tokens(body_bytes: usize) -> u64 {
-    (u64::try_from(body_bytes).unwrap_or(u64::MAX) / 4).max(1)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LimitSource {
@@ -1679,15 +1673,11 @@ impl PacerPermit<'_> {
         }
     }
 
-    /// Reconciles the reservation against a finished [`InferenceResponse`], replacing
-    /// the byte-based estimate with uncached ITPM tokens
-    /// (`prompt_tokens.saturating_sub(cached_tokens)`) when `prompt_tokens > 0`.
+    /// Keep the estimate for missing or zero prompt counts. A positive prompt
+    /// count can still reconcile to zero when the whole prompt was cached.
     pub(crate) fn reconcile_completion(&mut self, reply: &InferenceResponse) {
         if let Some(usage) = reply.usage().filter(|usage| usage.prompt_tokens > 0) {
-            let uncached = usage
-                .prompt_tokens
-                .saturating_sub(usage.cached_tokens.unwrap_or(0));
-            self.reconcile_tokens(u64::from(uncached));
+            self.reconcile_tokens(u64::from(uncached_prompt_tokens(usage)));
         } else {
             self.mark_accepted();
         }

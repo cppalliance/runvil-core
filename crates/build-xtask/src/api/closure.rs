@@ -1,6 +1,7 @@
 //! The closure check: every path a surface item's rendering names, and
 //! every target of its resolved intra-doc links, must be a facade
-//! re-export, a `runvil_types` root item, std, core, alloc, or an allowlisted crate.
+//! re-export, a `runvil_types` or `runvil_context` root item, std, core, alloc,
+//! or an allowlisted crate.
 //!
 //! A link may also target a member of a surface item (a method, field,
 //! variant, or associated item), which rustdoc resolves to the member's

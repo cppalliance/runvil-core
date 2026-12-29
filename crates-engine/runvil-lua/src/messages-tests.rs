@@ -27,15 +27,10 @@ fn replay_input_keeps_shared_records_in_order_including_repeats() {
     use runvil_engine_types::model_checks::input_digest;
 
     let messages = MessageList::new(Arc::default());
-    let first = Arc::new(system("system"));
-    let repeated = Arc::new(user("hello"));
-    let last = Arc::new(user("world"));
-    let expected = [
-        first.as_ref(),
-        repeated.as_ref(),
-        last.as_ref(),
-        repeated.as_ref(),
-    ];
+    let first = system("system");
+    let repeated = user("hello");
+    let last = user("world");
+    let expected = [&first, &repeated, &last, &repeated];
     let original = input_digest(&expected).expect("borrowed records serialize");
     messages.set_records(vec![first, repeated.clone(), last, repeated]);
     assert_eq!(

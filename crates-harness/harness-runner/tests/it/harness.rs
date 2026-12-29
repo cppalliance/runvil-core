@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId, RunRecorder};
 use harness_runner::{Harness, Host, RunControl, RunReport, RunSetup};
-use runvil_types::{Error, ErrorCode, InferenceBroker};
+use runvil_context::InferenceBroker;
+use runvil_types::{Error, ErrorCode};
 use serde_json::{Value, json};
 
 use crate::scripted::{Listing, MODEL, ScriptedBroker};

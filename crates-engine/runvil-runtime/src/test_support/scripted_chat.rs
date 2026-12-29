@@ -18,10 +18,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use runvil_context::{InferenceResponse, SharedItem, chat_has_tools};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceResponse,
-    InferenceStopReason, Message, MessageBlock, MessageRole, ModelBinding, ModelBindingOptions,
-    ModelId, ToolCall, ToolDescriptor, chat_has_tools, phrase,
+    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceStopReason,
+    MessageBlock, MessageRole, ModelBinding, ModelBindingOptions, ModelId, ToolCall,
+    ToolDescriptor, phrase,
 };
 use serde_json::Value;
 
@@ -167,7 +168,7 @@ impl ScriptedReply {
                 blocks.push(MessageBlock::text(content));
                 let mut completion = InferenceResponse::new(
                     model,
-                    vec![Message::new(MessageRole::Assistant, blocks)],
+                    vec![SharedItem::new(MessageRole::Assistant, blocks)],
                     stop,
                 )?;
                 if let Some(metrics) = metrics {
@@ -202,7 +203,7 @@ impl ScriptedReply {
 #[derive(Clone, Debug)]
 pub(crate) struct ScriptedCall {
     /// The conversation the round sent.
-    pub(crate) messages: Vec<Message>,
+    pub(crate) messages: Vec<SharedItem>,
     /// The tools the round advertised, in order.
     pub(crate) tools: Vec<Arc<ToolDescriptor>>,
     /// The settings selected before resolving relative effort or defaults.
@@ -377,7 +378,7 @@ impl ScriptedChat {
     /// the length of the script.
     pub fn infer_now(
         &self,
-        messages: &[Message],
+        messages: &[SharedItem],
         tools: &[Arc<ToolDescriptor>],
         binding: &ModelBinding,
     ) -> Result<InferenceResponse, Error> {
@@ -408,9 +409,9 @@ impl ScriptedChat {
 
 #[cfg(test)]
 mod tests {
+    use runvil_context::SharedItem;
     use runvil_types::{
-        ErrorFact, Message, MessageBlock, MessageRole, ModelBinding, ModelControlSupport, ModelId,
-        ToolCall,
+        ErrorFact, MessageBlock, MessageRole, ModelBinding, ModelControlSupport, ModelId, ToolCall,
     };
 
     use super::{MOCK_MODEL, ScriptedChat, text};
@@ -430,8 +431,8 @@ mod tests {
         let binding = binding.with_catalog_info(info);
         let call = ToolCall::from_parts("a", "check", serde_json::json!({})).expect("valid call");
         let history = [
-            Message::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
-            Message::tool("a", "done"),
+            SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
+            SharedItem::tool("a", "done"),
         ];
         let error = chat
             .infer_now(&history, &[], &binding)
@@ -439,7 +440,7 @@ mod tests {
         assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
         assert_eq!(chat.call_count(), 0);
         assert!(
-            chat.infer_now(&[Message::user("hi")], &[], &binding)
+            chat.infer_now(&[SharedItem::user("hi")], &[], &binding)
                 .is_ok()
         );
     }

@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use harness_runner::RunReport;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
+use runvil_context::InferenceResponse;
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_types::{ErrorCode, InferenceResponse, MessageRole, ToolCall};
+use runvil_types::{ErrorCode, MessageRole, ToolCall};
 use serde_json::json;
 
 use super::files::files_host;

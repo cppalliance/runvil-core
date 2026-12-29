@@ -6,9 +6,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{
-    ErrorCode, ErrorFact, ModelBindingOptions, SamplingTemperature, ThinkingRequest,
-    ThinkingSupport,
+use runvil_types::{
+    ErrorCode, ErrorFact, ModelBindingOptions, ModelControlSupport, ModelControls,
+    SamplingTemperature, ThinkingEffort, ThinkingRequest, ThinkingSupport,
 };
 
 fn assert_json<T: Serialize>(value: &T, expected: &Value) {
@@ -41,7 +41,7 @@ fn binding(alias: &str) -> ModelBinding {
 #[test]
 fn binding_uses_effective_wire_name_and_validates_tool_schemas() {
     let request = |tools: &[Arc<ToolDescriptor>]| {
-        InferenceRequest::from_binding(&binding("m"), vec![Message::user("hi")], tools)
+        InferenceRequest::from_binding(&binding("m"), vec![SharedItem::user("hi")], tools)
     };
     let custom = Arc::new(
         ToolDescriptor::new("fetch", "Fetch a URL.", json_object())
@@ -116,8 +116,8 @@ fn inference_options_and_invocation_builders_read_back_every_field() {
             ctx(8192),
             ThinkingSupport::Switchable,
         ));
-    let set =
-        InferenceRequest::from_binding(&bound, vec![Message::user("hello")], &[]).expect("binding");
+    let set = InferenceRequest::from_binding(&bound, vec![SharedItem::user("hello")], &[])
+        .expect("binding");
     assert_eq!(set.model(), bound.id());
     assert_eq!(set.options().temperature, expected_inv.temperature);
     assert_eq!(set.options().max_tokens, expected_inv.max_tokens);
@@ -158,39 +158,29 @@ fn retargeting_preserves_messages_and_options() {
 }
 
 #[test]
-fn invalid_settings_and_messages_are_rejected_on_decode() {
-    for invalid in [
-        json!({"temperature":2.01}),
-        json!({"max_tokens":0}),
-        json!({"thinking_budget":0}),
-        json!({"thinking_budget":-1}),
-        json!({"effort":42}),
-        json!({"model":"override"}),
-    ] {
-        assert!(serde_json::from_value::<InferenceOptions>(invalid).is_err());
-    }
+fn invalid_messages_are_rejected_on_decode() {
     for invalid in [
         json!("hi"),
         json!({"blocks":[]}),
         json!({"role":"user","blocks":[]}),
         json!({"role":"user","content":"old"}),
     ] {
-        assert!(serde_json::from_value::<Message>(invalid).is_err());
+        assert!(serde_json::from_value::<SharedItem>(invalid).is_err());
     }
 }
 
 #[test]
 fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
     let call = ToolCall::from_parts("a", "echo", json!({})).expect("valid call");
-    let assistant = Message::new(
+    let assistant = SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::tool_call(call.clone())],
     );
-    let answer = Message::tool("a", "42");
+    let answer = SharedItem::tool("a", "42");
     let build = |messages| {
         InferenceRequest::new(test_id("m"), messages, vec![], InferenceOptions::default())
     };
-    let provider = Message::new(
+    let provider = SharedItem::new(
         MessageRole::Assistant,
         vec![MessageBlock::tool_call(
             call.with_executor(ToolExecutor::Provider),
@@ -199,17 +189,20 @@ fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
     for messages in [
         vec![answer.clone()],
         vec![assistant.clone()],
-        vec![assistant.clone(), Message::tool("other", "42")],
+        vec![assistant.clone(), SharedItem::tool("other", "42")],
         vec![assistant.clone(), answer.clone(), answer.clone()],
         vec![
             assistant.clone(),
-            Message::user("interrupted"),
+            SharedItem::user("interrupted"),
             answer.clone(),
         ],
         vec![assistant.clone(), assistant.clone(), answer.clone()],
         vec![provider, answer.clone()],
-        vec![Message::text(MessageRole::Tool, "missing call id")],
-        vec![Message::new(MessageRole::User, assistant.blocks.clone())],
+        vec![SharedItem::text(MessageRole::Tool, "missing call id")],
+        vec![SharedItem::from_blocks(
+            MessageRole::User,
+            assistant.blocks.clone(),
+        )],
     ] {
         assert!(build(messages).is_err());
     }
@@ -230,13 +223,13 @@ fn resolve_for_shared_reuses_the_descriptor_arc_and_keeps_route_checks() {
         .with_effort_levels(vec!["low".into(), "high".into()]),
     );
     let request = InferenceRequest::prompt(test_id("m"), "hi")
-        .with_options(InferenceOptions::default().with_effort(crate::ThinkingEffort::Highest));
+        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest));
     let frozen = request
         .resolve_for_shared(&info)
         .expect("shared resolution succeeds");
     assert_eq!(
         frozen.requested_options().effort,
-        Some(crate::ThinkingEffort::Highest)
+        Some(ThinkingEffort::Highest)
     );
     assert_eq!(frozen.options().effort.as_ref().unwrap().as_str(), "high");
     let saved = Arc::clone(&frozen.frozen.as_ref().expect("frozen").info);
@@ -254,8 +247,8 @@ fn resolve_for_shared_reuses_the_descriptor_arc_and_keeps_route_checks() {
 
 #[test]
 fn shared_validation_helpers_match_request_construction() {
-    assert!(validate_history(&[Message::user("ok")]).is_ok());
-    assert!(validate_history(&[Message::tool("orphan", "val")]).is_err());
+    assert!(validate_history(&[SharedItem::user("ok")]).is_ok());
+    assert!(validate_history(&[SharedItem::tool("orphan", "val")]).is_err());
 
     let tool = ToolOffer {
         name: "search".into(),
@@ -264,4 +257,123 @@ fn shared_validation_helpers_match_request_construction() {
     };
     assert!(validate_tool_offers(std::slice::from_ref(&tool)).is_ok());
     assert!(validate_tool_offers(&[tool.clone(), tool]).is_err());
+}
+
+#[test]
+fn requests_and_continuations_share_projected_history_and_schemas() -> Result<(), Error> {
+    let initial = Projection::from(vec![SharedItem::user("question")]);
+    let tools = vec![ToolOffer {
+        name: "check".into(),
+        description: String::new(),
+        input_schema: json_object(),
+    }];
+    let request = InferenceRequest::new(
+        test_id("m"),
+        initial.clone(),
+        tools,
+        InferenceOptions::default(),
+    )?;
+    let snapshot = request.clone();
+    assert!(std::ptr::eq(initial.as_ref(), snapshot.messages()));
+    let next = Projection::from(vec![initial[0].clone(), SharedItem::assistant("answer")]);
+    let continued = request.with_messages(next.clone())?;
+    assert!(std::ptr::eq(next.as_ref(), continued.projection().as_ref()));
+    assert!(std::ptr::eq(snapshot.tools(), continued.tools()));
+    assert!(std::ptr::eq(
+        &raw const *snapshot.messages()[0],
+        &raw const *continued.messages()[0]
+    ));
+    Ok(())
+}
+
+fn profile() -> ModelDescriptor {
+    ModelDescriptor::new(
+        ModelId::new("local", "review").expect("fixture identity"),
+        "text",
+        ctx(32_768),
+        ThinkingSupport::Switchable,
+    )
+    .with_provider("private-route")
+    .with_effort_levels(vec!["minimal".into(), "high".into(), "max".into()])
+    .with_default_effort("high")
+    .with_max_output(ctx(24_576))
+    .with_controls(ModelControls {
+        default_max_tokens: Some(ctx(4096)),
+        ..ModelControls::default()
+    })
+}
+
+#[track_caller]
+fn refused(result: Result<InferenceRequest, Error>, expected: &str) {
+    let error = result.expect_err("selection should fail");
+    assert_eq!(error.facts[&ErrorFact::Reason], expected, "{error}");
+    assert!(error.prose.contains("local/review:"), "{error}");
+    assert!(!error.is_unsupported_effort(), "{error}");
+}
+
+#[test]
+fn tool_rules_apply_to_offers_and_later_tool_history() -> Result<(), Error> {
+    let mut info = profile();
+    info.controls.default_thinking = Some(true);
+    info.controls.tools = ModelControlSupport::WithoutThinking;
+    let tool = ToolOffer {
+        name: "check".into(),
+        description: String::new(),
+        input_schema: json!({}),
+    };
+    let request = InferenceRequest::new(
+        info.id.clone(),
+        vec![SharedItem::user("hi")],
+        vec![tool],
+        InferenceOptions::default(),
+    )?;
+    refused(request.resolve_for(&info), "conflicting_settings");
+    info.controls.tools = ModelControlSupport::Unsupported;
+    let request = InferenceRequest::prompt(info.id.clone(), "hi").resolve_for(&info)?;
+    let call = ToolCall::from_parts("a", "check", json!({}))?;
+    let history = vec![
+        SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
+        SharedItem::tool("a", "done"),
+    ];
+    refused(request.with_messages(history), "unsupported_setting");
+    Ok(())
+}
+
+#[test]
+fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Result<(), Error> {
+    let info = profile();
+    let handle = ModelBinding::new(
+        "strong",
+        info.description(),
+        info.id().clone(),
+        ModelBindingOptions::new(),
+        info.context(),
+    )
+    .with_catalog_info(info.clone())
+    .configure(ModelBindingOptions::new().with_effort("highest"), false)?;
+    let bound = InferenceRequest::from_binding(&handle, vec![SharedItem::user("hi")], &[])?;
+    let request = InferenceRequest::prompt(info.id.clone(), "hi")
+        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest))
+        .resolve_for(&info)?;
+    assert_eq!(request, bound);
+    assert_eq!(
+        json!(request.options()),
+        json!({"thinking":{"type":"enabled"},"effort":"max","max_tokens":4096})
+    );
+    let mut live = info.clone();
+    live.description.push_str(" updated");
+    let continued = request
+        .with_messages(vec![SharedItem::user("again")])?
+        .resolve_for(&live)?;
+    assert_eq!(continued.requested_options(), bound.requested_options());
+    assert_eq!(continued.options(), bound.options());
+    live.effort_levels.push("new".into());
+    refused(continued.resolve_for(&live), "requirement_conflict");
+    live = info.clone();
+    live.context = Some(ctx(16_384));
+    refused(bound.clone().resolve_for(&live), "requirement_conflict");
+    live = info;
+    live.id = ModelId::new("different", "review")?;
+    refused(bound.resolve_for(&live), "requirement_conflict");
+    Ok(())
 }

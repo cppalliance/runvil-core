@@ -1,14 +1,11 @@
-//! Boundary and continuation checks against synthetic deployment profiles.
+//! Settings checks against synthetic deployment profiles.
 
 use std::num::NonZeroU32;
 
 use serde_json::json;
 
 use super::*;
-use crate::{
-    InferenceRequest, Message, MessageBlock, MessageRole, ModelBinding, ModelControls, ToolCall,
-    ToolOffer,
-};
+use crate::{ModelBinding, ModelControls};
 
 fn n(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("positive fixture")
@@ -295,12 +292,9 @@ fn immutable_handles_merge_replace_and_reset_without_weakening_roles() -> Result
 }
 
 #[test]
-fn input_caps_apply_after_reserve_and_generation_limits_are_independent() -> Result<(), Error> {
+fn generation_limits_respect_the_window_layout() -> Result<(), Error> {
     let mut info = profile();
-    assert_eq!(info.input_limit(None), Some(28_672));
     info.controls.max_input = Some(n(16_384));
-    assert_eq!(info.input_limit(None), Some(16_384));
-    assert_eq!(info.input_limit(Some(n(24_576))), Some(8192));
     let plain = InferenceOptions::default();
     refused(
         plain
@@ -314,23 +308,11 @@ fn input_caps_apply_after_reserve_and_generation_limits_are_independent() -> Res
     refused(large.resolve_for(&info, false), "invalid_value");
     info.controls.context_kind = ContextWindowLayout::Independent;
     large.resolve_for(&info, false)?;
-    assert_eq!(info.input_limit(large.max_tokens), Some(16_384));
-    assert_eq!(info.output_reserve(large.max_tokens), 0);
-    info.controls.max_input = None;
-    assert_eq!(info.input_limit(large.max_tokens), Some(32_768));
-    info.controls = ModelControls::default();
-    assert_eq!(info.output_reserve(None), 4096);
-    info.max_output = Some(n(10_000));
-    assert_eq!(info.output_reserve(None), 8192);
-    info.context = None;
-    assert_eq!(info.input_limit(None), None);
-    info.controls.max_input = Some(n(9999));
-    assert_eq!(info.input_limit(Some(n(8192))), Some(9999));
     Ok(())
 }
 
 #[test]
-fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Result<(), Error> {
+fn sampling_and_tool_rules_consider_implicit_thinking() -> Result<(), Error> {
     let mut info = profile();
     info.controls.default_thinking = Some(true);
     info.controls.temperature = ModelControlSupport::WithoutThinking;
@@ -345,66 +327,38 @@ fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Resu
             .resolve_for(&info, true),
         "invalid_value",
     );
-    let tool = ToolOffer {
-        name: "check".into(),
-        description: String::new(),
-        input_schema: json!({}),
-    };
-    let request = InferenceRequest::new(
-        info.id.clone(),
-        vec![Message::user("hi")],
-        vec![tool],
-        InferenceOptions::default(),
-    )?;
-    refused(request.resolve_for(&info), "conflicting_settings");
+    refused(
+        InferenceOptions::default().resolve_for(&info, true),
+        "conflicting_settings",
+    );
     info.controls.tools = ModelControlSupport::Unsupported;
     refused(
         role(&info, None).effective_options(true),
         "unsupported_setting",
     );
-    let request = InferenceRequest::prompt(info.id.clone(), "hi").resolve_for(&info)?;
-    let call = ToolCall::from_parts("a", "check", json!({}))?;
-    let history = vec![
-        Message::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
-        Message::tool("a", "done"),
-    ];
-    refused(request.with_messages(history), "unsupported_setting");
     Ok(())
 }
 
 #[test]
-fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Result<(), Error> {
+fn controls_survive_the_catalog_round_trip() {
     let info = profile();
-    let handle =
-        role(&info, None).configure(ModelBindingOptions::new().with_effort("highest"), false)?;
-    let bound = InferenceRequest::from_binding(&handle, vec![Message::user("hi")], &[])?;
-    let request = InferenceRequest::prompt(info.id.clone(), "hi")
-        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest))
-        .resolve_for(&info)?;
-    assert_eq!(request, bound);
-    assert_eq!(
-        json!(request.options()),
-        json!({"thinking":{"type":"enabled"},"effort":"max","max_tokens":4096})
-    );
     let controls: ModelControls =
         serde_json::from_value(json!(info.controls)).expect("catalog round trip");
     assert_eq!(controls, info.controls);
-    let mut live = info.clone();
-    live.description.push_str(" updated");
-    let continued = request
-        .with_messages(vec![Message::user("again")])?
-        .resolve_for(&live)?;
-    assert_eq!(continued.requested_options(), bound.requested_options());
-    assert_eq!(continued.options(), bound.options());
-    live.effort_levels.push("new".into());
-    refused(continued.resolve_for(&live), "requirement_conflict");
-    live = info.clone();
-    live.context = Some(n(16_384));
-    refused(bound.clone().resolve_for(&live), "requirement_conflict");
-    live = info;
-    live.id = ModelId::new("different", "review")?;
-    refused(bound.resolve_for(&live), "requirement_conflict");
-    Ok(())
+}
+
+#[test]
+fn invalid_settings_are_rejected_on_decode() {
+    for invalid in [
+        json!({"temperature":2.01}),
+        json!({"max_tokens":0}),
+        json!({"thinking_budget":0}),
+        json!({"thinking_budget":-1}),
+        json!({"effort":42}),
+        json!({"model":"override"}),
+    ] {
+        assert!(serde_json::from_value::<InferenceOptions>(invalid).is_err());
+    }
 }
 
 #[test]

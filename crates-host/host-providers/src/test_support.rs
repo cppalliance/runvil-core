@@ -1,10 +1,9 @@
 use crate::{Dialect, NativeStream, encode_request};
-use runvil_types::{
-    InferenceRequest, InferenceResponse, Message, MessageBlock, MessageRole, ModelId, ToolCall,
-};
+use runvil_context::{InferenceRequest, InferenceResponse, SharedItem};
+use runvil_types::{MessageBlock, MessageRole, ModelId, ToolCall};
 use serde_json::{Value, json};
 
-pub(crate) fn request(messages: Vec<Message>) -> InferenceRequest {
+pub(crate) fn request(messages: Vec<SharedItem>) -> InferenceRequest {
     InferenceRequest::new(
         ModelId::new("test", "m").unwrap(),
         messages,
@@ -14,12 +13,12 @@ pub(crate) fn request(messages: Vec<Message>) -> InferenceRequest {
     .unwrap()
 }
 
-pub(crate) fn body(dialect: Dialect, messages: Vec<Message>) -> Value {
+pub(crate) fn body(dialect: Dialect, messages: Vec<SharedItem>) -> Value {
     encode_request(dialect, &request(messages)).unwrap()
 }
 
-pub(crate) fn assistant(blocks: Vec<MessageBlock>) -> Message {
-    Message::new(MessageRole::Assistant, blocks)
+pub(crate) fn assistant(blocks: Vec<MessageBlock>) -> SharedItem {
+    SharedItem::new(MessageRole::Assistant, blocks)
 }
 
 pub(crate) fn call(id: &str, name: &str) -> MessageBlock {

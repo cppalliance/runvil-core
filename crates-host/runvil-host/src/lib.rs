@@ -4,7 +4,7 @@
 //! official MCP Registry search.
 //!
 //! Import shared vocabulary such as [`runvil_types::Error`],
-//! [`runvil_types::Message`], and [`runvil_types::ToolDescriptor`] directly
+//! [`runvil_context::SharedItem`], and [`runvil_types::ToolDescriptor`] directly
 //! from `runvil_types`.
 
 pub use host_client::provide_web_search;

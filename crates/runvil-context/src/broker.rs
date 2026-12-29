@@ -1,9 +1,8 @@
 //! Discover models and ask one for a reply.
 
-use crate::{
-    BoxFuture, Error, InferenceRequest, InferenceResponse, ModelCatalog, ModelSelection,
-    StreamEventSink,
-};
+use runvil_types::{BoxFuture, Error, ModelCatalog, ModelSelection, StreamEventSink};
+
+use crate::{InferenceRequest, InferenceResponse};
 
 /// The interface the Harness or a standalone caller uses to list models and
 /// request one reply at a time.
@@ -56,10 +55,10 @@ pub trait InferenceBroker: Send + Sync {
 ///
 /// It lists an empty catalog. With the default setup a prompt can run until it
 /// asks for a model, which fails with
-/// [`ModelRequired`](crate::ErrorCode::ModelRequired). Selecting a specific
+/// [`ModelRequired`](runvil_types::ErrorCode::ModelRequired). Selecting a specific
 /// model fails setup with
-/// [`RequirementsUnmet`](crate::ErrorCode::RequirementsUnmet). A direct
-/// inference call returns [`Unavailable`](crate::ErrorCode::Unavailable)
+/// [`RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet). A direct
+/// inference call returns [`Unavailable`](runvil_types::ErrorCode::Unavailable)
 /// without sending previews. The futures returned by [`Self::models`] and
 /// [`Self::infer`] are ready the first time you poll them.
 #[derive(Debug)]
@@ -88,7 +87,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::{ErrorCode, ModelId};
+    use runvil_types::{ErrorCode, ModelId, phrase};
 
     fn poll_ready<T>(mut future: BoxFuture<'static, T>) -> T {
         let waker = Waker::noop();
@@ -101,7 +100,7 @@ mod tests {
 
     #[test]
     fn the_offline_broker_inherits_the_empty_selection_and_local_catalog() {
-        let selection: crate::ModelSelection = OfflineBroker.model_selection();
+        let selection = OfflineBroker.model_selection();
         assert!(selection.selected_model.is_none());
         assert!(selection.role_models.is_empty());
         assert_eq!(OfflineBroker.local_catalog(), ModelCatalog::empty());
@@ -122,7 +121,7 @@ mod tests {
         let error = poll_ready(OfflineBroker.infer(request, None))
             .expect_err("the offline broker refuses every round");
         assert_eq!(error.code, ErrorCode::Unavailable);
-        assert_eq!(error.prose, crate::error::phrase(ErrorCode::Unavailable));
+        assert_eq!(error.prose, phrase(ErrorCode::Unavailable));
     }
 
     #[test]

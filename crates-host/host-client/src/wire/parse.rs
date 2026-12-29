@@ -20,10 +20,10 @@
 
 use std::ops::Range;
 
+use runvil_context::{InferenceResponse, SharedItem};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceResponse, InferenceStopReason, LlamaCppMetrics,
-    Message, MessageBlock, MessageRole, ProviderReplayData, TokenUsage, ToolCall, VllmMetrics,
-    phrase,
+    BlockContent, Error, ErrorCode, InferenceStopReason, LlamaCppMetrics, MessageBlock,
+    MessageRole, ProviderReplayData, TokenUsage, ToolCall, VllmMetrics, phrase,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -244,7 +244,7 @@ pub(super) fn normalize(
     }
     InferenceResponse::new(
         model,
-        vec![Message::new(MessageRole::Assistant, blocks)],
+        vec![SharedItem::new(MessageRole::Assistant, blocks)],
         stop,
     )
     .map_err(decoded_parts)

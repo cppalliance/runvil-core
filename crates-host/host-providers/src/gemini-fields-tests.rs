@@ -1,9 +1,9 @@
 use super::address;
 use crate::test_support::request;
 use crate::{Dialect::Gemini, encode_request};
+use runvil_context::{InferenceRequest, SharedItem};
 use runvil_types::{
-    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, Message, SamplingTemperature,
-    ThinkingRequest, ToolOffer,
+    ErrorCode, ErrorFact, InferenceOptions, SamplingTemperature, ThinkingRequest, ToolOffer,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -14,7 +14,7 @@ fn generation_settings_and_streaming_url_are_independent() {
         (ThinkingRequest::Disabled, json!({"thinkingBudget":0})),
         (ThinkingRequest::Adaptive, json!({"thinkingBudget":-1})),
     ] {
-        let req = request(vec![Message::user("hi")]).with_options(InferenceOptions {
+        let req = request(vec![SharedItem::user("hi")]).with_options(InferenceOptions {
             temperature: Some(SamplingTemperature::new(0.5).unwrap()),
             max_tokens: NonZeroU32::new(20),
             thinking: Some(mode),

@@ -202,7 +202,7 @@ The code names the party at fault, and a failure with the wrong one of these cod
 
 ## The public surface and the internal crates
 
-The facade exposes operations used outside the Engine. Shared types come directly from `runvil_types` so one type has one import path even when several facades use it. Keeping private dependencies out of public signatures lets implementation crates change independently.
+The facade exposes operations used outside the Engine. Import shared vocabulary directly from `runvil_types` and conversation and inference contracts from `runvil_context`. Facades can name those items in signatures but cannot re-export them. Each type has one import path even when several facades use it. Keeping private dependencies out of public signatures lets implementation crates change independently.
 
 ### An operation reserved for Engine crates is a free function in a module outside the facade
 

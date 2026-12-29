@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use plugin_lexical::Lexical;
+use runvil_context::OfflineBroker;
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder, Timer};
 use runvil_harness::{Harness, Host, PluginSet, RunSetup};
-use runvil_types::{BoxFuture, OfflineBroker};
+use runvil_types::BoxFuture;
 
 struct InstantTimer;
 

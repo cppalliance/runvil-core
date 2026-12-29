@@ -1,6 +1,6 @@
 //! A saved decision belongs to its task even if the current model would decide differently.
 
-use runvil_types::OfflineBroker;
+use runvil_context::OfflineBroker;
 
 use super::*;
 use crate::support::{journal_path, remove};

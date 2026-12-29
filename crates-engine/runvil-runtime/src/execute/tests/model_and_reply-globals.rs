@@ -155,7 +155,7 @@ fn fanout_item_substitution_renders_a_table_member_as_compact_json() {
     let user_content = body
         .messages
         .first()
-        .map(Message::content)
+        .map(SharedItem::content)
         .expect("first message must hold substituted prose");
     assert!(
         user_content.contains("Item: [7,\"x\"]."),

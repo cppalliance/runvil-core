@@ -336,7 +336,7 @@ fn one_sections_render_never_reaches_another() {
         .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "second");
-    assert_eq!(scripted.requests()[1].messages, [Message::user("two")]);
+    assert_eq!(scripted.requests()[1].messages, [SharedItem::user("two")]);
     let bodies = scripted.requests();
     assert!(
         bodies[0].tools.is_empty(),

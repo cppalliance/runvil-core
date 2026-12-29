@@ -6,12 +6,13 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use runvil_context::SharedItem;
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::ChainId;
 use runvil_prompt::test_support::one_section;
 use runvil_types::{
-    ErrorCode, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, Message, ModelBinding,
+    ErrorCode, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding,
     ModelBindingOptions, ModelControls, SamplingTemperature, ThinkingRequest, ThinkingSupport,
     ToolCaller, ToolDescriptor, ToolId,
 };
@@ -101,7 +102,7 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
         .with_wire_name("grab");
     let effect = Effect::Chat {
         binding,
-        messages: vec![Message::user("ask")],
+        messages: vec![SharedItem::user("ask")].into(),
         after: None,
         tools: vec![Arc::new(grab.clone())],
         round: InferenceRound {
@@ -156,7 +157,7 @@ fn chat_distinguishes_relative_effort_and_native_controls_from_the_resolved_opti
                 .with_effort("highest")
                 .with_thinking_budget(budget),
         ),
-        messages: vec![Message::user("review")],
+        messages: vec![SharedItem::user("review")].into(),
         after: None,
         tools: Vec::new(),
         round: InferenceRound {
