@@ -35,7 +35,7 @@ New-Item -ItemType Directory -Path $temp | Out-Null
 try {
     if (-not $Archive) {
         $Archive = Join-Path $temp $file
-        $uri = "https://github.com/microsoft/onnxruntime/releases/download/v$version/$file"
+        $uri = "https://github.com/cppalliance/runvil/releases/download/onnxruntime-$version/$file"
         Invoke-WebRequest -Uri $uri -OutFile $Archive -MaximumRetryCount 2
     }
     if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $digest) {

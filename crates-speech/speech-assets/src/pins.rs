@@ -15,18 +15,18 @@ impl<'a> Pin<'a> {
 
 pub(crate) const MODELS: [Pin<'static>; 3] = [
     Pin {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
+        url: "https://github.com/cppalliance/runvil/releases/download/speech-models-b4938/ggml-base.en.bin",
         sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
         size: None,
     },
     Pin {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
+        url: "https://github.com/cppalliance/runvil/releases/download/speech-models-b4938/ggml-small.en.bin",
         sha256: "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
         size: None,
     },
     // Silero VAD (MIT), distributed in GGML format by ggml-org.
     Pin {
-        url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+        url: "https://github.com/cppalliance/runvil/releases/download/speech-models-b4938/ggml-silero-v6.2.0.bin",
         sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
         size: Some(885_098),
     },
