@@ -20,6 +20,7 @@ agent-mcp.workspace = true
 agent-service.workspace = true
 clap.workspace = true
 runvil-harness.workspace = true
+runvil-help-pages = { path = "../../../../crates/runvil-help-pages" }
 runvil-host.workspace = true
 runvil-harness-journal.workspace = true
 runvil-types.workspace = true

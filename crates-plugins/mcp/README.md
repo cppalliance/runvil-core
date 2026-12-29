@@ -8,13 +8,13 @@ Use `allowed` inside `runvil/mcp` to restrict discovery, render and dispatch wit
 
 One process-wide Plugin installation owns shared connections and retained catalogs. Initial server namespaces listed at load are pinned for the Plugin lifetime (empty load pins zero slots). Unowned connections stay warm for `CONNECTION_GRACE` (60 seconds), and unpinned dynamic catalogs stay retained for `CATALOG_GRACE` (180 seconds) independently of live transports, bounded by count and bytes during churn. TTL-only modern snapshots remain reusable across idle reconnects while uninvalidated, whereas servers supporting change notifications refresh after a disconnect gap.
 
-Both HTTP and stdio connections try 2026-07-28 discovery first and fall back to legacy `initialize` automatically. A run freezes the permitted tools and routes. See [the authoring reference](docs/plugin-mcp.md).
+Both HTTP and stdio connections try 2026-07-28 discovery first and fall back to legacy `initialize` automatically. A run freezes the permitted tools and routes. See [the authoring reference](../../help/plugins/mcp/index.md).
 
 By default the Host skips interactive review. A Host that enables review receives one `mcp.call` question before each new `tools/call` submission, including Lua structured calls and task starts. The target is the configured server namespace. The details give the original remote tool name and the complete JSON argument object, including defaults such as `{}`. Keep credentials in Host resources, outside tool arguments. Treat names and values as untrusted text and escape misleading characters for display.
 
 Denial, a missing answer or an oversized question stops submission. Approval permits one attempt under the existing restrictions. The Plugin checks the route and credentials again after review. Polling and resuming an existing task only check its status. A timeout after submission can mean the server already acted. Check its state before retrying.
 
-For job recovery in a new run, the Host can supply `taskDirectory` and a stable `taskScope` string inside `runvil/mcp`. Choose a dedicated absolute directory per trusted user, outside mounted workdirs. The Plugin keeps an encryption key and bounded, encrypted task receipts there. Scope, server, credentials and tool schema must match on resume. In Agent, set `RUNVIL_MCP_TASK_DIR` before launch. See [the Lua workflow](docs/plugin-mcp.md#pick-up-a-job-in-a-new-run).
+For job recovery in a new run, the Host can supply `taskDirectory` and a stable `taskScope` string inside `runvil/mcp`. Choose a dedicated absolute directory per trusted user, outside mounted workdirs. The Plugin keeps an encryption key and bounded, encrypted task receipts there. Scope, server, credentials and tool schema must match on resume. In Agent, set `RUNVIL_MCP_TASK_DIR` before launch. See [the Lua workflow](../../help/plugins/mcp/index.md#pick-up-a-job-in-a-new-run).
 
 The transport and result conversion code builds on the original Rust client in `runvil-core/crates/plugin-mcp` under the [Boost Software License](LICENSE).
 

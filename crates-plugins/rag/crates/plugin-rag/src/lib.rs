@@ -39,9 +39,9 @@ impl Plugin for Rag {
     const NAME: &'static str = "rag";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     const PACKS: &'static [PackInfo] = &[PackInfo::new(PACK)
-        .description("Collect and search run-local documents with BM25 and local CPU embeddings")
+        .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
         .lua_prelude(include_str!("rag.lua"))
-        .help(include_str!("../docs/plugin-rag.md"))];
+        .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")))];
 
     fn load(resources: &str) -> Result<Self, Refusal> {
         let raw: Value = serde_json::from_str(resources)
@@ -102,11 +102,11 @@ impl Plugin for Rag {
             return "";
         }
         match tool {
-            "create" => include_str!("../docs/tools/create.md"),
-            "add" => include_str!("../docs/tools/add.md"),
-            "query" => include_str!("../docs/tools/query.md"),
-            "remove" => include_str!("../docs/tools/remove.md"),
-            "clear" => include_str!("../docs/tools/clear.md"),
+            "create" => include_str!(concat!(env!("OUT_DIR"), "/tools/create.md")),
+            "add" => include_str!(concat!(env!("OUT_DIR"), "/tools/add.md")),
+            "query" => include_str!(concat!(env!("OUT_DIR"), "/tools/query.md")),
+            "remove" => include_str!(concat!(env!("OUT_DIR"), "/tools/remove.md")),
+            "clear" => include_str!(concat!(env!("OUT_DIR"), "/tools/clear.md")),
             _ => "",
         }
     }

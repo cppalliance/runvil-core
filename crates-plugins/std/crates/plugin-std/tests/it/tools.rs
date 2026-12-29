@@ -44,12 +44,12 @@ fn call(name: &str, args: &Value) -> Result<ToolOutput, ToolError> {
 #[test]
 fn the_plugin_inserts_the_one_pack_runvil_std() {
     let loaded = testing::load::<Std>().expect("the Plugin loads");
-    let packs: Vec<(&str, &str)> = loaded
-        .packs()
-        .iter()
-        .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-        .collect();
-    assert_eq!(packs, [(PACK, "Read, write, search, and delete files")]);
+    let packs = loaded.packs();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].name, PACK);
+    let summary = &packs[0].description;
+    assert!(!summary.trim().is_empty());
+    assert!(!summary.contains(['\r', '\n']));
 }
 
 #[test]

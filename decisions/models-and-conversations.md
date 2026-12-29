@@ -1,6 +1,6 @@
 # Models and conversations: design decisions
 
-For authoring see [models](../docs/engine/models.md), [messages](../docs/engine/messages.md) and [inference](../docs/inference.md).
+For authoring see [models](../help/reference/models.md), [messages](../help/reference/messages.md) and [inference](../docs/inference.md).
 
 ## Roles express intent, not deployment
 

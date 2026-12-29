@@ -60,7 +60,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [compactors-tests.rs](../crates-engine/runvil-lua/src/compactors-tests.rs) | Compares borrowed estimates against dispatch over all four rounding offsets, mixed parts, replay and escaped tool calls. Checks fallback for invalid calls and lists. |
 | [lib.rs](../crates-engine/runvil-markdown/src/lib.rs) | Exports `push_escaped_title` for appending to an existing path buffer. |
 | [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
-| [tools.md](../docs/engine/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
+| [tools.md](../help/reference/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
 | [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Renders key chunks into the caller’s formatter. Tests repeated walks, length, byte identity and malformed UTF-8. |
 | [prose.rs](../crates-engine/runvil-lua/src/prose.rs) | Takes a shared snapshot before lookup, rejects reentrant reads and caches successful text. Tests recovery after a recursive access. |
 | [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
@@ -175,7 +175,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [SysRead.lean](Runvil/crates-engine/runvil-lua/src/globals/SysRead.lean) | **Compiled callback and model.** Only a requested, non-null field reaches conversion. Missing fields raise errors, null yields nil and the first model update changes what readers see. Assumes the installed proxy dispatches to this callback. Excludes mlua encoding. |
 | [extract_sys_read.py](Runvil/crates-engine/runvil-lua/src/globals/extract_sys_read.py) | **Adapter.** Follows the captured Arc, key, live map, borrowed entry and converter argument in Charon. Checks variant partitions, one lookup on valid keys and the seven result paths. Source review covers diagnostics and proxy wiring. |
 | [extract_section_json.py](Runvil/crates-engine/runvil-runtime/src/execute/section_context/extract_section_json.py) | **Adapter.** Follows compiled frame arguments, returned fields, literal keys and the moved task string. Checks that only a supplied index is written and the number comes from the seed. |
-| [sys.md](../docs/engine/sys.md) | **Contract.** Explains when the index exists and why an absent index raises before a Lua fallback. |
+| [sys.md](../help/reference/sys.md) | **Contract.** Explains when the index exists and why an absent index raises before a Lua fallback. |
 | [fanout_arms.rs](../crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) | **Test.** Checks missing index on the main walk, explicit zero on spawn, first position on fanout and the documented path expression. |
 | [chain_model.rs](../crates-engine/runvil-runtime/src/execute/tests/scheduler/chain_model.rs) | Checks that the Lua proxy stays identical and tracks the selected model after the first tool call. |
 | [models_loop.rs](../crates-engine/runvil-lua/src/models_loop.rs) | Builds Lua call records directly from the iterator. |
@@ -189,7 +189,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [tasks-chain-end.rs](../crates-engine/runvil-runtime/src/execute/tests/tasks-chain-end.rs) | Verifies that a failed owner still abandons both running children with the original failure reason. |
 | [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Validates both queues before committing resumptions in place and starting fresh tasks under ancestor limits. Keeps root usage inline, records only charged non-root ancestors and skips ranking when no spawn can start. Drains a started prefix or removes scattered positions in one pass. Counter access, slot operations, spawn enqueue, membership and tree lookups are extracted. The walk, planning scan and record transfers use models. |
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
-| [args.md](../docs/engine/args.md) | Distinguishes omitted fields from explicit null with a caller example. |
+| [args.md](../help/reference/args.md) | Distinguishes omitted fields from explicit null with a caller example. |
 | [prompt-language.md](../decisions/prompt-language.md) | Records the optional-field restriction on treating null as omission. |
 | [frontmatter-tests-args-check.rs](../crates-engine/runvil-prompt/src/frontmatter-tests-args-check.rs) | Runs the guide’s example through both validation entry points. Also checks that explicit null fails on a required field with a default. Covers refusal order, Unicode, quotes and newlines. |
 | [args.rs](../crates-engine/runvil-prompt/src/args.rs) | Checks schema keywords, required names and defaults. Compiled recursion covers array and object traversal. Checks decoded scalar types, 64-bit conversion and enum membership. |
@@ -238,7 +238,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [engine.md](../decisions/engine.md) | Documents the per-task replay limit, shutdown rule and contradictory Pack inputs. |
 | [harness-and-host.md](../decisions/harness-and-host.md) | Explains how unaccepted text is returned. |
 | [tasks-and-fanout.md](../decisions/tasks-and-fanout.md) | Describes how a recorded spawn preserves explicit null items and the exception to terminal reports when emission closes. |
-| [language.md](../docs/language.md) | Documents the run-fatal limit for prompt authors. |
+| [manual](../help/manual/index.md) | Documents the run-fatal limit for prompt authors. |
 
 ## runvil-engine-types
 

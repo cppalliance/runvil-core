@@ -16,6 +16,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, runvil]
     outputs:
       rust: ${{ steps.detect.outputs.core }}
+      help: ${{ steps.detect.outputs.help }}
       plugin_api: ${{ steps.detect.outputs.plugin_api }}
       plugins: ${{ steps.detect.outputs.plugins }}
       has_plugins: ${{ steps.detect.outputs.has_plugins }}
@@ -28,6 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           core=false
+          help=false
           plugin_api=false
           all_plugins=false
           plugins_file="$(mktemp)"
@@ -43,11 +45,11 @@ jobs:
             plugin_api=true
             all_plugins=true
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            files="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
+            files="$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
           else
             before="${{ github.event.before }}"
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
-              files="$(git diff --name-only "${before}...${{ github.sha }}")"
+              files="$(git diff --no-renames --name-only "${before}...${{ github.sha }}")"
             else
               files=""
               core=true
@@ -63,6 +65,19 @@ jobs:
                 plugin_api=true
                 all_plugins=true
                 ;;
+              help/plugins/*/*)
+                core=true
+                rest="${f#help/plugins/}"
+                pack="${rest%%/*}"
+                if [ "$pack" = bash ]; then pack=bashkit; fi
+                add_plugin "$pack"
+                ;;
+              help/*) core=true ;;
+              crates/runvil-help-pages/*)
+                core=true
+                all_plugins=true
+                ;;
+              crates-tools/help/*) help=true ;;
               crates-plugin-api/*.md) ;;
               crates-plugin-api/*)
                 plugin_api=true
@@ -96,6 +111,7 @@ jobs:
             has_plugins=false
           fi
           echo "core=$core" >> "$GITHUB_OUTPUT"
+          echo "help=$help" >> "$GITHUB_OUTPUT"
           echo "plugin_api=$plugin_api" >> "$GITHUB_OUTPUT"
           echo "plugins=$plugins_json" >> "$GITHUB_OUTPUT"
           echo "has_plugins=$has_plugins" >> "$GITHUB_OUTPUT"
@@ -154,6 +170,29 @@ jobs:
             git status --porcelain
             exit 1
           fi
+
+  # The exerciser links the Agent and its Plugins from a separate workspace.
+  help-parity:
+    needs: changes
+    if: needs.changes.outputs.help == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.has_plugins == 'true'
+    runs-on: [self-hosted, Linux, X64, runvil]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates-tools/help
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Test help parity, CLI and lookup Plugin
+        run: cargo test --locked --workspace --manifest-path crates-tools/help/Cargo.toml
+
+      - name: Exercise the optimizer with loopback providers
+        run: |
+          cargo build --locked --manifest-path crates-apps/agent/Cargo.toml --bin runvil
+          cargo build --locked --manifest-path crates-tools/help/Cargo.toml -p plugin-helpbench
+          python3 crates-tools/help/tests/optimizer.py
 
   # The Plugin loader opens libraries, and the file system's real backend
   # reads directories, through Windows-only code that the Linux job never
@@ -510,7 +549,7 @@ jobs:
         run: cargo +1.85 check --locked -p runvil-plugin-sys -p runvil-plugin-sdk --all-features
 
   # Standalone Plugin workspaces: runs only for Plugins that changed
-  # (or all of them when crates-plugin-api/ or this workflow changes).
+  # or whose shared build inputs changed.
   plugins:
     needs: changes
     if: needs.changes.outputs.has_plugins == 'true'
@@ -554,7 +593,7 @@ jobs:
   # or that job bypasses this gate.
   ci-green:
     runs-on: [self-hosted, Linux, X64, runvil]
-    needs: [changes, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, plugin-api, plugin-api-msrv, plugins]
+    needs: [changes, fmt, clippy, test, test-windows, help-parity, docs, wording, supply-chain, api-surface, dylint, msrv, live, plugin-api, plugin-api-msrv, plugins]
     if: always()
     steps:
       - name: Verify every job succeeded

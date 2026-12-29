@@ -41,7 +41,7 @@ WORKSPACE_INPUTS = (
     ".cargo",
     "crates",
     "crates-engine",
-    "docs",
+    "help",
 )
 
 # Topological order from leaves to dependents: capturing a crate runs
@@ -143,7 +143,9 @@ def hash_tree(paths: list[Path], base: Path) -> str:
         for file in files:
             digest.update(str(file.relative_to(base)).encode("utf-8"))
             digest.update(b"\0")
-            digest.update(file.read_bytes().replace(b"\r\n", b"\n"))
+            # Help extraction checks the exact embedded bytes, including line endings.
+            data = file.read_bytes()
+            digest.update(data if entry == base / "help" else data.replace(b"\r\n", b"\n"))
             digest.update(b"\0")
     return digest.hexdigest()
 

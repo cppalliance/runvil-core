@@ -61,7 +61,7 @@ pub(super) fn catalog() -> Vec<Operation> {
         entry(
             "doc",
             "Read Runvil help",
-            "Omit topics for the index. Ask for a command, a tool name, engine/language for syntax or workspaces for collections.",
+            "Omit topics for the index. Ask for a command, a tool name, manual for syntax or workspaces for collections.",
             Effects::Read,
             vec![TOPICS],
         ),

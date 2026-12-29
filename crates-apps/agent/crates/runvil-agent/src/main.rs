@@ -29,8 +29,6 @@ use runvil_types::ErrorCode;
 use crate::cli::ParseOutcome;
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
 
-const MODEL_WORKFLOW_CARD: &str = include_str!("../../../docs/model-card.md");
-
 fn main() -> ExitCode {
     let outcome = match cli::parse(env::args().skip(1)) {
         Ok(outcome) => outcome,
@@ -172,7 +170,12 @@ async fn help_model() -> ExitCode {
         return diagnostics::exit_code(ExitKind::Runtime);
     };
     match res {
-        Ok(index) => emit_stdout(&format!("{MODEL_WORKFLOW_CARD}{index}"), ErrorFormat::Text),
+        Ok(index) => {
+            let card = runvil_help_pages::embedded()
+                .get("agent/model-card")
+                .expect("the model card is a required build input");
+            emit_stdout(&format!("{}{index}", card.body), ErrorFormat::Text)
+        }
         Err(failure) => finish_run(Err(failure), ErrorFormat::Text),
     }
 }

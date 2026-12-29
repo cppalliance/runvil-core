@@ -19,6 +19,7 @@ Capitalize these terms in comments, docs, and rules: **Engine** (parses prompts 
 - Plugins are trusted, decentralized, and self-contained; keep them additive so neither the Host nor Harness special-cases any Plugin by name or settings.
 - Error and status messages assume a model reads them: concise, factual, self-contained, naming required versus actual.
 - Prefer smaller crates, types, and compiler checks over runtime checks, and ship behavior changes with tests.
+- Whenever user-facing behavior changes, update the affected topics in `help/` in the same change. Follow the editorial rules there and verify the rendered help matches the new behavior.
 - Unsafe code stays inside its explicitly owned boundary.
 - Comments explain non-obvious constraints, ordering requirements, or workarounds (citing upstream issue URLs for external bugs).
 - If a compiler rejects a dependency cycle, the design is wrong, not the graph.

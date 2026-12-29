@@ -12,8 +12,9 @@ use crate::spec::Definition;
 
 /// The Pack's name and description. Its name is `runvil/bash`, so its
 /// Pack id is `bash`, and a prompt reaches its tool as `bash/shell`.
-pub(crate) const INFO: PackInfo =
-    PackInfo::new("runvil/bash").description("Run commands in a bash shell inside the run");
+pub(crate) const INFO: PackInfo = PackInfo::new("runvil/bash")
+    .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
+    .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")));
 
 /// The tool's name within the Pack, the last segment of its Lua id.
 pub(crate) const SHELL: &str = "shell";
@@ -95,15 +96,12 @@ mod tests {
     #[test]
     fn the_plugin_inserts_the_one_pack_runvil_bash() {
         let loaded = loaded();
-        let packs: Vec<(&str, &str)> = loaded
-            .packs()
-            .iter()
-            .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-            .collect();
-        assert_eq!(
-            packs,
-            [(PACK, "Run commands in a bash shell inside the run")]
-        );
+        let packs = loaded.packs();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].name, PACK);
+        let summary = &packs[0].description;
+        assert!(!summary.trim().is_empty());
+        assert!(!summary.contains(['\r', '\n']));
     }
 
     #[test]

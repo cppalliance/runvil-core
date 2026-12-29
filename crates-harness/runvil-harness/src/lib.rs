@@ -45,6 +45,8 @@
 
 pub use harness_runner::FileSource;
 pub use harness_runner::Harness;
+pub use harness_runner::HelpPage;
+pub use harness_runner::HelpPages;
 pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
 pub use harness_runner::HostBuilder;
@@ -55,6 +57,7 @@ pub use harness_runner::SharedHostBuilder;
 pub use harness_runner::ToolReviewer;
 pub use harness_runner::ToolSink;
 pub use harness_runner::help;
+pub use harness_runner::help_with_pages;
 pub use host_plugins::PluginSet;
 pub use host_plugins::PluginSetBuilder;
 

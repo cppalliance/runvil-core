@@ -15,6 +15,7 @@ futures-util.workspace = true
 # Shared model, tool, streaming, and error types.
 runvil-context.workspace = true
 runvil-types.workspace = true
+runvil-help-pages.workspace = true
 # Shared loads, Host attachments, run handles and installation reports.
 host-plugins.workspace = true
 # Runtime Pack instances, metadata and per-call contexts.

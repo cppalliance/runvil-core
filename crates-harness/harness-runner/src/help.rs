@@ -8,31 +8,26 @@ use std::sync::Arc;
 
 use host_plugins::{PackCatalog, PluginSet};
 use runvil_engine::markdown::write_shifted;
-use runvil_engine::{engine_global_docs, engine_help};
+pub use runvil_help_pages::HelpPages;
+use runvil_help_pages::Page as Article;
 use runvil_types::{Error, ErrorCode, ErrorFact, ToolDescriptor};
 use serde_json::Value;
 
 use crate::packs::{Installed, builtin_entries};
 
-/// Synthetic Pack name and FQN representing the Engine language and built-in
-/// Lua globals in help queries (`engine`, `runvil/engine`, `engine/<topic>`).
-const ENGINE_PACK_ID: &str = "engine";
 const ENGINE_PACK_FQN: &str = "runvil/engine";
-const ENGINE_LANG_TOPIC: &str = "language";
-const PRACTICES: &str = include_str!("../../../docs/practices.md");
 
 /// A slice of documentation [`help`] and [`crate::Host::help`] render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HelpScope<'a> {
-    /// Compact master index card listing valid scopes, installed Packs,
-    /// tool IDs, and approximate byte sizes.
+    /// Compact directory of topics and approximate byte sizes.
     Index,
     /// Complete manual: Engine reference, authoring guide and every installed Pack.
     All,
     /// Engine prompt language reference only.
     Engine,
-    /// Authoring guide (`"practices"`), Engine topic (`"engine/tasks"`),
+    /// Authoring guide (`"guide/practices"`), Engine topic (`"reference/tasks"`),
     /// installed Pack (`"web"` or `"runvil/web"`) or tool Lua id (`"web/fetch"`).
     Topic(&'a str),
 }
@@ -55,9 +50,32 @@ impl<'a> From<&'a str> for HelpScope<'a> {
 /// Host attachment. Passing `&[]` renders [`HelpScope::Index`].
 ///
 /// # Errors
-/// Returns [`ErrorCode::InvalidValue`] naming any unknown Pack or tool topic
-/// and listing the valid scopes in this set.
+/// Returns [`ErrorCode::InvalidValue`] naming an unknown topic, or the
+/// catalog error for a tool in an unavailable Pack.
 pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
+    render(packs, scopes, runvil_help_pages::embedded(), false)
+}
+
+/// Renders the same scopes as [`help()`] using a validated snapshot for
+/// authored text. The installed Packs still determine available tools and schemas.
+///
+/// # Errors
+/// Returns the same lookup errors as [`help()`], or a setup error
+/// if the snapshot lacks an installed first-party Plugin's Pack overview.
+pub fn help_with_pages(
+    packs: &PluginSet,
+    scopes: &[HelpScope<'_>],
+    pages: &HelpPages,
+) -> Result<String, Error> {
+    render(packs, scopes, pages, true)
+}
+
+fn render(
+    packs: &PluginSet,
+    scopes: &[HelpScope<'_>],
+    articles: &HelpPages,
+    live: bool,
+) -> Result<String, Error> {
     // Scope validation, index estimates and rendering share one response
     // per query. The next request can see a different catalog.
     let mut entries: BTreeMap<Arc<str>, Installed> = packs
@@ -87,13 +105,23 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
     let installed_entries: Vec<Installed> = entries.into_values().collect();
     let pages: Vec<_> = installed_entries
         .iter()
-        .map(|installed| Page {
-            packs,
-            installed,
-            catalog: OnceCell::new(),
-            help: OnceCell::new(),
+        .map(|installed| {
+            let source = if live && first_party(installed) {
+                let key = format!("plugins/{}", installed.id);
+                let overview = articles.get(&key).ok_or_else(|| missing_page(&key))?;
+                Some((articles, overview))
+            } else {
+                None
+            };
+            Ok(Page {
+                packs,
+                installed,
+                source,
+                catalog: OnceCell::new(),
+                help: OnceCell::new(),
+            })
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     let effective = if scopes.is_empty() {
         &[HelpScope::Index][..]
     } else {
@@ -120,20 +148,18 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
                 resolved.push(ResolvedScope::Engine);
             }
             HelpScope::Topic(topic) => {
-                if topic == ENGINE_PACK_FQN {
-                    wants_engine = true;
-                    resolved.push(ResolvedScope::Engine);
-                } else if let Some((name, body)) = find_engine_topic(topic) {
-                    resolved.push(ResolvedScope::EngineTopic(name, body));
-                } else if let Some(page) = find_pack(&pages, topic) {
+                if let Some(page) = find_pack(&pages, topic) {
                     requested_packs.insert(page.installed.info.fqn.as_ref());
                     resolved.push(ResolvedScope::Pack(page));
-                } else if topic == "practices" {
-                    resolved.push(ResolvedScope::Practices);
                 } else if let Some((page, tool)) = find_tool(&pages, topic)? {
                     resolved.push(ResolvedScope::Tool(page, tool));
+                } else if topic == ENGINE_PACK_FQN {
+                    wants_engine = true;
+                    resolved.push(ResolvedScope::Engine);
+                } else if let Some((key, article)) = find_article(articles, topic) {
+                    resolved.push(ResolvedScope::Article(key, article));
                 } else {
-                    return Err(unknown_topic_error(&pages, topic));
+                    return Err(unknown_topic_error(articles, &pages, topic));
                 }
             }
         }
@@ -142,9 +168,8 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
     let mut out = String::new();
     let mut emitted_all = false;
     let mut emitted_index = false;
-    let mut emitted_practices = false;
     let mut emitted_engine = false;
-    let mut emitted_engine_topics: BTreeSet<&'static str> = BTreeSet::new();
+    let mut emitted_articles = BTreeSet::new();
     let mut emitted_packs: BTreeSet<&str> = BTreeSet::new();
     let mut emitted_tools: BTreeSet<String> = BTreeSet::new();
 
@@ -156,7 +181,7 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
                 }
                 emitted_all = true;
                 push_section_break(&mut out);
-                write_all(&pages, &mut out);
+                write_all(articles, &pages, &mut out);
             }
             ResolvedScope::Index => {
                 if emitted_index {
@@ -164,14 +189,7 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
                 }
                 emitted_index = true;
                 push_section_break(&mut out);
-                write_index(&pages, &mut out);
-            }
-            ResolvedScope::Practices => {
-                if !wants_all && !emitted_practices {
-                    emitted_practices = true;
-                    push_section_break(&mut out);
-                    out.push_str(PRACTICES);
-                }
+                write_index(articles, &pages, &mut out)?;
             }
             ResolvedScope::Engine => {
                 if wants_all || emitted_engine {
@@ -179,14 +197,20 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
                 }
                 emitted_engine = true;
                 push_section_break(&mut out);
-                write_engine_pack(&mut out);
+                write_engine_pack(articles, &mut out);
             }
-            ResolvedScope::EngineTopic(name, body) => {
-                if wants_all || wants_engine || !emitted_engine_topics.insert(name) {
+            ResolvedScope::Article(key, article) => {
+                if wants_all || (wants_engine && engine_topic(key)) || !emitted_articles.insert(key)
+                {
                     continue;
                 }
                 push_section_break(&mut out);
-                write_engine_topic(name, body, 1, &mut out);
+                out.push_str(&article.body);
+                if key == "plugins" {
+                    write_cards(&pages, &mut out);
+                } else {
+                    write_navigation(articles, key, &mut out);
+                }
             }
             ResolvedScope::Pack(page) => {
                 if wants_all || !emitted_packs.insert(page.installed.info.fqn.as_ref()) {
@@ -216,9 +240,8 @@ pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error
 enum ResolvedScope<'a> {
     Index,
     All,
-    Practices,
     Engine,
-    EngineTopic(&'static str, &'static str),
+    Article(&'a str, &'a Article),
     Pack(&'a Page<'a>),
     Tool(&'a Page<'a>, &'a Tool),
 }
@@ -233,65 +256,62 @@ fn push_section_break(out: &mut String) {
     }
 }
 
-/// Writes the compact master index card for all scopes in this set.
-fn write_index(pages: &[Page<'_>], out: &mut String) {
-    let engine_bytes = estimate_engine_bytes();
-    let mut pack_summaries = Vec::new();
-    let mut total_pack_bytes = 0usize;
+fn write_index(articles: &HelpPages, pages: &[Page<'_>], out: &mut String) -> Result<(), Error> {
+    let index = articles.get("index").ok_or_else(|| missing_page("index"))?;
+    out.push_str(&index.body);
+    write_navigation(articles, "", out);
+    let mut engine_bytes = 0;
+    let mut all_bytes: usize = pages.iter().map(estimate_pack_bytes).sum();
+    for (key, article) in host_articles(articles) {
+        all_bytes += article.body.len();
+        if engine_topic(key) {
+            engine_bytes += article.body.len() + key.len() + 24;
+        }
+    }
+    let _ = writeln!(
+        out,
+        "- `engine` (~{}) - Prompt language and Lua globals",
+        format_bytes(engine_bytes)
+    );
+    let _ = writeln!(
+        out,
+        "- `all` (~{}) - Complete manual including Pack documentation and tool schemas",
+        format_bytes(all_bytes)
+    );
+    Ok(())
+}
 
+fn write_navigation(articles: &HelpPages, parent: &str, out: &mut String) {
+    let mut first = true;
+    for (key, article) in host_articles(articles) {
+        if key.rsplit_once('/').map_or("", |(dir, _)| dir) == parent {
+            if first {
+                out.push('\n');
+                first = false;
+            }
+            let _ = writeln!(
+                out,
+                "- `{key}` (~{}) - {}",
+                format_bytes(article.body.len()),
+                article.summary
+            );
+        }
+    }
+}
+
+fn write_cards(pages: &[Page<'_>], out: &mut String) {
+    out.push('\n');
     for page in pages {
-        let approx = estimate_pack_bytes(page);
-        total_pack_bytes += approx;
-        pack_summaries.push((page, approx));
-    }
-
-    let approx_all = engine_bytes + total_pack_bytes + PRACTICES.len();
-
-    let _ = writeln!(out, "# Runvil Help Index\n");
-    let _ = writeln!(
-        out,
-        "Combine scopes in one request. Use `engine/<topic>` for Lua globals, a Pack name or `vendor/pack` for a whole Pack, and `pack/tool` for one tool.\n"
-    );
-    let _ = writeln!(out, "## Built-in Scopes\n");
-    let _ = writeln!(
-        out,
-        "- `all` (~{}) - Complete manual including tool schemas and Pack documentation",
-        format_bytes(approx_all)
-    );
-    let _ = writeln!(out, "- `index` - This compact scope directory");
-    if find_pack(pages, "practices").is_none() {
-        let _ = writeln!(
-            out,
-            "- `practices` (~{}) - Best practices for stages, state, model calls and replay",
-            format_bytes(PRACTICES.len())
-        );
-    }
-    let _ = writeln!(
-        out,
-        "- `{ENGINE_PACK_FQN}` (request `engine`, built-in - never declared in `uses:`, ~{}) - Prompt language syntax (~{}) and all {} built-in Lua globals",
-        format_bytes(engine_bytes),
-        format_bytes(engine_help().len()),
-        engine_global_docs().len()
-    );
-    let mut engine_topics = Vec::with_capacity(1 + engine_global_docs().len());
-    engine_topics.push(format!("`{ENGINE_PACK_ID}/{ENGINE_LANG_TOPIC}`"));
-    for (name, _) in engine_global_docs() {
-        engine_topics.push(format!("`{ENGINE_PACK_ID}/{name}`"));
-    }
-    let _ = writeln!(out, "  - Topics: {}\n", engine_topics.join(", "));
-    let _ = writeln!(out, "## Installed Packs\n");
-
-    for (page, approx) in pack_summaries {
         let installed = page.installed;
         let _ = write!(
             out,
             "- `{}` (`uses: [{}]`, ~{})",
             installed.info.fqn,
             declaration_name(installed),
-            format_bytes(approx)
+            format_bytes(estimate_pack_bytes(page))
         );
-        if !installed.info.description.is_empty() {
-            let _ = write!(out, " - {}", installed.info.description);
+        if !page.description().is_empty() {
+            let _ = write!(out, " - {}", page.description());
         }
         let _ = writeln!(out);
 
@@ -309,50 +329,42 @@ fn write_index(pages: &[Page<'_>], out: &mut String) {
                 let _ = writeln!(out, "  - Unavailable: {}", err.prose);
             }
         }
-        if page.help().is_some() {
-            let _ = writeln!(out, "  - Request `{}`", installed.id);
-        }
+        let _ = writeln!(out, "  - Request `{}`", installed.id);
     }
 }
 
 /// Writes the complete manual: synthetic `engine` Pack followed by every
 /// installed Pack.
-fn write_all(pages: &[Page<'_>], out: &mut String) {
-    write_engine_pack(out);
-    push_section_break(out);
-    out.push_str(PRACTICES);
-    out.push_str("\n---\n\n## Installed Packs\n\n");
-    out.push_str(
-        "Declare a Pack in frontmatter under `uses:` to require it and load its prelude.\n",
-    );
+fn write_all(articles: &HelpPages, pages: &[Page<'_>], out: &mut String) {
+    write_engine_pack(articles, out);
+    for (key, article) in host_articles(articles) {
+        if !engine_topic(key) {
+            push_section_break(out);
+            out.push_str(&article.body);
+        }
+    }
     for page in pages {
         out.push('\n');
         write_pack(page, 3, out);
     }
 }
 
-/// Writes the full synthetic `engine` Pack (`engine/language` plus every
-/// `engine/<global>` reference).
-fn write_engine_pack(out: &mut String) {
+fn write_engine_pack(articles: &HelpPages, out: &mut String) {
     let _ = writeln!(
         out,
         "# `{ENGINE_PACK_FQN}` (built-in prompt language & Lua globals)\n"
     );
-    write_engine_topic(ENGINE_LANG_TOPIC, engine_help(), 2, out);
-    for &(name, body) in engine_global_docs() {
-        out.push('\n');
-        write_engine_topic(name, body, 2, out);
+    for (key, article) in host_articles(articles) {
+        if engine_topic(key) {
+            let _ = writeln!(out, "## `{key}`\n");
+            write_shifted(article.body.trim_end(), 2, out);
+            out.push('\n');
+        }
     }
 }
 
-/// Writes one `engine/<topic>` section starting at `heading_level` (1..=6).
-fn write_engine_topic(name: &str, body: &str, heading_level: u8, out: &mut String) {
-    write_hashes(heading_level, out);
-    let _ = writeln!(out, " `{ENGINE_PACK_ID}/{name}`\n");
-    write_shifted(body.trim_end(), heading_level, out);
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
+fn first_party(installed: &Installed) -> bool {
+    !installed.is_builtin && installed.info.fqn.starts_with("runvil/")
 }
 
 /// A bare name in prompt frontmatter resolves under the runvil vendor.
@@ -371,7 +383,7 @@ fn write_pack(page: &Page<'_>, base_level: u8, out: &mut String) {
         installed.info.fqn,
         declaration_name(installed)
     );
-    if !installed.info.description.is_empty() {
+    if !first_party(installed) && !installed.info.description.is_empty() {
         let _ = writeln!(out, "{}\n", installed.info.description);
     }
 
@@ -493,25 +505,32 @@ fn tool_flags(tool: &ToolDescriptor) -> Vec<&'static str> {
     flags
 }
 
-/// Finds a synthetic `engine/<topic>` documentation page.
-fn find_engine_topic(topic: &str) -> Option<(&'static str, &'static str)> {
-    let name = topic.strip_prefix("engine/")?;
-    if name == ENGINE_LANG_TOPIC {
-        return Some((ENGINE_LANG_TOPIC, engine_help()));
-    }
-    engine_global_docs()
-        .iter()
-        .copied()
-        .find(|&(global, _)| global == name)
+fn engine_topic(key: &str) -> bool {
+    matches!(key.split('/').next(), Some("manual" | "reference"))
 }
 
-/// Estimates the rendered byte length of the synthetic `engine` section.
-fn estimate_engine_bytes() -> usize {
-    let mut bytes = engine_help().len() + 96;
-    for &(name, body) in engine_global_docs() {
-        bytes += name.len() + body.len() + 24;
-    }
-    bytes
+// Pack articles are reachable only through installed Packs and their catalogs.
+fn host_articles(articles: &HelpPages) -> impl Iterator<Item = (&str, &Article)> {
+    articles.iter().filter(|(key, _)| {
+        engine_topic(key) || matches!(*key, "guide" | "plugins") || key.starts_with("guide/")
+    })
+}
+
+fn find_article<'a>(articles: &'a HelpPages, topic: &str) -> Option<(&'a str, &'a Article)> {
+    let alias;
+    let key = match topic {
+        "engine/language" => "manual",
+        "practices" => "guide/practices",
+        _ => {
+            if let Some(global) = topic.strip_prefix("engine/") {
+                alias = format!("reference/{global}");
+                &alias
+            } else {
+                topic
+            }
+        }
+    };
+    host_articles(articles).find(|&(candidate, _)| candidate == key)
 }
 
 /// Finds an installed Pack by exact FQN (`"runvil/web"`) or Pack id (`"web"`).
@@ -558,6 +577,7 @@ fn find_tool<'a>(
 struct Page<'a> {
     packs: &'a PluginSet,
     installed: &'a Installed,
+    source: Option<(&'a HelpPages, &'a Article)>,
     catalog: OnceCell<Result<Catalog, Error>>,
     help: OnceCell<Option<String>>,
 }
@@ -573,6 +593,13 @@ struct Tool {
 }
 
 impl Page<'_> {
+    fn description(&self) -> &str {
+        self.source
+            .map_or(self.installed.info.description.as_ref(), |(_, overview)| {
+                overview.summary.as_str()
+            })
+    }
+
     fn catalog(&self) -> &Result<Catalog, Error> {
         let installed = self.installed;
         self.catalog.get_or_init(|| {
@@ -602,6 +629,9 @@ impl Page<'_> {
     }
 
     fn help(&self) -> Option<&str> {
+        if let Some((_, overview)) = self.source {
+            return Some(&overview.body);
+        }
         if let Some(text) = self
             .installed
             .info
@@ -632,7 +662,11 @@ impl Page<'_> {
             .as_deref()
     }
 
-    fn notes<'a>(&self, tool: &'a Tool) -> Option<&'a str> {
+    fn notes<'a>(&'a self, tool: &'a Tool) -> Option<&'a str> {
+        if let Some((articles, _)) = self.source {
+            let key = format!("plugins/{}/tools/{}", self.installed.id, tool.info.name);
+            return articles.get(&key).map(|article| article.body.as_str());
+        }
         if self.installed.is_builtin {
             return None;
         }
@@ -657,7 +691,7 @@ impl Page<'_> {
 /// Estimates the rendered byte length of one Pack section for the index card.
 fn estimate_pack_bytes(page: &Page<'_>) -> usize {
     let installed = page.installed;
-    let mut bytes = installed.info.fqn.len() + installed.info.description.len() + 32;
+    let mut bytes = installed.info.fqn.len() + page.description().len() + 32;
     if let Some(text) = page.help() {
         bytes += text.len() + 24;
     }
@@ -698,32 +732,71 @@ fn write_hashes(level: u8, out: &mut String) {
     }
 }
 
-/// Builds a model-readable `InvalidValue` error naming the unknown help topic
-/// and listing every valid scope in this set.
-fn unknown_topic_error(pages: &[Page<'_>], topic: &str) -> Error {
-    let mut valid = vec!["index".to_owned(), "all".to_owned(), "engine".to_owned()];
-    if find_pack(pages, "practices").is_none() {
-        valid.push("practices".to_owned());
-    }
-    for page in pages {
-        valid.push(page.installed.id.to_string());
-    }
+fn missing_page(key: &str) -> Error {
+    let mut error = Error::setup(
+        "help_page",
+        format!("Missing help topic `{key}`. Restore the required page in the candidate tree."),
+    );
+    error.facts.insert(ErrorFact::Path, Value::from(key));
+    error
+}
+
+fn unknown_topic_error(articles: &HelpPages, pages: &[Page<'_>], topic: &str) -> Error {
     let (prefix, name) = topic.split_once('/').unwrap_or((topic, topic));
-    let suggestion = if let Some(page) = find_pack(pages, name) {
-        format!("Request the Pack as `{}`.", page.installed.id)
-    } else if let Some((global, _)) = find_engine_topic(&format!("engine/{prefix}")) {
-        format!("Request `engine/{global}` for this Lua API.")
+    let global = format!("reference/{prefix}");
+    let tool_topic;
+    let suggestion = if let Some(page) = find_pack(pages, prefix) {
+        if let Some(tool) = page
+            .tools()
+            .ok()
+            .and_then(|tools| tools.iter().find(|tool| one_edit(name, &tool.info.name)))
+        {
+            tool_topic = format!("{prefix}/{}", tool.info.name);
+            tool_topic.as_str()
+        } else {
+            page.installed.id.as_str()
+        }
+    } else if let Some(page) = find_pack(pages, name) {
+        page.installed.id.as_str()
+    } else if articles.get(&global).is_some() {
+        global.as_str()
+    } else if let Some((key, _)) = host_articles(articles).find(|(_, page)| {
+        page.keywords
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(topic))
+    }) {
+        key
     } else {
-        String::from("Use `engine/<topic>`, `vendor/pack` or `pack/tool`.")
+        let mut choices = host_articles(articles)
+            .map(|(key, _)| key)
+            .chain(pages.iter().map(|p| p.installed.id.as_str()));
+        choices
+            .find(|key| one_edit(topic, key))
+            .or_else(|| {
+                host_articles(articles)
+                    .find(|&(key, _)| key == prefix)
+                    .map(|(key, _)| key)
+            })
+            .unwrap_or("index")
     };
     let message = format!("unknown help scope `{topic}`");
-    let prose = format!(
-        "{suggestion} Valid alternatives to `{topic}` include {}.",
-        valid.join(", ")
-    );
+    let prose = format!("Unknown help topic `{topic}`. Try `{suggestion}`.");
     let mut error = Error::new(ErrorCode::InvalidValue, message, prose);
     error.facts.insert(ErrorFact::Name, Value::from(topic));
     error
+}
+
+fn one_edit(a: &str, b: &str) -> bool {
+    if a.len().abs_diff(b.len()) > 1 || a.is_empty() {
+        return false;
+    }
+    let common = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a.as_bytes()[common..], &b.as_bytes()[common..]);
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Less => a == &b[1..],
+        std::cmp::Ordering::Greater => &a[1..] == b,
+        std::cmp::Ordering::Equal => a.get(1..) == b.get(1..),
+    }
 }
 
 #[cfg(test)]
@@ -733,24 +806,27 @@ mod tests {
     use runvil_engine::{engine_global_docs, engine_help};
     use runvil_plugin_sdk as sdk;
     use runvil_plugin_sys::RV_MAX_HELP;
-    use runvil_types::ErrorCode;
+    use runvil_types::{ErrorCode, ErrorFact};
     use serde_json::json;
 
-    use super::{HelpScope, help};
+    use super::{HelpPages, HelpScope, help, help_with_pages};
     use crate::{Host, PluginSet, PromptSet};
 
     thread_local! {static CREATED: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
-    struct Demo<const NOTES: bool>;
-    impl<const NOTES: bool> sdk::Plugin for Demo<NOTES> {
+    struct Demo<const NOTES: bool, const LINKED: bool = false>;
+    impl<const NOTES: bool, const LINKED: bool> sdk::Plugin for Demo<NOTES, LINKED> {
         const NAME: &'static str = "demo";
         const VERSION: &'static str = "1";
-        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/demo")
-            .description("Demo tools and prelude")
-            .help(if NOTES {
-                "# Demo Prelude\n\n```lua\n# comment inside fence\ndemo.run()\n```\n"
-            } else {
-                ""
-            })];
+        const PACKS: &'static [sdk::PackInfo] =
+            &[
+                sdk::PackInfo::new(if LINKED { "runvil/demo" } else { "acme/demo" })
+                    .description("Demo tools and prelude")
+                    .help(if NOTES {
+                        "# Demo Prelude\n\n```lua\n# comment inside fence\ndemo.run()\n```\n"
+                    } else {
+                        ""
+                    }),
+            ];
         fn load(_: &str) -> Result<Self, sdk::Refusal> {
             Ok(Self)
         }
@@ -790,6 +866,97 @@ mod tests {
             .0
     }
 
+    fn candidate(extra: &[(&str, &str, &str)]) -> HelpPages {
+        let mut input = runvil_help_pages::embedded()
+            .iter()
+            .map(|(key, page)| {
+                (
+                    key.to_owned(),
+                    format!("---\nsummary: {}\n---\n{}", json!(page.summary), page.body),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for &(key, summary, body) in extra {
+            input.insert(
+                key.to_owned(),
+                format!("---\nsummary: {summary}\nkeywords: [private-keyword]\n---\n{body}"),
+            );
+        }
+        HelpPages::new(input).unwrap()
+    }
+
+    #[test]
+    fn live_articles_drive_navigation_estimates_suggestions_and_aggregates() {
+        let set = host_with_demo();
+        let initial = candidate(&[]);
+        for topic in ["index", "all", "engine", "plugins", "demo/echo", "manual"] {
+            let scopes = [HelpScope::from(topic)];
+            assert_eq!(
+                help_with_pages(&set, &scopes, &initial).unwrap(),
+                help(&set, &scopes).unwrap()
+            );
+        }
+        let edited = candidate(&[
+            ("guide/compare", "Choose a method", "# Compare"),
+            ("manual/extra", "Read the rule", "# Extra rule"),
+            ("plugins/ghost", "Invisible", "# Ghost"),
+            ("agent/cli", "Agent only", "# Private CLI"),
+        ]);
+        let render = |key: &str| help_with_pages(&set, &[key.into()], &edited);
+        assert_eq!(render("guide/compare").unwrap(), "# Compare");
+        assert!(
+            render("guide")
+                .unwrap()
+                .contains("`guide/compare` (~9 B) - Choose a method")
+        );
+        assert!(render("engine").unwrap().contains("# Extra rule"));
+        let all = render("all").unwrap();
+        assert!(all.contains("# Compare"));
+        for hidden in ["private-keyword", "Private CLI", "# Ghost"] {
+            assert!(!all.contains(hidden));
+        }
+        assert!(render("plugins/ghost").is_err());
+        assert!(render("ghost").is_err());
+        assert_eq!(
+            render("private-keyword").unwrap_err().prose,
+            "Unknown help topic `private-keyword`. Try `guide/compare`."
+        );
+        assert_eq!(
+            render("guide/compre").unwrap_err().prose,
+            "Unknown help topic `guide/compre`. Try `guide/compare`."
+        );
+        assert!(help_with_pages(&set, &["guide/compare".into()], &initial).is_err());
+    }
+
+    #[test]
+    fn live_pack_cards_and_notes_never_fall_back_to_plugin_text() {
+        let (set, _) = PluginSet::builder()
+            .with_plugin(sdk::entry::<Demo<true, true>>)
+            .build();
+        let missing = help_with_pages(&set, &[], &candidate(&[])).unwrap_err();
+        assert_eq!(missing.facts[&ErrorFact::Path], "plugins/demo");
+        let overview = ("plugins/demo", "Candidate card", "# Candidate overview");
+        let pages = candidate(&[overview]);
+        let cards = help_with_pages(&set, &["plugins".into()], &pages).unwrap();
+        assert!(cards.contains("Candidate card"));
+        assert!(!cards.contains("Demo tools and prelude"));
+        let text = help_with_pages(&set, &["runvil/demo".into()], &pages).unwrap();
+        assert!(text.contains("Candidate overview"));
+        assert!(text.contains("Input schema:"));
+        for hidden in [
+            "Candidate card",
+            "Demo Prelude",
+            "Returns the exact input string.",
+        ] {
+            assert!(!text.contains(hidden));
+        }
+        let notes = candidate(&[overview, ("plugins/demo/tools/echo", "Echo", "New notes")]);
+        for key in ["demo/echo", "demo", "all"] {
+            let text = help_with_pages(&set, &[key.into()], &notes).unwrap();
+            assert!(text.contains("New notes"));
+        }
+    }
+
     #[test]
     fn examples_offer_model_only_tools_and_call_ordinary_tools() {
         let text = help(&host_with_demo(), &["demo".into()]).unwrap();
@@ -813,14 +980,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_scopes_returns_master_index_with_engine_topics_pack_and_tools() {
+    fn root_routes_to_directories_and_only_installed_packs_get_cards() {
         let set = host_with_demo();
         let index = help(&set, &[]).expect("index renders");
-        assert!(index.contains("# Runvil Help Index"));
-        assert!(index.contains("`runvil/engine` (request `engine`"));
-        assert!(index.contains("`engine/language`"));
-        assert!(index.contains("`engine/tools`"));
-        assert!(index.contains("`engine/var`"));
+        assert_eq!(index, help(&set, &[HelpScope::Index]).unwrap());
+        for key in ["manual", "guide", "reference", "plugins", "engine", "all"] {
+            assert!(index.contains(&format!("`{key}`")));
+        }
+        assert!(!index.contains("`demo/echo`"));
+        assert!(help(&set, &["agent".into()]).is_err());
+        assert!(help(&set, &["agent/cli".into()]).is_err());
+        let index = help(&set, &["plugins".into()]).unwrap();
+        assert!(!index.contains("Input schema:"));
+        assert!(index.contains("Demo tools and prelude"));
         assert!(index.contains("`acme/demo` (`uses: [acme/demo]`"));
         assert!(index.contains("`demo/echo`"));
         assert!(index.contains("Request `demo`"));
@@ -829,10 +1001,14 @@ mod tests {
     #[test]
     fn model_topic_explains_selection_inspection_and_recovery_on_its_own() {
         let set = host_with_demo();
-        let topic = HelpScope::from("engine/models");
-        assert!(help(&set, &[]).unwrap().contains("`engine/models`"));
+        let topic = HelpScope::from("reference/models");
+        assert!(
+            help(&set, &["reference".into()])
+                .unwrap()
+                .contains("`reference/models`")
+        );
         let text = help(&set, &[topic]).unwrap();
-        assert!(text.starts_with("# `engine/models`\n\n## `models`\n"));
+        assert!(text.starts_with("# `models`\n"));
         assert_eq!(help(&set, &[topic, topic]).unwrap(), text);
         for example in [
             "models.get(role_or_handle [, options])",
@@ -854,7 +1030,7 @@ mod tests {
             "conflicting_settings",
             "requirement_conflict",
         ] {
-            assert!(text.contains(example), "engine/models lacks {example}");
+            assert!(text.contains(example), "reference/models lacks {example}");
         }
     }
 
@@ -869,7 +1045,7 @@ mod tests {
         let combined = help(&set, &[tool, topic, HelpScope::All]).unwrap();
         assert_eq!(combined, help(&set, &[HelpScope::All]).unwrap());
         for text in [combined, help(&set, &[HelpScope::Engine, topic]).unwrap()] {
-            assert_eq!(text.matches("## `engine/models`\n").count(), 1);
+            assert_eq!(text.matches("## `reference/models`\n").count(), 1);
             assert_eq!(text.matches(example).count(), 1);
         }
     }
@@ -879,8 +1055,8 @@ mod tests {
         let set = host_with_demo();
         for topic in engine_global_docs()
             .iter()
-            .map(|(name, _)| format!("engine/{name}"))
-            .chain(["engine/language".to_owned(), "practices".to_owned()])
+            .map(|(name, _)| format!("reference/{name}"))
+            .chain(["manual".to_owned(), "guide/practices".to_owned()])
         {
             let text = help(&set, &[HelpScope::Topic(&topic)]).unwrap();
             assert!(text.len() <= RV_MAX_HELP, "{topic}: {} bytes", text.len());
@@ -892,9 +1068,8 @@ mod tests {
         let set = host_with_demo();
         let full = help(&set, &[HelpScope::All]).expect("all renders");
         assert!(full.contains("# `runvil/engine` (built-in prompt language & Lua globals)"));
-        assert!(full.contains("## `engine/language`"));
-        assert!(full.contains("### Runvil Prompt Language Reference"));
-        assert!(full.contains("## `engine/tools`"));
+        assert!(full.contains("## `manual`"));
+        assert!(full.contains("## `reference/tools`"));
         assert!(full.contains("tools.offer"));
         assert!(full.contains("### `acme/demo` (`uses: [acme/demo]`)"));
         assert!(full.contains("`demo/echo` (wire name: `Echo`)"));
@@ -913,22 +1088,23 @@ mod tests {
         let engine_full = help(&set, &[HelpScope::Engine]).expect("engine scope");
         let engine_fqn = help(&set, &[HelpScope::from("runvil/engine")]).expect("engine by fqn");
         assert_eq!(engine_full, engine_fqn);
-        assert!(engine_full.contains("## `engine/language`"));
+        assert!(engine_full.contains("## `manual`"));
         for &(global, _) in engine_global_docs() {
             assert!(
-                engine_full.contains(&format!("## `engine/{global}`")),
-                "missing engine/{global}"
+                engine_full.contains(&format!("## `reference/{global}`")),
+                "missing reference/{global}"
             );
         }
 
         let lang_only = help(&set, &[HelpScope::from("engine/language")]).expect("engine/language");
-        assert!(lang_only.starts_with("# `engine/language`"));
-        assert!(lang_only.contains("## Runvil Prompt Language Reference"));
-        assert!(!lang_only.contains("## `engine/tools`"));
-        assert!(!engine_help().is_empty());
+        assert_eq!(lang_only, help(&set, &["manual".into()]).unwrap());
+        assert!(lang_only.starts_with(engine_help()));
 
         let engine_tools = help(&set, &[HelpScope::from("engine/tools")]).expect("engine/tools");
-        assert!(engine_tools.starts_with("# `engine/tools`"));
+        assert_eq!(
+            engine_tools,
+            help(&set, &["reference/tools".into()]).unwrap()
+        );
         assert!(engine_tools.contains("tools.offer"));
         assert!(!engine_tools.contains("```json\n{\n  \"properties\""));
 
@@ -953,9 +1129,7 @@ mod tests {
         )
         .expect("batched scopes");
         assert_eq!(
-            combined
-                .matches("### Runvil Prompt Language Reference")
-                .count(),
+            combined.matches("## `manual`").count(),
             1,
             "duplicate scopes are deduplicated"
         );
@@ -963,14 +1137,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_scope_returns_invalid_value_listing_valid_scopes() {
+    fn unknown_scope_rejects_the_whole_request_and_suggests_a_valid_topic() {
         let set = host_with_demo();
         for bad in ["nonexistent", "engine/nonexistent"] {
-            let err = help(&set, &[HelpScope::from(bad)]).expect_err("unknown scope fails");
+            let err = help(&set, &["demo".into(), HelpScope::from(bad)])
+                .expect_err("unknown scope fails");
             assert_eq!(err.code, ErrorCode::InvalidValue);
             assert!(err.prose.contains(bad));
-            assert!(err.prose.contains("engine"));
-            assert!(err.prose.contains("demo"));
+            assert_eq!(err.facts[&ErrorFact::Name], bad);
+            assert!(err.prose.contains("`index`"));
         }
     }
 
@@ -979,8 +1154,9 @@ mod tests {
         let set = host_with_demo();
         for (bad, scope) in [
             ("other/demo", "`demo`"),
-            ("models", "`engine/models`"),
-            ("tasks/fanout", "`engine/tasks`"),
+            ("demo/eco", "`demo/echo`"),
+            ("models", "`reference/models`"),
+            ("tasks/fanout", "`reference/tasks`"),
         ] {
             let err = help(&set, &[HelpScope::from(bad)]).unwrap_err();
             assert!(err.prose.contains(scope), "{}", err.prose);
@@ -990,8 +1166,12 @@ mod tests {
     #[test]
     fn practices_is_listed_and_only_appears_once_in_combined_help() {
         let set = host_with_demo();
-        assert!(help(&set, &[]).unwrap().contains("`practices`"));
-        let guide = HelpScope::from("practices");
+        assert!(
+            help(&set, &["guide".into()])
+                .unwrap()
+                .contains("`guide/practices`")
+        );
+        let guide = HelpScope::from("guide/practices");
         let text = help(&set, &[guide, guide]).unwrap();
         assert!(text.starts_with("# Best practices"));
         for scopes in [[guide, HelpScope::All], [HelpScope::All, guide]] {
@@ -1004,12 +1184,7 @@ mod tests {
         let set = host_with_demo();
         let engine_then_all =
             help(&set, &[HelpScope::Engine, HelpScope::All]).expect("engine then all");
-        assert_eq!(
-            engine_then_all
-                .matches("### Runvil Prompt Language Reference")
-                .count(),
-            1
-        );
+        assert_eq!(engine_then_all.matches("## `manual`").count(), 1);
         assert_eq!(
             engine_then_all
                 .matches("`acme/demo` (`uses: [acme/demo]`)")
@@ -1019,15 +1194,20 @@ mod tests {
 
         let global_then_engine = help(&set, &[HelpScope::from("engine/var"), HelpScope::Engine])
             .expect("global then engine");
-        assert_eq!(global_then_engine.matches("## `engine/var`").count(), 1);
-        assert!(!global_then_engine.starts_with("# `engine/var`"));
+        assert_eq!(global_then_engine.matches("## `reference/var`").count(), 1);
 
         let duplicate_globals = help(
             &set,
-            &[HelpScope::from("engine/var"), HelpScope::from("engine/var")],
+            &[
+                HelpScope::from("engine/var"),
+                HelpScope::from("reference/var"),
+            ],
         )
         .expect("duplicate globals");
-        assert_eq!(duplicate_globals.matches("# `engine/var`").count(), 1);
+        assert_eq!(
+            duplicate_globals,
+            help(&set, &["reference/var".into()]).unwrap()
+        );
 
         let tool_then_pack = help(
             &set,

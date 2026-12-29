@@ -18,7 +18,9 @@ fn ran(name: &str, arguments: &str, files: &Files) -> Result<ToolOutput, ToolErr
 #[test]
 fn the_pack_is_runvil_std_with_its_one_line_description() {
     assert_eq!(INFO.name, "runvil/std");
-    assert_eq!(INFO.description, "Read, write, search, and delete files");
+    assert!(!INFO.description.trim().is_empty());
+    assert!(!INFO.description.contains(['\r', '\n']));
+    assert!(INFO.description.len() <= 1024);
 }
 
 #[test]

@@ -239,12 +239,12 @@ fn the_reason_of_a_refused_load_names_each_cause_of_its_error_once() {
 #[test]
 fn the_plugin_inserts_the_one_pack_runvil_web() {
     let loaded = loaded();
-    let packs: Vec<(&str, &str)> = loaded
-        .packs()
-        .iter()
-        .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-        .collect();
-    assert_eq!(packs, [(PACK, "Search the web and fetch pages")]);
+    let packs = loaded.packs();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].name, PACK);
+    let summary = &packs[0].description;
+    assert!(!summary.trim().is_empty());
+    assert!(!summary.contains(['\r', '\n']));
 }
 
 #[test]

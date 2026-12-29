@@ -214,13 +214,13 @@ impl Plugin for Std {
             return "";
         }
         match tool {
-            "read" => include_str!("../../../docs/tools/read.md"),
-            "write" => include_str!("../../../docs/tools/write.md"),
-            "replace" => include_str!("../../../docs/tools/replace.md"),
-            "rm" => include_str!("../../../docs/tools/rm.md"),
-            "glob" => include_str!("../../../docs/tools/glob.md"),
-            "grep" => include_str!("../../../docs/tools/grep.md"),
-            "dir" => include_str!("../../../docs/tools/dir.md"),
+            "read" => include_str!(concat!(env!("OUT_DIR"), "/tools/read.md")),
+            "write" => include_str!(concat!(env!("OUT_DIR"), "/tools/write.md")),
+            "replace" => include_str!(concat!(env!("OUT_DIR"), "/tools/replace.md")),
+            "rm" => include_str!(concat!(env!("OUT_DIR"), "/tools/rm.md")),
+            "glob" => include_str!(concat!(env!("OUT_DIR"), "/tools/glob.md")),
+            "grep" => include_str!(concat!(env!("OUT_DIR"), "/tools/grep.md")),
+            "dir" => include_str!(concat!(env!("OUT_DIR"), "/tools/dir.md")),
             _ => "",
         }
     }
@@ -248,24 +248,22 @@ mod tests {
     #[test]
     fn the_plugin_inserts_the_one_pack_runvil_std() {
         let loaded = testing::load::<Std>().unwrap();
-        let packs: Vec<(&str, &str)> = loaded
-            .packs()
-            .iter()
-            .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-            .collect();
-        assert_eq!(
-            packs,
-            [("runvil/std", "Read, write, search, and delete files")]
-        );
+        let packs = loaded.packs();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].name, "runvil/std");
+        let summary = &packs[0].description;
+        assert!(!summary.trim().is_empty());
+        assert!(!summary.contains(['\r', '\n']));
     }
 
     #[test]
-    fn pack_help_is_empty_and_tool_help_covers_all_seven_tools() {
+    fn pack_help_and_all_seven_tool_notes_are_embedded() {
         let loaded = testing::load::<Std>().unwrap();
-        assert_eq!(loaded.pack_help("runvil/std").unwrap(), "");
+        assert!(loaded.pack_help("runvil/std").unwrap().starts_with("# "));
         for tool in ["read", "write", "replace", "rm", "glob", "grep", "dir"] {
             let help = loaded.tool_help("runvil/std", tool).unwrap();
-            assert!(!help.is_empty(), "tool_help for {tool} must not be empty");
+            assert!(!help.trim().is_empty(), "expected notes for {tool}");
+            assert!(!help.starts_with("---"), "unexpected metadata for {tool}");
             assert!(
                 help.len() <= RV_MAX_HELP,
                 "tool_help for {tool} exceeds RV_MAX_HELP"

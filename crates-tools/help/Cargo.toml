@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["plugin"]
+
+[package]
+name = "runvil-help"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "BSL-1.0"
+publish = false
+
+[dependencies]
+agent-host = { path = "../../crates-apps/agent/crates/agent-host" }
+runvil-harness = { path = "../../crates-harness/runvil-harness" }
+runvil-types = { path = "../../crates/runvil-types" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

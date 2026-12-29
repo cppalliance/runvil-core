@@ -17,6 +17,10 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 
+[build-dependencies]
+serde.workspace = true
+serde_yaml_ng.workspace = true
+
 [dev-dependencies]
 mlua.workspace = true
 runvil-lua = { workspace = true, features = ["test-support"] }

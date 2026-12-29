@@ -4,7 +4,7 @@
 
 Sections discard their Lua VMs. Passing JSON through `var` works for structured values, but a pipeline often wants to inspect both the Markdown evidence and the result derived from it. Writing each stage to a new file makes both visible at one breakpoint. This is a convention, not a prohibition on overwrites.
 
-Keep the [store primitives](../docs/engine/store.md) composable. Timestamps would introduce nondeterminism. A unique anchor lets a model edit without computing offsets, and inclusive line bounds avoid off-by-one errors from translating an end line into a count. Reject ambiguous path spellings before a backend can interpret them as a different file.
+Keep the [store primitives](../help/reference/store.md) composable. Timestamps would introduce nondeterminism. A unique anchor lets a model edit without computing offsets, and inclusive line bounds avoid off-by-one errors from translating an end line into a count. Reject ambiguous path spellings before a backend can interpret them as a different file.
 
 ## Authority and identity
 

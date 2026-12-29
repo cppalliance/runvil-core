@@ -449,7 +449,7 @@ pub(crate) struct AuthLoginArgs {
 pub(crate) struct DocArgs {
     #[arg(
         value_name = "TOPIC",
-        help = "Request one or more scopes together. Use `engine/language` for syntax, `engine/<global>` for Lua APIs, and `<pack>/<tool>` for tools. Omit topics for the index."
+        help = "Request one or more scopes together. Use `manual` for syntax, `reference/<global>` for Lua APIs, and `<pack>/<tool>` for tools. Omit topics for the index."
     )]
     pub(crate) topics: Vec<String>,
     #[arg(
@@ -519,6 +519,7 @@ pub(crate) struct CommonRunArgs {
     pub(crate) trace: Option<TraceTarget>,
     pub(crate) workdir: Option<PathBuf>,
     pub(crate) workspace: Option<PathBuf>,
+    pub(crate) max_concurrency: Option<NonZeroUsize>,
     pub(crate) brave_key: Option<String>,
     pub(crate) search_rps: Option<f64>,
     pub(crate) model: Option<String>,
@@ -550,7 +551,7 @@ impl CommonRunArgs {
             include_dirs: self.include_dirs,
             workdir: self.workdir,
             timeout: self.timeout,
-            max_concurrency: None,
+            max_concurrency: self.max_concurrency,
             trace: self.trace,
             plugins: PluginOptions {
                 dirs: self.plugin_dirs,
@@ -1035,7 +1036,7 @@ enum RawCommand {
     )]
     Inspect(Box<InspectArgs>),
     #[command(
-        about = "Print the index or a topic such as `cli`, `engine/language`, `engine/models`, `urls`, or `std/read`"
+        about = "Print the index or a topic such as `agent/cli`, `manual`, `reference/models`, `urls`, or `std/read`"
     )]
     Doc(Box<DocArgs>),
     #[command(
@@ -1233,6 +1234,13 @@ struct RawCommonRunArgs {
     #[arg(long, value_name="DIR", value_parser=parse_non_empty_path, help="Run an indexed prompt by filename in DIR (optional runvil.toml)")]
     workspace: Option<PathBuf>,
     #[arg(
+        long = "max-concurrency",
+        value_name = "N",
+        value_parser = parse_positive_usize,
+        help = "Limit concurrent tasks per run (the lower of this and the workspace limit wins)"
+    )]
+    max_concurrency: Option<NonZeroUsize>,
+    #[arg(
         long = "brave-key",
         value_name = "KEY",
         value_parser = parse_non_empty_string,
@@ -1326,6 +1334,7 @@ impl RawCommonRunArgs {
             trace: self.trace,
             workdir: self.workdir,
             workspace: self.workspace,
+            max_concurrency: self.max_concurrency,
             brave_key: self.brave_key,
             search_rps: self.search_rps,
             model: self.model,

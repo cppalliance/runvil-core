@@ -68,7 +68,7 @@ pub use prompt::{Block, BodyText, Prompt, PromptFinder, Section};
 /// Returns the built-in Markdown reference for the Runvil prompt language.
 #[must_use]
 pub const fn engine_help() -> &'static str {
-    include_str!("../../../docs/language.md")
+    include_str!(concat!(env!("OUT_DIR"), "/manual/index.md"))
 }
 
 /// Sorted `(global_name, markdown)` documentation pairs for every built-in
@@ -79,28 +79,82 @@ pub const fn engine_global_docs() -> &'static [(&'static str, &'static str)] {
 }
 
 const ENGINE_GLOBAL_DOCS: &[(&str, &str)] = &[
-    ("args", include_str!("../../../docs/engine/args.md")),
-    ("call", include_str!("../../../docs/engine/call.md")),
-    ("execute", include_str!("../../../docs/engine/execute.md")),
-    ("item", include_str!("../../../docs/engine/item.md")),
-    ("json", include_str!("../../../docs/engine/json.md")),
-    ("jump", include_str!("../../../docs/engine/jump.md")),
-    ("log", include_str!("../../../docs/engine/log.md")),
-    ("markdown", include_str!("../../../docs/engine/markdown.md")),
-    ("messages", include_str!("../../../docs/engine/messages.md")),
-    ("models", include_str!("../../../docs/engine/models.md")),
-    ("prompt", include_str!("../../../docs/engine/prompt.md")),
-    ("prose", include_str!("../../../docs/engine/prose.md")),
-    ("require", include_str!("../../../docs/engine/require.md")),
-    ("store", include_str!("../../../docs/engine/store.md")),
-    ("sys", include_str!("../../../docs/engine/sys.md")),
-    ("tasks", include_str!("../../../docs/engine/tasks.md")),
-    ("tools", include_str!("../../../docs/engine/tools.md")),
+    (
+        "args",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/args.md")),
+    ),
+    (
+        "call",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/call.md")),
+    ),
+    (
+        "execute",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/execute.md")),
+    ),
+    (
+        "item",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/item.md")),
+    ),
+    (
+        "json",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/json.md")),
+    ),
+    (
+        "jump",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/jump.md")),
+    ),
+    (
+        "log",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/log.md")),
+    ),
+    (
+        "markdown",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/markdown.md")),
+    ),
+    (
+        "messages",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/messages.md")),
+    ),
+    (
+        "models",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/models.md")),
+    ),
+    (
+        "prompt",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/prompt.md")),
+    ),
+    (
+        "prose",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/prose.md")),
+    ),
+    (
+        "require",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/require.md")),
+    ),
+    (
+        "store",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/store.md")),
+    ),
+    (
+        "sys",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/sys.md")),
+    ),
+    (
+        "tasks",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/tasks.md")),
+    ),
+    (
+        "tools",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/tools.md")),
+    ),
     (
         "untrusted",
-        include_str!("../../../docs/engine/untrusted.md"),
+        include_str!(concat!(env!("OUT_DIR"), "/reference/untrusted.md")),
     ),
-    ("var", include_str!("../../../docs/engine/var.md")),
+    (
+        "var",
+        include_str!(concat!(env!("OUT_DIR"), "/reference/var.md")),
+    ),
 ];
 
 #[cfg(test)]

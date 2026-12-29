@@ -22,6 +22,8 @@
 #[non_exhaustive] pub struct runvil_harness::vfs::Stat { .. }
 auto runvil_harness::FileSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::Harness: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::HelpPage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::HelpPages: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::HelpScope: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::Host: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::HostBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -109,6 +111,8 @@ auto runvil_harness::vfs::VfsRefBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unp
 auto runvil_harness::vfs::Writability: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 derives runvil_harness::FileSource: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_harness::Harness: Debug
+derives runvil_harness::HelpPage: Clone, Debug
+derives runvil_harness::HelpPages: Debug
 derives runvil_harness::HelpScope: Clone, Copy, Debug, Eq, Hash, PartialEq
 derives runvil_harness::Host: Debug
 derives runvil_harness::HostBuilder: Debug
@@ -271,6 +275,10 @@ pub enum runvil_harness::vfs::VfsOp
 pub enum runvil_harness::vfs::VfsOutcome
 pub fn runvil_harness::Harness::control(&self) -> runvil_harness::RunControl
 pub fn runvil_harness::Harness::new(host: alloc::sync::Arc<runvil_harness::Host>, prompt: alloc::sync::Arc<runvil_harness::Prompt>, setup: runvil_harness::RunSetup) -> runvil_harness::Harness
+pub fn runvil_harness::HelpPage::title(&self) -> core::option::Option<&str>
+pub fn runvil_harness::HelpPages::get(&self, key: &str) -> core::option::Option<&runvil_harness::HelpPage>
+pub fn runvil_harness::HelpPages::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &runvil_harness::HelpPage)>
+pub fn runvil_harness::HelpPages::new(pages: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_harness::Host::builder(prompts: alloc::sync::Arc<dyn runvil_harness::PromptFinder>) -> runvil_harness::HostBuilder
 pub fn runvil_harness::Host::check_prompt(&self, prompt: &runvil_harness::Prompt) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_harness::Host::from_plugins(plugins: alloc::sync::Arc<runvil_harness::PluginSet>) -> runvil_harness::SharedHostBuilder
@@ -423,6 +431,7 @@ pub fn runvil_harness::harness::Timer::now(&self) -> runvil_types::Timestamp { .
 pub fn runvil_harness::harness::Timer::sleep(&self, duration: core::time::Duration) -> runvil_types::BoxFuture<'static, ()>
 pub fn runvil_harness::harness::make_recorder_error(cause: impl core::convert::Into<alloc::boxed::Box<dyn core::error::Error + core::marker::Send + core::marker::Sync>>) -> runvil_types::Error
 pub fn runvil_harness::help(packs: &runvil_harness::PluginSet, scopes: &[runvil_harness::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_harness::help_with_pages(packs: &runvil_harness::PluginSet, scopes: &[runvil_harness::HelpScope<'_>], pages: &runvil_harness::HelpPages) -> core::result::Result<alloc::string::String, runvil_types::Error>
 pub fn runvil_harness::ids::AbandonReason::why(self) -> &'static str
 pub fn runvil_harness::ids::ChainId::child(&self, index: u32) -> Self
 pub fn runvil_harness::ids::ChainId::entry(&self, index: u32) -> alloc::string::String
@@ -555,6 +564,9 @@ pub mod runvil_harness::prompt
 pub mod runvil_harness::vfs
 pub runvil_harness::FileSource::CallerManaged
 pub runvil_harness::FileSource::PrivateMemory
+pub runvil_harness::HelpPage::body: alloc::string::String
+pub runvil_harness::HelpPage::keywords: alloc::vec::Vec<alloc::string::String>
+pub runvil_harness::HelpPage::summary: alloc::string::String
 pub runvil_harness::HelpScope::All
 pub runvil_harness::HelpScope::Engine
 pub runvil_harness::HelpScope::Index
@@ -1078,6 +1090,8 @@ pub runvil_harness::vfs::VfsOutcome::Unit
 pub runvil_harness::vfs::Writability::ReadOnly
 pub runvil_harness::vfs::Writability::ReadWrite
 pub struct runvil_harness::Harness { /* private fields */ }
+pub struct runvil_harness::HelpPage { .. }
+pub struct runvil_harness::HelpPages(/* private fields */)
 pub struct runvil_harness::Host { /* private fields */ }
 pub struct runvil_harness::HostBuilder { /* private fields */ }
 pub struct runvil_harness::PluginSet { /* private fields */ }

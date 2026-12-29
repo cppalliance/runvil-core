@@ -14,8 +14,9 @@ use crate::spec::Definition;
 
 /// The Pack's name and description. Its name is `runvil/std`, so its
 /// Pack id is `std`, and a prompt reaches its tools as `std/<name>`.
-pub(crate) const INFO: PackInfo =
-    PackInfo::new("runvil/std").description("Read, write, search, and delete files");
+pub(crate) const INFO: PackInfo = PackInfo::new("runvil/std")
+    .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
+    .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")));
 
 /// One run's instance of the Pack: the definitions the Plugin parsed when
 /// it loaded, which every run shares.

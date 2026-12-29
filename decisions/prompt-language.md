@@ -2,7 +2,7 @@
 
 ## A prompt can also be a tool
 
-One [prompt language](../docs/language.md) covers pipelines, tool loops and chats because a single section can combine them. Even one Lua block is a complete body. A leading document title is optional: front matter already supplies the prompt's identity.
+One [prompt language](../help/manual/index.md) covers pipelines, tool loops and chats because a single section can combine them. Even one Lua block is a complete body. A leading document title is optional: front matter already supplies the prompt's identity.
 
 Reject unknown keys on load rather than silently ignoring a typo. Direct deserialization and file parsing must agree on declarations so a Host can inspect a prompt before running it. Restrict names to a grammar that fits model providers as well as MCP, letting a Host publish the same identifier unchanged. The Host owns uniqueness across its catalog. Keep a separate display title, reject padding rather than silently trimming it, and accept it in one place to avoid competing titles.
 

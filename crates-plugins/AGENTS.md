@@ -1,6 +1,6 @@
 # Plugins
 
-Plugins depend only on the Plugin API and crates inside their own directory; never on core crates or other Plugins.
+At runtime, Plugins depend only on the Plugin API and crates inside their own directory. Build scripts may share the help metadata parser to embed each Pack's overview and tool notes.
 
 Trust in a Plugin never extends to remote servers or their output.
 

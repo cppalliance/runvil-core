@@ -15,7 +15,7 @@ fn docs(set: &PluginSet, words: &[&str]) -> String {
         .iter()
         .map(|word| (*word).to_owned())
         .collect::<Vec<_>>();
-    render(set, &topics).unwrap()
+    render(set, &topics, None).unwrap()
 }
 
 #[test]
@@ -27,14 +27,21 @@ fn aliases_share_pages_without_duplicates() {
         for alias in aliases {
             assert_eq!(docs(&set, &[alias]), expected, "{alias}");
         }
-        assert_eq!(docs(&set, aliases), expected, "{key}");
+        if !aliases.is_empty() {
+            assert_eq!(docs(&set, aliases), expected, "{key}");
+        }
     }
     assert_eq!(docs(&set, &["help"]), docs(&set, &[]));
     let core = runvil_harness::help(&set, &[HelpScope::Index]).unwrap();
     assert!(docs(&set, &["index", "index"]).starts_with(&core));
+    assert!(!core.contains("- `agent`"));
+    assert!(docs(&set, &[]).contains("- `agent`"));
     assert_eq!(
         docs(&set, &["model-card"]),
-        include_str!("../../../../../docs/model-card.md")
+        runvil_help_pages::embedded()
+            .get("agent/model-card")
+            .unwrap()
+            .body
     );
     let replay = docs(&set, &["replay"]);
     for key in [
@@ -52,9 +59,51 @@ fn aliases_share_pages_without_duplicates() {
     assert_eq!(
         docs(
             &set,
-            &["runvil/cli", "replay", "all", "runvil_replay", "engine/var"]
+            &[
+                "runvil/cli",
+                "replay",
+                "all",
+                "runvil_replay",
+                "reference/var"
+            ]
         ),
         docs(&set, &["all"])
+    );
+}
+
+#[test]
+fn supplied_agent_pages_drive_navigation_aliases_and_generated_commands() {
+    let (set, _) = PluginSet::builder().build();
+    let mut input = runvil_help_pages::embedded()
+        .iter()
+        .map(|(key, page)| {
+            (
+                key.to_owned(),
+                format!("---\nsummary: Original\n---\n{}", page.body),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for key in ["agent", "agent/jobs", "agent/extra"] {
+        input.insert(
+            key.into(),
+            format!("---\nsummary: Browse {key}\nkeywords: [hidden-word]\n---\n# Edited {key}\n"),
+        );
+    }
+    let pages = HelpPages::new(input).unwrap();
+    let query = |topic: &str| render(&set, &[topic.to_owned()], Some(&pages)).unwrap();
+    let index = query("agent");
+    assert!(index.starts_with("# Edited agent\n"));
+    assert!(index.contains("Browse agent/jobs"));
+    assert!(!index.contains("hidden-word"));
+    assert_eq!(query("agent/extra"), "# Edited agent/extra\n");
+    let jobs = query("agent/jobs");
+    assert!(jobs.contains("# Edited agent/jobs"));
+    assert!(jobs.contains("## Daemon arguments"));
+    assert_eq!(jobs, query("get-job"));
+    assert_eq!(jobs, query("jobs"));
+    assert_eq!(
+        suggestion("agent/extr", &pages).as_deref(),
+        Some("agent/extra")
     );
 }
 
@@ -62,10 +111,10 @@ fn aliases_share_pages_without_duplicates() {
 fn practices_replays_the_saved_edit_verbatim() {
     let (set, _) = PluginSet::builder().build();
     assert_eq!(
-        docs(&set, &["practices"]),
-        runvil_harness::help(&set, &[HelpScope::Topic("practices")]).unwrap()
+        docs(&set, &["guide/practices"]),
+        runvil_harness::help(&set, &[HelpScope::Topic("guide/practices")]).unwrap()
     );
-    for topic in ["practices", "all"] {
+    for topic in ["guide/practices", "all"] {
         let page = docs(&set, &[topic]);
         assert!(page.contains("runvil replay 1 digest.md --until-after Summarize"));
     }
@@ -74,7 +123,7 @@ fn practices_replays_the_saved_edit_verbatim() {
 #[test]
 fn every_command_tool_and_option_resolves() {
     let (set, _) = PluginSet::builder().build();
-    let index = docs(&set, &[]);
+    let index = docs(&set, &["agent"]);
     for op in operations() {
         assert!(index.contains(&format!("`{}`", op.name)));
         let tool = op.tool_name();
@@ -98,13 +147,19 @@ fn mixed_topics_validate_misses_before_rendering() {
     for (bad, suggestion) in [
         ("replai", "replay"),
         ("runvil_inspec", "runvil_inspect"),
-        ("engine/model", "engine/models"),
+        ("reference/model", "reference/models"),
+        ("manual/sectons", "manual/sections"),
+        ("agent/replai", "agent/replay"),
     ] {
-        let err = render(&set, &["all".into(), "jobs".into(), bad.into()]).unwrap_err();
+        let err = render(&set, &["all".into(), "jobs".into(), bad.into()], None).unwrap_err();
         assert_eq!(err.facts[&ErrorFact::Name], bad);
         assert_eq!(err.facts[&ErrorFact::Reason], "help_scope");
         assert!(err.message.contains(&format!("`{suggestion}`")), "{err}");
-        assert!(err.prose.contains("engine") && err.prose.contains("jobs"));
+        assert_eq!(
+            err.prose,
+            format!("Unknown help topic `{bad}`. Try `{suggestion}`.")
+        );
+        assert!(!docs(&set, &[suggestion]).is_empty());
     }
 }
 
@@ -145,7 +200,7 @@ fn exact_pack_and_tool_names_win_and_core_keeps_deduplicating() {
         docs(
             &set,
             &[
-                "engine/var",
+                "reference/var",
                 "std/read",
                 "replay",
                 "engine",
@@ -190,13 +245,13 @@ fn slash_alias_checks_the_full_tool_name_and_propagates_catalog_errors() {
         runvil_harness::help(&set, &[HelpScope::Topic("runvil/cli")]).unwrap()
     );
     assert!(page.contains("Vendor tool"));
-    let nested = render(&set, &["runvil/nested/cli".into()]).unwrap_err();
+    let nested = render(&set, &["runvil/nested/cli".into()], None).unwrap_err();
     assert_eq!(nested.facts[&ErrorFact::Name], "runvil/nested/cli");
     assert_ne!(docs(&set, &["runvil/cli"]), docs(&set, &["agent/cli"]));
     let (broken, _) = PluginSet::builder()
         .with_plugin(runvil_plugin_sdk::entry::<Alias<true>>)
         .build();
-    let error = render(&broken, &["runvil/cli".into()]).unwrap_err();
+    let error = render(&broken, &["runvil/cli".into()], None).unwrap_err();
     assert_eq!(error, broken.pack_catalog("runvil").unwrap_err());
 }
 

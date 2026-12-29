@@ -420,7 +420,7 @@ fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() 
     assert!(reports[0].failures().is_empty(), "{reports:?}");
     let library = already_loaded(&lib).expect("the set holds the library open");
 
-    let index = runvil_harness::help(&set, &[]).expect("index renders");
+    let index = runvil_harness::help(&set, &["plugins".into()]).expect("Pack index renders");
     assert!(index.contains("`fixture/test` (`uses: [fixture/test]`"));
     assert!(index.contains("`test/hello`"));
     assert!(index.contains("Request `test`"));

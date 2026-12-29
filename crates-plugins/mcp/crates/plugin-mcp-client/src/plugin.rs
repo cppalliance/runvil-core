@@ -282,10 +282,8 @@ impl Plugin for Mcp {
     const NAME: &'static str = "mcp";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     const PACKS: &'static [PackInfo] = &[PackInfo::new("runvil/mcp")
-        .description(
-            "Use MCP tools, resources, prompts and completions from Lua. Offer selected tools to models.",
-        )
-        .help(include_str!("../../../docs/plugin-mcp.md"))];
+        .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
+        .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")))];
 
     fn load(resources: &str) -> Result<Self, Refusal> {
         Self::load_with_clock(resources, Arc::new(RealClock::new()))

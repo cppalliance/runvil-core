@@ -695,7 +695,7 @@ fn doc_cli_renders_as_builtin_pack() {
         .unwrap();
     assert_eq!(doc_out.status.code(), Some(0));
     let doc_text = String::from_utf8(doc_out.stdout).unwrap();
-    assert!(doc_text.contains("# `runvil/cli`"), "{doc_text}");
+    assert!(doc_text.contains("runvil hello.md"), "{doc_text}");
     assert!(doc_text.contains("--role <ROLE=MODEL>"), "{doc_text}");
 }
 

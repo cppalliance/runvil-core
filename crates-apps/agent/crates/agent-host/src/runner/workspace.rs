@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -550,6 +551,8 @@ pub struct WorkspaceInfo {
     pub directory: PathBuf,
     /// Name of the loaded manifest if one was present.
     pub config: Option<String>,
+    /// Task ceiling at open, before applying the application's limit.
+    pub max_concurrency: Option<NonZeroUsize>,
     /// Sorted filenames accepted as entry names, including helpers.
     pub prompts: Vec<String>,
     /// Merged role bindings before request overrides.
@@ -659,6 +662,7 @@ impl Workspace {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Manifest {
+    max_concurrency: Option<NonZeroUsize>,
     models: BTreeMap<String, String>,
     plugins: Option<Plugins>,
     mcp: Option<Servers>,
@@ -882,6 +886,7 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
     let info = WorkspaceInfo {
         directory: dir.to_owned(),
         config: toml.map(|_| "runvil.toml".into()),
+        max_concurrency: config.max_concurrency,
         prompts,
         models,
         plugins,
@@ -1040,6 +1045,13 @@ mod tests {
             assert!(restricted.remove("runvil/rag"));
             assert!(!restricted.remove("vendor/private"));
             assert!(!restricted.remove("runvil/mcp"));
+        }
+    }
+
+    #[test]
+    fn workspace_concurrency_requires_a_positive_integer() {
+        for invalid in ["0", "-1", "1.5", "'20'"] {
+            assert!(manifest(Some(&format!("max_concurrency = {invalid}"))).is_err());
         }
     }
 

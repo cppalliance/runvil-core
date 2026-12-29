@@ -271,7 +271,7 @@ impl Plugin for Bashkit {
 
     fn tool_help(&self, pack: &str, tool: &str) -> &str {
         if pack == pack::INFO.name && tool == pack::SHELL {
-            include_str!("../../../docs/tools/shell.md")
+            include_str!(concat!(env!("OUT_DIR"), "/tools/shell.md"))
         } else {
             ""
         }
@@ -312,9 +312,9 @@ mod tests {
     }
 
     #[test]
-    fn pack_help_is_empty_and_tool_help_documents_only_bash_shell() {
+    fn pack_help_and_shell_notes_are_embedded() {
         let loaded = loaded();
-        assert_eq!(loaded.pack_help(PACK), Ok(String::new()));
+        assert!(loaded.pack_help(PACK).unwrap().starts_with("# "));
 
         let help = loaded
             .tool_help(PACK, "shell")

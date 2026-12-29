@@ -31,9 +31,9 @@ const PACK_NAME: &str = "runvil/web";
 /// id is `web`, and a prompt reaches its tools as `web/fetch` and
 /// `web/search`.
 const INFO: PackInfo = PackInfo::new(PACK_NAME)
-    .description("Search the web and fetch pages")
+    .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
     .lua_prelude(include_str!("web.lua"))
-    .help(include_str!("../../../docs/plugin-web.md"));
+    .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")));
 
 /// The fetch tool's name within the Pack, the last segment of its Lua id.
 const FETCH: &str = "fetch";
@@ -202,9 +202,9 @@ impl Plugin for Web {
             return "";
         }
         match tool {
-            DOWNLOAD => include_str!("../../../docs/tools/download.md"),
-            FETCH => include_str!("../../../docs/tools/fetch.md"),
-            SEARCH => include_str!("../../../docs/tools/search.md"),
+            DOWNLOAD => include_str!(concat!(env!("OUT_DIR"), "/tools/download.md")),
+            FETCH => include_str!(concat!(env!("OUT_DIR"), "/tools/fetch.md")),
+            SEARCH => include_str!(concat!(env!("OUT_DIR"), "/tools/search.md")),
             _ => "",
         }
     }

@@ -78,7 +78,11 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-host") => Family::Host,
         Some("crates-speech") => Family::Speech,
         _ if matches!(package, "runvil-types" | "runvil-vfs") => Family::Shared,
-        _ if package == "runvil-plugin" || ENGINE_CONTRACTS.contains(&package) => Family::Contract,
+        _ if matches!(package, "runvil-plugin" | "runvil-help-pages")
+            || ENGINE_CONTRACTS.contains(&package) =>
+        {
+            Family::Contract
+        }
         _ if package.starts_with("plugin-") => Family::Plugin,
         _ if package.starts_with("build-") => Family::Build,
         _ => Family::Unaffiliated,
@@ -220,7 +224,9 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
 
     if from == Family::Contract {
         let allowed = match package.package.as_str() {
-            name if ENGINE_CONTRACTS.contains(&name) => dep.package == "runvil-types",
+            name if ENGINE_CONTRACTS.contains(&name) || name == "runvil-help-pages" => {
+                dep.package == "runvil-types"
+            }
             "runvil-plugin" => matches!(
                 dep.package.as_str(),
                 "runvil-types" | "runvil-vfs" | "runvil-prelude"

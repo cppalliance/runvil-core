@@ -735,6 +735,7 @@ dependencies = [
  "rand 0.9.5",
  "runvil-context",
  "runvil-engine",
+ "runvil-help-pages",
  "runvil-plugin",
  "runvil-plugin-sdk",
  "runvil-plugin-sys",
@@ -1996,6 +1997,15 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "runvil-help-pages"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

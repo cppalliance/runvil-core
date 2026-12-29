@@ -14,6 +14,17 @@ def names(f):
     return [x["Ident"][0] for x in f["item_meta"]["name"] if "Ident" in x]
 
 
+def page_body(path: Path) -> bytes:
+    # The Rust build validates YAML. Independently locate the exact body bytes.
+    with path.open("rb") as source:
+        if source.readline().rstrip(b"\r\n") != b"---":
+            raise ValueError(f"{path}: missing opening YAML delimiter")
+        for line in source:
+            if line.rstrip(b"\r\n") == b"---":
+                return source.read()
+    raise ValueError(f"{path}: missing closing YAML delimiter")
+
+
 def specialize(folder: Path) -> str:
     data = json.loads((folder / "runvil_prompt.llbc").read_bytes())
     if data["has_errors"]:
@@ -82,16 +93,23 @@ def specialize(folder: Path) -> str:
         return run(f)
 
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    docs = root / "docs"
-    if api("engine_help").encode() != (docs / "language.md").read_bytes():
-        raise ValueError("language reference mismatch")
+    help_root = root / "help"
+    if api("engine_help").encode() != page_body(help_root / "manual/index.md"):
+        raise ValueError("engine_help differs from the body of help/manual/index.md")
     pages = {}
-    for p in (docs / "engine").glob("*.md"):
-        body = p.read_bytes()
+    for p in (help_root / "reference").glob("*.md"):
+        if p.name == "index.md":
+            continue
+        body = page_body(p)
         if body in pages:
-            raise ValueError("ambiguous page contents")
+            raise ValueError(f"{p}: identical body to {pages[body]}.md")
         pages[body] = p.stem
-    entries = [(name, pages[body.encode()]) for name, body in api("engine_global_docs")]
+    entries = []
+    for name, body in api("engine_global_docs"):
+        page = pages.get(body.encode())
+        if page is None:
+            raise ValueError(f"{name}: embedded bytes match no help/reference page body")
+        entries.append((name, page))
     fmt = lambda s: json.dumps(s, ensure_ascii=False)
     rows = ",\n   ".join(f"({fmt(key)}, {fmt(page)})" for key, page in entries)
     return ("def pages : List (String × String) :=\n  [" + rows + "]\n\n"

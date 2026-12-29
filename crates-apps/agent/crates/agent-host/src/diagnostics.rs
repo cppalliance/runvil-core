@@ -16,7 +16,7 @@ use self::hints::Stage;
 use crate::redact::Redactor;
 use crate::runner::{HostError, HostFailure};
 
-/// Closed set of process exit codes documented in `docs/cli.md`.
+/// Closed set of process exit codes documented in `help/agent/cli.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitKind {

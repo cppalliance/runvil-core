@@ -620,13 +620,18 @@ fn help_queries_each_catalog_and_named_note_once_per_request() {
         let pack = HelpScope::Topic("left");
         for scopes in [
             &[][..],
+            &[HelpScope::Topic("plugins")],
             &[pack],
             &[HelpScope::All],
             &[tool, tool],
             &[tool, pack, HelpScope::Index, HelpScope::All],
         ] {
             let text = help(&set, scopes).unwrap();
-            assert!(text.contains("`left/read`"));
+            if scopes.is_empty() {
+                assert!(text.contains("`plugins`"));
+            } else {
+                assert!(text.contains("`left/read`"));
+            }
             let mut c = counts.lock().unwrap();
             let actual = (
                 std::mem::take(&mut c.catalogs),
@@ -645,7 +650,11 @@ fn help_uses_the_load_even_when_packs_would_refuse_and_reports_do_not_delay_unlo
     let (set, reports) = PluginSet::builder()
         .with_plugin(sdk::entry::<Fixture<false>>)
         .build();
-    assert!(help(&set, &[]).unwrap().contains("`left/read`"));
+    assert!(
+        help(&set, &["plugins".into()])
+            .unwrap()
+            .contains("`left/read`")
+    );
     let pack = help(&set, &[HelpScope::Topic("left")]).unwrap();
     assert!(pack.contains("Left capabilities") && pack.contains("Read the execution id."));
     let tool = help(&set, &[HelpScope::Topic("left/read")]).unwrap();

@@ -36,10 +36,8 @@ impl Plugin for Lexical {
     const NAME: &'static str = "lexical";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     const PACKS: &'static [PackInfo] = &[PackInfo::new("runvil/lexical")
-        .description(
-            "Deterministic text normalization, tokenization, fuzzy matching, chunking, BM25, and TF-IDF deduplication",
-        )
-        .help(include_str!("../../../docs/plugin-lexical.md"))];
+        .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
+        .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")))];
 
     fn load(_resources: &str) -> Result<Lexical, Refusal> {
         Ok(Lexical)
@@ -99,18 +97,12 @@ mod tests {
         let loaded = testing::load::<Lexical>().expect("plugin loads");
         assert_eq!(loaded.name(), "lexical");
         assert_eq!(loaded.version(), env!("CARGO_PKG_VERSION"));
-        let packs: Vec<(&str, &str)> = loaded
-            .packs()
-            .iter()
-            .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-            .collect();
-        assert_eq!(
-            packs,
-            [(
-                "runvil/lexical",
-                "Deterministic text normalization, tokenization, fuzzy matching, chunking, BM25, and TF-IDF deduplication"
-            )]
-        );
+        let packs = loaded.packs();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].name, "runvil/lexical");
+        let summary = &packs[0].description;
+        assert!(!summary.trim().is_empty());
+        assert!(!summary.contains(['\r', '\n']));
         assert_eq!(loaded.unload(), RV_OK);
     }
 

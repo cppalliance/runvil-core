@@ -1,8 +1,10 @@
 import Runvil.«crates-engine».«runvil-lua».src.prelude.Install
 
 /-!
-Each page is identified by byte equality to a distinct docs/engine file.
-The second component is that file's stem, independent of the lookup key.
+The extractor compares engine_help with the body of help/manual/index.md.
+It identifies each global by matching the embedded bytes after the closing
+YAML delimiter in a distinct help/reference page, excluding the directory index.
+The second component is the matched file's stem, independent of the lookup key.
 -/
 namespace Runvil.Help
 
@@ -47,7 +49,7 @@ theorem ordered : (pages.map Prod.fst).Pairwise (· < ·) := by
   decide
 
 /-- A caller searching by exact global name gets the corresponding Markdown
-file. Names reserved solely for Lua have no Engine page. -/
+body. Names reserved solely for Lua have no Engine page. -/
 theorem lookup (key : String) :
     pages.find? (fun p => p.1 == key) = if key ∈ globals then some (key, key) else none := by
   rw [complete.1]

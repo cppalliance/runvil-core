@@ -120,7 +120,7 @@ pub use effect_loop::RunControl;
 pub use harness::{
     BrokerSource, FileSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink,
 };
-pub use help::{HelpScope, help};
+pub use help::{HelpPages, HelpScope, help, help_with_pages};
 pub use history::{LiveServices, Replay, RunHistory, RunModels};
 pub use host::{Host, HostBuilder, SharedHostBuilder};
 pub use host_plugins::{
@@ -128,3 +128,4 @@ pub use host_plugins::{
     PluginSet, PluginSetBuilder, PluginSource,
 };
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};
+pub use runvil_help_pages::Page as HelpPage;

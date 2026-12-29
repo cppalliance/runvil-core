@@ -34,8 +34,8 @@ impl Plugin for Urls {
     const NAME: &'static str = "urls";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     const PACKS: &'static [PackInfo] = &[PackInfo::new("runvil/urls")
-        .description("Parses, serializes, validates, normalizes, and resolves RFC 3986 URLs")
-        .help(include_str!("../../../docs/plugin-urls.md"))];
+        .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
+        .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")))];
 
     fn load(_resources: &str) -> Result<Urls, Refusal> {
         Ok(Urls)
@@ -95,18 +95,12 @@ mod tests {
         let loaded = testing::load::<Urls>().unwrap();
         assert_eq!(loaded.name(), "urls");
         assert_eq!(loaded.version(), env!("CARGO_PKG_VERSION"));
-        let packs: Vec<(&str, &str)> = loaded
-            .packs()
-            .iter()
-            .map(|pack| (pack.name.as_str(), pack.description.as_str()))
-            .collect();
-        assert_eq!(
-            packs,
-            [(
-                "runvil/urls",
-                "Parses, serializes, validates, normalizes, and resolves RFC 3986 URLs"
-            )]
-        );
+        let packs = loaded.packs();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].name, "runvil/urls");
+        let summary = &packs[0].description;
+        assert!(!summary.trim().is_empty());
+        assert!(!summary.contains(['\r', '\n']));
         assert_eq!(loaded.unload(), RV_OK);
     }
 
@@ -123,7 +117,7 @@ mod tests {
         let loaded = testing::load::<Urls>().unwrap();
         assert_eq!(
             loaded.pack_help("runvil/urls").unwrap(),
-            include_str!("../../../docs/plugin-urls.md")
+            include_str!(concat!(env!("OUT_DIR"), "/index.md"))
         );
         assert_eq!(loaded.tool_help("runvil/urls", "any").unwrap(), "");
     }

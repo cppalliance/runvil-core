@@ -390,7 +390,7 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
         .build();
 
     // Pre-attachment `help(&set, ...)` shows all three Packs.
-    let full_index = crate::help(&set, &[]).expect("full help index");
+    let full_index = crate::help(&set, &["plugins".into()]).expect("full Pack index");
     assert!(full_index.contains("`acme/alpha`"));
     assert!(full_index.contains("`acme/beta`"));
     assert!(full_index.contains("`acme/offline`"));
@@ -400,7 +400,9 @@ fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
     let host = Host::from_plugins(set)
         .build_selected(&selected)
         .expect("selected Host builds");
-    let host_index = host.help(&[]).expect("selected Host index");
+    let host_index = host
+        .help(&["plugins".into()])
+        .expect("selected Host Pack index");
     assert!(host_index.contains("`acme/alpha`"));
     assert!(host_index.contains("`runvil/subagents`"));
     assert!(host_index.contains("`runvil/user`"));

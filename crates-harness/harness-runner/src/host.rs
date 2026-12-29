@@ -134,8 +134,8 @@ impl Host {
     ///
     /// # Errors
     /// Returns [`InvalidValue`](runvil_types::ErrorCode::InvalidValue) when
-    /// a [`HelpScope::Topic`] names no installed Pack or tool, listing valid
-    /// scopes in `prose`.
+    /// a [`HelpScope::Topic`] is unknown, suggesting a valid topic in `prose`.
+    /// An unavailable tool catalog returns its own error.
     pub fn help(&self, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
         crate::help::help(self.attached.plugin_set(), scopes)
     }

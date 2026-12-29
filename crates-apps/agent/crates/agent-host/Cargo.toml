@@ -16,6 +16,7 @@ mcp-plugin.workspace = true
 toml.workspace = true
 runvil-context.workspace = true
 runvil-harness.workspace = true
+runvil-help-pages = { path = "../../../../crates/runvil-help-pages" }
 runvil-host.workspace = true
 runvil-harness-journal.workspace = true
 runvil-plugin-sdk.workspace = true

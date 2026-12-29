@@ -74,7 +74,7 @@ fn classify_special_reason(
             ExitKind::UsageOrCheck,
             String::from("cli.unknown_help_scope"),
             String::from(
-                "List topics with `runvil doc` or `runvil_doc({})`. Try `quickstart`, `engine/language`, `jobs` or `replay`. Use `agent/replay` if a Pack owns the name.",
+                "List topics with `runvil doc` or `runvil_doc({})`. Try `quickstart`, `manual`, `jobs` or `replay`. Use `agent/replay` if a Pack owns the name.",
             ),
         )),
         "workspace" => Some((

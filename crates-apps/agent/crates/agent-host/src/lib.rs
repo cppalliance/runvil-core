@@ -62,6 +62,7 @@ pub use crate::runner::configured_journal_path;
 pub use crate::runner::execute;
 pub use crate::runner::execute_shared;
 pub use crate::runner::render_help;
+pub use crate::runner::render_help_with_pages;
 pub use crate::runner::resolve_journal_path;
 pub use crate::trace::TraceTarget;
 pub use crate::version::BUILD_COMMIT;

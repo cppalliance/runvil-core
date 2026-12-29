@@ -74,6 +74,7 @@ pub(super) const FACADES: [Facade; 3] = [
             crate::engine_guards::ENGINE_DIR,
         ],
         public: &[
+            "runvil-help-pages",
             "runvil-types",
             "runvil-context",
             "runvil-vfs",

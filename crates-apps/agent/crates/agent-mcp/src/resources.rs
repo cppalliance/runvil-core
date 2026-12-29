@@ -1,5 +1,5 @@
 //! Read-only MCP resources (`resources/list`, `resources/templates/list`,
-//! `resources/read`) backed by `PluginSet::help`, `docs/model-card.md`, and
+//! `resources/read`) backed by Agent help and
 //! masked `agent-auth` role/provider status.
 
 use agent_host::{Diagnostic, ExitKind, PluginOptions, Redactor, SharedRuntime};
@@ -29,7 +29,7 @@ pub(crate) fn list_resource_templates() -> Vec<ResourceTemplate> {
     vec![
         ResourceTemplate::new("runvil://docs/{topic}", "Runvil help topic")
             .with_description(
-                "Try replay, jobs, mcp-server, workspaces, engine/models or std/read.",
+                "Try replay, jobs, mcp-server, workspaces, reference/models or std/read.",
             )
             .with_mime_type("text/markdown"),
     ]

@@ -648,15 +648,10 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
     let model_out = String::from_utf8(model.stdout).unwrap();
     let model_err = String::from_utf8(model.stderr).unwrap();
     assert_eq!(model.status.code(), Some(0), "{model_err}");
-    assert!(model_out.contains("# Operating `runvil` (Model Entry Card)"));
-    assert!(model_out.contains("# Runvil Help Index"));
-    assert!(model_out.contains("`runvil/engine` (request `engine`"));
-    assert!(model_out.contains("`engine/language`"));
-    assert!(model_out.contains("`engine/tools`"));
-    assert!(model_out.contains("`runvil/cli` (documentation only"));
-    for id in ["std", "urls", "lexical", "web"] {
-        assert!(model_out.contains(&format!("`runvil/{id}` (`uses: [{id}]`")));
-    }
+    let pages = runvil_help_pages::embedded();
+    let card = &pages.get("agent/model-card").unwrap().body;
+    assert!(model_out.starts_with(card));
+    assert!(model_out[card.len()..].starts_with(&pages.get("index").unwrap().body));
 
     let index = bin()
         .args(["doc", "--no-user-plugins", "--no-system-plugins"])
@@ -664,14 +659,25 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
         .unwrap();
     assert_eq!(index.status.code(), Some(0));
     let index_out = String::from_utf8(index.stdout).unwrap();
-    assert!(index_out.starts_with("# Runvil Help Index"));
+    for key in ["manual", "reference", "guide", "plugins", "agent"] {
+        assert!(index_out.contains(&format!("`{key}`")), "{key}");
+    }
+    let plugins = bin()
+        .args(["doc", "plugins", "--no-user-plugins", "--no-system-plugins"])
+        .output()
+        .unwrap();
+    assert!(plugins.status.success());
+    let cards = String::from_utf8(plugins.stdout).unwrap();
+    for id in ["std", "urls", "lexical", "web"] {
+        assert!(cards.contains(&format!("`uses: [{id}]`")));
+    }
 
     let subset = bin()
         .args([
             "doc",
-            "engine/language",
-            "engine/tools",
-            "engine/var",
+            "manual",
+            "reference/tools",
+            "reference/var",
             "urls",
             "std/read",
             "--no-user-plugins",
@@ -681,11 +687,10 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
         .unwrap();
     assert_eq!(subset.status.code(), Some(0));
     let subset_out = String::from_utf8(subset.stdout).unwrap();
-    assert!(subset_out.contains("# `engine/language`"));
-    assert!(subset_out.contains("## Runvil Prompt Language Reference"));
-    assert!(subset_out.contains("# `engine/tools`"));
+    for key in ["manual", "reference/tools", "reference/var"] {
+        assert!(subset_out.contains(&pages.get(key).unwrap().body), "{key}");
+    }
     assert!(subset_out.contains("tools.offer"));
-    assert!(subset_out.contains("# `engine/var`"));
     assert!(subset_out.contains("# `runvil/urls` (`uses: [urls]`)"));
     assert!(subset_out.contains("urls.parse"));
     assert!(subset_out.contains("# `std/read` (wire name: `Read`)"));
@@ -694,7 +699,7 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
     let engine_dedup = bin()
         .args([
             "doc",
-            "engine/var",
+            "reference/var",
             "engine",
             "--no-user-plugins",
             "--no-system-plugins",
@@ -703,9 +708,9 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
         .unwrap();
     assert_eq!(engine_dedup.status.code(), Some(0));
     let engine_dedup_out = String::from_utf8(engine_dedup.stdout).unwrap();
-    assert!(engine_dedup_out.contains("### Runvil Prompt Language Reference"));
-    assert_eq!(engine_dedup_out.matches("## `engine/var`").count(), 1);
-    assert!(!engine_dedup_out.starts_with("# `engine/var`"));
+    assert!(engine_dedup_out.contains("## `manual`"));
+    assert_eq!(engine_dedup_out.matches("## `reference/var`").count(), 1);
+    assert!(!engine_dedup_out.starts_with(&pages.get("reference/var").unwrap().body));
 
     let full = bin()
         .args(["doc", "all", "--no-user-plugins", "--no-system-plugins"])
@@ -717,9 +722,9 @@ fn help_model_and_doc_subcommand_render_index_full_and_subsets() {
     assert!(full_out.contains("lexical.bm25"));
     assert!(full_out.contains("`web/fetch`"));
     assert!(full_out.contains("`web/search`"));
-    assert!(full_out.contains("### `runvil/cli` (documentation only)"));
+    assert!(full_out.contains(&pages.get("agent/cli").unwrap().body));
 
-    for unknown in ["no-such-scope", "engine/no-such-global"] {
+    for unknown in ["no-such-scope", "reference/no-such-global"] {
         let bad = bin()
             .args(["doc", unknown, "--no-user-plugins", "--no-system-plugins"])
             .output()
@@ -756,6 +761,34 @@ fn help_accepts_guessed_workflows_and_preserves_real_command_help() {
             .unwrap()
             .contains("--until-record")
     );
+}
+
+#[test]
+fn workspace_concurrency_uses_the_lower_explicit_ceiling() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("main.md"),
+        "---\nrunvil: 0\nname: test\ndescription: Test\n---\n\n## Run\n\n```lua\nreturn tostring(tasks.concurrency())\n```\n",
+    )
+    .unwrap();
+    for (manifest, args, expected) in [
+        ("", &[][..], "8"),
+        ("", &["--max-concurrency", "12"], "12"),
+        ("max_concurrency = 20", &[], "20"),
+        ("max_concurrency = 20", &["--max-concurrency", "12"], "12"),
+        ("max_concurrency = 3", &["--max-concurrency", "12"], "3"),
+    ] {
+        fs::write(dir.path().join("runvil.toml"), manifest).unwrap();
+        let output = bin()
+            .current_dir(dir.path())
+            .env_remove("RUNVIL_JOURNAL")
+            .args(["--workspace", ".", "main.md", "--offline", "--no-keyring"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+    }
 }
 
 #[test]

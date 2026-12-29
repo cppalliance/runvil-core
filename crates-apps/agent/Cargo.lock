@@ -52,6 +52,7 @@ dependencies = [
  "runvil-context",
  "runvil-harness",
  "runvil-harness-journal",
+ "runvil-help-pages",
  "runvil-host",
  "runvil-plugin-sdk",
  "runvil-types",
@@ -1149,6 +1150,7 @@ dependencies = [
  "rand 0.9.5",
  "runvil-context",
  "runvil-engine",
+ "runvil-help-pages",
  "runvil-plugin",
  "runvil-plugin-sys",
  "runvil-types",
@@ -2509,6 +2511,8 @@ name = "plugin-lexical"
 version = "0.3.0"
 dependencies = [
  "runvil-plugin-sdk",
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]
@@ -2523,6 +2527,7 @@ dependencies = [
  "runvil-plugin-sdk",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2",
  "tokio",
 ]
@@ -2538,6 +2543,7 @@ dependencies = [
  "runvil-plugin-sdk",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2",
  "tempfile",
  "tokenizers",
@@ -2554,6 +2560,7 @@ dependencies = [
  "runvil-plugin-sdk",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]
@@ -2566,6 +2573,7 @@ dependencies = [
  "runvil-plugin-sdk",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
  "tokio",
 ]
@@ -2576,6 +2584,8 @@ version = "0.1.0"
 dependencies = [
  "fluent-uri",
  "runvil-plugin-sdk",
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]
@@ -2594,6 +2604,7 @@ dependencies = [
  "runvil-plugin-sdk",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
@@ -3070,6 +3081,7 @@ dependencies = [
  "runvil-context",
  "runvil-harness",
  "runvil-harness-journal",
+ "runvil-help-pages",
  "runvil-host",
  "runvil-types",
  "serde",
@@ -3141,6 +3153,15 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "runvil-help-pages"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

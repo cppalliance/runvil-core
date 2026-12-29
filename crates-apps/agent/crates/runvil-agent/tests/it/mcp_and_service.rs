@@ -207,7 +207,8 @@ fn model_help_matches_cli_mcp_tool_and_resources() {
     // Compare the linked Engine's rendered topic, not a copy of sibling Markdown.
     for topic in [
         "index",
-        "engine/models",
+        "agent",
+        "reference/models",
         "models",
         "cli",
         "runvil/cli",
@@ -229,14 +230,19 @@ fn model_help_matches_cli_mcp_tool_and_resources() {
         let markdown = String::from_utf8(cli.stdout).unwrap();
         match topic {
             "index" => {
-                for key in ["engine/models", "mcp-server", "mcp-client"] {
+                for key in ["`reference`", "`agent`", "`plugins`"] {
                     assert!(markdown.contains(key), "missing {key} in the index");
                 }
             }
-            "cli" => assert!(markdown.contains("`runvil doc engine/models`")),
-            "engine/models" => assert!(markdown.starts_with("# `engine/models`")),
+            "agent" => assert!(
+                markdown.contains("agent/mcp-server") && markdown.contains("agent/mcp-client")
+            ),
+            "cli" => assert!(markdown.contains("`runvil doc reference/models`")),
+            "reference/models" => assert!(markdown.contains("models.get")),
             "models" => {
-                assert!(markdown.contains("runvil_models") && markdown.contains("engine/models"));
+                assert!(
+                    markdown.contains("runvil_models") && markdown.contains("reference/models")
+                );
             }
             "mcp" => assert!(markdown.contains("mcp:tool(")),
             "mcp-server" => {
@@ -248,7 +254,7 @@ fn model_help_matches_cli_mcp_tool_and_resources() {
             "replay" => assert!(
                 markdown.contains("until_record") && markdown.contains("\"step\":\"effect\"")
             ),
-            "all" => assert_eq!(markdown.matches("## `engine/models`\n").count(), 1),
+            "all" => assert_eq!(markdown.matches("## `reference/models`\n").count(), 1),
             _ => {}
         }
         let tool = request(

@@ -61,7 +61,7 @@ Two temporary mutations compiled without changing the projections tested. Droppi
 
 ## Fixed — the sys help page promised a nil index
 
-The [help page](../docs/engine/sys.md) recommended `sys.index or 0`. With no seed the lookup raises before the fallback. [The decision](../decisions/tasks-and-fanout.md) and [existing flow tests](../crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) require absence. The help now agrees with them. A new regression exercises the old expression and the corrected example with spawn zero and fanout one. [SectionJson.luaIndex](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes omission from a number through Lua lookup. Defaulting a missing index to zero breaks the proof. Runtime behavior is unchanged.
+The [help page](../help/reference/sys.md) recommended `sys.index or 0`. With no seed the lookup raises before the fallback. [The decision](../decisions/tasks-and-fanout.md) and [existing flow tests](../crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) require absence. The help now agrees with them. A new regression exercises the old expression and the corrected example with spawn zero and fanout one. [SectionJson.luaIndex](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes omission from a number through Lua lookup. Defaulting a missing index to zero breaks the proof. Runtime behavior is unchanged.
 
 ## Fixed — three Lua callbacks kept separate copies of the frame label
 
@@ -741,7 +741,7 @@ including across growing histories. The old compiled path fails the bound.
 
 ## Fixed — argument guide accepted null for a required default
 
-The [guide](../docs/engine/args.md) incorrectly said explicit null always
+The [guide](../help/reference/args.md) incorrectly said explicit null always
 takes the default. [Lean](Runvil/crates-engine/runvil-prompt/src/args/Traversal.lean)
 and the [Rust cases](../crates-engine/runvil-prompt/src/frontmatter-tests-args-check.rs)
 agree that required fields reject explicit null. A missing required field

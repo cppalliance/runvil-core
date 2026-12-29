@@ -186,7 +186,7 @@ pub struct RunRequest {
     pub workdir: Option<PathBuf>,
     /// Hard wall-clock timeout in seconds.
     pub timeout: Option<NonZeroU64>,
-    /// Optional per-run task concurrency ceiling (defaults to Runvil's built-in 8).
+    /// Application task ceiling. The smaller configured ceiling wins; neither set uses 8.
     pub max_concurrency: Option<NonZeroUsize>,
     /// Optional JSONL trace destination.
     pub trace: Option<TraceTarget>,
@@ -510,6 +510,31 @@ pub fn render_help(plugins: &PluginOptions, topics: &[String]) -> Result<String,
     SharedRuntime::new().render_help(plugins, topics)
 }
 
+/// Render a validated snapshot with only the linked Plugins. An empty query
+/// selects the index. This skips filesystem discovery and Host attachment.
+///
+/// # Errors
+/// Returns the first Plugin installation error or the original query error.
+pub fn render_help_with_pages(
+    pages: &runvil_harness::HelpPages,
+    topics: &[String],
+) -> Result<String, Error> {
+    let approved = install_help_plugins(Vec::new(), true).map_err(|errors| {
+        errors
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Error::setup("plugins", "Plugin installation failed"))
+    })?;
+    help::render(&approved.set, topics, Some(pages))
+}
+
+fn install_help_plugins(
+    files: Vec<crate::plugins::DiscoveredPluginFile>,
+    linked: bool,
+) -> Result<Arc<Approved>, Vec<Error>> {
+    Selection::new(files, linked)?.install(runvil_harness::harness::HostResources::new())
+}
+
 impl SharedRuntime {
     /// Create independent redaction rules for a new operation. Clones of
     /// this result share later additions only within that operation.
@@ -572,20 +597,16 @@ impl SharedRuntime {
                     true,
                 )
             })?;
-            Selection::new(discovered.files, discovered.load_builtins)
-                .and_then(|selection| {
-                    selection.install(runvil_harness::harness::HostResources::new())
-                })
-                .map_err(|errors| {
-                    HostFailure::new(
-                        plugin_failure(errors, None),
-                        redactor.clone(),
-                        String::new(),
-                        true,
-                    )
-                })?
+            install_help_plugins(discovered.files, discovered.load_builtins).map_err(|errors| {
+                HostFailure::new(
+                    plugin_failure(errors, None),
+                    redactor.clone(),
+                    String::new(),
+                    true,
+                )
+            })?
         };
-        help::render(&approved.set, topics)
+        help::render(&approved.set, topics, None)
             .map_err(|error| parse_failure(error, redactor, String::new(), true))
     }
 
@@ -1272,7 +1293,17 @@ async fn build_run_setup(
         Some(resources) => setup.resources(resources),
         None => setup,
     };
-    let setup = apply_max_concurrency(setup, env.request.max_concurrency);
+    let workspace_limit = match &env.request.origin {
+        Origin::Workspace(ws) => ws.info().max_concurrency,
+        _ => None,
+    };
+    let limit = env
+        .request
+        .max_concurrency
+        .into_iter()
+        .chain(workspace_limit)
+        .min();
+    let setup = apply_max_concurrency(setup, limit);
     Ok((setup, trace_recorder))
 }
 

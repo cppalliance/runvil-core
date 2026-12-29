@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use runvil_harness::{HelpScope, PluginSet, plugin::PackDescriptor};
+use runvil_harness::{HelpPages, HelpScope, PluginSet, plugin::PackDescriptor};
 use runvil_types::{Error, ErrorCode, ErrorFact, with_fact};
 use serde_json::Value;
 
@@ -11,16 +11,10 @@ use crate::{Operation, OperationOption, OptionKind, operation, operations};
 #[cfg(test)]
 mod tests;
 
-const GUIDES: &[(&str, &str)] = &[
-    ("model-card", include_str!("../../../../docs/model-card.md")),
-    ("cli", include_str!("../../../../docs/cli.md")),
-    ("mcp-server", include_str!("../../../../docs/mcp-server.md")),
-    ("mcp-client", include_str!("../../../../docs/mcp-client.md")),
-];
-
 // Words for a task and preferred pages for options shared by several commands.
 // Other options, verbs and tool names come straight from the operation catalog.
 const KEYWORDS: &[(&str, &[&str])] = &[
+    ("agent", &[]),
     ("index", &["help", "topics"]),
     (
         "model-card",
@@ -67,10 +61,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "headers",
         ],
     ),
-    (
-        "mcp-client",
-        &["client", "mcp", "outbound", "mcp-servers", "engine/mcp"],
-    ),
+    ("mcp-client", &["client", "mcp", "outbound", "mcp-servers"]),
     ("check", &["validate", "validation", "syntax"]),
     (
         "run",
@@ -184,9 +175,17 @@ fn agent_topic(raw: &str) -> Option<&'static str> {
         .map(|op| op.name)
 }
 
-fn resolve(set: &PluginSet, raw: &str) -> Result<Option<&'static str>, Error> {
+fn resolve<'a>(
+    set: &PluginSet,
+    raw: &'a str,
+    catalog: &HelpPages,
+) -> Result<Option<&'a str>, Error> {
     if let Some(topic) = raw.strip_prefix("agent/") {
-        return Ok(agent_topic(topic));
+        return Ok(if catalog.get(raw).is_some() {
+            Some(guide_topic(topic))
+        } else {
+            agent_topic(topic)
+        });
     }
     let Some(topic) = agent_topic(raw) else {
         return Ok(None);
@@ -209,7 +208,29 @@ fn resolve(set: &PluginSet, raw: &str) -> Result<Option<&'static str>, Error> {
     Ok(Some(topic))
 }
 
-pub(super) fn render(set: &PluginSet, topics: &[String]) -> Result<String, Error> {
+// A workflow and its command share one page, including generated arguments.
+fn guide_topic(name: &str) -> &str {
+    match name {
+        "workspaces" => "open",
+        "jobs" => "get-job",
+        _ => name,
+    }
+}
+
+fn article<'a>(catalog: &'a HelpPages, key: &str) -> Result<&'a runvil_help_pages::Page, Error> {
+    catalog.get(key).ok_or_else(|| {
+        let mut error = Error::setup("help", format!("missing page `{key}`"));
+        error.prose = format!("Missing help page `{key}`. Restore the page and try again.");
+        with_fact(error, ErrorFact::Path, key)
+    })
+}
+
+pub(super) fn render(
+    set: &PluginSet,
+    topics: &[String],
+    supplied: Option<&HelpPages>,
+) -> Result<String, Error> {
+    let catalog = supplied.unwrap_or_else(|| runvil_help_pages::embedded());
     let mut scopes = Vec::new();
     let mut pages = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -217,7 +238,7 @@ pub(super) fn render(set: &PluginSet, topics: &[String]) -> Result<String, Error
         scopes.push(HelpScope::Index);
     }
     for raw in topics.iter().filter(|raw| seen.insert(raw.as_str())) {
-        match resolve(set, raw)? {
+        match resolve(set, raw, catalog)? {
             None => scopes.push(HelpScope::from(raw.as_str())),
             Some("index") => scopes.push(HelpScope::Index),
             Some(page) if !pages.contains(&page) => pages.push(page),
@@ -230,62 +251,54 @@ pub(super) fn render(set: &PluginSet, topics: &[String]) -> Result<String, Error
     let mut out = if scopes.is_empty() {
         String::new()
     } else {
-        runvil_harness::help(set, &scopes).map_err(help_error)?
+        match supplied {
+            Some(pages) => runvil_harness::help_with_pages(set, &scopes, pages),
+            None => runvil_harness::help(set, &scopes),
+        }
+        .map_err(|error| help_error(error, catalog))?
     };
     if scopes.contains(&HelpScope::Index) {
-        out.push_str("\n## Agent commands\n");
-        out.push_str(&index());
+        let _ = writeln!(out, "- `agent` - {}", article(catalog, "agent")?.summary);
     }
-    let all = scopes.contains(&HelpScope::All);
-    if all {
+    if scopes.contains(&HelpScope::All) {
         pages.clear();
-        pages.extend(GUIDES.iter().map(|&(name, _)| name));
+        pages.push("agent");
+        pages.extend(catalog.iter().filter_map(|(key, _)| {
+            let name = guide_topic(key.strip_prefix("agent/")?);
+            operation(name).is_none().then_some(name)
+        }));
         pages.extend(operations().iter().map(|op| op.name));
-    } else if scopes.iter().any(|s| {
-        matches!(
-            s,
-            HelpScope::Engine | HelpScope::Topic("runvil/engine" | "engine/models")
-        )
-    }) {
-        out.push_str("\nFor available model IDs and role bindings, request `models` (`agent/models` if a Pack owns the name).\n");
     }
     for name in pages {
         if !out.is_empty() {
             out.push_str("\n---\n\n");
         }
-        if let Some(op) = operation(name) {
-            reference(&mut out, op);
-        } else if let Some(&(_, guide)) = GUIDES.iter().find(|&&(key, _)| key == name) {
-            if name == "cli" {
-                out.push_str(if all { "### " } else { "# " });
-                out.push_str("`runvil/cli` (documentation only)\n\n");
-            }
-            out.push_str(guide);
+        if name == "agent" {
+            index(&mut out, catalog)?;
+        } else if let Some(op) = operation(name) {
+            reference(&mut out, op, catalog)?;
+        } else {
+            out.push_str(&article(catalog, &format!("agent/{name}"))?.body);
         }
     }
     Ok(out)
 }
 
-fn index() -> String {
-    let mut text = String::from(
-        "\nUse `runvil doc TOPIC`, `runvil_doc({\"topics\":[\"TOPIC\"]})` or `runvil://docs/TOPIC`.\n\n\
-         - Write a `prompt`: `quickstart` (`model-card`), `engine/language`, `practices`.\n\
-         - `validate` with `check`. `offline` runs Lua and can write. See `workspaces` for a directory.\n\
-         - `debug`: record, inspect a breakpoint, `step` or `continue` with `replay`.\n\
-         - `jobs`: status, cancellation and retry keys for lost replies. MCP Tasks are optional.\n\
-         - `models` lists IDs. `engine/models` explains Lua.\n\
-         - `mcp-server` connects editors. `mcp` calls other servers from Lua (`mcp-client` settings).\n\
-         - `cli` or `runvil/cli` (documentation only). Try a verb, tool (`runvil_replay`) or option (`until_before`). Use `agent/replay` if a Pack has the same name.\n\n\
-         Commands:",
-    );
+fn index(text: &mut String, catalog: &HelpPages) -> Result<(), Error> {
+    text.push_str(&article(catalog, "agent")?.body);
+    text.push('\n');
+    for (key, page) in catalog.iter().filter(|(key, _)| key.starts_with("agent/")) {
+        let _ = writeln!(text, "- `{key}`: {}", page.summary);
+    }
+    text.push_str("\nCommands:");
     for op in operations() {
         let _ = write!(text, " `{}`", op.name);
     }
     text.push('\n');
-    text
+    Ok(())
 }
 
-fn reference(out: &mut String, op: &Operation) {
+fn reference(out: &mut String, op: &Operation, catalog: &HelpPages) -> Result<(), Error> {
     let tool = op.tool_name();
     let _ = writeln!(
         out,
@@ -293,9 +306,9 @@ fn reference(out: &mut String, op: &Operation) {
         op.title, op.name, op.description
     );
     match op.name {
-        "open" => out.push_str(include_str!("../../../../docs/workspaces.md")),
-        "replay" => out.push_str(include_str!("../../../../docs/replay.md")),
-        "get-job" => out.push_str(include_str!("../../../../docs/jobs.md")),
+        "open" => out.push_str(&article(catalog, "agent/workspaces")?.body),
+        "replay" => out.push_str(&article(catalog, "agent/replay")?.body),
+        "get-job" => out.push_str(&article(catalog, "agent/jobs")?.body),
         _ => {
             let (args, json, notes) = example(op.name);
             let _ = writeln!(
@@ -329,6 +342,7 @@ fn reference(out: &mut String, op: &Operation) {
         }
         out.push('\n');
     }
+    Ok(())
 }
 
 fn cli_argument(option: &OperationOption) -> String {
@@ -362,7 +376,7 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "models" => (
             "--provider openai",
             r#"{"provider":"openai"}"#,
-            "Use `runvil models` locally. Choose an available `endpoint/model` for `model`, or bind `roles` such as `{\"fast\":\"gemini/gemini-2.5-flash\"}`. Use `runvil_models({\"discover\":false})` for current bindings only. For Lua selection and reasoning controls request `engine/models`.",
+            "Use `runvil models` locally. Choose an available `endpoint/model` for `model`, or bind `roles` such as `{\"fast\":\"gemini/gemini-2.5-flash\"}`. Use `runvil_models({\"discover\":false})` for current bindings only. For Lua selection and reasoning controls request `reference/models`.",
         ),
         "inspect" => (
             "7 --journal runs.db --manifest --rounds --tail 3",
@@ -398,33 +412,39 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn help_error(mut error: Error) -> Error {
-    if error.code != ErrorCode::InvalidValue {
+fn help_error(mut error: Error, catalog: &HelpPages) -> Error {
+    if error.code != ErrorCode::InvalidValue || error.facts.contains_key(&ErrorFact::Path) {
         return error;
     }
-    if let Some(name) = error.facts.get(&ErrorFact::Name).and_then(Value::as_str)
-        && let Some(topic) = suggestion(name)
-    {
+    let Some(name) = error.facts.get(&ErrorFact::Name).and_then(Value::as_str) else {
+        return error;
+    };
+    if let Some(topic) = suggestion(name, catalog) {
         let _ = write!(error.message, "; did you mean `{topic}`?");
+        error.prose = format!("Unknown help topic `{name}`. Try `{topic}`.");
+    } else if name.starts_with("agent/") {
+        error.prose = format!("Unknown help topic `{name}`. See `agent` for available topics.");
     }
-    error.prose.push_str(
-        " Agent topics include quickstart, cli, workspaces, jobs, replay and mcp-server.",
-    );
     with_fact(error, ErrorFact::Reason, "help_scope")
 }
 
-fn suggestion(raw: &str) -> Option<String> {
-    let name = raw.strip_prefix("agent/").unwrap_or(raw);
+fn suggestion(raw: &str, catalog: &HelpPages) -> Option<String> {
+    let forced = raw.strip_prefix("agent/");
+    let name = forced.unwrap_or(raw);
     let name = name.strip_prefix("--").unwrap_or(name);
     if name.is_empty() || name.len() > 64 {
         return None;
     }
-    let mut choices = vec![String::from("engine/language")];
-    choices.extend(
-        runvil_harness::engine_global_docs()
-            .iter()
-            .map(|(id, _)| format!("engine/{id}")),
-    );
+    let mut choices: Vec<_> = catalog
+        .iter()
+        .filter_map(|(key, _)| {
+            if forced.is_some() {
+                key.strip_prefix("agent/").map(str::to_owned)
+            } else {
+                (!key.starts_with("plugins/")).then(|| key.to_owned())
+            }
+        })
+        .collect();
     for op in operations() {
         choices.extend([op.name.to_owned(), op.tool_name()]);
         choices.extend(op.options.iter().map(|opt| opt.name.to_owned()));
@@ -438,7 +458,13 @@ fn suggestion(raw: &str) -> Option<String> {
         .map(|key| (distance(name, &key), key))
         .filter(|(cost, _)| *cost <= 2)
         .min_by_key(|(cost, _)| *cost)
-        .map(|(_, key)| key)
+        .map(|(_, key)| {
+            if forced.is_some() {
+                format!("agent/{key}")
+            } else {
+                key
+            }
+        })
 }
 
 // Topic identifiers are ASCII. Bound the input above before computing edit distance.

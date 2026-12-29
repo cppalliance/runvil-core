@@ -777,7 +777,7 @@ async fn tool_schemas_are_sorted_flat_annotated_and_resources_render() {
         doc["result"]["contents"][0]["text"]
             .as_str()
             .expect("t")
-            .contains("# `runvil/cli`")
+            .contains("runvil hello.md")
     );
     let tool = modern_rpc(
         &client,
@@ -2055,6 +2055,52 @@ async fn sse_progress_notifications_are_monotonic_and_precede_final_response() {
 }
 
 #[tokio::test]
+async fn daemon_caps_the_opened_workspace_concurrency_snapshot() {
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: true,
+        publish_daemon_file: false,
+        max_concurrency: std::num::NonZeroUsize::new(12),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+    let call = |id, name, args| call_tool(&client, &handle, &sid, id, name, args);
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("main.md"),
+        "---\nrunvil: 0\nname: test\ndescription: Test\n---\n\n## Run\n\n```lua\nreturn tostring(tasks.concurrency())\n```\n",
+    )
+    .unwrap();
+    let config = dir.path().join("runvil.toml");
+    std::fs::write(&config, "max_concurrency = 20").unwrap();
+    let opened = call(2, "runvil_open", json!({"directory":dir.path()})).await;
+    let id = opened["result"]["structuredContent"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    std::fs::write(config, "max_concurrency = 3").unwrap();
+    let info = call(3, "runvil_get_workspace", json!({"workspace_id":id})).await;
+    assert_eq!(info["result"]["structuredContent"]["max_concurrency"], 20);
+    let snapshot = call(
+        4,
+        "runvil_run",
+        json!({"workspace_id":id,"prompt":"main.md","offline":true}),
+    )
+    .await;
+    assert_eq!(snapshot["result"]["structuredContent"]["output"], "12");
+    let fresh = call(
+        5,
+        "runvil_run",
+        json!({"workspace":dir.path(),"prompt":"main.md","offline":true}),
+    )
+    .await;
+    assert_eq!(fresh["result"]["structuredContent"]["output"], "3");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn documented_workspace_is_transferable_immutable_and_optional() {
     let handle = start_server(ServeOptions {
         port: 0,
@@ -2071,19 +2117,17 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
     let transfer = |id, name, args| call_tool(&peer, &handle, &other, id, name, args);
     let call = |id, name, args| call_tool(&client, &handle, &sid, id, name, args);
     let index = call(2, "runvil_doc", json!({})).await;
-    assert!(index.to_string().contains("workspaces"));
+    assert!(index.to_string().contains("`agent`"));
     let topic = call(3, "runvil_doc", json!({"topics":["workspaces"]})).await;
     let docs = topic["result"]["structuredContent"]["markdown"]
         .as_str()
         .unwrap()
         .replace("\r\n", "\n");
-    let guide = include_str!("../../../docs/workspaces.md").replace("\r\n", "\n");
-    assert!(docs.contains(guide.trim()));
     assert!(docs.contains("runvil_get_workspace"));
     let dir = TempDir::new().unwrap();
     for (name, block) in ["main.md", "hello.md"]
         .into_iter()
-        .zip(guide.split("````markdown\n").skip(1))
+        .zip(docs.split("````markdown\n").skip(1))
     {
         std::fs::write(dir.path().join(name), block.split_once("````").unwrap().0).unwrap();
     }

@@ -24,7 +24,8 @@ fn invoke(dir: &Path, args: &[&str]) -> String {
 fn rag_help_lists_the_installed_schemas_without_inference() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    assert!(invoke(dir, &["doc"]).contains("rag"));
+    assert!(invoke(dir, &["doc"]).contains("`plugins`"));
+    assert!(invoke(dir, &["doc", "plugins"]).contains("`uses: [rag]`"));
     for topic in ["rag", "runvil/rag"] {
         assert!(invoke(dir, &["doc", topic]).contains("rag.context"));
     }

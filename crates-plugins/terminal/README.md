@@ -41,7 +41,7 @@ A trusted Host can supply a call resource named `runvil/terminal` with an absolu
 
 The sandbox protects top-level `.git`, `.agents`, `.codex` and `.aws` paths. The shell gets system tools, private home and temporary space, and restricted networking. User-installed toolchains and user credentials may be unavailable. Only run commands in workspaces appropriate for the selected access.
 
-Each command and each nonempty terminal input uses `terminal.run` for review. Polling only collects output. Disabling review skips the prompt but keeps the sandbox. See [Pack help](docs/plugin-terminal.md) for the Lua interface and [examples](examples/) for runnable prompts.
+Each command and each nonempty terminal input uses `terminal.run` for review. Polling only collects output. Disabling review skips the prompt but keeps the sandbox. See [Pack help](../../help/plugins/terminal/index.md) for the Lua interface and [examples](examples/) for runnable prompts.
 
 Sessions belong to one run and retain their launch workspace. The Plugin checks the native grant on each follow-up. Close the run to stop processes that retain the original grant. Dropping a pending review cancels that request; dropping a live wait ends the session. Command output can include terminal control sequences and PowerShell drive initialization warnings. Treat the output as data, and check the exit code separately.
 

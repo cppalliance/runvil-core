@@ -41,9 +41,9 @@ impl Plugin for Terminal {
     const NAME: &'static str = "terminal";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     const PACKS: &'static [PackInfo] = &[PackInfo::new(PACK)
-        .description("Run commands in an isolated native shell")
+        .description(include_str!(concat!(env!("OUT_DIR"), "/index.summary")))
         .lua_prelude(include_str!("terminal.lua"))
-        .help(include_str!("../docs/plugin-terminal.md"))];
+        .help(include_str!(concat!(env!("OUT_DIR"), "/index.md")))];
 
     fn load(_: &str) -> Result<Self, Refusal> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -67,9 +67,11 @@ impl Plugin for Terminal {
 
     fn tool_help(&self, name: &str, tool: &str) -> &str {
         match (name, tool) {
-            (PACK, "exec") => include_str!("../docs/tools/exec.md"),
-            (PACK, "shell") => include_str!("../docs/tools/shell.md"),
-            (PACK, "write_stdin") => include_str!("../docs/tools/write_stdin.md"),
+            (PACK, "exec") => include_str!(concat!(env!("OUT_DIR"), "/tools/exec.md")),
+            (PACK, "shell") => include_str!(concat!(env!("OUT_DIR"), "/tools/shell.md")),
+            (PACK, "write_stdin") => {
+                include_str!(concat!(env!("OUT_DIR"), "/tools/write_stdin.md"))
+            }
             _ => "",
         }
     }
