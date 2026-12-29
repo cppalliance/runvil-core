@@ -1,0 +1,54 @@
+name: Mirror plugin-api
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "crates-plugin-api/**"
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-plugin-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: [self-hosted, Linux, X64, runvil]
+    steps:
+      - name: Check out runvil-core
+        uses: actions/checkout@v4
+        with:
+          path: core
+          persist-credentials: false
+
+      - name: Check out runvil-plugin-api
+        uses: actions/checkout@v4
+        with:
+          repository: cppalliance/runvil-plugin-api
+          ref: master
+          path: mirror
+          ssh-key: ${{ secrets.PLUGIN_API_MIRROR_KEY }}
+
+      - name: Sync crates-plugin-api/ to mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync -a --delete --exclude='.git' core/crates-plugin-api/ mirror/
+
+      - name: Commit and push if changed
+        working-directory: mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "mirror is already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Mirror crates-plugin-api from runvil-core@${{ github.sha }}"
+          git push origin master

@@ -34,7 +34,9 @@ jobs:
           trap 'rm -f "$plugins_file"' EXIT
           add_plugin() {
             local name="$1"
-            [ -n "$name" ] && [ -d "crates-plugins/$name" ] && echo "$name" >> "$plugins_file"
+            if [ -n "$name" ] && [ -d "crates-plugins/$name" ]; then
+              echo "$name" >> "$plugins_file"
+            fi
           }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             core=true
@@ -81,7 +83,9 @@ jobs:
           done <<< "${files:-}"
           if [ "$all_plugins" = "true" ] && [ -d crates-plugins ]; then
             for d in crates-plugins/*/; do
-              [ -d "$d" ] && basename "$d" >> "$plugins_file"
+              if [ -d "$d" ]; then
+                basename "$d" >> "$plugins_file"
+              fi
             done
           fi
           if [ -s "$plugins_file" ]; then
