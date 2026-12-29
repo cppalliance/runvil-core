@@ -1,0 +1,29 @@
+[package]
+name = "plugin-urls"
+version = "0.1.0"
+description = "The urls Plugin for runvil: RFC 3986 URL parsing, serialization, validation, normalization, and resolution"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# A dynamic library for a Host's Plugin directory, and an rlib, so a Host
+# can also link the Plugin in with `dll` off.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fluent-uri.workspace = true
+runvil-plugin-sdk.workspace = true
+
+[dev-dependencies]
+runvil-plugin-sdk = { workspace = true, features = ["test-support"] }
+
+[features]
+default = ["dll"]
+# Exports `runvil_plugin`. A Host that links this crate in turns it off,
+# because two linked Plugins exporting the symbol cannot share one binary.
+dll = []
+
+[lints]
+workspace = true
