@@ -35,6 +35,19 @@ pub(crate) fn plugin_isolation_violations(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     for plugin_dir in plugin_dirs {
         let plugin_root = normalize_path(&plugin_dir);
+        let agents_path = plugin_dir.join("AGENTS.md");
+        let has_agents = fs::read_to_string(&agents_path).is_ok_and(|text| {
+            text.lines().any(|line| {
+                let trimmed = line.trim();
+                !trimmed.is_empty() && !trimmed.starts_with('#')
+            })
+        });
+        if !has_agents {
+            violations.push(format!(
+                "{}: missing or empty Plugin AGENTS.md; add a summary paragraph describing what the Plugin provides",
+                crate::tidy::slash_path(root, &agents_path)
+            ));
+        }
         let mut manifests = Vec::new();
         collect_manifests(&plugin_dir, &mut manifests);
         manifests.sort();
@@ -186,8 +199,13 @@ version = "0.1.0"
 bad-harness = { path = "../../../../crates-harness/runvil-harness" }
 "#,
         );
+        write(
+            &root.join("crates-plugins/alpha/AGENTS.md"),
+            "# alpha\n\nProvides alpha.\n",
+        );
+        write(&root.join("crates-plugins/beta/AGENTS.md"), "# beta\n\n");
         let violations = plugin_isolation_violations(root);
-        assert_eq!(violations.len(), 3, "{violations:?}");
+        assert_eq!(violations.len(), 4, "{violations:?}");
         assert!(
             violations.iter().any(|v| v.contains("bad-core")),
             "{violations:?}"
@@ -198,6 +216,10 @@ bad-harness = { path = "../../../../crates-harness/runvil-harness" }
         );
         assert!(
             violations.iter().any(|v| v.contains("bad-harness")),
+            "{violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.contains("beta/AGENTS.md")),
             "{violations:?}"
         );
     }

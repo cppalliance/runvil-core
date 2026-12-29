@@ -1,0 +1,22 @@
+{
+  "wire_name": "Read",
+  "description": "Reads text and PDFs from the run's filesystem. A missing path returns an error. PDF content is converted to Markdown.\n\nUsage:\n- Read opens any path the call names inside what the run has mounted. A link is read through unless it leaves the run's filesystem.\n- Use offset or limit to read part of a text file, including files over {file_ceiling} bytes.\n- Line numbers appear as a six-wide right-aligned number and a pipe (like `    10|tenth line`) on every 10th line; lines in between have no prefix. Treat the `LINE_NUMBER|` prefix as metadata, not part of the file. Omitted lines before or after a window appear as `... N lines not shown ...`.\n- If the selection exceeds {char_cap} characters, Read returns a size message. Use `offset` and `limit` to read a smaller slice.\n- Whole files and PDFs over {file_ceiling} bytes fail. Other binary files always fail.\n- You have the capability to call multiple tools in a single response. It is always better to speculatively read multiple files as a batch that are potentially useful.\n- If you read a file that exists but has empty contents you will receive 'File is empty.'",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "The absolute path of the file to read"
+      },
+      "offset": {
+        "type": "integer",
+        "description": "The line number to start reading from. Only provide if the file is too large to read at once. 1 is the first line, 0 reads as 1, and a negative value counts back from the end, so -1 is the last line."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "The number of lines to read. Only provide if the file is too large to read at once."
+      }
+    },
+    "required": ["path"]
+  }
+}

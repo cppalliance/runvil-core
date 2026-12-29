@@ -128,6 +128,10 @@ impl RateLimit {
 
 /// Freshness window filter for [`SearchRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "variant names match the host-client SearchFreshness API"
+)]
 pub enum SearchFreshness {
     /// Past day (`"pd"`).
     #[serde(rename = "pd")]

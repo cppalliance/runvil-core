@@ -70,6 +70,10 @@ impl WebSearchResource {
 
     /// Returns the schema version (`1`).
     #[must_use]
+    #[expect(
+        clippy::unused_self,
+        reason = "matches the host-client WebSearchResource::version method"
+    )]
     pub const fn version(&self) -> u32 {
         VERSION
     }
