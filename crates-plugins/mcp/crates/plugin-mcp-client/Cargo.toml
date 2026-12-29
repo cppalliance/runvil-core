@@ -1,0 +1,43 @@
+[package]
+name = "plugin-mcp-client"
+version = "0.1.0"
+edition = "2024"
+license = "BSL-1.0"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["export"]
+export = []
+
+[dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
+runvil-plugin-sdk = { path = "../../../../crates-plugin-api/crates/runvil-plugin-sdk" }
+rmcp = { version = "=3.17.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest", "transport-child-process"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "system-proxy"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "process", "sync"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[dev-dependencies]
+runvil-plugin-sdk = { path = "../../../../crates-plugin-api/crates/runvil-plugin-sdk", features = ["test-support"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"

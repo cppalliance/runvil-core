@@ -10,6 +10,8 @@ Keep local checks aligned with CI: if it passes locally, it should pass remotely
 
 Fix warnings and surplus output at the source so tool output stays quiet and cheap.
 
+While major version is 0, there are no users: never add backward-compatibility features or legacy code, and never describe how it used to work.
+
 ---
 
 <!-- Stuff below here is old, stuff above is the new stuff -->
