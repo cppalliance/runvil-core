@@ -8,10 +8,10 @@ use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::VfsOp;
 
 use super::{
-    Dispatch, DriveError, Driver, Flight, FlightKind, LiveRouting, Reach, Replay, RunReport,
-    RunSetup, StopCheck, Woken,
+    Dispatch, DriveError, Driver, Flight, FlightKind, LiveRouting, Replay, RunSetup, StopCheck,
+    Woken,
 };
-use crate::recorder::Control;
+use crate::recorder::{Control, ControlPoint};
 
 pub(super) struct ReplayDriver {
     pub(super) end: u64,
@@ -121,6 +121,7 @@ impl Driver<'_> {
                     self.run.set_inference_refusal(reason.clone());
                     self.active_refusal = reason.clone();
                 }
+                Control::Fail(error) => self.run.fail(error.clone()),
                 Control::Stop(_) | Control::Cancel => unreachable!(),
             }
         }
@@ -129,14 +130,14 @@ impl Driver<'_> {
 
     /// The recorder publishes the prefix as it accepts its last row. Move
     /// outstanding work in issue order, without repeating the request commit.
-    pub(super) fn handoff(&mut self, phase: StopCheck) -> Result<Option<RunReport>, DriveError> {
+    pub(super) fn handoff(&mut self, phase: StopCheck) -> Result<(), DriveError> {
         if self.control.cancel.is_canceled() {
-            return Ok(None);
+            return Ok(());
         }
         let point = self.log.point(phase);
         if let Some(replay) = &self.replay {
             if self.log.position() < replay.end {
-                return Ok(None);
+                return Ok(());
             }
             if self.log.remaining() {
                 return Err(self.log.missed());
@@ -150,24 +151,18 @@ impl Driver<'_> {
             {
                 return Err(self.invalid_history("unsettled replay work at the cutoff"));
             }
+            self.replay = None;
             if !self.run.is_ended() {
                 if let Some((catalog, selection)) = self.models.snapshot()
                     && (catalog != self.active.0
                         || selection.selected_model != self.active.1.selected_model
                         || selection.role_models != self.active.1.role_models)
                 {
-                    if let Err(error) = crate::harness::resolve_roles(
-                        selection.selected_model.as_ref(),
-                        &selection.role_models,
-                        &catalog,
-                    ) {
-                        return self.refuse(error);
+                    if let Err(error) = self.run.set_models(catalog.clone(), selection.clone()) {
+                        return self.refuse(point, error);
                     }
                     self.log
                         .catalog(point, &Control::Catalog(catalog.clone(), selection.clone()))?;
-                    if let Err(error) = self.run.set_models(catalog.clone(), selection.clone()) {
-                        return self.refuse(error);
-                    }
                     self.active = (catalog, selection);
                     self.active_refusal = None;
                 }
@@ -185,14 +180,16 @@ impl Driver<'_> {
                     self.active_refusal = desired_refusal;
                 }
             }
-            self.replay = None;
+        }
+        if self.run.is_ended() {
+            return Ok(());
         }
         if let LiveRouting::Unavailable(error) = &self.models {
             let error = error.clone();
             if self.flights.slots.values().any(|slot| {
                 matches!(&slot.kind, FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Chat { .. } | Effect::Render { .. }))
             }) {
-                return self.refuse(error);
+                return self.refuse(point, error);
             }
         }
         let pending = self
@@ -206,13 +203,16 @@ impl Driver<'_> {
             };
             self.perform_live(id, slot.provenance, *effect, true);
         }
-        Ok(None)
+        Ok(())
     }
-    fn refuse(&mut self, error: runvil_types::Error) -> Result<Option<RunReport>, DriveError> {
-        self.drop_in_flight(Reach::All)?;
-        let mut unread = std::mem::take(&mut self.pending_sends);
-        unread.extend(self.control.sends.end());
-        self.log.finish(unread, Err(error)).map(Some)
+    fn refuse(
+        &mut self,
+        point: ControlPoint,
+        error: runvil_types::Error,
+    ) -> Result<(), DriveError> {
+        self.log.catalog(point, &Control::Fail(error.clone()))?;
+        self.run.fail(error);
+        Ok(())
     }
 
     pub(super) fn replay_wake(&mut self) -> Result<Woken, DriveError> {

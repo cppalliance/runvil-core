@@ -574,9 +574,7 @@ impl Driver<'_> {
             if !self.control.cancel.is_canceled() {
                 self.apply_catalogs(StopCheck::BeforeStep)?;
             }
-            if let Some(report) = self.handoff(StopCheck::BeforeStep)? {
-                return Ok(report);
-            }
+            self.handoff(StopCheck::BeforeStep)?;
             match self.run.step() {
                 Step::Done {
                     result,
@@ -692,10 +690,10 @@ impl Driver<'_> {
                     let Some(waiting) = self.begin_wait()? else {
                         continue;
                     };
-                    if let Some(report) = self.handoff(StopCheck::Waiting)? {
-                        return Ok(report);
+                    self.handoff(StopCheck::Waiting)?;
+                    if !self.run.is_ended() {
+                        self.await_answer(waiting).await?;
                     }
-                    self.await_answer(waiting).await?;
                 }
             }
         }

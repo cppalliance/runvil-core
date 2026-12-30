@@ -235,6 +235,14 @@ impl Run {
     pub fn step(&mut self) -> Step {
         self.scheduler.step()
     }
+
+    /// End an undecided run with a fatal Host error outside Lua.
+    /// Keep stepping and answer withdrawn effects with [`EffectAnswer::Dropped`]
+    /// until [`Step::Done`] returns the result and unread messages.
+    pub fn fail(&mut self, error: Error) {
+        self.scheduler.end(Err(error));
+    }
+
     /// Replaces the active catalog between steps, preserving issued effects.
     /// # Errors
     /// Rejects missing selections and finished runs before changing the catalog.
