@@ -1,16 +1,30 @@
-//! Prompt declarations ([`PackRef`]) and the code
-//! a declared Pack gives the Engine ([`Prelude`]).
+//! Prompt `uses:` Pack declarations ([`PackRef`]) and per-VM Pack preludes
+//! ([`Prelude`]), plus [`native_opener`] to borrow a [`Prelude`]'s native
+//! opener for Engine internals (kept off `runvil-engine`'s public facade).
 //!
-//! A Pack has a fully qualified name such as `runvil/web`, and its
-//! [`PackId`] is that name's second segment, `web`. Every tool it offers
-//! sits under that id, such as `web/fetch`. The Engine knows Packs by
-//! identity alone: a prompt declares them under `uses:`, each entry a
-//! [`PackRef`], which makes each one required and runs its prelude, and a
-//! tool names its Pack through its [`ToolId`](runvil_types::ToolId) prefix. Which Packs a run
-//! holds, and so which tools its catalog offers, is the caller's choice.
-//! The Plugin contract - the `PackInfo`, the `Pack` trait, and the
-//! registry a Plugin inserts its Packs into - is in `runvil-plugin`, and
-//! building Packs is the caller's; the Engine never builds a Pack.
+//! Reach for this module when deserializing a prompt's `uses:` entries or when
+//! carrying the Lua source and native opener that a Pack installs into each
+//! section VM of a prompt that declares it. A Pack has a fully qualified name
+//! such as `runvil/web`, and its [`PackId`] is the second segment (`web`).
+//! Every tool that Pack supplies sits under that id, such as `web/fetch`.
+//!
+//! The Engine knows Packs only by identity and prelude code. A prompt lists
+//! its required Packs under `uses:` as [`PackRef`] entries, and the Engine
+//! installs each declared Pack's [`Prelude`] into every section VM for that
+//! prompt. The caller chooses which Packs a run holds and matches each
+//! [`PackRef`] to an available Pack; the Engine never builds a Pack.
+//!
+//! Pick a different crate when you need:
+//!
+//! - The runtime Plugin and Pack contract (`Pack`, `PackDescriptor`,
+//!   `ToolContext`, `RenderContext`): use `runvil-plugin`.
+//! - Plugin authoring types such as `PackInfo` and the authoring `Plugin` and
+//!   `Pack` traits: use `runvil-plugin-sdk`.
+//! - Frontmatter validation for duplicate or reserved Pack ids in a `uses:`
+//!   list: use `runvil-prompt`.
+//! - Prelude installation into a live Lua state: use `runvil-lua`.
+//! - Shared identifiers such as [`PackId`] and [`ToolId`](runvil_types::ToolId):
+//!   import them directly from `runvil_types`.
 
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -27,13 +41,26 @@ const RUNVIL_VENDOR: &str = "runvil";
 /// What a `uses:` entry may be, for the refusal of any other form.
 const ENTRY_FORMS: &str = "a Pack id, such as `web`, or vendor/name, such as `acme/web`";
 
-/// One `uses:` entry: a bare Pack id, which means a runvil Pack, or
-/// vendor/name.
+/// One validated entry from a prompt's `uses:` frontmatter list, identifying
+/// a required Pack by vendor and [`PackId`].
 ///
-/// A bare entry, such as `web`, always names the `runvil` Pack of that
-/// id, and `vendor/name`, such as `acme/poop`, is the only way to name
-/// another vendor's Pack. `web` and `runvil/web` are the same entry. Only
-/// deserializing a `uses:` entry builds one.
+/// An entry takes one of two string forms:
+///
+/// - A bare Pack id such as `"web"`, which always resolves to vendor
+///   `"runvil"`.
+/// - A qualified `"vendor/name"` string such as `"acme/web"`, the only way to
+///   name another vendor's Pack.
+///
+/// `"web"` and `"runvil/web"` deserialize to equal `PackRef` values. Construct
+/// a `PackRef` only through [`serde::Deserialize`]; there is no public
+/// constructor.
+///
+/// Deserializing validates shape and segment spelling (see
+/// [`serde::Deserialize`]), but it does not check whether a `uses:` list
+/// repeats a Pack id across vendors or names a reserved id (`adhoc`,
+/// `dynamic`, or `engine`). Frontmatter validation in `runvil-prompt` enforces
+/// those list-level rules, and the caller decides whether the referenced Pack
+/// is installed for a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackRef {
     /// The vendor, `runvil` for a bare entry.
@@ -43,13 +70,22 @@ pub struct PackRef {
 }
 
 impl PackRef {
-    /// Returns the vendor, which is `"runvil"` when the entry is bare.
+    /// Returns this entry's vendor name, which is `"runvil"` for a bare entry
+    /// such as `"web"`.
+    ///
+    /// Use this alongside [`PackRef::id`] when matching a prompt's `uses:`
+    /// entry against the Packs installed by the caller.
     #[must_use]
     pub fn vendor(&self) -> &str {
         &self.vendor
     }
 
-    /// Returns the Pack id, the entry's last segment.
+    /// Returns this entry's [`PackId`], the final segment of the `uses:` entry.
+    ///
+    /// Every tool supplied by the Pack sits under this id (for example,
+    /// `web/fetch` for `PackId` `web`), and frontmatter checks reject `uses:`
+    /// lists that repeat this id, regardless of vendor (with
+    /// `pack_duplicate`).
     #[must_use]
     pub fn id(&self) -> &PackId {
         &self.id
@@ -57,9 +93,23 @@ impl PackRef {
 }
 
 impl<'de> serde::Deserialize<'de> for PackRef {
-    /// Deserializes one `uses:` entry from its string. An invalid string,
-    /// or any value that is not a string, such as a map or a number, fails
-    /// deserialization with a message naming both entry forms.
+    /// Deserializes one `uses:` entry from a bare Pack id (such as `"web"`) or
+    /// `"vendor/name"` (such as `"acme/web"`).
+    ///
+    /// Requests any value type rather than a string hint so formats like YAML
+    /// cannot silently coerce numbers or booleans into text. Each
+    /// `/`-separated segment must be non-empty and contain only lowercase
+    /// ASCII letters, digits, `-`, `_`, or `.`, with no control characters.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a message naming the accepted entry forms when the input is
+    /// not a string or has three or more segments (such as `"acme/web/fetch"`).
+    /// Fails with a message stating the violated segment rule when a segment
+    /// is empty (including empty input or a leading, trailing, or consecutive
+    /// `/`), contains a control character, or contains a disallowed character
+    /// (such as uppercase ASCII). Deserialization is pure and safe to retry
+    /// with corrected input.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(PackRefVisitor)
     }
@@ -94,16 +144,62 @@ impl serde::de::Visitor<'_> for PackRefVisitor {
     }
 }
 
-/// Holds the Lua source and/or native prelude opener a Pack adds to the
-/// VM of every section of a prompt that declares it.
+/// The Lua source chunk and/or [`NativePrelude`] opener that a Pack installs
+/// into every section VM of a prompt declaring that Pack under `uses:`.
 ///
-/// A prelude defines tables and functions, such as `sh.run(script)`, that
-/// call the Pack's own tools through `tools.call` or run native Pack
-/// computations. The Engine runs the prelude knowing only the Pack's id,
-/// which names the prelude in tracebacks and error messages. When Lua
-/// source is present, the chunk receives the Pack's id as `...`, so
-/// `local pack = ...` lets it call `tools.call(pack .. "/ask")` without
-/// spelling the id out.
+/// Use a `Prelude` to pass Pack-defined helpers (such as `sh.run(script)`)
+/// into a run without coupling this crate to a Lua VM. Build one with
+/// [`Prelude::new`] for Lua-only preludes, [`Prelude::native`] for
+/// native-only preludes, or chain [`Prelude::with_native`] onto
+/// [`Prelude::new`] to supply both.
+///
+/// # Installation behavior
+///
+/// Each section VM installs the preludes for its own prompt's `uses:` list, in
+/// declaration order, after the Engine's base globals and before `require` and
+/// any prompt block. The caller supplies preludes for all Packs declared by
+/// the root prompt and any prompt it links, in any order.
+///
+/// A prelude runs once per section VM in an isolated environment table that
+/// exposes the hardened base functions, `string`, `table`, `math`, `utf8`,
+/// `tools`, `store`, `untrusted`, `json`, and a live view of `var` that is
+/// read-only at every depth (when installed on the VM), looked up from `_G`
+/// at install time (`require` and other preludes' globals are not
+/// visible). Functions defined by the prelude keep that environment when
+/// blocks call them later.
+///
+/// - When a native opener is present, it runs first against that environment.
+/// - When Lua source is present, the chunk runs second in the same environment
+///   with `...` set to the Pack's id string, so `local pack = ...` lets it call
+///   `tools.call(pack .. "/ask")` without hard-coding the id.
+/// - After both finish, each global key must be a valid UTF-8 string and must
+///   not collide with a reserved name, an Engine global, or an earlier
+///   prelude's global. Top-level tables are wrapped in a read-only proxy, and
+///   each entry is raw-set into `_G`.
+///
+/// Preludes only define globals (tables are sealed at the top level; other
+/// values pass through unchanged); they must not call `tools` or `store` while
+/// installing, because those shims only suspend inside a block. If
+/// installation fails, setup of that section VM fails with
+/// `ErrorCode::LuaRuntime` naming the Pack (except that `Canceled`,
+/// `LuaQuota`, and `Internal` errors from a native opener pass through
+/// unchanged, and Rust panics during installation are caught and surface as
+/// `ErrorCode::Internal` without naming the Pack). For a Pack declared by
+/// the root prompt, that happens before the run issues any effect.
+///
+/// # Cloning, equality, and debugging
+///
+/// [`Clone`] is cheap: cloned copies share the underlying `Arc` holding the
+/// [`PackId`] and optional Lua source, and clone the `Arc`-backed
+/// [`NativePrelude`] handle when present.
+///
+/// [`PartialEq`] and [`Eq`] compare the [`PackId`], optional Lua source
+/// (distinguishing an absent chunk from an explicit empty chunk `""`), and
+/// native opener identity by shared allocation (`same_native_prelude`), not
+/// closure behavior. Two independently constructed openers compare unequal.
+///
+/// [`Debug`] prints the `pack` id, the `source` as `Option<String>`, and
+/// `native` as a boolean indicating whether an opener is attached.
 pub struct Prelude {
     /// Every prompt declaring the Pack shares its id and optional Lua source.
     code: Arc<PreludeCode>,
@@ -155,7 +251,17 @@ impl PartialEq for Prelude {
 impl Eq for Prelude {}
 
 impl Prelude {
-    /// Pairs a Pack's id with the Lua prelude source it contributes.
+    /// Creates a Lua-only prelude pairing `pack` with its Lua source chunk.
+    ///
+    /// Choose this constructor when a Pack ships Lua helper source (including
+    /// an explicit empty chunk `""`). To also run a native opener before the
+    /// Lua chunk, chain [`Prelude::with_native`]. Choose [`Prelude::native`]
+    /// instead when the Pack supplies no Lua source at all.
+    ///
+    /// Passing `""` still sets [`Prelude::has_lua`] to `true`, so `runvil-lua`
+    /// loads and executes the empty chunk during installation. The `pack` id
+    /// labels tracebacks, error messages, and the `...` argument passed to the
+    /// chunk.
     #[must_use]
     pub fn new(pack: PackId, source: impl Into<String>) -> Prelude {
         Prelude {
@@ -167,7 +273,14 @@ impl Prelude {
         }
     }
 
-    /// Pairs a Pack's id with a native prelude opener and no Lua source.
+    /// Creates a native-only prelude pairing `pack` with `native` and no Lua
+    /// source chunk.
+    ///
+    /// Choose this constructor when a Pack defines its globals purely through
+    /// a [`NativePrelude`] opener. [`Prelude::has_lua`] returns `false` and
+    /// [`Prelude::source`] returns `""`, so `runvil-lua` skips loading a Lua
+    /// chunk and runs only the opener. To supply both a native opener and Lua
+    /// source, use [`Prelude::new`] followed by [`Prelude::with_native`].
     #[must_use]
     pub fn native(pack: PackId, native: NativePrelude) -> Prelude {
         Prelude {
@@ -176,40 +289,69 @@ impl Prelude {
         }
     }
 
-    /// Attaches a native prelude opener to run before any Lua source.
+    /// Attaches a [`NativePrelude`] opener to run before any Lua source on
+    /// this prelude, replacing any previously attached opener.
+    ///
+    /// Preserves [`Prelude::pack`] and whether Lua source is present
+    /// ([`Prelude::has_lua`]). Use this after [`Prelude::new`] when a Pack
+    /// contributes both a native opener and a Lua chunk; the native opener
+    /// runs first in the prelude's environment table, followed by the Lua
+    /// chunk in that same environment.
     #[must_use]
     pub fn with_native(mut self, native: NativePrelude) -> Prelude {
         self.native = Some(AssertUnwindSafe(native));
         self
     }
 
-    /// Returns the id of the Pack that contributed this prelude.
+    /// Returns the [`PackId`] of the Pack that contributed this prelude.
+    ///
+    /// The Engine uses this id to match the prelude to a prompt's `uses:`
+    /// list, label tracebacks and errors (`@pack:<id>`), and supply the `...`
+    /// argument to the Lua chunk when one is present.
     #[must_use]
     pub fn pack(&self) -> &PackId {
         &self.code.pack
     }
 
-    /// Returns the prelude's Lua source, or `""` when it carries none.
+    /// Returns the prelude's Lua source chunk, or `""` when none was supplied.
+    ///
+    /// Because both a native-only prelude and `Prelude::new(pack, "")` return
+    /// `""`, call [`Prelude::has_lua`] when you need to distinguish an absent
+    /// Lua chunk from an explicit empty one.
     #[must_use]
     pub fn source(&self) -> &str {
         self.code.source.as_deref().unwrap_or("")
     }
 
-    /// Whether this prelude carries a Lua source chunk.
+    /// Returns `true` if this prelude carries a Lua source chunk, including an
+    /// explicit empty chunk `""`.
+    ///
+    /// Returns `false` for preludes built with [`Prelude::native`]. Use this
+    /// instead of checking `source().is_empty()` when deciding whether to load
+    /// and execute a Lua chunk.
     #[must_use]
     pub fn has_lua(&self) -> bool {
         self.code.source.is_some()
     }
 
-    /// Whether this prelude carries a native opener.
+    /// Returns `true` if this prelude carries a [`NativePrelude`] opener.
+    ///
+    /// Use this check on public facades (such as `runvil-engine`) that do not
+    /// re-export [`native_opener`]. Inside the Engine, call [`native_opener`]
+    /// to borrow the opener itself.
     #[must_use]
     pub fn has_native(&self) -> bool {
         self.native.is_some()
     }
 }
 
-/// Borrows the native prelude opener on `prelude`, when present.
-/// Kept outside the facade so `runvil-engine` only exposes `Prelude::has_native`.
+/// Borrows the [`NativePrelude`] opener attached to `prelude`, if present.
+///
+/// Returns `None` for Lua-only preludes created with [`Prelude::new`] without
+/// [`Prelude::with_native`]. Intended for Engine internals (such as
+/// `runvil-lua` when installing preludes into a section VM); this function is
+/// kept off the `runvil-engine` facade so external callers see only
+/// [`Prelude::has_native`].
 #[must_use]
 pub fn native_opener(prelude: &Prelude) -> Option<&NativePrelude> {
     prelude

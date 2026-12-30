@@ -1,5 +1,17 @@
-//! The answer vocabulary: one dispatched request's successful outcome and
-//! the payload types its variants hold.
+//! Answer types for resuming a suspended section coroutine after the driver
+//! finishes a dispatched [`super::Request`].
+//!
+//! Reach for [`Answer`] and its payload types when returning a successful
+//! request outcome to [`SectionVm::resume_block_coro_answer`](crate::SectionVm::resume_block_coro_answer).
+//! To parse a coroutine's yield into a request, use [`super::Request`] and
+//! [`super::YieldParse`] instead. To report a request failure, return
+//! `Err(Error)` rather than constructing an [`Answer`] - except inside
+//! [`TaskDelivery::outcome`], where a `join_any` member's failure is part of a
+//! successful wait.
+//!
+//! The caller supplies the answer value matching the request; envelope
+//! rendering, Lua table/sequence marking, and typed error retention happen
+//! automatically when the coroutine resumes.
 
 use runvil_context::InferenceResponse;
 use runvil_engine_types::ids::TaskId;
@@ -10,31 +22,49 @@ use crate::compactors::OverflowReason;
 use crate::error::Result;
 use crate::json::json_of_text;
 
-/// One dispatched `tools.call`'s successful answer: a bound tool's output,
-/// classified by the binding's declared [`crate::ToolOutputKind`] so the envelope
-/// resumes the right Lua shape (plain text as a Lua string, structured
-/// JSON as its decoded Lua value), or an
-/// adhoc tool's handler for the shim to run.
+/// A successful `tools.call` outcome, classified so envelope rendering resumes
+/// the Lua shape expected by the calling shim.
+///
+/// Choose [`Self::Plain`] or [`Self::Structured`] for script-initiated bound
+/// tool calls according to the binding's [`crate::ToolOutputKind`],
+/// [`Self::Model`] for model-issued tool calls that must retain provider
+/// metadata, and [`Self::Adhoc`] to hand control to a handler registered with
+/// `tools.adhoc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallOutcome {
-    /// A plain binding's output text, resumed as a Lua string -
-    /// byte-identical to the tool loop's echo.
+    /// A plain bound tool's output text, resumed verbatim as `(true, text)`.
     Plain(String),
-    /// A model call's result, including its provider id and failure status.
+    /// A model-issued tool call's reply, preserving its provider id and failure
+    /// status through an opaque Lua userdata value.
+    ///
+    /// Resumes as `(true, text, nil, userdata)`, placing the userdata after the
+    /// absent adhoc handler slot. The reply's `content` must hold exactly one
+    /// `ToolReplyPart::Text` part; any other shape causes envelope rendering to
+    /// fail with an internal error.
     Model(ToolReply),
-    /// A structured binding's parsed JSON output, including scalar values.
+    /// A structured bound tool's parsed JSON output, resumed as `(true, value)`
+    /// via `lua.to_value` (including JSON objects, arrays, and scalars).
     Structured(serde_json::Value),
-    /// An adhoc tool's call, resumed as `(true, nil, handler, args, stop)`:
-    /// the handler `tools.adhoc` registered under the wire name `alias`,
-    /// a fresh table converted from `args`, and whether `tools.adhoc` set
-    /// `stop = true`, so the shim runs the handler inside the calling
-    /// coroutine and reports how it ended with an `adhoc_tool_done` yield.
+    /// A call targeting a tool registered with `tools.adhoc`.
+    ///
+    /// Resumes as `(true, nil, handler, args, stop)` so the shim runs `handler`
+    /// inside the calling coroutine and reports how it ended with an
+    /// `adhoc_tool_done` yield (parsed as [`super::Request::AdhocToolDone`]).
+    /// If the handler raises while canceled, the shim re-raises immediately
+    /// without yielding `adhoc_tool_done`. Rendering fails if no handler is
+    /// registered under `alias`. Because the handler runs in the calling
+    /// coroutine, any suspending call it makes yields normally.
     Adhoc {
-        /// The adhoc tool's wire name, naming its handler.
+        /// The wire name used to look up the handler registered via
+        /// `tools.adhoc`.
         alias: String,
-        /// The call's JSON arguments.
+        /// The call's JSON arguments, converted to a Lua value via
+        /// `lua.to_value` when resumed.
         args: serde_json::Value,
-        /// Whether `tools.adhoc` set `stop = true` on this tool.
+        /// Whether `tools.adhoc` configured `stop = true` on this tool, telling
+        /// the shim to treat bare `false` (no second return value),
+        /// `(false, reason)`, or `(nil, reason)` returns as rejections (whereas
+        /// bare `return` or `return nil` is accepted).
         stop: bool,
     },
 }
@@ -58,87 +88,112 @@ impl ToolCallOutcome {
     }
 }
 
-/// What one `chat` round produced, or that no round ran.
+/// What one `chat` round produced, or that the request exceeded the context
+/// limit (at precheck or at the provider).
 ///
-/// Callers branch on the variant, never on the round's finish reason
-/// alone - backends routinely finish tool-call rounds with `stop`.
+/// Branch on this enum rather than on [`ChatResult::finish_reason`] alone,
+/// because backends routinely finish tool-call rounds with `stop`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatOutcome {
-    /// The request was refused as too large before or by the provider:
-    /// no round ran. The reason says which gate refused it, the
-    /// pre-dispatch precheck or the provider; the loop's state machine
-    /// (`models_loop`) compacts the conversation and retries once.
+    /// The request exceeded the context limit (at precheck or at the provider).
+    ///
+    /// The [`OverflowReason`](runvil_context::OverflowReason) identifies
+    /// whether the pre-dispatch precheck or the provider reported the overflow.
+    /// On the first overflow, `models_loop` plans compaction and retries once;
+    /// if compaction makes no change, fails `plan.finish`, fails its check, or
+    /// overflows a second time, `models_loop` restores the saved conversation
+    /// snapshot and raises a context-exhausted error. If a summary `Infer`
+    /// request fails, `models_loop` restores the snapshot and raises that
+    /// failure; if `list.apply` fails, it raises the error without restoring.
     Overflow(OverflowReason),
-    /// The complete ordered output, including any pending client calls.
+    /// The model's complete ordered output, including any pending client calls.
     Reply(Box<InferenceResponse>),
-    /// The round completed with neither text nor tool calls, holding the
-    /// client's fixed phrase naming the empty product when it named one.
-    /// The loop's state machine (`models_loop`) applies its exit rules
-    /// against the finish reason, and raises the phrase as the
-    /// `empty_model_reply` message when they reject the round, so the
-    /// author sees the text the client would have produced.
+    /// The round finished with neither visible text nor tool calls.
+    ///
+    /// Holds the error's fixed prose describing the empty reply when supplied.
+    /// `models_loop` accepts the round as finished only when `finish_reason` is
+    /// `stop` and at least one tool result has already been answered; when any
+    /// `stop = true` tool is offered in the Static Set, it nudges the model to
+    /// call one and continues to the next round (or raises
+    /// `tool_loop_exhausted` at `max_rounds`) instead of finishing. Otherwise
+    /// it raises an `empty_model_reply` error with this prose (or the default
+    /// empty-reply text) and attaches `finish_reason` when present.
     Empty(Option<String>),
 }
 
-/// One `chat` round's result, resumed into the loop shim as an opaque
-/// value: a userdata with no methods, which the loop's step takes back out
-/// whole, so no Lua code reads its fields.
+/// One `chat` round's result, passed through the `models.loop` Lua shim as an
+/// opaque userdata value.
+///
+/// `ChatResult` implements `mlua::UserData` with no methods, so Lua code cannot
+/// inspect or mutate its fields; the shim hands it back untouched for Rust to
+/// extract.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatResult {
-    /// What the round produced, or that no round ran.
+    /// What the round produced, or that the request overflowed.
     pub outcome: ChatOutcome,
-    /// The provider's finish reason, when it sent one; absent when no
-    /// round ran.
+    /// The provider's finish reason when one was sent; `None` on overflow or
+    /// when the provider omitted it.
     pub finish_reason: Option<String>,
-    /// The turn the round was reported under: the advanced counter for a
-    /// served or empty round, the unchanged counter when no round ran.
-    /// The loop shim passes it back with each requested tool call, so the
-    /// call reports the round that requested it.
+    /// The turn counter the round is reported under: advanced for a served or
+    /// empty round, unchanged on overflow.
+    ///
+    /// `models_loop` stores this value when dispatching pending client calls so
+    /// each tool call reports under the round that requested it.
     pub turn: u32,
 }
 
 impl mlua::UserData for ChatResult {}
 
-/// One task's delivery to a `join_any` waiter: which member has a result
-/// and what it is.
+/// One member task's delivery for a `join_any` waiter, naming the task and its
+/// result.
 ///
-/// `outcome` is the task's latest reply or final text, or its failure as
-/// the error value the shim hands back (`ok = false`): the task chain's
-/// own error, or the `canceled` value for a task its owner canceled (an
-/// abandoned task is never delivered, since its owner has ended). The
-/// delivery itself succeeded; a wait that fails outright (a task the
-/// caller does not own, a result already delivered) fails the request
-/// instead, with no [`Answer::JoinAny`]. A delivered failure is also the
-/// envelope's retained typed error, so a shim that re-raises the member's
-/// failure at once (the `fanout` shim's fatal-arm path) hands the driver
-/// the member's own typed error rather than its rendering.
+/// Envelope rendering resumes this as `(true, task_id, ok, result)`, where
+/// `task_id` is the string form of [`Self::task`], `ok` is `true` for
+/// `Ok(text)` or `false` for `Err(error)`, and `result` is the text or rendered
+/// error table. A wait that fails outright (such as waiting on an unowned task
+/// or an already-delivered result) returns `Err(Error)` instead of
+/// [`Answer::JoinAny`].
+///
+/// When [`Self::outcome`] is `Err(error)`, envelope rendering automatically
+/// retains the authored [`Error`] alongside its rendered table. If the Lua shim
+/// re-raises that table unchanged and the mapped error is not fatal,
+/// [`SectionVm::resume_block_coro_answer`](crate::SectionVm::resume_block_coro_answer)
+/// restores the original typed error rather than reconstructing it from text.
 #[derive(Debug)]
 pub struct TaskDelivery {
-    /// The member delivered.
+    /// The member task whose result or failure is being delivered.
     pub task: TaskId,
-    /// The member's latest reply, final text, or failure.
+    /// The task's latest reply or final text on success, or its failure on
+    /// error (the task chain's own error, or the cancellation error if the
+    /// owner canceled it; abandoned tasks are never delivered because their
+    /// owner has already ended).
     pub outcome: std::result::Result<String, runvil_types::Error>,
 }
 
-/// A task's lifecycle phase, as `tasks.status` reports it in `state`.
+/// A task's lifecycle phase, rendered as the `state` field (and matching
+/// optional fields) of the `tasks.status` Lua table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskPhase {
-    /// The task's backing chain or request is still running.
+    /// The task's backing chain or request is still live; renders `state = "running"`.
     Running {
-        /// The section the backing chain is currently in, while it is live
-        /// and inside one.
+        /// The section the backing chain is currently executing, omitted from
+        /// the Lua table when `None`.
         section: Option<String>,
-        /// What the backing chain is waiting on, while it waits.
+        /// What the backing chain is waiting on, rendered as its tag string and
+        /// omitted from the Lua table when `None`.
         blocked: Option<Blocked>,
     },
-    /// The task ended with a result, whether or not a wait delivered it.
+    /// The task ended with a result, whether or not a wait has delivered it;
+    /// renders `state = "done"` and sets `ok`.
     Done {
-        /// Whether the task returned rather than failed.
+        /// `true` if the task returned normally, `false` if it failed.
         ok: bool,
     },
-    /// The owner canceled the task.
+    /// The task's owner canceled it; renders `state = "canceled"` and
+    /// `ok = false`.
     Canceled,
-    /// The task's owner ended while the task was live.
+    /// The task's owner ended while it was still live; renders
+    /// `state = "abandoned"` and `ok = false`.
     Abandoned,
 }
 
@@ -156,23 +211,23 @@ impl TaskPhase {
     }
 }
 
-/// What a task's live backing chain is waiting on, as `tasks.status`
-/// reports it in `blocked`.
+/// What a live task's backing chain is waiting on, rendered as the `blocked`
+/// field of the `tasks.status` Lua table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
-    /// A `chat` round.
+    /// Waiting on a `chat` round; renders as `"chat"`.
     Chat,
-    /// A tool call.
+    /// Waiting on a tool call; renders as `"tool_call"`.
     ToolCall,
-    /// A store operation.
+    /// Waiting on a store operation; renders as `"store"`.
     Store,
-    /// A task wait.
+    /// Waiting on a task wait; renders as `"tasks"`.
     Tasks,
-    /// A chain it waits for: a `call` chain, or the chain of an `execute`.
+    /// Waiting on a `call` or `execute` child chain; renders as `"call"`.
     Call,
-    /// A concurrency slot, before admission.
+    /// Waiting for a concurrency slot before admission; renders as `"queued"`.
     Queued,
-    /// Its own inbox, reported as `inbox`.
+    /// Waiting on its own inbox; renders as `"inbox"`.
     Inbox,
 }
 
@@ -193,104 +248,131 @@ impl Blocked {
     }
 }
 
-/// One task's status, as `tasks.status` reports it: the slot's facts plus
-/// a live backing chain's position. Every optional field resumes as nil
-/// when absent, so an author tests presence.
+/// Snapshot of one task's status, rendered as the plain Lua table returned by
+/// `tasks.status`.
+///
+/// Optional fields (`section`, `blocked`, and `note`) are omitted when `None`,
+/// so Lua callers read them as `nil`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskStatus {
-    /// The name of the section the task's chain started at.
+    /// The name of the section where the task's chain started.
     pub target: String,
-    /// The lifecycle phase; a delivered task reports [`TaskPhase::Done`].
+    /// The task's lifecycle phase; a delivered task reports [`TaskPhase::Done`].
     pub state: TaskPhase,
-    /// The task's model-turn count so far.
+    /// The number of model turns recorded for this task so far.
     pub turns: u32,
-    /// The live tasks the task's chain owns, in spawn order.
+    /// The live tasks owned by this task's chain in spawn order (excluding
+    /// internal timer tasks), rendered as a 1-based JSON-array-marked Lua
+    /// sequence of task id strings.
     pub tasks: Vec<TaskId>,
     /// The task chain's call depth.
     pub depth: u32,
-    /// The latest note the task published through `tasks.note`.
+    /// The latest note published through `tasks.note`, omitted when `None`.
     pub note: Option<String>,
 }
 
-/// One dispatched request's successful outcome. Each request kind has its
-/// own variant except
-/// [`Request::AdhocToolDone`](super::Request::AdhocToolDone), which the
-/// driver answers with [`Answer::ToolCallResult`] for the `tools.call` it
-/// closes, and a `chat` request, which [`Answer::Arrivals`] also answers
-/// when messages reach its chain's inbox first.
+/// Successful outcome of one dispatched [`super::Request`], passed to
+/// [`SectionVm::resume_block_coro_answer`](crate::SectionVm::resume_block_coro_answer).
 ///
-/// The driver answers a request with a `Result` over it, rendered to the
-/// `(ok, result)` envelope at resume time, and a failure is the `Err` side
-/// whatever the request;
-/// [`SectionVm::resume_block_coro_answer`](crate::SectionVm::resume_block_coro_answer)
-/// states how its typed error survives the envelope.
+/// Each request kind maps to its own variant with these shared or alternate
+/// mappings: [`Request::Execute`](super::Request::Execute) shares
+/// [`Answer::Call`], [`Request::TryReceive`](super::Request::TryReceive)
+/// shares [`Answer::Receive`] or returns [`Answer::EmptyInbox`],
+/// [`Request::CancelTimer`](super::Request::CancelTimer) shares
+/// [`Answer::Cancel`],
+/// [`Request::AdhocToolDone`](super::Request::AdhocToolDone) is answered with
+/// [`Answer::ToolCallResult`] for the `tools.call` it finishes, and
+/// [`Request::Chat`](super::Request::Chat) may be answered with
+/// [`Answer::Arrivals`] when inbox messages arrive before the round is sent or
+/// answered.
 ///
-/// The error is the universal [`Error`], and
-/// only a [`TaskDelivery`] holds one: a `join_any` member's failure is part
-/// of a successful wait, so a member's dispatch failure (a model
-/// completion error, a binding failure) round-trips typed.
+/// Envelope rendering converts `Ok(Answer)` into `(true, ...)` and `Err(Error)`
+/// into `(false, error_table)`. Use `Err(Error)` for any request failure;
+/// [`TaskDelivery::outcome`] is the only field inside `Answer` that holds an
+/// [`Error`], so a `join_any` member's failure can travel as part of a
+/// successful wait while retaining its typed error.
 #[derive(Debug)]
 pub enum Answer {
-    /// The completion text for an `infer` request.
+    /// Completion text for an `infer` request, resumed as `(true, text)`.
     Infer(String),
-    /// The contained chain's final text for a `call` or an `execute`
-    /// request, or `None` for a chain that ended with no text, by running
-    /// past its last section or at a `return` that gave nil or no value.
-    /// `None` resumes the call with nil.
+    /// Final text returned by a `call` or `execute` chain, or `None` when the
+    /// chain ended without text (falling off its last section or returning
+    /// `nil`/no value).
+    ///
+    /// Resumes as `(true, text)` or `(true, nil)`.
     Call(Option<String>),
-    /// The started task's id for a `spawn` request, resumed as its path
-    /// text; the shim wraps it in the methodless `Task` table.
+    /// Id of the started task for a `spawn` request, resumed as
+    /// `(true, task_id_string)` so the shim can wrap it in a `Task` table.
     Spawn(TaskId),
-    /// The started timer's task id for a `timer` request, resumed as its
-    /// path text; the wait shim keeps it to wait on and cancel.
+    /// Id of the started internal timer task for a `timer` request, resumed as
+    /// `(true, task_id_string)` for the wait shim to track and cancel.
     Timer(TaskId),
-    /// The member delivered for a `join_any` request.
+    /// One member task's delivery for a `join_any` request, resumed as
+    /// `(true, task_id_string, ok, result)`.
     JoinAny(TaskDelivery),
-    /// Whether the task has ended, or holds a reply no wait has taken, for
-    /// a `ready` request.
+    /// Whether the inspected task has ended or holds an undelivered reply for a
+    /// `ready` request, resumed as `(true, ready)`.
     Ready(bool),
-    /// The task's status table for a `status` request. Boxed so the
-    /// field-heavy [`TaskStatus`] does not size every answer.
+    /// Status snapshot for a `status` request, resumed as `(true, table)`.
+    ///
+    /// Boxed so [`TaskStatus`] does not enlarge every [`Answer`] variant.
     Status(Box<TaskStatus>),
-    /// The caller's live tasks in spawn order, for a `pending` request;
-    /// the shim wraps each id in a `Task` handle.
+    /// The caller's live tasks in spawn order for a `pending` request, resumed
+    /// as `(true, array)` of task id strings for the shim to wrap in `Task`
+    /// handles.
     Pending(Vec<TaskId>),
-    /// The chain's effective admission limit, for a `concurrency`
-    /// request: the setter's clamped value, or the current one when the
-    /// call gave no argument.
+    /// Effective admission limit for a `concurrency` request (either the
+    /// setter's clamped value or the current limit on a read-only call).
+    ///
+    /// Resumed as `(true, integer)`, clamping values above `i64::MAX` to
+    /// `i64::MAX`.
     Concurrency(usize),
-    /// A `note` request recorded its text.
+    /// Confirms that a `note` request recorded its text, resumed as
+    /// `(true, nil)`.
     Note,
-    /// The message `receive` or `try_receive` took from the chain's inbox, as
-    /// sent.
+    /// Oldest message taken verbatim from the calling chain's inbox for a
+    /// `receive` or `try_receive` request, resumed as `(true, text)`.
     Receive(String),
-    /// `try_receive` found the inbox empty.
+    /// Signals that `try_receive` found the inbox empty, resumed as
+    /// `(true, nil)`.
     EmptyInbox,
-    /// Whether a `send` request queued its text: false
-    /// once the task has ended.
+    /// Whether a `send` request queued its text (`false` once the target task
+    /// has ended), resumed as `(true, queued)`.
     Send(bool),
-    /// The owner's next message, which resumes a
-    /// `reply` request, as sent.
+    /// Owner's next message for a `reply` request, resumed verbatim as
+    /// `(true, text)`.
     Reply(String),
-    /// The messages taken from the chain's inbox, oldest first, as sent:
-    /// every one queued, possibly none, for an `arrivals` request; and, for
-    /// a `chat` request, the ones that reached the inbox before its round
-    /// was sent or answered, which the loop appends before it sends again.
+    /// Inbox messages drained oldest-first, resumed as `(true, array)` of
+    /// strings (possibly empty).
+    ///
+    /// Used both for `arrivals` requests and for `chat` requests intercepted by
+    /// messages that arrived before the round was sent or answered.
     Arrivals(Vec<String>),
-    /// A `cancel` request ended its task, or found it already ended.
+    /// Confirms that a `cancel` or `cancel_timer`
+    /// ([`super::Request::CancelTimer`]) request ended its task or found it
+    /// already ended, resumed as `(true, nil)`.
     Cancel,
-    /// The classified output for a `chat` request. Boxed so the field-heavy
-    /// [`ChatResult`] does not size every answer the non-chat paths move.
+    /// Classified result for a `chat` request, resumed as `(true, userdata)`.
+    ///
+    /// Boxed so [`ChatResult`] does not enlarge every [`Answer`] variant.
     Chat(Box<ChatResult>),
-    /// The classified output for a `tools.call` request.
+    /// Classified result for a `tools.call` (or closing `adhoc_tool_done`)
+    /// request. See [`ToolCallOutcome`] for the resumed Lua tuple shape of each
+    /// variant.
     ToolCallResult(ToolCallOutcome),
-    /// The results of a `tool_calls` request's issued calls in call order;
-    /// the first failure in call order fails the request instead. Fewer
-    /// texts than calls means the scheduler stopped at the call after the
-    /// last one answered.
+    /// Results of a `tool_calls` request's issued calls in call order, resumed
+    /// as `(true, array)` of opaque `ModelResult` userdata values.
+    ///
+    /// The first failure in call order fails the request with `Err(Error)`
+    /// instead; invalid `stop = true` batches return a full-length
+    /// `Ok(Vec<ToolReply>)` of per-call error texts rather than `Err(Error)`.
+    /// Fewer entries than calls means the scheduler stopped before the call at
+    /// index `results.len()`.
     ToolCallsResult(Vec<ToolReply>),
-    /// The outcome of a `store` request, which the call returns: nil for
-    /// an operation that changes the store, the text of a read, the paths
-    /// of a glob, or the answer of an existence check.
+    /// Outcome of a `store` request, resumed as `(true, value)`.
+    ///
+    /// `VfsOutcome::Text` resumes as a Lua string, `VfsOutcome::Paths` as a
+    /// 1-based array-marked Lua sequence, `VfsOutcome::Bool` as a boolean, and
+    /// `VfsOutcome::Unit`, `Stat`, `Entries`, and `Bytes` as `nil`.
     Store(VfsOutcome),
 }

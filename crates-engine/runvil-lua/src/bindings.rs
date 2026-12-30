@@ -1,6 +1,19 @@
-//! Tool bindings, the per-binding output kind, the run's roster entries
-//! and shared tool set, the Engine's discovery tools, the wire name a
-//! model calls a tool by, adhoc tools, call counts, and section offers.
+//! Data-only tool bindings, prompt-level tool metadata, roster entries, call
+//! counters, and frozen model-visible tool sets.
+//!
+//! This module solves how the Engine and its callers describe, share, inspect,
+//! and count tools without carrying tool implementations into Lua VMs or
+//! runtime state. Reach for these types when wiring a prompt's catalog and
+//! Pack roster into a VM, resolving a tool call's metadata and output mode,
+//! tracking per-VM call counts, or inspecting the Static Set and Dynamic Set
+//! frozen for a section's model loop.
+//!
+//! To apply dispatch rules to a tool call's answer, covering trust, listing,
+//! and JSON parsing, use [`crate::prepare_dispatch`] or
+//! [`crate::prepare_model_dispatch`] instead. To build or search the
+//! underlying model-facing tool sets directly, use `runvil_tools`. This module
+//! also re-exports [`DiscoveryTool`] and [`OfferMode`] from `runvil_tools` so
+//! callers can name them through `runvil_lua`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,31 +26,35 @@ use serde_json::Value as Json;
 
 use crate::error::{self, Result};
 
-/// How a bound tool's output resumes into Lua at the `tools.call` boundary.
+/// How a bound tool's output resumes into Lua after a script-initiated
+/// `tools.call`.
 ///
-/// Declared on the binding (from the tool info's `structured_output`), not
-/// the tool implementation, so the caller's tool catalog decides how scripts
-/// receive the output. The model tool loop never consults the kind (its
-/// results are always added to the conversation as text).
+/// Choose [`ToolOutputKind`] via the catalog descriptor's `structured_output`
+/// flag (read through [`ToolBinding::output_kind`]) rather than inside a tool
+/// implementation, so the caller's catalog controls the value Lua scripts see.
+/// The model tool loop ignores this enum because model-issued tool results are
+/// always delivered as text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ToolOutputKind {
-    /// The output text resumes as a Lua string.
+    /// The output text resumes verbatim as a Lua string.
     #[default]
     Plain,
-    /// The output text is JSON, parsed at dispatch and resumed as a Lua
-    /// table through the serde boundary; invalid JSON is the tool's error.
+    /// The output text is parsed as JSON at script dispatch and resumed as its
+    /// decoded Lua value, including scalar JSON values.
+    ///
+    /// Invalid JSON fails the call with `ErrorCode::ToolOther` before
+    /// `TOOL_CALL_SUCCEEDED` is emitted.
     Structured,
 }
 
-/// One tool bound under the name its caller reaches it by, holding the
-/// tool's data - its schema, description, output kind, whether it lists
-/// tools, whether only a model may call it, whether a stop leaves its
-/// calls running, whether it changes files, and whether an adhoc handler
-/// ends `models.loop` - and never its implementation.
+/// One tool's call-time metadata bound under the name callers invoke it by.
 ///
-/// Run-time execution (schema preparation, script dispatch) reads the
-/// binding alone; a call is issued as an effect naming the identity, and
-/// performing it is the Harness's job.
+/// A [`ToolBinding`] carries only data (invocation alias, canonical
+/// [`ToolId`], shared [`ToolDescriptor`], and adhoc `stop` flag) and holds no
+/// executable handler. Runtime dispatch, schema preparation, and effect
+/// emission read the binding alone; performing catalog tool calls emitted as
+/// `Effect::ToolCall` is the Harness's responsibility, while adhoc handlers
+/// run in Lua and discovery calls resolve in-Engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolBinding {
     /// The name the call reaches the tool by: its wire name in a section's
@@ -52,7 +69,13 @@ pub struct ToolBinding {
 }
 
 impl ToolBinding {
-    /// Binds `alias` to `id` and `info`.
+    /// Creates a binding from an invocation `alias`, canonical tool `id`, and
+    /// shared descriptor `info`, with `stop` initialized to `false`.
+    ///
+    /// Use this when binding a catalog tool or test double. Adhoc tools with
+    /// `stop = true` have the flag set automatically during registration or
+    /// when projected through [`RenderedTools::to_binding`] and
+    /// [`RenderedTools::binding`].
     #[must_use]
     pub fn new(alias: impl Into<String>, id: ToolId, info: Arc<ToolDescriptor>) -> Self {
         Self {
@@ -70,44 +93,66 @@ impl ToolBinding {
         self
     }
 
-    /// Returns whether `tools.adhoc` set `stop = true` on this tool.
+    /// Returns whether `tools.adhoc` declared this tool with `stop = true`.
+    ///
+    /// When `true`, an accepted model-issued call ends the section's
+    /// `models.loop` once its turn commits. A rejected return (`(nil, reason)`
+    /// or `(false, reason)`) continues the loop, and script calls via
+    /// `tools.call` do not stop the loop. Always `false` for catalog tools and
+    /// bindings created directly with [`ToolBinding::new`].
     #[must_use]
     pub fn stop(&self) -> bool {
         self.stop
     }
 
-    /// Returns the name the call reaches the tool by.
+    /// Returns the name callers use to invoke this binding.
+    ///
+    /// In a section's frozen Static Set or Dynamic Set this is the wire name
+    /// shown to the model; for a direct script call to a catalog tool this is
+    /// the full tool ID. Use [`ToolBinding::id`] when you need the canonical
+    /// identity across aliases.
     #[must_use]
     pub fn alias(&self) -> &str {
         &self.alias
     }
 
-    /// Returns the shared [`ToolDescriptor`].
+    /// Returns the shared [`ToolDescriptor`] behind this binding.
+    ///
+    /// Use this when you need to clone the `Arc` handle or read descriptor
+    /// fields that [`ToolBinding`] does not expose as individual accessors.
     #[must_use]
     pub fn info(&self) -> &Arc<ToolDescriptor> {
         &self.info
     }
 
-    /// Returns the tool's catalog description.
+    /// Returns the tool's description from its [`ToolDescriptor`].
     #[must_use]
     pub fn description(&self) -> &str {
         &self.info.description
     }
 
-    /// Returns the tool's id.
+    /// Returns the tool's canonical [`ToolId`].
+    ///
+    /// Prefer this over [`ToolBinding::alias`] for identity comparisons,
+    /// vendor lookups, and call counting, since aliases can vary by binding.
     #[must_use]
     pub fn id(&self) -> &ToolId {
         &self.id
     }
 
-    /// Returns the JSON-Schema `object` the tool's arguments must match.
+    /// Returns the JSON Schema `object` describing the arguments this tool
+    /// accepts.
     #[must_use]
     pub fn schema(&self) -> &Json {
         &self.info.input_schema
     }
 
     /// Returns how a script-initiated `tools.call` resumes this binding's
-    /// output.
+    /// output into Lua.
+    ///
+    /// Derived automatically from the descriptor's `structured_output` flag:
+    /// `true` maps to [`ToolOutputKind::Structured`] and `false` maps to
+    /// [`ToolOutputKind::Plain`]. Model-issued calls ignore this value.
     #[must_use]
     pub fn output_kind(&self) -> ToolOutputKind {
         if self.info.structured_output {
@@ -117,48 +162,69 @@ impl ToolBinding {
         }
     }
 
-    /// Returns whether the tool's output lists tools.
+    /// Returns whether this tool's output lists other tools.
+    ///
+    /// During a script-initiated call, untrusted output from a tool with this
+    /// flag set bypasses `GuardNonce::wrap_owned` by policy and sets
+    /// `ToolDispatch::listing` to `true` so the text passes verbatim
+    /// (guard-nonce wrapping is currently disabled anyway). Trusted output is
+    /// not marked as a listing.
     #[must_use]
     pub fn describes_tools(&self) -> bool {
         self.info.describes_tools
     }
 
-    /// Returns whether only a model may call the tool, so a script's
-    /// `tools.call` refuses it.
+    /// Returns whether calls to this tool are restricted to the model.
+    ///
+    /// This getter only reads `self.info.model_only_call`: script `tools.call`
+    /// routing checks `info.model_only_call` directly on the catalog
+    /// [`ToolDescriptor`] before constructing a [`ToolBinding`], refusing with
+    /// `ErrorCode::ModelOnlyTool` when `true`. Returning `false` does not make
+    /// a render-added non-catalog tool script-callable (it is still refused as
+    /// unbound), and adhoc tools route before this flag is checked.
     #[must_use]
     pub fn model_only_call(&self) -> bool {
         self.info.model_only_call
     }
 
-    /// Returns whether a stop leaves a call to the tool in flight.
+    /// Returns whether a caller-driven cooperative stop should leave in-flight
+    /// calls to this tool running.
+    ///
+    /// This flag is a hint forwarded on `Effect::ToolCall` for caller-driven
+    /// cooperative stops. Canceling through `CancelHandle` tears down every
+    /// chain and withdraws every outstanding effect, including calls marked
+    /// `survives_stop`.
     #[must_use]
     pub fn survives_stop(&self) -> bool {
         self.info.survives_stop
     }
 
-    /// Returns whether a call to the tool changes files.
+    /// Returns whether calls to this tool are permitted to change files.
+    ///
+    /// Model-issued calls with this flag set are scheduled alone rather than
+    /// in parallel with adjacent calls, and mutating file operations issued
+    /// during a tool call are refused when this flag is `false`.
     #[must_use]
     pub fn changes_files(&self) -> bool {
         self.info.changes_files
     }
 }
 
-/// How one roster Pack stands in its run, which the caller decides.
+/// Availability status that the caller assigns to one Pack in a run's roster.
 ///
-/// The two variants carry what the run needs of the Pack and nothing else,
-/// so a Pack is either usable with a vendor or unavailable with a reason,
-/// never both.
+/// Each Pack is represented either as usable with its vendor or as unavailable
+/// with a model-facing reason, preventing conflicting state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterEntry {
-    /// The Pack can serve the run: the vendor the caller picked it from.
+    /// The Pack can serve tool calls during the run.
     Usable {
-        /// The vendor, one segment, such as `runvil` or `acme`.
+        /// Single-segment vendor identifier reported for tools in this Pack,
+        /// such as `runvil` or `acme`.
         vendor: String,
     },
-    /// The Pack cannot serve the run: the reason, written for the model
-    /// that reads the refusal.
+    /// The Pack cannot serve tool calls during the run.
     Unavailable {
-        /// Why it cannot serve.
+        /// Explanation written for the model that encounters the refusal.
         reason: String,
     },
 }
@@ -174,10 +240,13 @@ impl RosterEntry {
     }
 }
 
-/// One prompt's tool set: the Packs that prompt declares, the run's roster,
-/// and the run catalog. Nothing changes it during a run, so that prompt's
-/// section VMs share one `Arc<ToolSet>`. Nothing in it is bound: each section
-/// entry binds the tools it offers when it freezes its sets.
+/// One prompt's immutable view of its declared Packs, the run's Pack roster,
+/// and the run catalog.
+///
+/// Because nothing mutates a [`ToolSet`] during a run, every section VM for a
+/// prompt can share one `Arc<ToolSet>`. Tools in a [`ToolSet`] are unbound;
+/// each section binds the tools it actually offers when its first loop round
+/// freezes its [`RenderedTools`].
 #[derive(Debug, Clone, Default)]
 pub struct ToolSet {
     /// The Packs the frontmatter declares, in declaration order.
@@ -192,8 +261,12 @@ pub struct ToolSet {
 }
 
 impl ToolSet {
-    /// Builds one prompt's tool set from the declared Packs in declaration
-    /// order, the roster, and the run catalog.
+    /// Builds a prompt's tool set from its `declared` Packs, an owned Pack
+    /// `roster`, and the run `catalog`.
+    ///
+    /// Wraps `roster` in a fresh `Some(Arc::new(roster))`. Choose
+    /// [`ToolSet::with_shared_roster`] instead when multiple prompts share one
+    /// roster allocation or when the run supplies no roster.
     #[must_use]
     pub fn new(
         declared: Vec<PackId>,
@@ -203,8 +276,13 @@ impl ToolSet {
         Self::with_shared_roster(declared, Some(Arc::new(roster)), catalog)
     }
 
-    /// Builds a prompt's tool set with the run's shared roster. A run
-    /// without a roster has no entries to share.
+    /// Builds a prompt's tool set from its `declared` Packs, an optional
+    /// shared `roster`, and the run `catalog`.
+    ///
+    /// Pass `Some(arc)` to avoid duplicating a run-wide roster across prompts,
+    /// or `None` when the run has no roster entries (lookups then treat the
+    /// roster as empty). Choose [`ToolSet::new`] for the single-prompt case
+    /// where you already hold an owned `BTreeMap`.
     #[must_use]
     pub fn with_shared_roster(
         declared: Vec<PackId>,
@@ -218,7 +296,8 @@ impl ToolSet {
         }
     }
 
-    /// Returns the declared Packs in declaration order.
+    /// Returns the Packs declared by the prompt's frontmatter, in declaration
+    /// order.
     #[must_use]
     pub fn declared(&self) -> &[PackId] {
         &self.declared
@@ -233,16 +312,19 @@ impl ToolSet {
         self.roster.as_deref().unwrap_or(&EMPTY)
     }
 
-    /// Returns the run catalog.
+    /// Returns the run catalog mapping catalog tool IDs to their descriptors.
     #[must_use]
     pub fn catalog(&self) -> &ToolCatalog {
         &self.catalog
     }
 
-    /// Returns the vendor the caller reported for the Pack the tool `id`
-    /// belongs to, `runvil` for the Engine's discovery tools, or `None`
-    /// when the caller reported none, as for an adhoc tool or a Pack the
-    /// roster lists as unable to serve.
+    /// Returns the vendor responsible for tool `id`, if known.
+    ///
+    /// Engine discovery tools (see [`DiscoveryTool`]) always return
+    /// `Some(DiscoveryTool::VENDOR)` (`runvil`), even on an empty or default
+    /// [`ToolSet`]. All other IDs look up `id.pack()` in the roster and return
+    /// the vendor when the Pack is [`RosterEntry::Usable`], or `None` for
+    /// adhoc tools, unlisted Packs, and [`RosterEntry::Unavailable`] Packs.
     #[must_use]
     pub fn vendor_for(&self, id: &ToolId) -> Option<&str> {
         if DiscoveryTool::of(id).is_some() {
@@ -252,8 +334,12 @@ impl ToolSet {
     }
 }
 
-/// The adhoc tools `tools.adhoc` defined on a section VM, in definition
-/// order.
+/// Shared registry of adhoc tools defined via `tools.adhoc` on one section VM,
+/// stored in definition order.
+///
+/// Clones point to the same underlying registry. `Default` creates an empty
+/// registry; entries are added automatically when a section's Lua code calls
+/// `tools.adhoc`.
 #[derive(Debug, Default, Clone)]
 pub struct AdhocTools {
     entries: Arc<Mutex<Vec<ToolBinding>>>,
@@ -277,10 +363,16 @@ impl AdhocTools {
         self.lock().map(drop)
     }
 
-    /// Returns whether an adhoc tool with `id` is registered.
+    /// Returns whether an adhoc tool with canonical `id` is registered,
+    /// without cloning its [`ToolBinding`].
+    ///
+    /// Prefer this over [`AdhocTools::by_id`] when you only need to check
+    /// presence.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the registry is poisoned.
+    /// Returns an `Internal` error if the registry mutex is poisoned. No entry
+    /// is modified, and the mutex remains poisoned for subsequent calls on
+    /// clones of this registry.
     pub fn contains_id(&self, id: &ToolId) -> Result<bool> {
         Ok(self.lock()?.iter().any(|binding| binding.id() == id))
     }
@@ -293,10 +385,16 @@ impl AdhocTools {
         }))
     }
 
-    /// Returns the binding of the adhoc tool whose id is `id`.
+    /// Returns a cloned [`ToolBinding`] for the adhoc tool with canonical
+    /// `id`, or `None` if no such tool is registered.
+    ///
+    /// Choose this over [`AdhocTools::contains_id`] when you need the tool's
+    /// alias, descriptor, or `stop` flag.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the entries lock was poisoned.
+    /// Returns an `Internal` error if the registry mutex is poisoned. No entry
+    /// is modified, and the mutex remains poisoned for subsequent calls on
+    /// clones of this registry.
     pub fn by_id(&self, id: &ToolId) -> Result<Option<ToolBinding>> {
         Ok(self
             .lock()?
@@ -353,8 +451,13 @@ impl AdhocTools {
     }
 }
 
-/// Shared per-VM tool-call counts, keyed by tool id and seeded at 0 for
-/// every id the installer was given.
+/// Shared per-VM counter map keyed by tool ID string.
+///
+/// Clones share the same underlying map so VM helpers and runtime callers
+/// observe the same counts. `Default` starts empty; seeding known tool IDs
+/// at 0 happens when `SectionVm::install_tool_call_counts` installs
+/// `tools.stats` (which the runtime runs lazily on the section's first tool
+/// call).
 #[derive(Debug, Clone, Default)]
 pub struct ToolCallCounts {
     inner: Arc<Mutex<BTreeMap<String, u64>>>,
@@ -376,18 +479,29 @@ impl ToolCallCounts {
             .map_err(|_| error::make_internal_error("tool call counts mutex was poisoned"))
     }
 
-    /// Ensures `id` is present in the map, seeding it at 0 when new.
+    /// Ensures `id` has an entry in the map, inserting 0 if absent and leaving
+    /// existing counts unchanged.
+    ///
+    /// Choose this over [`ToolCallCounts::increment`] when registering a tool
+    /// ID before any call occurs.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the mutex is poisoned.
+    /// Returns an `Internal` error if the mutex is poisoned. No count changes,
+    /// and the mutex remains poisoned for subsequent calls on clones of this
+    /// handle.
     pub fn ensure(&self, id: &str) -> Result<()> {
         self.add(id, 0)
     }
 
-    /// Increments the count for `id`, seeding it at 0 first when new.
+    /// Increments the call count for `id` by 1, inserting it at 0 first if
+    /// absent.
+    ///
+    /// Choose this over [`ToolCallCounts::ensure`] to record a tool call.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the mutex is poisoned.
+    /// Returns an `Internal` error if the mutex is poisoned. No count changes,
+    /// and the mutex remains poisoned for subsequent calls on clones of this
+    /// handle.
     pub fn increment(&self, id: &str) -> Result<()> {
         self.add(id, 1)
     }
@@ -428,19 +542,20 @@ pub(crate) enum OfferTarget {
     Pack(PackId),
 }
 
-/// One tool a section's offers name, as the merge takes it: a catalog
-/// tool as the run catalog describes it, or an adhoc tool under its
-/// binding.
+/// One resolved tool produced by a section's offers for merging into its
+/// frozen Static Set or Dynamic Set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfferedTool {
-    /// A catalog tool, with its id and shared catalog info.
+    /// A tool from the run catalog, carrying its canonical [`ToolId`] and
+    /// shared [`ToolDescriptor`].
     Catalog(ToolId, Arc<ToolDescriptor>),
-    /// An adhoc tool, bound under its name.
+    /// An adhoc tool defined by `tools.adhoc`, carrying its [`ToolBinding`].
     Adhoc(ToolBinding),
 }
 
 impl OfferedTool {
-    /// Returns the tool's id.
+    /// Returns the offered tool's canonical [`ToolId`] for both catalog and
+    /// adhoc variants.
     #[must_use]
     pub fn id(&self) -> &ToolId {
         match self {
@@ -456,9 +571,13 @@ pub(crate) const OFFERS_POISONED: &str = "section offers lock was poisoned";
 /// Unique (target, mode) pairs in the order the section offered them.
 pub(crate) type Offers = Arc<Mutex<Vec<(OfferTarget, OfferMode)>>>;
 
-/// The two sets a section entry froze at its first loop round
-/// (`models.loop`): the one record of what its model was shown, backed by
-/// [`runvil_tools::ToolSet`] plus the section's `stop = true` tool IDs.
+/// Immutable record of the Static Set and Dynamic Set frozen when a section's
+/// first `models.loop` round runs.
+///
+/// Wraps a [`runvil_tools::ToolSet`] alongside the canonical IDs of adhoc
+/// tools offered with `stop = true`, so callers can inspect what the model was
+/// shown and reconstruct [`ToolBinding`] values with their `stop` flags
+/// intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedTools {
     tools: runvil_tools::ToolSet,
@@ -466,39 +585,48 @@ pub struct RenderedTools {
 }
 
 impl RenderedTools {
-    /// Wraps a frozen [`runvil_tools::ToolSet`] alongside the IDs of adhoc
-    /// tools declared with `stop = true`.
+    /// Creates a frozen snapshot from a [`runvil_tools::ToolSet`] and the set
+    /// of canonical IDs for adhoc tools declared with `stop = true`.
+    ///
+    /// Pass an empty `stop_ids` set when no offered adhoc tool sets
+    /// `stop = true`.
     #[must_use]
     pub fn new(tools: runvil_tools::ToolSet, stop_ids: BTreeSet<ToolId>) -> Self {
         Self { tools, stop_ids }
     }
 
-    /// Returns the underlying [`runvil_tools::ToolSet`].
+    /// Returns the underlying [`runvil_tools::ToolSet`] for operations owned
+    /// by `runvil_tools`, such as advertising offers or resolving discovery
+    /// calls.
     #[must_use]
     pub fn tools(&self) -> &runvil_tools::ToolSet {
         &self.tools
     }
 
-    /// Returns the Static Set bindings in advertised order.
+    /// Returns the frozen Static Set bindings in advertised order.
     #[must_use]
     pub fn static_set(&self) -> &[BoundTool] {
         self.tools.static_set()
     }
 
-    /// Returns the Dynamic Set bindings in offer order.
+    /// Returns the frozen Dynamic Set bindings in offer order.
     #[must_use]
     pub fn dynamic_set(&self) -> &[BoundTool] {
         self.tools.dynamic_set()
     }
 
-    /// Returns whether `id` was offered as a `stop = true` adhoc tool.
+    /// Returns whether `id` was offered in this section with `stop = true`.
     #[must_use]
     pub fn is_stop(&self, id: &ToolId) -> bool {
         self.stop_ids.contains(id)
     }
 
-    /// Projects `bound` into an Engine [`ToolBinding`], preserving its `stop`
-    /// flag.
+    /// Projects a [`BoundTool`] from this snapshot into a [`ToolBinding`],
+    /// preserving its `stop` flag automatically via [`RenderedTools::is_stop`].
+    ///
+    /// Choose this over [`RenderedTools::binding`] when you already have a
+    /// [`BoundTool`], such as while iterating [`RenderedTools::static_set`] or
+    /// [`RenderedTools::dynamic_set`].
     #[must_use]
     pub fn to_binding(&self, bound: &BoundTool) -> ToolBinding {
         ToolBinding::new(
@@ -509,8 +637,12 @@ impl RenderedTools {
         .with_stop(self.is_stop(bound.id()))
     }
 
-    /// Returns the binding either set holds under `wire_name`, with the set
-    /// that holds it.
+    /// Looks up `wire_name` across both frozen sets and returns its
+    /// [`ToolBinding`] (with `stop` preserved) alongside the [`OfferMode`] of
+    /// the set that holds it, or `None` if neither set contains that name.
+    ///
+    /// Choose this over [`RenderedTools::to_binding`] when resolving a tool
+    /// call by wire name.
     #[must_use]
     pub fn binding(&self, wire_name: &str) -> Option<(ToolBinding, OfferMode)> {
         let (bound, mode) = self.tools.binding(wire_name)?;

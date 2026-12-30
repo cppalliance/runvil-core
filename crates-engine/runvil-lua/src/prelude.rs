@@ -1,30 +1,67 @@
-//! Pack preludes: the native prelude opener and/or Lua source each Pack
-//! the prompt declares contributes, installed into every section VM before
-//! `require`.
+//! Installs Pack preludes into a section VM in an isolated environment and
+//! publishes their defined globals into `_G` with top-level table sealing.
 //!
-//! A prelude runs once per VM in an environment table of its own. That
-//! table's metatable `__index` is a lookup table of the base
-//! functions that survive hardening, the `string`, `table`, `math`, and `utf8`
-//! libraries, `tools`, `store`, `untrusted`, `json`, and a view of `var` that is
-//! read-only at every depth, each read from `_G` when the prelude installs. Reading them then means
-//! `pcall` and `xpcall` are the coroutine shim's normalized versions, and
-//! `tools.call` and the `store` functions are its yield shims, which
-//! suspend only inside a block. So a prelude's own code calls neither
-//! while it installs, and a function it defines calls them when a block
-//! calls that function. Every other global, another prelude's included, reads
-//! as nil. Functions the prelude defines keep this environment when author
-//! code calls them later.
+//! Reach for [`install_preludes`] once during section VM setup to run every
+//! Pack prelude the prompt declares - its optional native opener, its optional
+//! Lua source, or both - so author code can call shared Pack helpers without
+//! letting preludes read arbitrary globals, collide with reserved or existing
+//! names, or expose mutable top-level tables. Pick [`crate::reserved_name`]
+//! (or [`crate::RESERVED_NAMES`]) when you only need to check candidate names
+//! without running prelude code, and [`crate::SectionVm::install_require`] to
+//! load author Lua libraries on demand.
 //!
-//! When a Pack has a native prelude, it runs first on the environment
-//! table through [`native::LuaHost`]. When the Pack also has Lua source,
-//! that chunk runs second in the same environment with `...` set to the
-//! Pack's id.
+//! ## Environment and Execution Order
 //!
-//! The environment has no `__newindex`, so every global the prelude assigns
-//! lands in the environment table itself, and once both return, that
-//! table's own entries are the prelude's globals. Each one is
-//! checked for a collision, a table is sealed at its top level the way
-//! `sys` is, and each is raw-set into `_G`.
+//! Each prelude runs once per VM inside its own fresh environment table. That
+//! table's metatable `__index` points to a lookup table populated via raw
+//! reads from `_G` at install time with these bindings:
+//!
+//! - The surviving base functions (`assert`, `error`, `getmetatable`,
+//!   `ipairs`, `next`, `pairs`, `pcall`, `select`, `setmetatable`, `tonumber`,
+//!   `tostring`, `type`, `xpcall`).
+//! - The `string`, `table`, `math`, and `utf8` standard libraries.
+//! - `tools`, `store`, `untrusted`, and `json`.
+//! - A live read-only view of `var` (when `var` has been installed on the VM)
+//!   that reflects section writes and refuses mutations at every depth.
+//!
+//! Every other global - including `args`, `sys`, `models`, `require`, and
+//! globals defined by earlier preludes - reads as `nil`. Functions a prelude
+//! defines capture this environment table, so they keep the same restricted
+//! view when author code calls them later. Running [`install_preludes`] after
+//! coroutine shims ensures `pcall` and `xpcall` are the normalized versions
+//! and `tools.call` and `store` are yield shims that suspend only inside a
+//! block coroutine. Calling too early treats them differently: `pcall`,
+//! `xpcall`, and `store` are captured as global references at install time, so
+//! preludes permanently see the unshimmed `pcall` and `xpcall` or `nil` for
+//! `store`; `tools.call` reads as `nil` only while top-level prelude code
+//! runs, because `VISIBLE_GLOBALS` captures the `tools` table reference and
+//! `install_shims` mutates it in place. A prelude therefore runs its own
+//! top-level code without calling tools or the store; functions it defines
+//! call them later when a block invokes those functions.
+//!
+//! When a Pack provides a native prelude, it runs first on the environment
+//! table through [`crate::LuaHost::run_open`]. When the Pack also provides
+//! Lua source, that chunk runs second in the same environment as plain text
+//! (named `@pack:<pack>`) with `...` set to the Pack's id string, so it can
+//! read or extend what the native opener wrote into the environment.
+//!
+//! ## Exporting and Sealing Globals
+//!
+//! Because the environment table's metatable holds only `__index`, every
+//! global assignment lands directly on the environment itself. After the
+//! opener and Lua chunk both return, this module reads the environment's own
+//! keys in sorted order, verifies every key is a valid UTF-8 string, checks
+//! for collisions against earlier preludes, [`crate::reserved_name`], and any
+//! non-`nil` entry already raw-bound in `_G`, and then raw-sets each value
+//! into `_G`.
+//!
+//! Table globals are wrapped at the top level in a read-only proxy whose
+//! metatable reports `<name> is sealed` and whose writes raise a read-only
+//! error naming the global, Pack, and key. Nested tables inside a prelude
+//! table remain unwrapped. Non-table globals (functions, scalars, and
+//! userdata) are written into `_G` unchanged. Because sealed proxies register
+//! their backing table with the Engine view registry, `#`, `pairs`, `next`,
+//! and `json.encode` still read the underlying table.
 
 pub(crate) mod native;
 
@@ -66,12 +103,68 @@ const VISIBLE_GLOBALS: [&str; 21] = [
     "json",
 ];
 
-/// Installs the run's Pack preludes, in order, into a section VM.
+/// Runs each prelude in `preludes` in slice order inside its own restricted
+/// environment on `lua`, checks its exported global names, and writes them
+/// into `_G` with top-level table globals sealed read-only.
+///
+/// ## Caller Responsibilities and Ordering
+///
+/// Call this once per section VM after value injection (`var` and `tools`),
+/// Engine globals (`json`) and control globals, and coroutine shims (`pcall`,
+/// `xpcall`, `tools.call`, and `store`) are installed, and before installing
+/// `require`. Each prelude captures the `_G` bindings listed in the module
+/// docs when it installs:
+///
+/// - Calling before coroutine shims permanently captures the unshimmed `pcall`
+///   and `xpcall` and captures `nil` for `store`, because their global
+///   references are copied at install time. By contrast, `tools.call` is `nil`
+///   only while top-level prelude code runs, because `VISIBLE_GLOBALS`
+///   captures the `tools` table reference and `install_shims` mutates it in
+///   place. Any other missing binding is captured as `nil`.
+/// - When `var` is present on the VM, preludes automatically receive its live
+///   read-only view; otherwise `var` reads as `nil`.
+/// - Inside each entry, an optional native opener runs first through
+///   [`crate::LuaHost::run_open`] and an optional Lua chunk runs second in
+///   the same environment with `...` set to the Pack id string.
+/// - Exported global names are validated and inserted in sorted order so
+///   diagnostics and install order stay deterministic across VM hash seeds.
+/// - A prelude that leaves its environment empty succeeds and leaves `_G`
+///   unchanged.
+///
+/// ## Failure Semantics and Recovery
+///
+/// If an error occurs, earlier entries in `preludes` remain installed in `_G`,
+/// and any native or Lua code that ran before the failure has already
+/// executed. If a failure occurs while sealing or writing a prelude's own
+/// globals into `_G`, a sorted prefix of that prelude's globals may already be
+/// bound in `_G`. Treat the VM as partially initialized and tear it down
+/// instead of retrying `install_preludes` on the same VM.
 ///
 /// # Errors
-/// Returns a `LuaRuntime` failure naming the Pack when a prelude fails to
-/// load or when a global it defines collides with a reserved name, a name
-/// already bound in `_G`, or an earlier prelude's global.
+///
+/// - Returns [`ErrorCode::LuaRuntime`] naming the Pack when a Lua prelude
+///   fails to compile (including binary bytecode chunks), raises, or attempts
+///   to yield while loading (preserving any stack traceback and appending
+///   guidance that preludes only define functions).
+/// - Returns [`ErrorCode::Canceled`], [`ErrorCode::LuaQuota`], or
+///   [`ErrorCode::Internal`] unchanged when a native prelude fails with one of
+///   those codes; wraps any other native prelude failure as
+///   [`ErrorCode::LuaRuntime`] naming the Pack.
+/// - If the VM's cancel hook aborts a Lua prelude chunk, this function reports
+///   it as [`ErrorCode::LuaRuntime`] without checking the cancel flag; callers
+///   enforcing cancellation should inspect the cancel handle when handling the
+///   failure.
+/// - Returns [`ErrorCode::LuaRuntime`] naming the Pack when a prelude defines
+///   a global under a non-string or invalid UTF-8 key (picking the first
+///   offending key in deterministic order).
+/// - Returns [`ErrorCode::LuaRuntime`] naming the Pack and conflicting owner
+///   when a defined global collides with an earlier prelude's global, a name
+///   flagged by [`crate::reserved_name`], or an already bound non-`nil` entry
+///   in `_G`.
+/// - Returns [`ErrorCode::LuaRuntime`] for `mlua` errors raised while creating
+///   tables, building read-only proxies, or reading and writing `_G`.
+/// - Returns [`ErrorCode::Internal`] if a Rust panic occurs anywhere during
+///   installation.
 pub fn install_preludes(lua: &Lua, preludes: &[Prelude]) -> Result<()> {
     error::catch_lua_panic(|| {
         let globals = lua.globals();

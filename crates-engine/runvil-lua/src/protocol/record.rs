@@ -1,23 +1,124 @@
-//! Lua content conversion, VM walk limits and the scheduler's call envelope.
+//! Tool-call transport records and crate-internal chat-message record
+//! validation for the Lua coroutine protocol.
+//!
+//! This module solves two closely related boundary jobs:
+//!
+//! - [`ToolCallRecord`] (re-exported at `crate::ToolCallRecord`) carries one
+//!   model-requested tool call across the `models.loop` coroutine boundary,
+//!   [`crate::Request::ToolCalls`], and the scheduler's dispatch path while
+//!   preserving its JSON argument value.
+//! - The crate-internal `parse_record` helper validates author-supplied
+//!   `context` message content (a string or non-empty array of `text` and
+//!   `image_url` part tables) and enforces JSON nesting depth, value count,
+//!   and string/key byte budgets before building a [`Record`].
+//!
+//! ## When to Use It
+//!
+//! Outside `runvil-lua`, reach for the re-exported [`ToolCallRecord`] when
+//! routing, batch-checking, or dispatching model-issued tool calls without
+//! carrying a full [`ToolCall`]. Pick [`ToolCall`] when you need the
+//! protocol type with non-blank identifiers, object-typed arguments, and
+//! `executor`. Pick [`crate::Request`] for the full suspending call
+//! vocabulary, [`crate::Answer`] for resume outcomes, and
+//! [`crate::MessageList`] for appending validated conversation records from
+//! Lua rather than calling `parse_record` directly.
+//!
+//! ## Automatic Behavior vs Caller Duties
+//!
+//! - **Automatic:** Converting a [`ToolCall`] via `ToolCallRecord::from`
+//!   copies `id` and `name` and wraps `arguments` in
+//!   [`serde_json::Value::Object`]. During loop transit, the shim moves
+//!   arguments through Lua as internal userdata so large unsigned integers
+//!   and non-object JSON values survive without rounding or coercion. Inside
+//!   `runvil-lua`, `parse_record` rejects malformed parts, empty part arrays,
+//!   and messages exceeding the depth, value, or byte limits with
+//!   `messages[index]` error prose before constructing a [`Record`].
+//! - **Caller duties:** [`ToolCallRecord`] performs no validation on `id`,
+//!   `name`, or `arguments`. When constructing one with
+//!   [`ToolCallRecord::new`], supply the correlation id, expected wire tool
+//!   name, and argument shape the target tool expects. When dispatching
+//!   [`crate::Request::ToolCalls`], match each tool result back to its
+//!   request with [`ToolCallRecord::id`].
 
 use crate::walk_budget::DEPTH_LIMIT;
 use runvil_context::{Authored, ContentPart, MessageContent, Record};
 use runvil_types::{MessageRole, ToolCall};
 
-/// One client call as exposed to the loop and Lua.
+/// One model-requested tool call as it travels through `models.loop`,
+/// [`crate::Request::ToolCalls`], and the scheduler's dispatch path.
+///
+/// Re-exported at the crate root as `crate::ToolCallRecord`, one instance
+/// holds the three fields needed to route and execute a call: its correlation
+/// id, its wire tool name, and its JSON arguments. Reach for it instead of
+/// [`ToolCall`] when crossing the loop's coroutine boundary or inspecting
+/// [`crate::Request::ToolCalls`], because storing `arguments` as an
+/// arbitrary [`serde_json::Value`] allows non-object JSON values without
+/// object coercion, and passing `args` through the loop trampoline as
+/// internal `ModelToolArgs` userdata preserves unsigned integers above
+/// `i64::MAX` without float rounding. It omits [`ToolCall::executor`] and
+/// does not enforce [`ToolCall`]'s construction invariants.
+///
+/// When the loop shim places a call into a Lua `tool_call` or `tool_calls`
+/// request table, these fields appear under the keys `call_id`, `alias`, and
+/// `args` (with `args` carried as internal `ModelToolArgs` userdata).
+/// Serializing via [`serde::Serialize`] emits the Rust field names `id`,
+/// `name`, and `arguments`.
+///
+/// Converting from `&`[`ToolCall`] via `ToolCallRecord::from` copies
+/// `id` and `name` and wraps `arguments` as [`serde_json::Value::Object`]
+/// automatically; constructing via [`ToolCallRecord::new`] stores all three
+/// fields verbatim, so callers reading [`ToolCallRecord::arguments`] during
+/// dispatch must handle absent keys or non-object JSON values.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ToolCallRecord {
-    /// The call identifier tool results correlate against.
+    /// Call identifier that tool results correlate against.
+    ///
+    /// Copy this value into the resulting `ToolReply::call_id` (or dispatch
+    /// call site) so the model can match each reply to its request. Values
+    /// converted via `ToolCallRecord::from` copy `call.id` directly from a
+    /// [`ToolCall`], which rejects blank ids during deserialization and
+    /// [`ToolCall::from_parts`]; values built via [`ToolCallRecord::new`]
+    /// store the supplied string verbatim without checking for blankness.
     pub id: String,
-    /// The wire name of the tool the model asked for.
+    /// Wire name of the tool the model asked to invoke.
+    ///
+    /// The loop shim emits this as the `alias` field in Lua request tables,
+    /// and the scheduler resolves it against the section's rendered tool
+    /// bindings rather than treating it as a script catalog id. Values
+    /// converted via `ToolCallRecord::from` copy `call.name` directly from a
+    /// [`ToolCall`], which rejects blank names during deserialization and
+    /// [`ToolCall::from_parts`]; values built via [`ToolCallRecord::new`]
+    /// store the supplied string verbatim with no blankness or binding check.
     pub name: String,
-    /// Authored arguments are objects, defaulting to `{}`. In transit the
-    /// loop preserves the supplied JSON value for dispatch.
+    /// JSON arguments supplied for the call, preserved verbatim in transit.
+    ///
+    /// Values converted from `&`[`ToolCall`] via `ToolCallRecord::from`
+    /// always hold a [`serde_json::Value::Object`] cloned from
+    /// `call.arguments` (the `arguments` field on [`ToolCall`]). When a
+    /// `tool_calls` yield table omits `args` or sets it to `nil`, the yield
+    /// parser defaults this field to an empty JSON object `{}`. Because
+    /// [`ToolCallRecord::new`] accepts any [`serde_json::Value`] and the loop
+    /// trampoline passes arguments through userdata instead of Lua tables,
+    /// non-object values and unsigned integers above `i64::MAX` can appear
+    /// here; callers reading object keys must tolerate their absence or
+    /// non-object shape.
     pub arguments: serde_json::Value,
 }
 
 impl ToolCallRecord {
-    /// Keeps the supplied arguments verbatim.
+    /// Builds a `ToolCallRecord` from `id`, `name`, and `arguments` without
+    /// validating or normalizing them.
+    ///
+    /// Choose `new` when assembling a record from already-parsed parts (for
+    /// example in the yield parser after checking that `call_id` and `alias`
+    /// are strings, or in tests exercising non-object `arguments` or large
+    /// unsigned integers). Prefer `ToolCallRecord::from` when converting an
+    /// existing `&`[`ToolCall`] so you copy its fields directly into an
+    /// object-typed record.
+    ///
+    /// All three inputs are stored verbatim: no blankness check runs on `id`
+    /// or `name`, and `null` or non-object `arguments` are kept as-is rather
+    /// than replaced with `{}`.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -33,6 +134,15 @@ impl ToolCallRecord {
 }
 
 impl From<&ToolCall> for ToolCallRecord {
+    /// Converts a [`ToolCall`] reference into a `ToolCallRecord` for loop
+    /// transport and scheduler dispatch.
+    ///
+    /// Allocates owned copies of `call.id` and `call.name` and wraps a clone
+    /// of `call.arguments` in [`serde_json::Value::Object`], leaving `call`
+    /// borrowed and unchanged. [`ToolCall::executor`] is omitted and no
+    /// additional validation runs, so the resulting record always holds a
+    /// JSON object in [`ToolCallRecord::arguments`] and mirrors `call.id` and
+    /// `call.name` verbatim.
     fn from(call: &ToolCall) -> Self {
         Self::new(
             &call.id,

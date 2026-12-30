@@ -1,9 +1,41 @@
-//! The yield-to-request validation: every field of a yielded table is
-//! checked before use, a malformed yield fails the block with the fixed
-//! direct-yield message, and an author-argument failure becomes the call's
-//! answer so the shim raises it at the call site. Field reads are raw: the
-//! table comes from script space, so a metatable must not intercept or
-//! forge a field.
+//! Validates a Lua value yielded by a suspended block coroutine into a typed
+//! [`Request`] and classifies every failure before anything reaches the
+//! scheduler.
+//!
+//! Reach for this module's public items ([`YieldParse`] and
+//! [`Request::from_yield`]) when turning a raw yielded table from script space
+//! into a suspending Engine call. From a [`crate::SectionVm`], prefer
+//! [`crate::SectionVm::request_from_yield`] instead: it supplies the VM's Lua
+//! state and takes the first value from the yielded `MultiValue` (defaulting to
+//! `Value::Nil`). Call [`Request::from_yield`] directly when you already hold
+//! `&mlua::Lua` and the single yielded `&mlua::Value`, such as in unit tests
+//! constructing synthetic request tables. For the request vocabulary itself,
+//! see [`Request`]; for resuming the coroutine with an outcome, use
+//! [`crate::SectionVm::resume_block_coro_answer`] with [`super::Answer`].
+//!
+//! Every request table field (and each entry and field of a `tool_calls` array)
+//! is read with `raw_get` so script-space metatables cannot intercept or forge
+//! values; `join_any` reads its `tasks` members with `sequence_values`. Parsing
+//! runs while the VM handle is live and copies or converts everything it keeps,
+//! so nothing lifetime-bound escapes into [`Request`]. It separates two failure
+//! kinds automatically:
+//!
+//! - **Malformed or direct yields** ([`YieldParse::Malformed`]): the yielded
+//!   value is not a request table, has a missing, non-string, non-UTF-8, or
+//!   unknown `op`, or has a shim-internal field of the wrong shape. Because the
+//!   `coroutine` global is stripped from author code, only shims yield in a
+//!   well-formed run; anything else fails the block with
+//!   `"scripts may not yield directly"`.
+//! - **Author-argument errors** ([`YieldParse::Refused`]): the request shape
+//!   is valid for a shim call, but an argument the author supplied has the
+//!   wrong type, encoding, or value. Returning this error as the call's answer
+//!   lets the shim raise it at the call site, where an author `pcall` can catch
+//!   it.
+//!
+//! Callers must branch on [`YieldParse`]: dispatch [`YieldParse::Request`],
+//! resume [`YieldParse::Refused`] as an error answer through the shim without
+//! treating it as a corrupted yield, and fail the block on
+//! [`YieldParse::Malformed`] without mutating scheduler state.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -181,33 +213,101 @@ fn call_target(table: &mlua::Table) -> std::result::Result<String, FieldFailure>
     }
 }
 
-/// How one yielded value parsed at the resume boundary.
+/// The classified outcome of validating one yielded value at the resume
+/// boundary.
+///
+/// One instance tells the caller whether to dispatch a suspending call, hand an
+/// author-argument error back to the shim so it raises at the call site, or
+/// fail the block because the yield itself is malformed. Use this enum to keep
+/// script-space mistakes catchable by `pcall` while failing corrupted or direct
+/// yields loudly without mutating scheduler state.
+///
+/// Returned by [`Request::from_yield`] and
+/// [`crate::SectionVm::request_from_yield`]. Match all three variants: dispatch
+/// [`YieldParse::Request`], resume [`YieldParse::Refused`] as an error answer
+/// for the calling shim, and fail the block on [`YieldParse::Malformed`].
 #[derive(Debug)]
 pub enum YieldParse {
-    /// A well-formed request, ready to dispatch.
+    /// A validated suspending call, ready for the scheduler to dispatch.
+    ///
+    /// Choose this branch to execute the requested operation and later resume
+    /// the coroutine with the resulting [`super::Answer`] or error. Argument
+    /// shapes and shim-internal fields have already been checked; runtime
+    /// checks (such as store line bounds, non-empty chat lists, or task
+    /// ownership) still happen during dispatch.
     Request(Request),
     /// A well-formed shim call whose author-supplied argument failed
-    /// validation: the call's error, resumed into the caller so the shim
-    /// raises it at the call site.
+    /// validation.
+    ///
+    /// Holds the typed [`Error`] to resume into the coroutine as the call's
+    /// answer. The shim raises this error at the script call site, where an
+    /// author `pcall` can catch it. Handle this separately from
+    /// [`YieldParse::Malformed`] so ordinary script mistakes behave like call
+    /// errors rather than failing the block.
     Refused(Error),
-    /// Not a well-formed request table: a hand-rolled or corrupted yield,
-    /// failing the block with the fixed direct-yield message.
+    /// A yielded value that is not a well-formed request table.
+    ///
+    /// Holds the fixed runtime [`Error`] with message
+    /// `"scripts may not yield directly"`. Produced for non-tables, missing,
+    /// non-string, non-UTF-8, or unknown `op` values, and malformed
+    /// shim-internal fields. Fail the block with this error without mutating
+    /// scheduler state; avoid resuming it as a catchable call error.
     Malformed(Error),
 }
 
 impl Request {
-    /// Validates a yielded value at the resume boundary.
+    /// Validates a single yielded value into a [`YieldParse`] outcome while the
+    /// VM handle is live.
     ///
-    /// Every field is checked before use: the table comes from script space.
-    /// A yield that is not a well-formed request table (not a table, no
-    /// `op`, an unknown `op`, a shim-internal field of the wrong shape) is
-    /// [`YieldParse::Malformed`] and fails the block with "scripts may not
-    /// yield directly". A well-formed shim call whose author-supplied
-    /// argument fails validation is [`YieldParse::Refused`]: the error is
-    /// returned as the call's answer so the shim raises it at the call site,
-    /// where an author `pcall` can catch it. One argument keeps another
-    /// boundary's error: a `call` or `spawn` target that is not a string
-    /// fails as `resolve_section_target` fails.
+    /// Prefer [`crate::SectionVm::request_from_yield`] when driving a
+    /// [`crate::SectionVm`], since it extracts the first value from the
+    /// yielded `MultiValue` and supplies the VM's Lua state. Call this method
+    /// directly when you already hold `&mlua::Lua` and the single yielded
+    /// `&mlua::Value`, such as in unit tests building synthetic request tables.
+    ///
+    /// Request table fields (and `tool_calls` array entries and their fields)
+    /// are read with `raw_get` so script-space metatables cannot intercept or
+    /// forge them. The parser dispatches on the `op` string across the
+    /// suspending operations and converts or clones every retained value so
+    /// nothing borrows from `lua`. `join_any` reads its `tasks` members via
+    /// `sequence_values`.
+    ///
+    /// Automatic classification rules:
+    ///
+    /// - Non-tables, missing, non-string, non-UTF-8, or unknown `op` values,
+    ///   and shim-internal fields of the wrong shape (such as an invalid `var`,
+    ///   `messages`, `calls`, `tasks`, `from`, or `ok` field, a mismatched
+    ///   `call_id` and `turn` pair, or a `concurrency` `limit` that is
+    ///   negative, zero, non-finite, non-integral, or non-numeric) become
+    ///   [`YieldParse::Malformed`] with `"scripts may not yield directly"`.
+    /// - Author-supplied argument errors become [`YieldParse::Refused`] so the
+    ///   shim can raise them at the call site where `pcall` can catch them.
+    ///   Notable cases: a non-string or non-UTF-8 `call` or `spawn` `target`
+    ///   keeps `resolve_section_target`'s error; `args` for `call`, `execute`,
+    ///   or `spawn` accepts nil, a string, or a table converting to a JSON
+    ///   object (rejecting lists, including marked empty ones, and non-JSON
+    ///   tables); `timer` rejects seconds values no `Duration` can hold;
+    ///   `concurrency` rejects a finite whole floating-point `limit` at or
+    ///   above 2^64; `store` rejects unknown `store_op` values and bad argument
+    ///   shapes while leaving line-range checks to execution; and `join_any`
+    ///   refuses non-UTF-8 or unparseable task ids inside an otherwise valid
+    ///   `tasks` table or optional `timer` string.
+    /// - For `adhoc_tool_done`, a bad handler return value (or a non-string
+    ///   rejection reason when `rejected` is true) produces
+    ///   [`YieldParse::Request`] carrying [`AdhocToolOutcome::BadReturn`]
+    ///   rather than [`YieldParse::Refused`].
+    ///
+    /// Parsing leaves scheduler state untouched. For a model-issued
+    /// `tool_call` (one with `call_id`) and each entry of `tool_calls`, reading
+    /// `ModelToolArgs` userdata consumes it with `take` before validating
+    /// `turn` or later entries; if parsing fails afterward or `from_yield` is
+    /// called a second time on the same Lua table, the consumed entry fails
+    /// with [`YieldParse::Refused`], so retrying on that table is not safe.
+    ///
+    /// Caller duties: match the returned [`YieldParse`] and dispatch
+    /// [`YieldParse::Request`], resume [`YieldParse::Refused`] as an error
+    /// answer through the shim, or fail the block on [`YieldParse::Malformed`]
+    /// without mutating scheduler state.
     pub fn from_yield(lua: &Lua, yielded: &Value) -> YieldParse {
         let Value::Table(table) = yielded else {
             return YieldParse::Malformed(make_direct_yield_error());

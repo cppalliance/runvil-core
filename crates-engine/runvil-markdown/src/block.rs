@@ -1,97 +1,173 @@
-//! The block model: what a parsed document is made of.
+//! Source-preserving block types for parsed Markdown documents.
+//!
+//! Reach for [`Block`] and [`Kind`] when inspecting, filtering, or rendering
+//! the tree returned by [`parse`](fn@crate::parse) or [`parse_body`](crate::parse_body).
+//! Use [`Kind`] instead of matching [`Block`] directly when you only need a
+//! block's category or its canonical lowercase name for [`Selector`](crate::Selector)
+//! or [`Writer::write`](crate::Writer::write).
 
 use serde_json::Value as Json;
 
-/// One block of a parsed document.
+/// A single node in a parsed Markdown document tree.
 ///
-/// A document is a list of blocks. A section holds the blocks under its
-/// heading, subsections included, so the list is a tree. Every block
-/// records the line it starts on: a 1-based line of the text that was
-/// parsed.
+/// Each instance carries both structured fields (such as heading level, fence
+/// language, or decoded frontmatter) and the normalized `source` slice it came
+/// from, so callers can inspect structure without losing the original text
+/// when calling [`render`](fn@crate::render).
 ///
-/// Every block also holds its `source`: the lines it was read from,
-/// after byte order mark and line ending normalization, and the blank lines
-/// after them. Blank lines at the very top of the text are in the first
-/// block's source. A section's source is its heading's, since the blocks
-/// under the heading hold their own. So no character is in two sources,
-/// and the sources of a document, in file order, are the whole text.
+/// A parsed document is a `Vec<Block>` where [`Block::Section`] nodes nest
+/// child content and subsections underneath them. For parsed documents, every
+/// character of the normalized input (with a leading UTF-8 byte order mark
+/// stripped and `\r\n` or `\r` converted to `\n`) appears in the `source` of
+/// exactly one block:
+///
+/// - Leading blank lines before the first block stay in the first block's
+///   `source`.
+/// - Trailing blank lines after a block stay in that block's `source`.
+/// - A [`Block::Section`]'s `source` holds only its heading lines and their
+///   blank lines; child blocks hold their own `source`.
+///
+/// Input containing only blank lines (spaces, tabs, line endings, or a byte
+/// order mark alone) produces an empty `Vec`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
-    /// The YAML mapping that opens the text. It is only ever the first
-    /// block of a document.
+    /// Leading YAML frontmatter mapping parsed at the start of a document.
+    ///
+    /// Only [`parse`](fn@crate::parse) produces this variant, and only as the
+    /// first block. Both opening and closing `---` delimiters must be present
+    /// (the opening line may have surrounding whitespace; the closing line may
+    /// have only trailing whitespace), and the YAML between them must decode as
+    /// a mapping within internal node, string-byte, and nesting-depth budgets.
+    /// Otherwise the lines remain ordinary Markdown.
     Frontmatter {
-        /// The line of the opening `---`.
+        /// Line number of the opening `---` delimiter (always 1 from
+        /// [`parse`](fn@crate::parse)).
         line: usize,
-        /// Both delimiter lines, the lines between them, and the blank
-        /// lines after.
+        /// Opening delimiter line, YAML lines, closing delimiter line, and
+        /// any blank lines that follow (spaces, tabs, and `\n`).
         source: String,
-        /// The mapping, as a JSON object.
+        /// Decoded YAML mapping as a JSON object (`serde_json::Value::Object`).
+        ///
+        /// Non-string keys convert to strings, repeated keys keep their last
+        /// value, YAML null and non-finite floats become JSON `null`, and
+        /// integers wider than 64 bits degrade to `f64` (or `null` when
+        /// non-finite).
         data: Json,
     },
-    /// A heading and everything under it.
+    /// A top-level heading and every block nested beneath it.
+    ///
+    /// A section absorbs all subsequent blocks until the next heading of the
+    /// same or smaller level, nesting deeper headings directly even when
+    /// levels are skipped (for example, level 3 directly under level 1).
     Section {
-        /// The heading's line.
+        /// Starting line number of the heading (1-based from
+        /// [`parse`](fn@crate::parse), or offset from `first_line` in
+        /// [`parse_body`](crate::parse_body), saturating at [`usize::MAX`]).
         line: usize,
-        /// The heading's lines and the blank lines after them.
+        /// The heading's lines (ATX or setext) and the blank lines after them,
+        /// plus leading blank lines when this is the first block.
+        ///
+        /// Nested blocks in `blocks` store their own `source` separately.
         source: String,
-        /// The heading's level, 1 to 6.
+        /// Heading level from 1 to 6.
         level: u8,
-        /// The trimmed heading text with inline markup removed and each
-        /// soft or hard break read as a space.
+        /// Trimmed heading text and inline code spans with inline markup
+        /// removed and each soft or hard break replaced by a single space.
+        ///
+        /// Empty for a heading with no text (such as `###`).
         title: String,
-        /// The blocks under the heading: the section's own content, then
+        /// Child blocks in file order: the section's own content followed by
         /// its subsections.
         blocks: Vec<Block>,
     },
-    /// A run of Markdown that is no other kind: paragraphs, block quotes,
-    /// indented code, HTML, and link definitions.
+    /// A contiguous run of top-level Markdown that is not frontmatter, a
+    /// heading, a fenced code block, a list, or a thematic break.
+    ///
+    /// Includes paragraphs, block quotes, indented code, HTML blocks, link
+    /// reference definitions, and any constructs nested inside them. Because
+    /// parsing uses CommonMark with no extensions, syntax such as tables and
+    /// task lists also stays in `Prose`.
     Prose {
-        /// The first non-blank line of the run.
+        /// First non-blank line of the run (1-based from
+        /// [`parse`](fn@crate::parse), or offset from `first_line` in
+        /// [`parse_body`](crate::parse_body), saturating at [`usize::MAX`]).
+        ///
+        /// When this is the first block and `source` has leading blank lines,
+        /// `line` still points at the first non-blank line.
         line: usize,
-        /// The run's lines and the blank lines after them.
+        /// The run's lines and the blank lines after them, plus leading blank
+        /// lines when this is the first block.
         source: String,
-        /// The source without leading blank lines or trailing
-        /// whitespace. It is never empty.
+        /// Slice of the run starting at its first non-blank line (preserving
+        /// that line's leading indentation) with trailing spaces, tabs, and
+        /// `\n` removed.
+        ///
+        /// Always non-empty for parsed blocks because blank-only gaps are
+        /// skipped.
         text: String,
     },
-    /// A fenced code block.
+    /// A top-level fenced code block (backticks or tildes).
     Fence {
-        /// The line of the opening fence.
+        /// Line number of the opening fence (1-based from
+        /// [`parse`](fn@crate::parse), or offset from `first_line` in
+        /// [`parse_body`](crate::parse_body), saturating at [`usize::MAX`]).
         line: usize,
-        /// Both fence lines, the lines between them, and the blank lines
-        /// after.
+        /// Opening fence line, body lines, closing fence line when present,
+        /// and the blank lines after (plus leading blank lines when this is
+        /// the first block).
         source: String,
-        /// The first word of the info string, or empty.
+        /// First whitespace-delimited token of `info`, or an empty string when
+        /// `info` is empty.
         lang: String,
-        /// The whole info string, trimmed.
+        /// Full info string from the opening fence line, trimmed.
         info: String,
-        /// The lines between the two fence lines, without the final line
-        /// ending.
+        /// Body lines between the fences with one trailing `\n` removed if
+        /// present.
         text: String,
     },
-    /// A bullet or numbered list.
+    /// A top-level bullet or numbered list.
     List {
-        /// The line of the first marker.
+        /// Line number of the first item's marker (1-based from
+        /// [`parse`](fn@crate::parse), or offset from `first_line` in
+        /// [`parse_body`](crate::parse_body), saturating at [`usize::MAX`]).
         line: usize,
-        /// The list's lines, markers included, and the blank lines after
-        /// them.
+        /// The list's lines (markers included) and the blank lines after them,
+        /// plus leading blank lines when this is the first block.
+        ///
+        /// Trailing link reference definitions and leading indentation of the
+        /// following paragraph stay outside this list block.
         source: String,
-        /// Whether the list is numbered.
+        /// `true` for a numbered list, `false` for a bullet list.
         ordered: bool,
-        /// Each item's source without its marker and continuation indent.
+        /// Each top-level item's source with its marker and continuation
+        /// indent removed.
+        ///
+        /// Leading blank lines after the marker and trailing spaces, tabs, or
+        /// `\n` are trimmed; a tab crossing the continuation indent column
+        /// expands to the remaining spaces.
         items: Vec<String>,
     },
-    /// A thematic break.
+    /// A top-level thematic break (such as `---`, `***`, or `___`).
     Rule {
-        /// The break's line.
+        /// Line number of the thematic break (1-based from
+        /// [`parse`](fn@crate::parse), or offset from `first_line` in
+        /// [`parse_body`](crate::parse_body), saturating at [`usize::MAX`]).
         line: usize,
-        /// The break's line and the blank lines after it.
+        /// The thematic break's line and the blank lines after it, plus
+        /// leading blank lines when this is the first block.
         source: String,
     },
 }
 
 impl Block {
-    /// The block's kind.
+    /// Returns the [`Kind`] tag for this block without matching all six
+    /// variants.
+    ///
+    /// To test a block against a [`Selector`](crate::Selector), call
+    /// [`Selector::selects`](crate::Selector::selects) directly. Use `kind`
+    /// when matching [`Selector::Kind`](crate::Selector::Kind) or passing
+    /// [`Kind::name`] to [`Writer::write`](crate::Writer::write) or
+    /// [`Selector::matches`](crate::Selector::matches).
     #[must_use]
     pub fn kind(&self) -> Kind {
         match self {
@@ -104,7 +180,13 @@ impl Block {
         }
     }
 
-    /// The line the block starts on.
+    /// Returns this block's starting line number without matching each
+    /// variant.
+    ///
+    /// For [`parse`](fn@crate::parse), line numbers are 1-based; for
+    /// [`parse_body`](crate::parse_body), they start at `first_line` and
+    /// saturate at [`usize::MAX`]. For [`Block::Prose`], this points at the
+    /// first non-blank line even when `source` includes leading blank lines.
     #[must_use]
     pub fn line(&self) -> usize {
         match self {
@@ -117,8 +199,13 @@ impl Block {
         }
     }
 
-    /// The lines the block was read from, as written. A section's are
-    /// its heading's.
+    /// Returns this block's stored source text without matching each variant.
+    ///
+    /// For parsed blocks, this is normalized text (leading UTF-8 byte order
+    /// mark stripped and `\r\n` or `\r` converted to `\n`) including trailing
+    /// blank lines, and leading blank lines on the first block. For
+    /// [`Block::Section`], it contains only the heading lines and their blank
+    /// lines; nested child blocks hold their own source.
     #[must_use]
     pub fn source(&self) -> &str {
         match self {
@@ -132,25 +219,31 @@ impl Block {
     }
 }
 
-/// The kind of a block, which is also the word a selector names it by.
+/// A lightweight category tag for a [`Block`], carrying no source or payload.
+///
+/// Reach for `Kind` when you want to filter, list, compare, or name block
+/// categories without owning or cloning full [`Block`] values. Each variant's
+/// lowercase [`Kind::name`] matches the word used by
+/// [`Selector`](crate::Selector) and [`Writer::write`](crate::Writer::write).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The YAML mapping that opens the text.
+    /// Tag for [`Block::Frontmatter`].
     Frontmatter,
-    /// A heading and everything under it.
+    /// Tag for [`Block::Section`].
     Section,
-    /// A run of Markdown that is no other kind.
+    /// Tag for [`Block::Prose`].
     Prose,
-    /// A fenced code block.
+    /// Tag for [`Block::Fence`].
     Fence,
-    /// A bullet or numbered list.
+    /// Tag for [`Block::List`].
     List,
-    /// A thematic break.
+    /// Tag for [`Block::Rule`].
     Rule,
 }
 
 impl Kind {
-    /// Every kind, in the order messages list them.
+    /// All six block kinds in canonical display order, matching the order used
+    /// in selector error messages.
     pub const ALL: [Kind; 6] = [
         Kind::Frontmatter,
         Kind::Section,
@@ -160,7 +253,14 @@ impl Kind {
         Kind::Rule,
     ];
 
-    /// The kind's name: the value of a block's `kind` field.
+    /// Returns the canonical lowercase name for this kind.
+    ///
+    /// The returned string is `"frontmatter"`, `"section"`, `"prose"`,
+    /// `"fence"`, `"list"`, or `"rule"`. Pass it to
+    /// [`Writer::write`](crate::Writer::write),
+    /// [`Selector::matches`](crate::Selector::matches),
+    /// [`Selector::parse`](crate::Selector::parse), or a caller's serialized
+    /// block `kind` field.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {

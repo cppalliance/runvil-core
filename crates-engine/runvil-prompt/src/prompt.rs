@@ -1,9 +1,18 @@
-//! Holds the parsed prompt tree ([`Prompt`], [`Section`], [`Block`], [`BodyText`]),
-//! [`PromptFinder`], and prompt parsing.
+//! Parsed prompt model ([`Prompt`], [`Section`], [`Block`], [`BodyText`]),
+//! source lookup ([`PromptFinder`]), and loading ([`Prompt::parse`]).
 //!
-//! Code outside the Engine reads a prompt's file, its frontmatter, and the
-//! prompts its lists reach; the tree below them is the Engine's, reached
-//! through [`crate::detail`].
+//! Reach for these items to load a Runvil prompt file and its reachable
+//! `prompts:` entries through a caller-supplied finder, validate its `runvil:`
+//! language major version, or inspect its identity, raw source, frontmatter,
+//! and tool descriptor without running Lua or performing outside I/O. Engine
+//! crates traverse the section tree below [`Prompt`] through
+//! [`crate::detail`].
+//!
+//! This module is private and its public items are re-exported at the crate
+//! root. Outside the Engine, use `runvil-engine` (which re-exports [`Prompt`]
+//! and [`PromptFinder`] alongside execution) instead of this crate directly.
+//! For general source-preserving Markdown parsing without prompt schemas or
+//! Lua compilation, pick `runvil-markdown`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -20,21 +29,39 @@ use crate::frontmatter::{PROMPTS_KEY, SplitSource};
 use crate::sections::{PromptBody, SectionWalker};
 use crate::{Frontmatter, error, frontmatter};
 
-/// Finds a prompt's source by its name, such as `research.md`. The name is
-/// the prompt's identity in [`Prompt::file`] and in parse diagnostics.
+/// Supplies a prompt's raw UTF-8 source text for a given lookup name.
+///
+/// Implement this trait to decouple [`Prompt::parse`] from how prompts are
+/// stored (disk, memory, or embedded assets). Any
+/// `Fn(&str) -> Result<String, Error> + Send + Sync` implements it
+/// automatically, so a test or a caller loading from a closure needs no
+/// wrapper type.
+///
+/// The `name` passed to [`find`](Self::find) (such as `research.md`) becomes
+/// the prompt's identity in [`Prompt::file`], deduplication across `prompts:`
+/// lists, and parse diagnostics. [`Prompt::parse`] queries the finder at most
+/// once per reachable name and never calls it again after returning.
 pub trait PromptFinder: Send + Sync {
-    /// The source of the prompt named `name`, or the error saying why it
-    /// cannot be found or read.
+    /// Returns the full UTF-8 source text of the prompt named `name`, or an
+    /// [`Error`] explaining why it could not be found or read.
+    ///
+    /// Preserve the source as stored, including frontmatter and any byte order
+    /// mark, original line endings, and trailing whitespace; [`Prompt::source`]
+    /// returns it verbatim.
     ///
     /// # Errors
-    /// [`Prompt::parse`] returns a root lookup error unchanged. For a
-    /// listed prompt, it adds the listing `prompts:` line when known
-    /// and the finder left the location unset.
+    /// Return a structured [`Error`] when `name` cannot be resolved or read.
+    /// [`Prompt::parse`] returns a root lookup error unchanged. For a listed
+    /// prompt, `Internal` errors pass through unchanged; other errors keep an
+    /// existing location's coordinates (filling its filename only if empty), or
+    /// receive the listing prompt's `prompts:` line when the error has no
+    /// location and a single column-0 line declares that key.
     fn find(&self, name: &str) -> Result<String, Error>;
 }
 
-/// Any `Fn(&str) -> Result<String, Error>` is a finder, so a test or a
-/// caller with one prompt needs no type of its own.
+/// Lets any `Fn(&str) -> Result<String, Error> + Send + Sync` act as a
+/// [`PromptFinder`], so callers and tests with simple lookup logic need no
+/// dedicated struct.
 impl<Func> PromptFinder for Func
 where
     Func: Fn(&str) -> Result<String, Error> + Send + Sync,
@@ -44,7 +71,15 @@ where
     }
 }
 
-/// A stretch of a prompt's text, read in place from the one shared copy.
+/// A shared slice of a prompt's normalized body text, backed by one `Arc<str>`
+/// allocation. Normalization converts CRLF and lone CR to LF and strips a
+/// single trailing `\n` from the body.
+///
+/// Cloning a `BodyText` clones only the `Arc` pointer and byte range rather
+/// than copying the substring. Equality (`PartialEq`, `Eq`, `PartialEq<str>`,
+/// `PartialEq<&str>`), `AsRef<str>`, and `Debug` all compare or format the
+/// covered slice returned by [`as_str`](Self::as_str), ignoring pointer
+/// identity and surrounding buffer contents.
 #[derive(Clone)]
 pub struct BodyText {
     text: Arc<str>,
@@ -52,15 +87,21 @@ pub struct BodyText {
 }
 
 impl BodyText {
-    /// The text this stretch covers.
+    /// Returns the text slice this `BodyText` covers.
+    ///
+    /// Choose this (or `AsRef<str>`) for immediate reading or comparison;
+    /// choose [`shared`](Self::shared) when a holder needs to retain the text
+    /// beyond the borrow of `&self` without copying it.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text[self.range.clone()]
     }
 
-    /// The shared copy this stretch reads from, and the bytes of it the
-    /// stretch covers: what a holder keeps to read the text later without
-    /// copying it.
+    /// Returns a cloned `Arc<str>` handle to the shared backing text together
+    /// with the byte range covered by this `BodyText`.
+    ///
+    /// Choose this over [`as_str`](Self::as_str) when storing the slice across
+    /// ownership boundaries without copying the underlying string.
     #[must_use]
     pub fn shared(&self) -> (Arc<str>, Range<usize>) {
         (Arc::clone(&self.text), self.range.clone())
@@ -123,32 +164,58 @@ impl fmt::Debug for BodyText {
     }
 }
 
-/// One executable block inside a section: a compiled Lua fence or prose.
+/// One element in a [`Section`]'s ordered block sequence: either a compiled
+/// `lua` fence or captured author prose.
+///
+/// Marked `#[non_exhaustive]` so additional block kinds can be added later
+/// without breaking exhaustive matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Block {
-    /// An exact `lua` fence compiled at parse time.
-    Lua(LuaProgram),
-    /// Author prose: the pending Markdown accumulated since the nearest
-    /// preceding heading, `lua` fence, or thematic break, or since the
-    /// preamble's start (after any ignored leading H1 document title).
+    /// An exact `lua` fenced code block compiled into a [`LuaProgram`] at
+    /// parse time.
     ///
-    /// The executor installs it as the following Lua block's lazy `prose`
-    /// template.
+    /// Both the opening line and closing line must pass the strict Lua fence
+    /// rules enforced during [`Prompt::parse`].
+    Lua(LuaProgram),
+    /// Author prose captured as pending Markdown inside a section.
+    ///
+    /// Each block holds the Markdown accumulated since the nearest preceding
+    /// heading, `lua` fence, thematic break, or preamble start (after any
+    /// ignored leading H1 document title), trimmed of leading and trailing
+    /// whitespace. Every `{{...}}` placeholder in it is syntax-checked at
+    /// parse time, honoring `\{`, `\}`, and `\\` escapes when scanning prose
+    /// (a backslash consumes itself and escapes only the single following
+    /// character) and rejecting `prose` as a root segment (`{{prose}}` and
+    /// `{{prose.*}}`).
+    ///
+    /// Before a `lua` fence, the executor installs this block as that Lua
+    /// block's lazy `prose` template. In a section with no `lua` fence, one
+    /// `Prose` block is still produced (even when trimmed to empty). Non-empty
+    /// prose after a section's final `lua` fence is retained here and
+    /// syntax-checked, though control flow ignores text after the final fence.
     #[non_exhaustive]
     Prose {
-        /// Captured Markdown, trimmed of leading and trailing whitespace.
+        /// Captured Markdown slice, trimmed of leading and trailing
+        /// whitespace. May be empty when a section contains no `lua` fence or
+        /// only whitespace and thematic breaks precede a non-leading fence.
         text: BodyText,
-        /// The 1-based line of the prompt file that `text` starts on.
+        /// The 1-based line number in the prompt file where `text` starts.
         line: NonZeroU32,
     },
 }
 
-/// One section of a prompt: a heading, ordered blocks, and children.
+/// One node in a prompt's parsed section tree: a heading (or implicit
+/// preamble), its ordered blocks, nested child sections, and raw Markdown.
+/// Engine crates reach `Section` values through [`crate::detail::sections`]
+/// and [`crate::detail::entry`].
 ///
-/// The preamble, the content before the body's first section heading (after
-/// any ignored leading H1 document title), is a section too when it holds a
-/// `lua` fence: it has an empty name, no children, and the top level.
+/// Content before the body's first section heading (after any ignored leading
+/// non-empty H1 document title) becomes a top-level `Section` only when it
+/// contains at least one `lua` fence. That preamble section has an empty
+/// [`name`](Self::name), no [`children`](Self::children), and a
+/// [`level`](Self::level) equal to the body's shallowest section heading level
+/// (or 1 when the body has no section headings).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     /// The heading text (the section's address), empty for the preamble.
@@ -166,53 +233,76 @@ pub struct Section {
 }
 
 impl Section {
-    /// Returns the heading text (the section's address), with a space for
-    /// each soft or hard line break. The preamble's name is empty.
+    /// Returns the section's heading text (its address), trimmed, with each
+    /// soft or hard line break normalized to a single space.
+    ///
+    /// Returns `""` for the implicit preamble section.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Returns the heading level (1 through 6).
+    /// Returns the heading level of this section (1 through 6).
+    ///
+    /// For the implicit preamble section, this is the body's shallowest
+    /// section heading level, or 1 when the body has no section headings.
     #[must_use]
     pub fn level(&self) -> u8 {
         self.level
     }
 
-    /// Returns the ordered Lua and prose blocks of this section.
+    /// Returns the ordered [`Block::Lua`] and [`Block::Prose`] elements
+    /// belonging directly to this section, excluding nested child sections.
     #[must_use]
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
 
-    /// Returns the child sections nested under this one.
+    /// Returns the child sections nested directly under this one, in file
+    /// order.
+    ///
+    /// Each child sits one heading level deeper than this section's
+    /// [`level`](Self::level). The preamble section always has no children.
     #[must_use]
     pub fn children(&self) -> &[Section] {
         &self.children
     }
 
-    /// The section's own raw Markdown: from just after its heading to the next
-    /// heading of any level, leading blank lines and trailing whitespace trimmed.
+    /// Returns this section's own raw Markdown as a `&str`: from just after
+    /// its heading (or the preamble start) up to the next heading of any
+    /// level, with leading blank lines and trailing whitespace trimmed.
+    ///
+    /// Excludes the heading line itself and nested child sections. Choose
+    /// [`markdown_text`](Self::markdown_text) instead when you need a
+    /// [`BodyText`] handle to share without copying.
     #[must_use]
     pub fn markdown(&self) -> &str {
         self.markdown.as_str()
     }
 
-    /// The section's own raw Markdown as a stretch of the shared prompt
-    /// text, which a reader takes without copying it.
+    /// Returns this section's own raw Markdown as a [`BodyText`] view into the
+    /// shared prompt body.
+    ///
+    /// Choose this over [`markdown`](Self::markdown) when a holder needs to
+    /// call [`BodyText::shared`] to retain the text without copying it.
     #[must_use]
     pub fn markdown_text(&self) -> &BodyText {
         &self.markdown
     }
 
-    /// The 1-based line of the prompt file that the section's own raw
-    /// Markdown starts on.
+    /// Returns the 1-based line number in the prompt file where this section's
+    /// raw Markdown ([`markdown`](Self::markdown)) starts.
     #[must_use]
     pub fn markdown_line(&self) -> NonZeroU32 {
         self.markdown_line
     }
 
-    /// The prologue: the first block, when it is Lua.
+    /// Returns the first block as a [`LuaProgram`] when it is [`Block::Lua`],
+    /// or `None` otherwise.
+    ///
+    /// When a section holds a single [`Block::Lua`] block, this returns it and
+    /// [`epilog`](Self::epilog) returns `None`. Available only under
+    /// `cfg(test)` or the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn prologue(&self) -> Option<&LuaProgram> {
@@ -222,7 +312,10 @@ impl Section {
         }
     }
 
-    /// Text of the last prose block, or `""` when the section has none.
+    /// Returns the text of the last [`Block::Prose`] in this section, or `""`
+    /// when the section has no prose block.
+    ///
+    /// Available only under `cfg(test)` or the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn prose(&self) -> &str {
@@ -236,7 +329,12 @@ impl Section {
             .unwrap_or("")
     }
 
-    /// The epilog: the last block, when it is Lua and not the only block.
+    /// Returns the last block as a [`LuaProgram`] when it is [`Block::Lua`]
+    /// and not the section's sole block, or `None` otherwise.
+    ///
+    /// A lone [`Block::Lua`] block counts as a [`prologue`](Self::prologue),
+    /// not an epilog. Available only under `cfg(test)` or the `test-support`
+    /// feature.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn epilog(&self) -> Option<&LuaProgram> {
@@ -269,7 +367,22 @@ impl fmt::Debug for PromptFile {
     }
 }
 
-/// A fully parsed prompt file.
+/// A fully parsed and compiled prompt file, ready for inspection or
+/// execution.
+///
+/// One instance holds the prompt's lookup name ([`file`](Self::file)), exact
+/// original UTF-8 text ([`source`](Self::source)), validated frontmatter
+/// ([`frontmatter`](Self::frontmatter)), compiled section tree (reached by
+/// Engine crates through [`crate::detail`]), and - on the root prompt returned
+/// by [`Prompt::parse`] - every transitively reached prompt
+/// ([`linked`](Self::linked)).
+///
+/// Construct a `Prompt` with [`Prompt::parse`]. Call
+/// [`check_version`](Self::check_version) before running it if you need to
+/// require the supported `runvil:` major version. `PartialEq` and `Eq` compare
+/// the prompt's lookup name (ignoring raw `source` text differences when the
+/// name matches) along with `frontmatter`, `sections`, `key_lines`, and
+/// `linked`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     file: Arc<PromptFile>,
@@ -291,12 +404,26 @@ pub struct Prompt {
 const SUPPORTED_MAJOR: u32 = 0;
 
 impl Prompt {
-    /// Checks the root and each linked prompt once, in filename order after the root.
-    /// [`Self::parse`] alone permits inspection of other language versions.
+    /// Checks that this prompt and every prompt yielded by
+    /// [`linked`](Self::linked) declares the supported `runvil:` major version
+    /// (0).
+    ///
+    /// Call this before executing a prompt. [`Self::parse`] intentionally
+    /// skips version enforcement so callers can parse and inspect prompts
+    /// targeting other language versions. Prompts are checked in one pass, the
+    /// root first and then linked prompts in lookup-name order, stopping at the
+    /// first failure. `self` is never mutated, so calling this again is safe.
     ///
     /// # Errors
-    /// Returns `StructureInvalid` for a missing marker or `UnsupportedVersion`
-    /// at the first incompatible `runvil:` declaration.
+    /// Returns `StructureInvalid` when a prompt omits the `runvil:`
+    /// frontmatter key, with [`ErrorFact::Name`] and [`ErrorFact::Path`] set,
+    /// no source span (`at` is `None`), and prose advising the author to add
+    /// `runvil: 0` to the frontmatter.
+    ///
+    /// Returns `UnsupportedVersion` at the first prompt declaring a `runvil:`
+    /// major version other than 0, placed on that prompt's [`file`](Self::file)
+    /// and its `runvil` line when a single column-0 line declares that key,
+    /// with [`ErrorFact::Name`] and formatted prose attached.
     pub fn check_version(&self) -> Result<(), Error> {
         for prompt in std::iter::once(self).chain(self.linked().map(Arc::as_ref)) {
             let file = prompt.file();
@@ -334,44 +461,52 @@ impl Prompt {
         Ok(())
     }
 
-    /// Returns the name the prompt was found under: the `name` given to
-    /// [`parse`](Prompt::parse), or the `prompts:` entry that listed it.
-    /// A failure uses it as the file of its location.
+    /// Returns the lookup name this prompt was found under: the `name` passed
+    /// to [`Prompt::parse`] for the root prompt, or the `prompts:` entry that
+    /// named a linked prompt.
+    ///
+    /// Diagnostics located in this prompt use this string as their file name.
     #[must_use]
     pub fn file(&self) -> &str {
         &self.file.name
     }
 
     /// Returns the exact UTF-8 text [`PromptFinder::find`] supplied for
-    /// [`Self::file`], including the frontmatter, any byte order mark,
-    /// original line endings and trailing whitespace.
+    /// [`file`](Self::file), including frontmatter, any byte order mark,
+    /// original line endings, and trailing whitespace.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.file.source
     }
 
-    /// Returns the parsed frontmatter.
+    /// Returns the validated [`Frontmatter`] decoded from this prompt's YAML
+    /// header.
     #[must_use]
     pub fn frontmatter(&self) -> &Frontmatter {
         &self.frontmatter
     }
 
     /// Returns the unified [`ToolDescriptor`] describing this prompt as a
-    /// callable tool.
+    /// callable tool, built from its `name`, `title`, `description`, `args`,
+    /// and `annotations` frontmatter keys.
+    ///
+    /// Delegates to [`Frontmatter::tool_info`].
     #[must_use]
     pub fn tool_info(&self) -> &Arc<ToolDescriptor> {
         self.frontmatter.tool_info()
     }
 
-    /// Returns every other prompt the `prompts:` lists reach from this
-    /// one, in the order of their names: the prompts this one lists, the
-    /// prompts those list, and so on, each once and each already parsed.
-    /// [`file`](Prompt::file) is the name a prompt was listed under.
+    /// Iterates over every other prompt reached transitively through
+    /// `prompts:` lists from this prompt, in name order.
     ///
-    /// [`Prompt::parse`] stores all links on the root prompt. Calling
-    /// `linked` on a prompt from this iterator yields an empty iterator.
-    /// During a run, each caller can `execute` only the names in its own
-    /// [`Frontmatter::prompts`] list.
+    /// Each reachable prompt appears once, already parsed and compiled, with
+    /// its [`file`](Self::file) set to the `prompts:` entry that named it.
+    ///
+    /// [`Prompt::parse`] stores all linked prompts exclusively on the returned
+    /// root prompt; calling `linked` on any prompt yielded by this iterator
+    /// returns an empty iterator. Transitive reachability also does not grant
+    /// execution permission: during a run, each prompt's Lua may `execute`
+    /// only the names in its own [`Frontmatter::prompts`] list.
     pub fn linked(&self) -> impl Iterator<Item = &Arc<Prompt>> {
         self.linked.values()
     }
@@ -383,44 +518,67 @@ impl Prompt {
         self.sections.first()
     }
 
-    /// Finds the prompt `name` through `finder` and parses it, then finds
-    /// and parses every prompt its `prompts:` list reaches. A find failure
-    /// is the parse result. `name` names the prompt in failures and in
-    /// [`Prompt::file`].
+    /// Loads the prompt named `name` through `finder`, validates its
+    /// frontmatter, headings, strict `lua` fences, and `{{...}}` prose
+    /// placeholders, compiles every `lua` fence, and transitively loads every
+    /// prompt reachable through `prompts:` lists.
     ///
-    /// A listed prompt is found under the name its entry gives, parsed as
-    /// `name` is, and its own list is read in turn, so the returned prompt
-    /// holds every prompt the lists reach, each once, as
-    /// [`Prompt::linked`] gives them. An entry that names a prompt the
-    /// parse has already reached, `name` included, finds nothing again, so
-    /// prompts may list each other.
+    /// Linked prompts are discovered breadth-first in `prompts:` list order,
+    /// looked up by their exact entry string, and deduplicated by lookup name
+    /// (including `name` itself). Prompts may therefore list each other
+    /// without looping, `finder` is queried at most once per reachable name,
+    /// and no finder is called again after `parse` returns. All reached
+    /// prompts are stored on the returned root prompt and exposed via
+    /// [`Prompt::linked`].
+    ///
+    /// `parse` does not enforce the `runvil:` major version so callers can
+    /// inspect prompts targeting other versions; call
+    /// [`check_version`](Self::check_version) before running the prompt. On
+    /// failure, no partial `Prompt` is returned and no Runvil state is
+    /// mutated, so retrying is safe whenever `finder` has no conflicting side
+    /// effects.
     ///
     /// # Errors
-    /// Returns the finder's error for `name` unchanged. For a listed
-    /// prompt, internal errors also pass through unchanged. For other
-    /// finder errors, an existing location keeps its coordinates and
-    /// takes the listing prompt's filename if its own is empty. An error
-    /// without a location points to the listing prompt's `prompts:`
-    /// line when one line declares that key. A
-    /// listed prompt that fails to parse fails the parse with its own
-    /// failure, located in the listed prompt. Otherwise returns an
-    /// [`Error`] whose code is:
+    /// Returns the finder's error for `name` unchanged. For a listed prompt,
+    /// `Internal` errors also pass through unchanged; other finder errors
+    /// keep an existing location's coordinates (filling its filename only if
+    /// empty), or point to the listing prompt's `prompts:` line when the error
+    /// has no location and a single column-0 line declares that key. A listed
+    /// prompt that fails to parse stops loading and returns its own error,
+    /// located in the listed prompt.
     ///
-    /// - `FrontmatterInvalid` when the `---` delimiters are missing or the
-    ///   frontmatter fails to decode or validate its
-    ///   [`Frontmatter`] declarations.
+    /// Otherwise returns an [`Error`] with prompt context attached (except
+    /// `Internal`, which keeps no prompt `Name` fact and uses the default
+    /// `Internal` prose) and one of these codes:
+    ///
+    /// - `FrontmatterInvalid` when the opening or closing `---` delimiter is
+    ///   missing, the YAML fails to decode, or [`Frontmatter`] rejects a key
+    ///   or value (see [`Frontmatter`] for accepted keys and rules).
     /// - `StructureInvalid` when a heading skips a level (such as an H4
-    ///   directly under an H2, or a first heading deeper than a later
-    ///   one), a second H1 heading follows a leading H1 document title, a
-    ///   heading is empty, or two sibling sections have the same name.
-    /// - `FenceInvalid` when a `lua` fence is left open, or anywhere in the
-    ///   body a fence or line breaks the strict Lua fence rule.
+    ///   directly under an H2, or a first heading deeper than a later one),
+    ///   an extra H1 heading follows a leading H1 document title, a heading
+    ///   is empty, or two sibling sections share the same name.
+    /// - `FenceInvalid` when anywhere in the body a fence or line breaks one
+    ///   of the four strict Lua fence rules:
+    ///   - Label: a fence whose label starts with `lua` (case-insensitive)
+    ///     other than exact `lua` (non-`lua` fences are allowed).
+    ///   - Opener: a `lua` fence whose opening line is not exactly three
+    ///     backticks plus `lua` at column 0 with no trailing whitespace.
+    ///   - Closer: a `lua` fence whose closing line is not exactly three
+    ///     backticks at column 0 with no trailing whitespace (or is left
+    ///     unclosed).
+    ///   - Lookalike: a line outside any Markdown fence starting with
+    ///     optional spaces or tabs, three or more backticks or tildes,
+    ///     optional spaces or tabs, and `lua` (case-insensitive).
     /// - `Substitution` when a prose block contains an invalid `{{...}}`
-    ///   placeholder (unclosed, whitespace inside delimiters, empty segment,
-    ///   bare `{{var}}` or `{{sys}}`, or recursive `{{prose}}`).
-    /// - `LuaCompile` when a Lua block fails to compile as Lua.
-    /// - `Internal` when the parser fails through no fault of the prompt:
-    ///   one of its own invariants breaks, or the Lua compiler cannot start.
+    ///   placeholder (scanning honors `\{`, `\}`, and `\\` escapes, where a
+    ///   backslash consumes itself and escapes only the single following
+    ///   character): unclosed `{{`, whitespace inside delimiters, empty
+    ///   segment, bare `{{var}}` or `{{sys}}`, or `prose` as a root segment
+    ///   (`{{prose}}` or `{{prose.*}}`).
+    /// - `LuaCompile` when a `lua` fence fails to compile as Lua.
+    /// - `Internal` when a parser invariant breaks or the Lua compiler cannot
+    ///   start.
     pub fn parse(finder: &dyn PromptFinder, name: &str) -> Result<Prompt, Error> {
         let source = finder.find(name)?;
         let mut prompt = Self::parse_source(source, name)?;

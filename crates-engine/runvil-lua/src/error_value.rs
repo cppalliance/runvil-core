@@ -1,26 +1,65 @@
-//! The structured error value every failure takes when it reaches Lua.
+//! Classifies universal [`Error`] values and [`VfsError`] store failures into
+//! the structured `{ kind, code, message, ... }` table shape exposed to Lua.
 //!
-//! A failure that crosses into author code - a shim's own argument error,
-//! a Rust-raised error answered through the `(ok, result)` envelope, a
-//! Engine function's own failure (`tools.offer`, `models.get`, a `sys` or `var`
-//! guard) caught by `pcall`, or a shim raise such as
-//! `make_tool_loop_exhausted_error` - is one Lua table `{ kind, code, message, ... }`
-//! under a shared metatable whose `__tostring` returns `message`. The
-//! message is the failure's prose, the text an author may hand a model,
-//! which a table rendered from a universal error placed on a prompt line
-//! puts after that line's `file:line`; a caller that branches reads
-//! `kind`, `code`, the stable tag of the failure's [`ErrorCode`], and the
-//! kind's own fields (such as `reason` for `make_context_exhausted_error` and
-//! `finish_reason` for `empty_model_reply`; [`error_fields`] gives them
-//! all).
+//! Reach for the re-exported items here when you need to inspect how a
+//! universal [`Error`] appears in Lua ([`error_kind`] and [`error_fields`]),
+//! convert a [`VfsError`] leaving the VFS into a universal [`Error`]
+//! ([`make_store_error`] or [`make_store_failure_error`]), or format
+//! operation-specific diagnostic text for a failed store operation
+//! ([`store_error_message`] or [`store_error_message_for_glob`]). Pick
+//! `error.rs` instead when constructing
+//! non-store universal errors (Lua runtime, context exhaustion, quota, task,
+//! tool-loop, or internal failures), placing errors on prompt lines, or
+//! cleaning `mlua` error text.
 //!
-//! [`ErrorKind`] names the closed vocabulary of kinds; [`error_kind`] and
-//! [`error_fields`] render a universal error into the shape; and
-//! [`normalized`] is what the shim's `pcall` and `xpcall` replacements
-//! run a caught value through (so a Rust callback's failure, which mlua
-//! raises as an opaque userdata, takes the same shape). A table rendered
-//! from a universal error keeps that error beside it, which
-//! [`retained_error`] reads back whole.
+//! ## Table Shape
+//!
+//! Every failure that crosses into prompt Lua code - a shim argument error, a
+//! Rust-raised error returned through the `(ok, result)` envelope, a caught
+//! Engine callback failure, or a raised error such as `tool_loop_exhausted` -
+//! is a Lua table with:
+//!
+//! - `kind`: the closed [`ErrorKind`] tag string to branch on.
+//! - `code`: the stable [`ErrorCode`] tag string for finer matching.
+//! - `message`: rendered by `error_table` from `error.prose` (prefixed with
+//!   `file:line: ` when the error carries a location and is not
+//!   [`ErrorCode::Internal`]). Because store errors set `error.prose` to
+//!   `code.prose()`, store tables always show `code.prose()` unless
+//!   `error.prose` is replaced.
+//! - Optional kind-specific fields from [`error_fields`], such as `reason`,
+//!   `finish_reason`, `name`, `task`, `tasks`, or the store fields listed on
+//!   [`make_store_error`].
+//!
+//! ```text
+//! { kind = "store", code = "not_found", message = "...", reason = "not_found", path = "notes.md" }
+//! ```
+//!
+//! ## Automatic Behavior vs Caller Duties
+//!
+//! Inside a VM, `runvil-lua` handles the table plumbing automatically:
+//!
+//! - Installs one shared metatable per VM whose `__tostring` returns `message`
+//!   and whose `__concat` joins both operands through `tostring`.
+//! - Writes `kind` and `code` after extra fields so extra fields cannot shadow
+//!   them.
+//! - Normalizes caught values in the shim's `pcall` and `xpcall` wrappers so
+//!   opaque `mlua` callback errors take the same table shape (and strips any
+//!   internal Engine chunk-position prefix from plain raised strings).
+//! - Retains an [`Error`] alongside every VM-built error table in a
+//!   weak-keyed registry table so uncaught errors are recovered whole:
+//!   `error_table` retains a clone of the source [`Error`], whereas
+//!   `lua_error_table` retains a synthesized `LuaRuntime` [`Error`] rather
+//!   than a cloned source error.
+//!
+//! Callers outside the VM are responsible for:
+//!
+//! - Branching on `kind`, `code`, and [`error_fields`] rather than parsing
+//!   `message`.
+//! - Choosing [`make_store_failure_error`] paired with [`store_error_message`]
+//!   or [`store_error_message_for_glob`] when a store failure needs
+//!   operation-specific diagnostic text; that replaces `Error::message` while
+//!   leaving `Error::prose` unchanged. [`make_store_error`] alone sets
+//!   `Error::message` to `error.to_string()`.
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -57,62 +96,88 @@ const CONCAT_CHUNK_NAME: &str = "@crates-engine/runvil-lua/src/error_value.rs";
 const CONCAT_SOURCE: &str =
     "local tostring = tostring; return function(a, b) return tostring(a) .. tostring(b) end";
 
-/// The closed vocabulary of failure kinds an author can branch on.
+/// Closed vocabulary of failure kinds exposed in a Lua error table's `kind`
+/// field.
 ///
-/// The tag is the `kind` string the Lua table holds; the set is fixed by
-/// the protocol and a new failure classifies into one of these rather than
-/// inventing a tag.
+/// Branch on `ErrorKind` (or its snake_case tag string via `Display`) rather
+/// than parsing `message` prose. The set is fixed by the protocol: new
+/// [`ErrorCode`] values classify into an existing variant instead of adding a
+/// new tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// The model tool loop ran its iteration cap without a final reply.
+    /// The model tool-call loop hit its iteration cap without a final reply
+    /// (`"tool_loop_exhausted"`). Carries no extra fields.
     ToolLoopExhausted,
-    /// A request overflowed the model's context window and compaction did
-    /// not make it fit; includes `reason`.
+    /// A request overflowed the model's context window and compaction did not
+    /// make it fit (`"context_exhausted"`). Includes `reason` when the error
+    /// carries a string `ErrorFact::Reason`.
     ContextExhausted,
-    /// The model returned a turn with no product; includes `finish_reason`
-    /// when the backend supplied one.
+    /// The model returned a turn with no text and no tool calls
+    /// (`"empty_model_reply"`). Includes `finish_reason` when the backend
+    /// supplied a string `ErrorFact::FinishReason`.
     EmptyModelReply,
-    /// A model round or a catalog fetch failed for any reason other than an
-    /// empty reply: transport, backend, decode, or configuration.
+    /// A model round or catalog fetch failed for any reason other than an
+    /// empty reply, missing model, or context exhaustion (`"model_failure"`):
+    /// context overflow, rate limit, quota exhaustion, overload, refusal,
+    /// timeout, transport, server error, rejection, malformed response,
+    /// unavailability, or invalid parts. Carries no extra fields.
     ModelFailure,
-    /// A model round found no selected model and no prompt-wide default.
+    /// A model round found no selected model and no prompt-wide default
+    /// (`"model_required"`). Carries no extra fields.
     ModelRequired,
-    /// The model named a tool outside the section's advertised scope;
-    /// includes `name`.
+    /// The model requested a tool outside the section's advertised scope
+    /// (`"out_of_scope_tool"`). Includes `name` when the error carries a string
+    /// `ErrorFact::Name`.
     OutOfScopeTool,
-    /// A script `tools.call` named an id that is no adhoc tool and no
-    /// catalog tool in the run; includes `name`.
+    /// A script `tools.call` named an id that matches neither an adhoc tool nor
+    /// a catalog tool in the run (`"unbound_tool"`). Includes `name` when the
+    /// error carries a string `ErrorFact::Name`.
     UnboundTool,
-    /// A script `tools.call` named a catalog tool that only a model may
-    /// call; includes `name`.
+    /// A script `tools.call` named a catalog tool reserved for model calls
+    /// (`"model_only_tool"`). Includes `name` when the error carries a string
+    /// `ErrorFact::Name`.
     ModelOnlyTool,
-    /// A dispatched tool's own failure.
+    /// A dispatched tool failed with a tool-level code (`"tool"`):
+    /// `ToolInvalidArguments`, `ToolBackend`, `ToolTransport`, or `ToolOther`.
+    /// Carries no extra fields.
     Tool,
-    /// A task operation named a task the caller does not own; includes
-    /// `task`.
+    /// A task operation named a task the caller does not own or that does not
+    /// exist (`"task_not_owned"`). Includes `task` when the error carries a
+    /// string `ErrorFact::Task`.
     TaskNotOwned,
-    /// A task's result was already delivered once; includes `task`.
+    /// A wait targeted a task whose result was already delivered once
+    /// (`"task_consumed"`). Includes `task` when the error carries a string
+    /// `ErrorFact::Task`.
     TaskConsumed,
-    /// A section ended while tasks it owns were still live; includes
-    /// `tasks`, the ids joined by `, `.
+    /// A chain ended while tasks it owns were still live (`"tasks_live"`).
+    /// Includes `tasks`, the string task ids joined by `", "`, when
+    /// `ErrorFact::Tasks` holds at least one non-empty string entry (when the
+    /// joined string is non-empty).
     TasksLive,
-    /// The run was canceled, the caller dropped a call the run was waiting
-    /// on, or a wait delivered a task its owner canceled (that value
-    /// includes `task`).
+    /// The run was canceled, the caller dropped a call the run was waiting on,
+    /// or a wait delivered a task canceled by its owner (`"canceled"`). A
+    /// canceled task (`ErrorCode::TaskCanceled`) includes `task` when the
+    /// error carries a string `ErrorFact::Task`; a run cancel
+    /// (`ErrorCode::Canceled`) carries no extra fields.
     Canceled,
-    /// A store operation's own failure; includes `reason` and the
-    /// [`VfsError`] variant's fields.
+    /// A store operation or store-access check failed (`"store"`). Includes
+    /// `reason` (derived from `error.code.tag()`) plus any remaining keys
+    /// present in `error.facts` (`path`, `valid_up_to`, `rule`, `anchor`, and
+    /// `count`).
     Store,
-    /// A Lua authoring or runtime failure: a compile error, a runtime error
-    /// or memory refusal in author code, an Engine function's argument
-    /// error (including a model selection, with `reason` and, for an
-    /// unavailable literal level among active levels, `name = "effort"`), the arguments
-    /// of an `execute` that the executed prompt's `args` declaration
-    /// refuses, a failed substitution, the call-depth cap, or an exhausted
-    /// Engine quota.
+    /// A Lua authoring, runtime, or prompt-argument (`args:` declaration)
+    /// failure (`"lua"`): `LuaRuntime`, `InvalidValue`, `LuaCompile`,
+    /// `LuaQuota`, `CallDepthExceeded`, `ArgsInvalid`, or `Substitution`. For
+    /// `ErrorCode::InvalidValue`, includes `reason` when present as a string
+    /// fact, and also `name` when `Error::is_unsupported_effort` is true; the
+    /// other six codes carry no extra fields.
     Lua,
-    /// An internal invariant was violated, or a failure outside the prompt the
-    /// author cannot act on that has no kind of its own.
+    /// An internal invariant violation or a failure outside the prompt that
+    /// prompt code cannot act on (`"internal"`): frontmatter, structure,
+    /// fence, version, tool schema, or tool set invalidity, determinism
+    /// violations, unmet requirements, internal faults, stalled runs,
+    /// stamp-limit exhaustion, recorder failures, or Plugin load failures.
+    /// Carries no extra fields.
     Internal,
 }
 
@@ -147,20 +212,27 @@ impl std::fmt::Display for ErrorKind {
     }
 }
 
-/// One field of an error table: a string or an integer, so a field like
-/// a store anchor's `count` stays numeric in Lua instead of being
-/// stringified.
+/// One extra field value placed on a Lua error table alongside `kind`, `code`,
+/// and `message`.
+///
+/// Keeps integers numeric in Lua so fields such as a store anchor's `count` or
+/// a UTF-8 error's `valid_up_to` do not get stringified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorField {
-    /// A string-valued field.
+    /// A string-valued field (such as `reason`, `path`, `rule`, `anchor`,
+    /// `name`, `finish_reason`, `task`, or `tasks`).
     String(String),
-    /// An integer-valued field (a store anchor's `count`, a UTF-8 failure's
-    /// `valid_up_to`).
+    /// A signed 64-bit integer field (such as a store anchor's `count` or a
+    /// UTF-8 failure's `valid_up_to`).
     Integer(i64),
 }
 
 impl ErrorField {
-    /// The field's string value, when it is one.
+    /// Returns the inner text for [`ErrorField::String`], or `None` for
+    /// [`ErrorField::Integer`].
+    ///
+    /// Use this when inspecting string-valued fields such as `reason` or
+    /// `path` without writing a `match`.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -295,15 +367,38 @@ fn joined_tasks(error: &Error) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-/// Returns the kind a universal error's Lua error table names, which its
-/// code classifies as.
+/// Classifies a universal [`Error`] into the [`ErrorKind`] reported in a Lua
+/// error table's `kind` field.
+///
+/// Classification depends only on `error.code`, so it is cheap and ignores
+/// `error.facts`, `error.message`, and `error.prose`. Pair with
+/// [`error_fields`] to recover the table's extra fields.
 #[must_use]
 pub fn error_kind(error: &Error) -> ErrorKind {
     kind_of(error.code)
 }
 
-/// Returns the fields a universal error's Lua error table holds beside
-/// `kind`, `code`, and `message`, from its facts.
+/// Extracts the extra fields a universal [`Error`] places on its Lua error
+/// table beside `kind`, `code`, and `message`.
+///
+/// Reads only the facts recognized for `error.code` and omits any expected fact
+/// that is absent or has an unexpected JSON type:
+///
+/// - [`ErrorKind::Store`] errors emit `reason` (from `error.code.tag()`)
+///   followed by any present `path`, `valid_up_to`, `rule`, `anchor`, and
+///   `count` facts in that order (JSON strings become [`ErrorField::String`];
+///   numbers convertible with `as_i64` become [`ErrorField::Integer`]).
+/// - [`ErrorCode::InvalidValue`] emits `reason` when `ErrorFact::Reason` is a
+///   string, plus `name` when `error.is_unsupported_effort()` is true.
+/// - [`ErrorCode::TasksLive`] emits `tasks` with string entries of
+///   `ErrorFact::Tasks` joined by `", "` when at least one non-empty string
+///   entry is present (when the joined string is non-empty).
+/// - [`ErrorCode::ContextExhausted`] emits `reason`; [`ErrorCode::EmptyReply`]
+///   emits `finish_reason`; [`ErrorCode::OutOfScopeTool`],
+///   [`ErrorCode::UnboundTool`], and [`ErrorCode::ModelOnlyTool`] emit `name`;
+///   [`ErrorCode::TaskNotOwned`], [`ErrorCode::TaskConsumed`], and
+///   [`ErrorCode::TaskCanceled`] emit `task`.
+/// - All other codes return an empty `Vec` regardless of what facts they carry.
 #[must_use]
 pub fn error_fields(error: &Error) -> Vec<(String, ErrorField)> {
     match error.code {
@@ -389,8 +484,15 @@ fn store_error_parts(error: &VfsError) -> (ErrorCode, Vec<(String, ErrorField)>)
     }
 }
 
-/// Returns the full field set a store error value carries, `reason` first,
-/// in the shape [`make_store_error`] documents.
+/// Returns the expected extra-field list for a [`VfsError`] as a Lua store
+/// error table presents it: `reason` (from `error.tag()`) first, followed by
+/// the variant's fields.
+///
+/// Available only in unit tests or with the `test-support` feature. Matches
+/// [`error_fields`] on [`make_store_error`] for every explicitly matched
+/// [`VfsError`] variant; an unmatched future variant emits `error.tag()` here,
+/// whereas [`make_store_error`] collapses it to [`ErrorCode::Backend`] (so
+/// [`error_fields`] emits `"backend"`).
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn store_error_value_fields(error: &VfsError) -> Vec<(String, ErrorField)> {
@@ -402,10 +504,29 @@ pub fn store_error_value_fields(error: &VfsError) -> Vec<(String, ErrorField)> {
     fields
 }
 
-/// Returns the universal error a store failure becomes where it leaves the
-/// VFS: the code named after the variant, the variant's fields as facts under
-/// the names a Lua error table gives them, the failure's display text as the
-/// message, and the code's default prose.
+/// Converts a [`VfsError`] leaving the VFS into a universal [`Error`] ready for
+/// [`error_kind`] and [`error_fields`].
+///
+/// Sets `code` to the matching store [`ErrorCode`] (or [`ErrorCode::Backend`]
+/// for unmatched variants), `message` to `error.to_string()`, and `prose` to
+/// `code.prose()`. Populates `error.facts` with the variant's fields:
+///
+/// - Most variants store only `ErrorFact::Path` (string, rendered in Lua as
+///   `path`).
+/// - [`VfsError::NotUtf8`] stores `ErrorFact::Path` (`path`, string) and
+///   `ErrorFact::ValidUpTo` (`valid_up_to`, integer, clamped to `i64::MAX`).
+/// - [`VfsError::InvalidPath`] stores `ErrorFact::Path` (`path`, string) and
+///   `ErrorFact::Rule` (`rule`, string from `reason.tag()`).
+/// - [`VfsError::Anchor`] stores `ErrorFact::Path` (`path`, string),
+///   `ErrorFact::Anchor` (`anchor`, string), and `ErrorFact::Count` (`count`,
+///   integer, clamped to `i64::MAX`).
+/// - [`VfsError::Backend`] and any future unmatched variant store no facts.
+///
+/// `reason` is omitted from `error.facts` because [`error_fields`] derives it
+/// from `error.code.tag()`. Pick [`make_store_failure_error`] instead when
+/// replacing `Error::message` (diagnostic text) with custom text such as
+/// [`store_error_message`]; `error.prose` (and the Lua table's `message`
+/// field) remains `code.prose()`.
 #[must_use]
 pub fn make_store_error(error: &VfsError) -> Error {
     let (code, fields) = store_error_parts(error);
@@ -423,7 +544,15 @@ pub fn make_store_error(error: &VfsError) -> Error {
     converted
 }
 
-/// The store failure `cause` with `message` in place of its own text.
+/// Converts a [`VfsError`] into a universal [`Error`] with `message` in place
+/// of [`VfsError`]'s own display text.
+///
+/// Produces the same `code`, `prose`, and `facts` as [`make_store_error`], so
+/// `error.prose` (and therefore the Lua error table's `message` field) stays
+/// `code.prose()`. Use this instead of [`make_store_error`] when attaching
+/// operation-specific diagnostic text for `error.message` from
+/// [`store_error_message`] or [`store_error_message_for_glob`], or a
+/// caller-specific message such as a scope-refusal failure.
 #[must_use]
 pub fn make_store_failure_error(cause: &VfsError, message: String) -> Error {
     let mut error = make_store_error(cause);
@@ -431,14 +560,27 @@ pub fn make_store_failure_error(cause: &VfsError, message: String) -> Error {
     error
 }
 
-/// The model-facing message for a failed store operation.
+/// Formats operation-specific diagnostic text for a failed store [`VfsOp`].
+///
+/// Delegates to [`store_error_message_for_glob`] with
+/// `matches!(op, VfsOp::Glob { .. })`. Pick [`store_error_message_for_glob`]
+/// instead when you only have that boolean and not the full [`VfsOp`].
 #[must_use]
 pub fn store_error_message(op: &VfsOp, error: &VfsError) -> String {
     store_error_message_for_glob(matches!(op, VfsOp::Glob { .. }), error)
 }
 
-/// The model-facing message for a failed store operation when only whether the
-/// operation was a glob (`is_glob`) is needed.
+/// Formats operation-specific diagnostic text for a failed store operation when
+/// only whether the operation was a glob (`is_glob`) is known.
+///
+/// `is_glob` affects only [`VfsError::InvalidPath`], choosing
+/// `"invalid glob pattern ..."` when `true` and `"invalid path ..."` when
+/// `false`. For [`VfsError::Anchor`], distinguishes an empty anchor, zero
+/// matches, and any non-zero count (which always prints
+/// `occurs {count} times ... expected exactly one`, with no special-casing for
+/// `count == 1`). Any future unmatched [`VfsError`] variant formats as
+/// `"store operation failed"`. Pick [`store_error_message`] instead when you
+/// already have a [`VfsOp`].
 #[must_use]
 pub fn store_error_message_for_glob(is_glob: bool, error: &VfsError) -> String {
     match error {

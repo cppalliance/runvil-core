@@ -1,26 +1,33 @@
-//! The run-level event buffer and the task-scoped emitter over it.
+//! Drainable run event buffer ([`EventSink`]) and per-task reporting handle ([`Emitter`]).
 //!
-//! The Engine reports as values: every boundary, content report, and
-//! debug capture becomes one [`Event`] pushed into the run's buffer,
-//! stamped with a [`Provenance`] - the nearest enclosing task and that
-//! task's next sequence number - and drained by the run's `step` and
-//! `deliver` through the [`EventSink`]. The caller reads each drained
-//! batch, the one path by which an event leaves this module.
+//! Reach for this module when Engine code needs to report a run event as an [`Event`] value
+//! or reserve a [`Provenance`] replay key that shares a task's sequence with its events.
+//! The caller receives drained events in push order from `step` and `deliver` via
+//! [`EventSink::take`]; Engine execution never reads events back or branches on them.
 //!
-//! An [`Emitter`] is one chain's handle onto the buffer: it knows its task
-//! (the main walk is task `0`; a `call` child shares its caller's emitter,
-//! so it reports under the caller's task; a spawned chain gets its own
-//! through [`Emitter::for_task`]) and stamps every event it pushes with
-//! that task's next `seq`. The counters sit in the buffer, under its one
-//! lock, so a task's sequence is dense from zero however its chains and
-//! the run's leaf tasks interleave.
-//! Each task has `u32::MAX` ordinary positions. The first request beyond
-//! that allowance closes the shared sink with one root failure event.
+//! Pick another module when you need the [`Event`] enum definition ([`crate::event`]),
+//! payload-free lifecycle constructors ([`crate::event_lifecycle`]), or cancellation
+//! signaling without event reporting ([`crate::cancel`]).
 //!
-//! The emitter is the one reporting seam every Engine crate takes: the
-//! section VM reports its chunk boundaries through it, the tool-dispatch
-//! body its results, the scheduler everything else. It sits in this crate
-//! so those crates can name it without depending on the runtime.
+//! # Tasks, sequences, and exhaustion
+//!
+//! Every [`Emitter`] serves one task identified by a [`TaskId`]. The main walk is task `0`
+//! (created with [`Emitter::root`]); a `call` child shares its caller's emitter and task,
+//! while a spawned chain gets its own task handle through [`Emitter::for_task`]. Sequence
+//! counters live inside the shared [`EventSink`] under a single mutex, so each task receives
+//! a dense sequence starting at `0` regardless of how chains interleave.
+//!
+//! Each task has `u32::MAX` ordinary positions (`0` through `u32::MAX - 1`). The first
+//! stamp request that reaches `u32::MAX` permanently closes the shared sink, records a
+//! single [`Event::RunFailed`] under the root task using the root's next sequence number
+//! (saturating at `u32::MAX` if root is also exhausted), and cancels the sink's interrupt
+//! [`CancelHandle`] after releasing the lock. Later reporting calls are silently ignored
+//! and [`Emitter::stamp_effect`] returns `None`.
+//!
+//! # Shared reporting seam
+//!
+//! Because this module lives in `runvil-engine-types`, Engine crates can report through
+//! [`Emitter`] without depending on the runtime crate.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,17 +43,19 @@ use crate::event_lifecycle::Lifecycle;
 use crate::ids::{ChainId, Provenance, TaskId};
 use crate::metrics::ToolCallEvent;
 
-/// Names one phase of loading a library section into a section's environment.
+/// Phase of loading a library section into a section's environment.
 ///
-/// [`Emitter::library_load`] reports it.
+/// Pass a variant to [`Emitter::library_load`] to emit the matching
+/// [`Event::LuaLibraryLoadStarted`], [`Event::LuaLibraryLoadSucceeded`], or
+/// [`Event::LuaLibraryLoadFailed`] event without constructing it by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LibraryLoad {
-    /// Loading began.
+    /// Library loading began.
     Started,
-    /// The library's blocks ran to completion.
+    /// The library's blocks executed to completion.
     Succeeded,
-    /// Loading the library or running its blocks returned an error.
+    /// Loading the library or executing its blocks returned an error.
     Failed,
 }
 
@@ -111,8 +120,19 @@ struct Sink {
     interrupt: CancelHandle,
 }
 
-/// Shared by the run's emitters. Checking, stamping and publishing an
-/// event all hold the same lock, including on the last available stamp.
+/// Run-level event buffer and per-task sequence allocator shared by all [`Emitter`] handles in a run.
+///
+/// Checking exhaustion, allocating a [`Provenance`], and pushing an [`Event`] all run under one
+/// mutex, including on the final stamp that closes the sink. Cloning an `EventSink` shares the
+/// same underlying buffer, sequence counters, and closed flag.
+///
+/// Prefer [`Self::for_run`] for real runs so a stamp-limit [`Event::RunFailed`] names the prompt
+/// (passed as `section`) and cancels the run's private child [`CancelHandle`]. [`Default`] creates
+/// a sink with an empty section name and a standalone [`CancelHandle`], suited for tests and
+/// benchmarks.
+///
+/// If the internal mutex is poisoned by a panic, operations recover the inner state instead of
+/// panicking again.
 #[derive(Clone, Debug)]
 pub struct EventSink(Arc<Sink>);
 
@@ -123,8 +143,14 @@ impl Default for EventSink {
 }
 
 impl EventSink {
-    /// Interrupt the run's Lua hooks on exhaustion. Supply a private child
-    /// handle so the interruption never cancels a caller or another run.
+    /// Creates a shared sink for a run, naming `section` (the prompt's name for run boundaries,
+    /// matching [`Event::RunFailed`]) on any stamp-limit failure and holding `interrupt` to cancel
+    /// on exhaustion or [`Emitter::interrupt`].
+    ///
+    /// Pass a private child [`CancelHandle`] (for example `parent.child()`) rather than a shared
+    /// parent handle so canceling on exhaustion or [`Emitter::interrupt`] stops only this run and
+    /// never the caller or sibling runs. Use [`Default`] instead only when the section name and
+    /// external cancellation do not matter, such as in tests or benchmarks.
     #[must_use]
     pub fn for_run(section: &str, interrupt: CancelHandle) -> Self {
         Self(Arc::new(Sink {
@@ -142,13 +168,20 @@ impl EventSink {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether this run exhausted a task's stamp allowance.
+    /// Reports whether any task hit the `u32::MAX` stamp limit and permanently closed this sink.
+    ///
+    /// Remains `true` even after [`Self::take`] drains the terminal [`Event::RunFailed`] event.
+    /// Calling [`Emitter::interrupt`] alone does not set this flag.
     #[must_use]
     pub fn exhausted(&self) -> bool {
         self.lock().closed
     }
 
-    /// Start a runtime boundary test near exhaustion without billions of calls.
+    /// Advances `task`'s next sequence number to at least `next` for boundary testing.
+    ///
+    /// Never lowers an existing counter, emits an event, or closes the sink. While the sink is
+    /// open, the next stamp request on `task` observes the raised counter, letting tests exercise
+    /// stamp exhaustion without issuing billions of calls.
     #[cfg(feature = "test-support")]
     pub fn set_next_stamp(&self, task: TaskId, next: u32) {
         let mut stamps = self.lock();
@@ -178,20 +211,33 @@ impl EventSink {
         }
     }
 
-    /// Takes every event pushed since the last drain, in push order.
+    /// Drains and returns every [`Event`] pushed since the previous call, in push order.
+    ///
+    /// Empties the buffered events while preserving per-task sequence counters and the closed
+    /// state, so later events keep numbering sequentially and an exhausted sink stays closed.
+    /// Safe to call repeatedly; returns an empty `Vec` when no new events were pushed.
     #[must_use]
     pub fn take(&self) -> Vec<Event> {
         std::mem::take(&mut self.lock().buffer.events)
     }
 }
 
-/// One task's handle onto the run's event buffer: every event it pushes is
-/// stamped with the task's next sequence number. Cheap to clone; a clone
-/// shares the task and the buffer.
+/// Task-scoped handle for pushing write-only [`Event`] reports and reserving [`Provenance`]
+/// replay keys in a shared [`EventSink`].
 ///
-/// Every report is write-only: the Engine never reads an event back
-/// through this path, so recording every event or dropping them all
-/// leaves a run's outputs, errors, and ordering unchanged.
+/// Every event or effect stamp allocated through an `Emitter` uses this handle's [`TaskId`] and
+/// draws from that task's counter inside the sink. Cloning an `Emitter` is cheap and keeps the
+/// same sink, task, and debug flag; use [`Self::for_task`] instead to derive a handle for a
+/// spawned child task.
+///
+/// Reports are strictly write-only: Engine execution never reads events back through this path,
+/// so recording every event or dropping them all leaves a run's outputs, errors, and ordering
+/// unchanged.
+///
+/// When any task reaches `u32::MAX` ordinary stamps, the first refused call permanently closes
+/// the shared sink, records one [`Event::RunFailed`] under the root task, and cancels the sink's
+/// interrupt [`CancelHandle`]. All subsequent reporting calls are silently ignored and
+/// [`Self::stamp_effect`] returns `None`.
 #[derive(Clone, Debug)]
 pub struct Emitter {
     /// The run's buffer.
@@ -205,21 +251,31 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    /// Builds the emitter for `task` over `sink`, capturing debug
-    /// bodies when `debug` is set.
+    /// Creates an emitter that stamps events and effects under `task` in `sink`, recording
+    /// `debug` as whether callers should capture model-turn debug bodies.
+    ///
+    /// Prefer [`Self::root`] for the run's main walk (task `0`) and [`Self::for_task`] when
+    /// spawning a child chain from an existing emitter.
     #[must_use]
     pub fn new(sink: EventSink, task: TaskId, debug: bool) -> Self {
         Self { sink, task, debug }
     }
 
-    /// The root task's emitter over `sink`: the main walk is task `0`.
+    /// Creates the root task's emitter (task `0`, `TaskId::from(ChainId::root())`) over `sink`.
+    ///
+    /// Use this for the run's main walk instead of constructing the root [`TaskId`] manually for
+    /// [`Self::new`]. Pass `debug` as `true` to indicate callers should emit debug request and
+    /// response bodies.
     #[must_use]
     pub fn root(sink: EventSink, debug: bool) -> Self {
         Self::new(sink, TaskId::from(ChainId::root()), debug)
     }
 
-    /// The emitter a spawned chain reports through: the same buffer under
-    /// the chain's own task.
+    /// Derives an emitter for a spawned child chain that shares this emitter's [`EventSink`] and
+    /// debug flag while stamping under `task`.
+    ///
+    /// A `call` child shares its caller's emitter directly so its reports stay under the caller's
+    /// task; reach for `for_task` only when starting a chain with its own [`TaskId`].
     #[must_use]
     pub fn for_task(&self, task: TaskId) -> Self {
         Self {
@@ -229,14 +285,19 @@ impl Emitter {
         }
     }
 
-    /// The task this emitter stamps its events with.
+    /// Returns the [`TaskId`] this emitter stamps onto every event and effect provenance.
     #[must_use]
     pub fn task(&self) -> &TaskId {
         &self.task
     }
 
-    /// Sequence number of the next event or effect for this task. Local
-    /// checks use this position even when earlier events are still buffered.
+    /// Returns the next sequence number this task would draw, without reserving it or checking
+    /// whether the sink is closed.
+    ///
+    /// Returns `0` before the task stamps anything and reflects all stamped events and effects
+    /// even while earlier events remain buffered in the sink. After stamp exhaustion, returns the
+    /// task's current counter (which may be `u32::MAX`, or the incremented root sequence after
+    /// the terminal [`Event::RunFailed`] stamp).
     #[must_use]
     pub fn next_seq(&self) -> u32 {
         self.sink
@@ -248,44 +309,75 @@ impl Emitter {
             .unwrap_or_default()
     }
 
-    /// Whether the run captures model-turn debug events.
+    /// Reports whether callers should capture model-turn debug request and response bodies.
+    ///
+    /// [`Self::request`] and [`Self::response`] do not check this flag automatically; callers must
+    /// branch on `captures_debug()` before building or cloning debug payloads.
     #[must_use]
     pub fn captures_debug(&self) -> bool {
         self.debug
     }
 
-    /// Cancels only this run's private child handle (never the caller's
-    /// handle or sibling runs sharing the same parent).
+    /// Cancels the [`CancelHandle`] supplied to [`EventSink::for_run`].
+    ///
+    /// Does not emit an event, close the sink, or set [`EventSink::exhausted`]. Because the
+    /// caller supplies the handle, it must be a private child handle so interrupting stops only
+    /// this run and never the caller or sibling runs.
     pub fn interrupt(&self) {
         self.sink.0.interrupt.cancel();
     }
 
-    /// Stamps one issued effect, or an event the Engine returns to its
-    /// caller instead of pushing it: this task's next provenance, drawn
-    /// from the counter its events advance, so the stamped value orders
-    /// among them.
-    /// Returns None when the run has exhausted its stamp allowance.
+    /// Reserves and returns this task's next [`Provenance`] without pushing an [`Event`].
+    ///
+    /// Use this instead of [`Self::emit`] when an issued effect or an event returned directly to
+    /// the caller needs a sequence position ordered alongside this task's buffered events.
+    ///
+    /// Returns `None` once the shared sink is exhausted. The first call hitting `u32::MAX`
+    /// records the single root [`Event::RunFailed`], permanently closes the sink, and cancels
+    /// the sink's interrupt [`CancelHandle`] before returning `None`. Later calls return `None`
+    /// with no side effects, so retrying cannot succeed.
     #[must_use]
     pub fn stamp_effect(&self) -> Option<Provenance> {
         self.sink.record(&self.task, |_, key| key)
     }
 
-    /// Pushes one event built from this task's next coordinates: the
-    /// general form every named report below is a case of, for the
-    /// variants with a payload and no dedicated method.
+    /// Reserves this task's next [`Provenance`], calls `build(section, provenance)`, and pushes
+    /// the returned [`Event`] into the shared sink.
+    ///
+    /// Reach for a dedicated helper ([`Self::report`], [`Self::library_load`], [`Self::lua`],
+    /// [`Self::thinking`], [`Self::assistant_reply`], [`Self::assistant_tool_calls`],
+    /// [`Self::tool_result`], [`Self::request`], or [`Self::response`]) when one matches the
+    /// event; use `emit` for variants that have no dedicated method.
+    ///
+    /// If the sink is exhausted or this request hits the `u32::MAX` limit, `build` is never
+    /// invoked and nothing from it is pushed (the first call hitting the limit instead records
+    /// the single root [`Event::RunFailed`], closes the sink, and cancels the interrupt
+    /// [`CancelHandle`]).
+    ///
+    /// `build` runs while the sink's mutex is held, so it must not call back into this sink or
+    /// any emitter sharing it, or it will deadlock.
     pub fn emit(&self, section: &str, build: impl FnOnce(String, Provenance) -> Event) {
         self.sink.record(&self.task, |events, key| {
             events.push(build(section.to_owned(), key));
         });
     }
 
-    /// Reports one payload-free lifecycle boundary under `section`.
+    /// Emits a payload-free lifecycle boundary event under `section`.
+    ///
+    /// Shorthand for [`Self::emit`] with a [`Lifecycle`] constructor from
+    /// [`crate::event_lifecycle`] (such as `RUN_STARTED` or `VFS_WRITE_SUCCEEDED`). Use this
+    /// over [`Self::emit`] whenever a [`Lifecycle`] constant exists for the event (variants
+    /// without one, such as [`Event::InboxWaiting`], must use [`Self::emit`]). Silently ignored
+    /// once the sink is exhausted.
     pub fn report(&self, section: &str, boundary: Lifecycle) {
         self.emit(section, boundary);
     }
 
-    /// Reports one boundary of loading `library`, the library section's
-    /// path from the top of the prompt, into `section`'s environment.
+    /// Emits the [`Event::LuaLibraryLoadStarted`], [`Event::LuaLibraryLoadSucceeded`], or
+    /// [`Event::LuaLibraryLoadFailed`] event matching `phase` under `section`.
+    ///
+    /// `library` is the library section's path from the top of the prompt. Silently ignored once
+    /// the sink is exhausted.
     pub fn library_load(&self, section: &str, library: &str, phase: LibraryLoad) {
         self.emit(section, |section, provenance| {
             let library = library.to_owned();
@@ -309,7 +401,10 @@ impl Emitter {
         });
     }
 
-    /// Reports the author's `log(message)` checkpoint.
+    /// Emits an [`Event::Lua`] report for a prompt author's `log(message)` checkpoint under
+    /// `section`.
+    ///
+    /// Silently ignored once the sink is exhausted.
     pub fn lua(&self, section: &str, message: &str) {
         self.emit(section, |section, provenance| Event::Lua {
             section,
@@ -318,8 +413,11 @@ impl Emitter {
         });
     }
 
-    /// Reports one completed block of model thinking from `round`.
-    /// An owned string moves into the event without copying its bytes.
+    /// Emits an [`Event::Thinking`] report for one completed block of model reasoning from
+    /// `round` on `turn` using `model`.
+    ///
+    /// Takes `impl Into<String>` so an owned `String` moves directly into the event without
+    /// copying its bytes. Silently ignored once the sink is exhausted.
     pub fn thinking(
         &self,
         section: &str,
@@ -338,8 +436,11 @@ impl Emitter {
         });
     }
 
-    /// Reports one completed assistant reply: `round`'s text reply with
-    /// its [`InferenceRoundOrigin`] provenance.
+    /// Emits an [`Event::AssistantReply`] for one completed assistant text reply from `round` on
+    /// `turn`, including its [`InferenceRoundOrigin`], optional `finish_reason`, `model`, and
+    /// optional `metrics`.
+    ///
+    /// Silently ignored once the sink is exhausted.
     pub fn assistant_reply(
         &self,
         section: &str,
@@ -364,9 +465,12 @@ impl Emitter {
         });
     }
 
-    /// Reports one batch of tool calls the model requested in `round`,
-    /// unexecuted. The builder runs once for an accepted report while the
-    /// sink is locked. It must not call back into that sink.
+    /// Emits an [`Event::AssistantToolCalls`] report for an unexecuted batch of tool calls the
+    /// model requested in `round` on `turn`.
+    ///
+    /// `calls` runs only if the stamp is accepted, so refused or post-exhaustion reports do not
+    /// allocate the batch. Because `calls` runs while the sink's mutex is held, it must not call
+    /// back into this sink or any emitter sharing it, or it will deadlock.
     pub fn assistant_tool_calls(
         &self,
         section: &str,
@@ -385,11 +489,13 @@ impl Emitter {
         });
     }
 
-    /// Reports the result of one dispatched tool call. `tool_call_id` is
-    /// empty for a script call. `tool` is the tool `alias` resolved to.
-    /// Pass `runvil` for discovery tools and the Pack's roster vendor
-    /// when known for other tools. The event records `trusted` as `true`
-    /// only for [`ToolOutputTrust::Trusted`].
+    /// Emits an [`Event::ToolResult`] for one dispatched tool call under `section` and `turn`.
+    ///
+    /// Pass an empty `tool_call_id` for a script-initiated call, or the model's call id for a
+    /// model-issued call. `tool` is the resolved [`ToolId`] for `alias`. For `vendor`, pass
+    /// `"runvil"` for discovery tools and the Pack's roster vendor when known for other tools
+    /// (or `None` when unknown). Records `trusted` as `true` only when `trust` is
+    /// [`ToolOutputTrust::Trusted`]. Silently ignored once the sink is exhausted.
     pub fn tool_result(
         &self,
         section: &str,
@@ -415,9 +521,11 @@ impl Emitter {
         });
     }
 
-    /// Captures the request body of one completed model turn. The caller
-    /// gates on [`captures_debug`](Self::captures_debug) so a run that did
-    /// not opt in never clones a body.
+    /// Emits an [`Event::Request`] carrying the debug request `body` for model turn `turn`.
+    ///
+    /// This method does not check [`Self::captures_debug`]. Callers must gate on
+    /// `captures_debug()` before building or cloning `body` so runs without debug capture avoid
+    /// unnecessary work. Silently ignored once the sink is exhausted.
     pub fn request(&self, section: &str, turn: u32, body: Value) {
         self.emit(section, |section, provenance| Event::Request {
             section,
@@ -427,8 +535,12 @@ impl Emitter {
         });
     }
 
-    /// Captures the response body of one completed model turn, with its
-    /// parsed metadata. Gated as [`request`](Self::request) is.
+    /// Emits an [`Event::Response`] carrying the debug response `body` and parsed metadata for
+    /// model turn `turn`.
+    ///
+    /// Like [`Self::request`], this method does not check [`Self::captures_debug`]. Callers must
+    /// gate on `captures_debug()` before building or cloning `body` and metadata. Silently
+    /// ignored once the sink is exhausted.
     pub fn response(
         &self,
         section: &str,

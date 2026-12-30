@@ -1,100 +1,148 @@
-//! Sandboxed Lua execution for a section's Lua block.
+//! Executes a prompt section's Lua blocks inside a fresh, hardened,
+//! deterministic `mlua` VM driven through coroutine yields.
 //!
-//! A section's Lua chunk runs in a fresh, restricted `mlua` VM: only the
-//! `string`, `table`, `math`, and `utf8` standard libraries plus the safe base
-//! functions are available; `args`, the read-only table of the chain's
-//! arguments, and the runtime `sys` table are exposed; a writable `var`
-//! table is provided for the block to populate; an always-on `store` table
-//! gives the block its chain's store; and an every-Nth-instruction
-//! hook polls the run's cancel flag, so even an unbounded loop aborts
-//! promptly once the run is canceled.
-//! Four standard functions are replaced so that a run with the same seed
-//! repeats: `math.randomseed` seeds from the VM's own generator,
-//! `table.sort` is a stable merge sort, and `tostring` and `string.format`
-//! print a table, function, thread, or userdata by its name. `pairs` and
-//! `next` are replaced too, for a different reason: each walks a table's keys
-//! in the fixed order above. The executor
-//! seeds each VM's `math.random` generator.
-//! Direct `print` and `warn` are unavailable. A persistent `log(message)`
-//! callback accepts one UTF-8 string and reports it
-//! through the run's emitter as an `Event::Lua` checkpoint. A persistent
-//! `json` table decodes JSON text into Lua values (`json.decode` and
-//! `json.decode_lines`), encodes Lua values as compact JSON text
-//! (`json.encode` and `json.encode_lines`), holds `json.null`, the value
-//! every decoded JSON null becomes, and marks a table to encode as a JSON
-//! array (`json.array`). A persistent `markdown` table parses Markdown
-//! text into plain tables (`markdown.parse`), finds a section or a block
-//! in them (`markdown.section`, `markdown.section_or`, and
-//! `markdown.select`), and writes their sources back as the text they
-//! were read from (`markdown.render`).
+//! Reach for `runvil-lua` inside Engine crates when you need to compile a
+//! section's Lua chunks (`LuaProgram`), configure and step a per-section VM
+//! (`SectionVm`), validate coroutine yields into typed [`Request`] values,
+//! apply tool dispatch answers (`prepare_dispatch`, `prepare_model_dispatch`),
+//! install Pack preludes (`install_preludes`), or construct and classify
+//! structured Engine errors (for example, [`error_kind`] and
+//! [`error_fields`]), which the VM renders into Lua error tables when
+//! answers resume. This crate does not parse prompt files, own
+//! scheduler state, or perform catalog tool calls and store operations
+//! directly: pick `runvil-prompt` to load and compile prompt files without
+//! executing them, `runvil-runtime` for the run state machine that owns
+//! chains, tasks, stores, and effect emission, and `runvil-engine` when
+//! calling from outside the Engine.
 //!
-//! A chunk that executes a top-level `return` ends the chain it runs in, and
-//! the returned value, when it has one, becomes the chain's result (the
-//! finish case of the exit rule). A chunk that runs off its end lets the
-//! section's next block run. The `var` table is read back afterward as JSON
-//! for prose substitution.
+//! ## Ordinary Path
 //!
-//! The `store` table is a deterministic Engine global (like `var`), always
-//! present and independent of tool scoping. Each of its functions suspends
-//! the block and hands the executor one store request, so every section
-//! of one prompt's execution shares one set of virtual files even though
-//! contexts clear on each transition, and no store operation runs outside
-//! a block. A failed store op raises a structured error value of kind
-//! `store` carrying its `reason` and fields, which surfaces from the
-//! block's coroutine (`SectionVm::start_block_coro` and its resumes) as
-//! that store failure, never as a Lua runtime error.
+//! The executor drives one [`SectionVm`] across a section's lifecycle,
+//! advancing its typestate from `SectionVm<`[`Uninjected`]`>` to
+//! `SectionVm<`[`Injected`]`>`:
 //!
-//! The VM also holds `tasks`, the shims for spawning, waiting on,
-//! checking, noting, and canceling tasks, for reading the calling chain's
-//! inbox, and for sending to a task's, and the `call` and `execute` shims,
-//! which run a section, or another prompt the prompt lists, as a chain the
-//! caller waits for. Each Pack the prompt declares can contribute a
-//! prelude, Lua that defines globals once per VM before `require` installs
-//! ([`install_preludes`] states the rules).
+//! - **What happens automatically:** [`SectionVm::new_for_section`] builds an
+//!   isolated VM with only the `string`, `table`, `math`, and `utf8` standard
+//!   libraries, sets the default memory limit (`DEFAULT_LUA_MEMORY_BYTES`),
+//!   removes unsafe base globals, installs the `_G` guard and `untrusted`
+//!   global, replaces nondeterministic standard functions and hash-order
+//!   iteration, builds the shared error metatable, and attaches an
+//!   every-10,000-instruction cancel hook to the VM.
+//!   [`SectionVm::start_block_coro`] then attaches that cancel hook to each
+//!   block coroutine it starts.
+//! - **What the caller does:** Attach optional configuration (model catalog,
+//!   model checks, prompt file name, memory limit, and cancel handle) and call
+//!   [`SectionVm::seed_random`] with the run's seed (until then the VM uses a
+//!   fixed initial seed). Call [`SectionVm::inject_values`] to install `args`,
+//!   `sys`, `var`, `tools`, `models`, and `context`; then call
+//!   [`SectionVm::install_engine_globals`],
+//!   [`SectionVm::install_control_globals`],
+//!   [`SectionVm::install_coro_shims`] (which also replaces `pcall` and
+//!   `xpcall` to normalize caught failures into structured error tables and
+//!   re-raise cancellation aborts), [`install_preludes`] (before
+//!   `require`), and [`SectionVm::install_require`]. Run each block with
+//!   [`SectionVm::start_block_coro`]; for each [`CoroStep::Yielded`], validate
+//!   the yield with [`SectionVm::request_from_yield`], perform the requested
+//!   work, and resume with [`SectionVm::resume_block_coro_answer`]. Read
+//!   [`SectionVm::var`] afterward for prose substitution, and finish with
+//!   [`SectionVm::teardown`].
+//! - **On failure:** A direct or malformed yield fails the block without
+//!   mutating scheduler state. A refused [`SectionVm::inject_values`] returns
+//!   an [`InjectFailure`] holding both the uninjected VM and the error; call
+//!   [`InjectFailure::teardown`] to release the VM and recover the error. A
+//!   failed `store` call raises a structured error table of kind `store`
+//!   carrying its `reason` and fields, surfacing from the block coroutine as
+//!   that store failure rather than as an untyped Lua runtime error.
 //!
-//! The `tools` table names every tool by its id: `tools.get` reads a tool
-//! object, `tools.packs` holds one object per Pack the run knows, the
-//! adhoc Pack included, whose `tools` lists that Pack's tool objects, and
-//! `tools.adhoc` defines a Lua function as a tool of the adhoc Pack.
-//! `tools.offer` and `tools.offer_dynamic` remember tools and Packs, by
-//! id or object, for the section's Static Set and Dynamic Set, which the
-//! section's first loop round freezes; after that, every offer raises.
-//! `models.infer` freezes nothing.
+//! ## Sandbox and Globals
 //!
-//! Each section starts with a fresh `context`. Authors append system,
-//! user and assistant content. `models.loop` manages automatic compaction
-//! and returns the final reply or accepted stop result.
+//! Only `string`, `table`, `math`, and `utf8` are loaded; `io`, `os`,
+//! `package`, and `debug` are never loaded, and `coroutine` loads only while
+//! [`SectionVm::install_coro_shims`] runs and is stripped before returning.
+//! Base globals `load`, `loadstring`, `dofile`, `loadfile`, `collectgarbage`,
+//! `require`, `getfenv`, `setfenv`, `rawget`, `rawset`, `rawequal`, `rawlen`,
+//! `print`, and `warn` are removed during hardening (Runvil installs its own
+//! `require` later), and `setmetatable` refuses `__gc` and `__mode`.
 //!
-//! Most of this crate's public items exist for `runvil-runtime`'s
-//! executor, which drives the VM and the coroutine protocol; the facade
-//! re-exports the store failure's constructor ([`make_store_error`]) and
-//! the roster entry ([`RosterEntry`]);
-//! `crates-engine/runvil-engine/public-api.txt` holds the full surface. The
-//! `test_support` module, built for this crate's tests and under the
-//! `test-support` feature, holds what tests reach beyond that surface.
+//! Standard functions whose output is not fixed by run inputs are replaced so
+//! identical seeds repeat: `math.randomseed` seeds the VM's own generator,
+//! `table.sort` uses a stable merge sort, and `tostring` and `string.format`
+//! print tables, functions, threads, and userdata by name instead of address.
+//! `table.concat` is wrapped so values with `__tostring` join like strings.
+//! `pairs` and `next` are replaced to walk keys in a deterministic order:
+//! they refuse tables holding table, function, userdata, or thread keys, and
+//! `next` also refuses NaN as its resume key (alongside those same key
+//! types).
+//!
+//! Once setup completes, author code sees these globals:
+//!
+//! - **State and metadata:** `args` (read-only chain arguments), `sys`
+//!   (sealed runtime metadata), `var` (writable table read back as JSON for
+//!   prose substitution), `item` (read-only spawned task item when seeded),
+//!   `prose` (lazily rendered block text), `context` (fresh per-section
+//!   conversation list), and `untrusted` (nonce-guarded wrapper).
+//! - **Pure helpers and logging:** `log(message)` reports a UTF-8 string
+//!   through the run's emitter as an `Event::Lua` checkpoint. `json` provides
+//!   `json.decode`, `json.decode_lines`, `json.encode`, `json.encode_lines`,
+//!   `json.null`, and `json.array`. `markdown` provides `markdown.parse`,
+//!   `markdown.section`, `markdown.section_or`, `markdown.select`, and
+//!   `markdown.render`.
+//! - **Suspending Engine shims:** `store` exposes eight yielding functions
+//!   over the prompt run's shared virtual files, independent of tool scoping,
+//!   and never runs outside a block coroutine. `tasks` handles spawning,
+//!   waiting, checking, noting, canceling, inbox reads, sends, `reply`,
+//!   `concurrency`, and `tasks.fanout`. `call` and `execute` run a section or
+//!   a prompt listed in frontmatter as an awaited chain. `jump` and `prompt` (`prompt.section`
+//!   and `prompt.section_or`) handle section control flow and reads.
+//! - **Tools and models:** `tools` provides `tools.get`, `tools.packs`,
+//!   `tools.adhoc`, `tools.offer`, `tools.offer_dynamic`, `tools.call`, and
+//!   `tools.stats` (naming tools and Packs by id or object). Offers freeze
+//!   when the section's first `models.loop` round starts; later offers raise.
+//!   `models.infer` freezes nothing. `models.loop` manages automatic
+//!   compaction and returns the final reply or accepted stop result.
+//! - **Block exits:** A top-level `return` ends the chain with its optional
+//!   value (`LuaBlockResult::Returned`), running off the end lets the next
+//!   block run (`LuaBlockResult::RanOff`), and `jump` transfers control
+//!   (`LuaBlockResult::Jump`).
+//!
+//! Each Pack the prompt declares may contribute a prelude (a native opener
+//! and/or Lua source) that runs once per VM via [`install_preludes`] before
+//! `require` installs.
+//!
+//! ## Public Surface
+//!
+//! Most public items exist for `runvil-runtime`'s executor. From outside the
+//! Engine, `runvil-engine` re-exports only [`RosterEntry`] (under
+//! `runvil_engine::packs`); `crates-engine/runvil-engine/public-api.txt`
+//! records the facade's full surface. The `test_support` module is compiled
+//! only for unit tests or when the `test-support` feature is enabled, which
+//! only companion crates' dev-dependencies and benches use.
 //!
 //! ## Invariants
 //!
-//! - `runvil-prompt` depends on this crate. Keep Lua helpers here and
-//!   accept callbacks for prompt data to avoid a dependency cycle.
+//! - `runvil-prompt` depends on this crate. Keep Lua helpers here and accept
+//!   callbacks for prompt data to avoid a dependency cycle.
 //! - The executor issues catalog tool calls as effects. Apply answers via
 //!   `prepare_dispatch` for scripts or `prepare_model_dispatch` for models.
-//!   The coroutine runs adhoc Lua handlers after scheduler routing.
-//! - May depend on: `runvil-types`, `runvil-context`, `runvil-prelude`, `runvil-engine-types`,
-//!   `runvil-markdown`, and `runvil-vfs`. `cargo test -p build-xtask`
-//!   enforces the product and container boundaries.
-//! - Scheduler state changes only through a typed `Request` yielded by the
+//!   Adhoc Lua handlers run inside the calling coroutine after scheduler
+//!   routing, completing with an `adhoc_tool_done` yield.
+//! - Workspace dependencies in `Cargo.toml` are `runvil-context`,
+//!   `runvil-types`, `runvil-tools`, `runvil-prelude`, `runvil-markdown`,
+//!   `runvil-engine-types`, and `runvil-vfs` (external: `mlua`, `serde` with
+//!   `rc`, and `serde_json`; dev: `criterion` and `serde_json` with
+//!   `raw_value`). `cargo test -p build-xtask` enforces the product and
+//!   container boundaries.
+//! - Scheduler state changes only through a typed [`Request`] yielded by an
 //!   installed shim; a direct or malformed yield fails the block without
 //!   changing scheduler state.
-//! - Every Engine-call yield goes through the recording `yield` that a
-//!   VM's shim chunks share, which first sets the VM's call line to the
-//!   author's line, or clears it when no author frame runs.
-//! - Every universal error that crosses into a VM's Lua as an error table
-//!   is placed through `authored_at`, except an internal one, which keeps
-//!   its Rust location. The table's `message`, which `tostring` returns,
-//!   is the error's prose after its `file:line` when it is placed on a
-//!   prompt line; the `file:line` goes into that `message` only, never
-//!   into the prose.
+//! - Every Engine-call yield goes through the recording `yield` shared by the
+//!   VM's shim chunks, which first sets the VM's call line to the author's
+//!   line, or clears it when no author frame runs.
+//! - Every universal error that crosses into a VM's Lua as an error table is
+//!   placed through `authored_at`, except internal errors, which keep their
+//!   Rust location. The table's `message`, returned by `tostring`, puts
+//!   `file:line` before the error's prose when placed on a prompt line; that
+//!   `file:line` appears in `message` only, never in the prose.
 
 mod bindings;
 mod collection;

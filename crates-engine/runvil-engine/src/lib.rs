@@ -1,61 +1,173 @@
-//! Parses Runvil prompt files and runs them, leaving their outside work
-//! to the caller. Import shared values such as [`runvil_types::ModelId`]
-//! and [`runvil_types::ToolDescriptor`] directly from `runvil_types`.
+//! Parses Runvil prompt files and steps them through a deterministic run state
+//! machine while leaving all outside work to the caller. This crate is the
+//! public Engine facade: it re-exports the prompt parser, run executor, and
+//! role-specific support modules without owning execution logic, performing
+//! I/O, or re-exporting shared vocabulary.
 //!
-//! A [`Prompt`] is a parsed prompt file, with every prompt its `prompts:`
-//! lists reach. A [`Run`] executes one prompt, whose Lua may run each
-//! prompt it lists with `execute`, inside the same run.
+//! ## Where to Reach
 //!
-//! [`Run::step`] lists only newly issued effects in [`Step::Pending`].
-//! The caller tracks outstanding effects by id and answers each exactly
-//! once through [`Run::resume`], in any order. After a partial answer the
-//! next step can list zero effects while earlier ones are still outstanding.
-//! `withdrawn` names effects whose answers the run will discard, even
-//! effects issued in the same step; during normal execution each id appears
-//! once, and the step that decides the run re-lists every still-unanswered
-//! effect (earlier withdrawals included). Answer skipped or aborted work with
-//! [`effect::EffectAnswer::Dropped`]. Answering a non-withdrawn awaited effect
-//! with `Dropped` resumes its chain with `ErrorCode::Canceled`, which Lua
-//! `pcall` can catch while the cancel handle stays clear. Wrong variants,
-//! `Vfs` / `VfsReceipt` mismatches, unknown ids, and duplicate answers end
-//! the run with `ErrorCode::Internal`. Calling `step` again after `Step::Done`
-//! returns `Step::Done` with `ErrorCode::Internal`; `resume`, `deliver`, and
-//! `request_file` become no-ops after `Step::Done`.
-//! A tool whose call is open asks the caller for each file operation it
-//! needs, and the caller reports the request with [`Run::request_file`],
-//! which returns the `EffectId` that the next step emits.
-//! `survives_stop` on [`effect::Effect::ToolCall`] guides caller-driven
-//! cooperative stops; canceling through [`cancel::CancelHandle`] tears down
-//! every chain and withdraws every outstanding effect, including calls marked
-//! `survives_stop`.
+//! - Use `runvil-engine` when calling into the Engine from outside to parse a
+//!   [`Prompt`], run it with [`Run`], and handle its effects and events.
+//! - Import shared values such as [`runvil_types::ModelId`],
+//!   [`runvil_types::ToolDescriptor`], [`runvil_types::Error`],
+//!   [`runvil_types::ErrorCode`], [`runvil_types::PackId`],
+//!   [`runvil_types::Timestamp`], and [`runvil_types::InferenceMetrics`]
+//!   directly from `runvil_types`.
+//! - Pick `runvil-runtime` only inside the Engine (or its bench driver); pick
+//!   `runvil-prompt` when you only need to parse or inspect prompts without
+//!   running them; pick `runvil-markdown` for general Markdown parsing and
+//!   rendering; pick `runvil-vfs` for the underlying filesystem machinery and
+//!   in-memory `Store`.
 //!
-//! `waiting_for_input` means the main chain waits in `tasks.receive()`.
-//! [`Run::deliver`] or cancellation can wake it. Other tasks can still
-//! make progress as the caller answers their effects.
-//! The run ends at [`Step::Done`] with its result: the final text, or the
-//! [`Error`](runvil_types::Error) that ended it. A cancel is the error whose code
-//! is [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled).
-//! A task can issue 4,294,967,295 events and effects combined. The next
-//! request ends the run with [`StampLimitExceeded`](runvil_types::ErrorCode::StampLimitExceeded).
-//! The root reports one failure and no more keys are issued. The caller
-//! still answers outstanding effects, including withdrawals.
-//! The caller makes a run's [`RunParams`] from its [`RunSeed`] and its
-//! start time, a [`Timestamp`](runvil_types::Timestamp), which a prompt reads as `sys.when`.
-//! The first step checks the versions of the prompt and its linked prompts,
-//! then the arguments, then requirements. A failed check can return
-//! [`Step::Done`] before the first event. The Engine checks required Packs
-//! by [`PackId`](runvil_types::PackId) when the caller supplies a roster through
-//! [`RunParams::with_packs`] (vendor selection against `uses:` belongs to the
-//! caller before building the roster; omitting the roster skips declared-Pack
-//! checks, while passing an empty roster marks every declared Pack missing),
-//! and model requirements on fresh runs when the role map is nonempty.
-//! Such a map must include `default`. Playback checks current models when
-//! binding live work. Reserved Pack ids (`adhoc`, `dynamic`, and `engine`)
-//! in the tool catalog or roster also count as gaps.
-//! [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet) reports the gaps together.
+//! Role modules group the facade's supporting types: [`effect`] for external
+//! work and answers, [`event`] for emitted records, [`ids`] for task/chain IDs
+//! and provenance, [`packs`] for `uses:` declarations and preludes, [`prompt`]
+//! for frontmatter metadata, [`vfs`] for filesystem access and operations,
+//! [`cancel`] for cancellation handles, [`metrics`] for requested tool-call
+//! records, and [`markdown`] for heading-shifting output.
 //!
-//! The crate's `greeter` example is the loop for a prompt that never waits on
-//! a message, so it takes no `waiting_for_input` arm.
+//! ## Ordinary Loop
+//!
+//! A [`Prompt`] is a parsed prompt file together with every prompt its
+//! `prompts:` lists reach. Construct [`RunParams`] from a [`RunSeed`] and start
+//! [`Timestamp`](runvil_types::Timestamp) (rendered as `sys.when` in each
+//! section), pass them with an `Arc<Prompt>` and JSON argument object string to
+//! [`Run::new`], then loop on [`Run::step`] until [`Step::Done`]:
+//!
+//! ```text
+//! loop:
+//!   match run.step():
+//!     Step::Pending { effects, events, withdrawn, waiting_for_input }:
+//!       record events
+//!       for id in withdrawn: skip or abort work and call resume(id, EffectAnswer::Dropped)
+//!       for issued in effects not in withdrawn: perform issued.effect and call resume(issued.id, answer)
+//!       if waiting_for_input: call deliver(next_message) or cancel
+//!     Step::Done { result, events, unread }:
+//!       record events
+//!       return result (and any unread messages)
+//! ```
+//!
+//! The crate's `greeter` example shows this loop for a prompt that never waits
+//! on a message, so it ignores `waiting_for_input`.
+//!
+//! ## Automatic Behavior vs. Caller Duties
+//!
+//! **Automatic (first step and execution):**
+//!
+//! - The first [`Run::step`] checks prompt versions (for the root and every
+//!   linked prompt), then arguments, then startup requirements. A failed check
+//!   can return [`Step::Done`] before the first event (if the cancel handle is
+//!   already set, [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled)
+//!   replaces the startup error).
+//! - Required Packs are checked by [`PackId`](runvil_types::PackId) when the
+//!   caller supplies a roster via [`RunParams::with_packs`]. Omitting the
+//!   roster skips declared-Pack checks, whereas passing an empty roster marks
+//!   every declared Pack missing. A catalog tool belonging to a Pack marked
+//!   unavailable in the roster also fails the first step even when no prompt
+//!   declares that Pack, and reserved Pack ids (`adhoc`, `dynamic`, and
+//!   `engine`) in either the tool catalog or roster count as gaps.
+//! - Model requirements (`min_context` and `thinking`) are checked on fresh
+//!   runs (without [`RunParams::with_deferred_models`]) when the role map is
+//!   nonempty; such a map must include `default` or the first step fails. An
+//!   empty role map without `with_deferred_models` skips startup model checks
+//!   (rounds then fail at run time). With [`RunParams::with_deferred_models`],
+//!   startup skips those refusals and keeps requirements attached so the
+//!   caller checks current models when binding live work.
+//! - Startup gaps are reported together under
+//!   [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet).
+//! - The Engine creates each prompt's isolated in-memory store (one at run
+//!   start and one per `execute` prompt), derives Lua `store`
+//!   [`vfs::Access`] views at [`effect::Effect::Vfs`] dispatch while forking
+//!   tool-call views at [`effect::Effect::ToolCall`] dispatch and reusing
+//!   them on their [`Run::request_file`] ([`effect::Effect::Vfs`]) calls,
+//!   schedules chains deterministically, and executes linked prompts inside
+//!   the same run.
+//!
+//! **Caller duties:**
+//!
+//! - Match each `uses:` entry's vendor to available Packs before building the
+//!   roster; in production, the Harness installs Packs, assembles each run's
+//!   catalog and roster, and performs yielded effects.
+//! - Track every outstanding effect by [`effect::EffectId`] and answer each
+//!   exactly once through [`Run::resume`], in any order. [`Run::step`] lists
+//!   only newly issued effects in [`Step::Pending`], so after a partial answer
+//!   the next step can list zero effects while earlier ones remain open.
+//! - Perform [`effect::Effect::Vfs`] operations using only the supplied
+//!   [`vfs::Access`] view without widening or retaining its scope.
+//! - When an open [`effect::Effect::ToolCall`] needs a file operation, report
+//!   it with [`Run::request_file`]. On `Ok(Some(id))`, wait until the next
+//!   [`Run::step`] emits the matching [`effect::Effect::Vfs`] (skip performing
+//!   it if that same step withdraws `id`, still answering with
+//!   [`effect::EffectAnswer::Dropped`]). Tool-call file requests emit no
+//!   event; their effect and [`effect::EffectAnswer::VfsReceipt`] are their
+//!   whole report. `request_file` returns `Err(VfsError::PermissionDenied)`
+//!   without issuing an effect when a tool with `changes_files` false asks to
+//!   mutate files. It returns `Ok(None)` without issuing an effect after
+//!   [`Step::Done`], for a withdrawn call, when stamps are exhausted (ending
+//!   the run with `StampLimitExceeded` on the next step unless already
+//!   decided), or for an unknown, answered, or non-tool-call id (ending the run
+//!   with `ErrorCode::Internal` on the next step unless already decided).
+//!
+//! ## Withdrawal, Drops, Stops, and Input
+//!
+//! - **`withdrawn`:** Names unanswered effects whose waiting chain stopped
+//!   waiting, sorted by [`effect::EffectId`]. An id can appear in both
+//!   `effects` and `withdrawn` when the same step issues and then withdraws
+//!   it. During normal execution each withdrawn id appears once; on the step
+//!   that decides the run's result, every still-unanswered effect (earlier
+//!   withdrawals included) is re-listed so the caller can drop all remaining
+//!   work. The Engine discards answers to withdrawn effects; answer each with
+//!   [`effect::EffectAnswer::Dropped`] so [`Run::step`] can reach
+//!   [`Step::Done`].
+//! - **`EffectAnswer::Dropped`:** Answering a **non-withdrawn** awaited effect
+//!   with [`effect::EffectAnswer::Dropped`] leaves the cancel handle clear and
+//!   varies by effect kind: `Chat`, `Render`, `ToolCall`, and
+//!   [`effect::VfsAsker::Lua`] file effects resume their waiting chain with
+//!   [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled) (which Lua
+//!   `pcall` can catch); `Timer` stops the timer task with `Stop::Canceled`
+//!   and, when the task was still live and the cancel handle is clear, wakes
+//!   the waiting owner with
+//!   [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled) (which Lua
+//!   `pcall` can catch and which ends the run canceled if uncaught) or,
+//!   between join rounds, resumes a queued owner to observe `Stop::Canceled`;
+//!   and [`effect::VfsAsker::Tool`] discards the answer and leaves its parent
+//!   tool call open.
+//! - **`survives_stop` vs. cancellation:** `survives_stop` on
+//!   [`effect::Effect::ToolCall`] guides caller-driven cooperative stops.
+//!   Canceling through [`cancel::CancelHandle`] tears down every chain and
+//!   withdraws every outstanding effect, including calls marked
+//!   `survives_stop: true`.
+//! - **`waiting_for_input`:** True only while the main chain is parked on its
+//!   empty inbox in `tasks.receive()`. Only [`Run::deliver`] or canceling
+//!   through the run's [`cancel::CancelHandle`] wakes the main chain; other
+//!   tasks can still progress as the caller answers their effects.
+//!
+//! ## Limits, Completion, and Protocol Errors
+//!
+//! - **Stamp limit:** Each task can issue `4,294,967,295` (`u32::MAX`)
+//!   ordinary events and effects combined (`0` through `u32::MAX - 1`). The next
+//!   stamp request closes the shared event sink, emits one `Event::RunFailed`
+//!   under root task `0` (saturating at `u32::MAX` if root is also full),
+//!   issues no more keys, and ends the run with
+//!   [`ErrorCode::StampLimitExceeded`](runvil_types::ErrorCode::StampLimitExceeded)
+//!   while leaving any caller-held cancel handle clear. The caller still
+//!   answers every outstanding effect, including withdrawals.
+//! - **Completion:** [`Step::Done`] holds `Ok(text)` for final output (or a
+//!   decline reason) or `Err(error)` for the failure that ended the run.
+//!   Cancellation reports
+//!   [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled). Caller-family
+//!   error codes (800 to 899) are remapped to `ErrorCode::Internal` and never
+//!   appear here.
+//! - **Protocol errors:** Wrong answer variants, `Vfs` / `VfsReceipt`
+//!   mismatches, unknown ids, and duplicate answers end the run with
+//!   [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) on the next
+//!   [`Run::step`] (unless a result is already decided).
+//! - **After [`Step::Done`]:** Calling [`Run::step`] again returns another
+//!   [`Step::Done`] with
+//!   [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) and an empty
+//!   `unread` list (and no events). [`Run::resume`] becomes a no-op,
+//!   [`Run::deliver`] returns `(Vec::new(), None)` and ignores the message, and
+//!   [`Run::request_file`] returns `Ok(None)`.
 
 pub use runvil_engine_types::seed::RunSeed;
 pub use runvil_engine_types::tools::ToolCatalog;
@@ -69,8 +181,25 @@ pub use runvil_runtime::RunParams;
 pub use runvil_runtime::Step;
 
 pub mod effect {
-    //! The outside work a run asks for, the answers it takes back, and the
-    //! records a run log stores for both.
+    //! External work requests and caller answers (with JSON log projections
+    //! for both).
+    //!
+    //! Reach for this module inside your [`Run::step`](super::Run::step) /
+    //! [`Run::resume`](super::Run::resume) loop to match each issued
+    //! [`Effect`], inspect who asked for a file operation via [`VfsAsker`],
+    //! return the matching [`EffectAnswer`] (wrapping tool-call file outcomes
+    //! in [`VfsReceipt`]), track issued work by [`EffectId`], and pass
+    //! [`PackToolSets`] when answering [`Effect::Render`].
+    //!
+    //! The Engine emits [`IssuedEffect`] values and validates answer variants
+    //! automatically; the caller performs the outside work, skips or aborts
+    //! withdrawn work, and answers every id exactly once (matching
+    //! [`VfsAsker::Lua`] to [`EffectAnswer::Vfs`] and [`VfsAsker::Tool`] to
+    //! [`EffectAnswer::VfsReceipt`]). Pick [`event`](super::event) for
+    //! report-only run logs, [`metrics`](super::metrics) for unexecuted tool
+    //! requests emitted by a model round, or [`vfs`](super::vfs) for the
+    //! filesystem operations and [`Access`](super::vfs::Access) views inside
+    //! [`Effect::Vfs`].
 
     pub use runvil_runtime::Effect;
     pub use runvil_runtime::EffectAnswer;
@@ -82,13 +211,47 @@ pub mod effect {
 }
 
 pub mod event {
-    //! The events a run reports for the caller to log.
+    //! Report-only run events returned by [`Run::step`](super::Run::step) and
+    //! [`Run::deliver`](super::Run::deliver) for logging, tracing, or UIs.
+    //!
+    //! Reach for this module to match on [`Event`], serialize or deserialize
+    //! recorded JSON event streams (tagged by `kind` in `snake_case`), or index
+    //! records by `section` and [`Provenance`](super::ids::Provenance). The
+    //! Engine stamps and buffers events automatically, and execution never
+    //! reads them back or branches on them: recording every event or dropping
+    //! them all leaves outputs, errors, and ordering unchanged. The caller
+    //! drains batches from `step` and records `prior_events` before
+    //! `inbox_event` when `deliver` returns `Some`.
+    //!
+    //! Treat event payloads as untrusted before persisting or displaying them.
+    //! Pick [`effect`](super::effect) for actionable work the caller must
+    //! perform and answer, [`metrics`](super::metrics) for the
+    //! [`ToolCallEvent`](super::metrics::ToolCallEvent) carried inside
+    //! `Event::AssistantToolCalls`, or [`ids`](super::ids) for parsing and
+    //! ordering provenance keys.
 
     pub use runvil_engine_types::event::Event;
 }
 
 pub mod ids {
-    //! Task and chain ids, and the provenance that orders a run's records.
+    //! Deterministic, hierarchical identifiers for chains, tasks, and replay
+    //! provenance.
+    //!
+    //! Reach for this module when keying task tables by [`TaskId`],
+    //! distinguishing `execute` stores and chains by [`ChainId`], ordering or
+    //! indexing event and effect logs by [`Provenance`], or reporting why a
+    //! live task ended via [`AbandonReason`]. [`ChainId`] and [`TaskId`] use
+    //! dot-separated decimal `u32` components rooted at `"0"` and are
+    //! allocated automatically from per-chain counters, while [`Provenance`]
+    //! pairs a [`TaskId`] with a per-task `seq` counter (shared by a `call` or
+    //! `execute` child and its caller), so identical inputs produce identical
+    //! IDs and replay keys regardless of chain interleaving. Callers parsing
+    //! external text validate through `FromStr` or `Deserialize`.
+    //!
+    //! Pick [`effect::EffectId`](super::effect::EffectId) to match an
+    //! in-flight effect answer during one run (it is run-wide and can vary
+    //! with interleaving), or [`runvil_types::InferenceRoundId`] to correlate
+    //! a model round's effect with its content events.
 
     pub use runvil_engine_types::ids::AbandonReason;
     pub use runvil_engine_types::ids::ChainId;
@@ -97,8 +260,25 @@ pub mod ids {
 }
 
 pub mod packs {
-    //! The `uses:` entries that declare Packs, how each Pack
-    //! stands in a run's roster, and the Lua preludes Packs add to a run.
+    //! Pack declarations from prompt `uses:` lists, roster status entries, and
+    //! per-VM preludes.
+    //!
+    //! Reach for this module when inspecting a prompt's required [`PackRef`]
+    //! entries, building the roster passed to
+    //! [`RunParams::with_packs`](super::RunParams::with_packs) using
+    //! [`RosterEntry`], or supplying Lua/native [`Prelude`] values (including
+    //! [`NativePrelude`]) to
+    //! [`RunParams::with_preludes`](super::RunParams::with_preludes). The
+    //! Engine installs declared Packs' preludes automatically before prompt
+    //! blocks run and checks declared Pack ids against any supplied roster on
+    //! the first step. The caller matches each [`PackRef`]'s vendor to
+    //! available Packs before building the roster; in production, the Harness
+    //! installs Packs and assembles the catalog and roster.
+    //!
+    //! Pick `runvil-types` for [`PackId`](runvil_types::PackId) and
+    //! [`ToolId`](runvil_types::ToolId), `runvil-plugin` for the runtime
+    //! Plugin/Pack traits, `runvil-plugin-sdk` for authoring Plugins and Packs,
+    //! or [`prompt`](super::prompt) for frontmatter metadata beyond `uses:`.
 
     pub use runvil_engine_types::packs::PackRef;
     pub use runvil_engine_types::packs::Prelude;
@@ -107,21 +287,55 @@ pub mod packs {
 }
 
 pub mod prompt {
-    //! What a prompt's frontmatter declares: its title, its Packs,
-    //! arguments, model roles, behavior hints for publishing it as a tool,
-    //! and the prompts it lists, which its Lua may run with `execute`.
+    //! Parsed frontmatter metadata and per-role model requirements from a
+    //! prompt file.
+    //!
+    //! Reach for this module when inspecting a [`Prompt`](super::Prompt)'s
+    //! [`Frontmatter`] (`name`, `title`, `description`, `runvil`,
+    //! `max_tool_iterations`, Packs, arguments, model roles, behavior hints
+    //! for publishing it as a tool, and linked `prompts:` names) or each
+    //! role's [`RoleRequirements`] (`min_context` and `thinking`). The Engine
+    //! parses and validates frontmatter automatically during `Prompt::parse`;
+    //! the caller reads it to inspect requirements or publish a prompt as a
+    //! tool (the Engine ignores `title` and `annotations`).
+    //!
+    //! Pick the crate root ([`Prompt`](super::Prompt),
+    //! [`PromptFinder`](super::PromptFinder), [`engine_help`](super::engine_help),
+    //! [`engine_global_docs`](super::engine_global_docs)) to load prompts and
+    //! read embedded reference pages, [`packs`](super::packs) for `uses:`
+    //! entries and preludes, or `runvil-prompt` directly when working inside
+    //! the Engine on low-level prompt internals.
 
     pub use runvil_prompt::Frontmatter;
     pub use runvil_prompt::RoleRequirements;
 }
 
 pub mod vfs {
-    //! A run's files: the virtual filesystem the caller gives a run for
-    //! its tool calls, the policy that decides what they may change, the
-    //! file operations as values with what each returns, and the run's
-    //! own stores, the one a run starts with and one for each prompt it
-    //! executes, which sit outside that filesystem and which the caller
-    //! reaches only through the view of a store effect.
+    //! Filesystem mounts, policies, operations, and per-operation access views
+    //! for a run.
+    //!
+    //! Reach for this module when constructing a [`VfsRef`] (via
+    //! [`VfsRefBuilder`] with [`MemoryBackend`] or [`RealBackend`]) and
+    //! [`Policy`] (such as [`AllowAll`] or [`ModePolicy`] with [`Mode`] and
+    //! [`ModeHandle`]) to pass to
+    //! [`RunParams::with_vfs`](super::RunParams::with_vfs), when building a
+    //! [`VfsOp`] for [`Run::request_file`](super::Run::request_file), or when
+    //! executing [`Effect::Vfs`](super::effect::Effect::Vfs) with
+    //! [`Access::perform`] and returning its [`VfsOutcome`] or [`VfsError`].
+    //! Run stores (one created at run start and one per `execute` prompt) live
+    //! outside the caller's [`VfsRef`] and are intentionally omitted from this
+    //! facade; the Engine derives Lua `store` [`Access`] views at
+    //! [`Effect::Vfs`](super::effect::Effect::Vfs) dispatch, forks tool-call
+    //! views at [`Effect::ToolCall`](super::effect::Effect::ToolCall) dispatch
+    //! and reuses them on their [`Run::request_file`](super::Run::request_file)
+    //! ([`Effect::Vfs`](super::effect::Effect::Vfs)) calls, and the caller
+    //! must perform each operation through its supplied view alone without
+    //! widening or retaining its scope.
+    //!
+    //! Pick [`effect`](super::effect) for [`VfsAsker`](super::effect::VfsAsker)
+    //! and [`VfsReceipt`](super::effect::VfsReceipt) (which settle which answer
+    //! variant [`Run::resume`](super::Run::resume) expects), or `runvil-vfs`
+    //! directly when building Engine internals or tests that need `Store`.
 
     pub use runvil_vfs::Access;
     pub use runvil_vfs::AcquireContext;
@@ -155,20 +369,61 @@ pub mod vfs {
 }
 
 pub mod cancel {
-    //! Cancel handles that stop runs and tasks from any thread.
+    //! Synchronous, tree-structured cancellation flags that can also be
+    //! awaited.
+    //!
+    //! Reach for this module when canceling a run or a tree of runs from any
+    //! thread: pass a [`CancelHandle`] to
+    //! [`RunParams::with_cancel`](super::RunParams::with_cancel), keep a clone
+    //! to call `cancel`, or await [`Canceled`] in async code. The Engine polls
+    //! the flag automatically between chain steps and from the Lua instruction
+    //! hook; canceling tears down every chain and withdraws every outstanding
+    //! effect, including tool calls marked `survives_stop: true`. The caller
+    //! bridges any external async cancellation token into `cancel` and still
+    //! answers every withdrawn effect before [`Step::Done`](super::Step::Done).
+    //!
+    //! Pick something else for finer stops: use `tasks.cancel` in Lua to stop
+    //! one task inside a run, or answer a non-withdrawn awaited effect with
+    //! [`EffectAnswer::Dropped`](super::effect::EffectAnswer::Dropped) to abort
+    //! that single effect while leaving the handle clear.
 
     pub use runvil_engine_types::cancel::CancelHandle;
     pub use runvil_engine_types::cancel::Canceled;
 }
 
 pub mod metrics {
-    //! The tool calls a run reports alongside [`runvil_types::InferenceMetrics`].
+    //! Record type for the unexecuted tool calls a model requested in a round.
+    //!
+    //! Reach for this module when reading or building [`ToolCallEvent`] inside
+    //! `Event::AssistantToolCalls` to correlate provider call ids, model
+    //! aliases, raw JSON arguments, and resolved tool/vendor metadata with
+    //! later `Event::ToolResult` reports. Engine execution never branches on
+    //! these records; treat model-supplied names and arguments as untrusted
+    //! data.
+    //!
+    //! Pick `runvil_types::InferenceMetrics` for token counts and round
+    //! timings, [`event`](super::event) for the enclosing
+    //! [`Event`](super::event::Event) enum, or [`effect`](super::effect) for
+    //! actionable tool calls the caller must actually execute.
 
     pub use runvil_engine_types::metrics::ToolCallEvent;
 }
 
 pub mod markdown {
-    //! Markdown helpers shared with the Harness.
+    //! Heading-shifting Markdown helper for embedding Markdown under an outer
+    //! heading.
+    //!
+    //! Reach for [`write_shifted`] when embedding Markdown text inside a
+    //! larger document so its headings shift down (clamped at level 6). A shift
+    //! of 0 copies the input verbatim; a nonzero shift normalizes line endings,
+    //! strips a single leading UTF-8 byte order mark, skips frontmatter
+    //! detection, drops blank-only input, and rewrites headings as ATX
+    //! headings.
+    //!
+    //! Pick `runvil-markdown` directly when you need full source-preserving
+    //! Markdown parsing, rendering, section paths, or block selectors, or pick
+    //! `runvil-prompt` when parsing Runvil prompt files with frontmatter and
+    //! Lua fences.
 
     pub use runvil_markdown::write_shifted;
 }

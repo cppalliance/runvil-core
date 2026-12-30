@@ -1,26 +1,61 @@
-//! The read-only lazy `prose` global machinery.
+//! Provides the read-only, lazily rendered `prose` global for a section VM's
+//! Lua blocks and `require`-loaded library blocks.
 //!
-//! Before each Lua coroutine starts, the executor installs the pending
-//! Markdown buffer as a fresh lazy `prose` template through
-//! [`SectionVm::install_lazy_prose`](crate::SectionVm::install_lazy_prose).
-//! The global stays unresolved until its first runtime read, which
-//! snapshots the section state (the section's `var` table, the live
-//! `sys`, and the bare globals), renders every `{{ }}` substitution once
-//! through the Engine's callback, and memoizes the first successful render
-//! for later reads. A failed render leaves the memo empty, so the next read
-//! renders again.
-//! Assigning to `prose` raises, and `{{ prose }}` inside the template is
-//! rejected as recursive.
+//! Reach for this module's public exports ([`ProseState`] and [`GlobalLookup`],
+//! re-exported at the crate root) when writing the render callback passed to
+//! [`SectionVm::install_lazy_prose`](crate::SectionVm::install_lazy_prose) or
+//! when resolving bare-global `{{ name }}` and `{{ name.key }}` paths during
+//! template substitution. Inside `runvil-lua`, reach for [`swap`] and
+//! [`restore`] to give a `require`-loaded library block its own `prose` global
+//! for the duration of the load. Pick [`crate::globals`] for the `_G` guard
+//! itself, `args`, `item`, `context`, or the sealed `sys` table; pick
+//! [`crate::var`] for the writable `var` proxy and JSON read-back; and pick
+//! [`crate::data`] when converting an arbitrary Lua value to deterministic JSON
+//! outside a `prose` global lookup.
 //!
-//! The guard is the `_G` guard ([`crate::globals`]): it serves `prose`
-//! through the current install's render and refuses every write, before
-//! any metatable author code set on `_G` sees the key. Before the first
-//! install, `prose` reads nil and still refuses writes. Each install
-//! replaces the previous render, so a later fence's buffer evaluates fresh
-//! while an already rendered string the author kept in a local or `var`
-//! survives untouched. A library block `require` runs reads its own
-//! `prose` between a [`swap`] and a [`restore`], which hands the caller's
-//! read back with its memo.
+//! ## What happens automatically
+//!
+//! - The `_G` guard ([`crate::globals`]) stores `prose` in a private registry
+//!   slot rather than on `_G`, so reads invoke the installed render and writes
+//!   always raise [`ASSIGNMENT_REFUSAL`] before any author metatable on `_G`
+//!   sees the key. Before the first install, `prose` reads `nil` and still
+//!   refuses writes.
+//! - On the first runtime read of a block's `prose`, the read closure
+//!   snapshots `var` via [`crate::var::var_to_json`], locks the shared live
+//!   `sys` slot only long enough to clone its `Arc<Json>` handle (so author
+//!   code triggered by bare-global lookups can read `sys` without deadlocking;
+//!   `sys` is sealed read-only to Lua and updated only from Rust via
+//!   [`SectionVm::install_sys_model`](crate::SectionVm::install_sys_model),
+//!   which uses copy-on-write so this snapshot stays unchanged), and invokes
+//!   the render callback with a [`ProseState`] whose `globals` closure walks
+//!   the live VM.
+//! - Once both the render callback and Lua string creation succeed, the
+//!   rendered string is memoized: later reads in the same block return a Lua
+//!   string copy of that cached text without calling the render callback or
+//!   reading `var`, `sys`, or `globals` again.
+//! - If a failure propagates out of the render callback, if
+//!   `lua.create_string` fails, if `var` was reassigned, if the live `sys`
+//!   lock is poisoned, or if an `__index` metamethod reads `prose` re-entrantly
+//!   (blocked because the read closure is created with `create_function_mut`),
+//!   the memo stays empty so the next read takes fresh snapshots and tries
+//!   again. A callback that swallows a `state.globals` error and returns
+//!   `Ok(...)` still caches its output. Direct `{{ prose }}` inside a
+//!   template fails as recursive.
+//! - Each install replaces only the guard's `prose` slot, so a later block
+//!   evaluates fresh while any rendered string that author code already kept in
+//!   a local or `var` stays untouched.
+//!
+//! ## What callers do
+//!
+//! - Before each Lua block coroutine starts, call
+//!   [`SectionVm::install_lazy_prose`](crate::SectionVm::install_lazy_prose)
+//!   with the pending Markdown buffer's render callback.
+//! - Inside the render callback, call `state.globals` for bare-global paths and
+//!   map [`GlobalLookup::MissingGlobal`], [`GlobalLookup::MissingKey`], and
+//!   returned errors to template diagnostics.
+//! - Inside `runvil-lua`, pair every [`swap`] for a `require`-loaded library
+//!   block with a [`restore`] so the caller block recovers its original read
+//!   function and memo.
 
 use std::fmt;
 use std::sync::Arc;
@@ -37,26 +72,71 @@ use crate::var::var_to_json;
 pub(crate) const ASSIGNMENT_REFUSAL: &str =
     "prose is read-only: assign to `var` or a section global instead";
 
-/// The outcome of looking up a bare-global dotted path in a section VM.
+/// Outcome of resolving a bare-global dotted path (`{{ name }}` or
+/// `{{ name.key }}`) in a section VM during a `prose` render.
+///
+/// Returned by [`ProseState::globals`] so template substitution can tell an
+/// unset global apart from a missing dotted key (or scalar hop) and report a
+/// matching diagnostic instead of collapsing both into one error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GlobalLookup {
-    /// The leading global name is unset (`nil`).
+    /// The path slice was empty or the leading global name read as `nil` in
+    /// `_G`.
     MissingGlobal,
-    /// The leading global exists, but a dotted key along the path is absent or
-    /// steps through a non-table scalar.
+    /// The leading global existed, but a subsequent key read as `nil` or tried
+    /// to step through a non-table value other than a function, userdata, or
+    /// thread (such as a string, number, boolean, or light userdata).
     MissingKey,
-    /// The resolved leaf converted to JSON data.
+    /// The resolved leaf value converted to deterministic JSON.
     Found(Json),
 }
 
-/// The section state a `prose` render snapshots at the first read.
+/// Section state supplied to a lazy `prose` render callback on its first
+/// runtime read.
+///
+/// One instance bundles the snapshotted `var` and `sys` JSON together with a
+/// live bare-global lookup closure so the callback passed to
+/// [`SectionVm::install_lazy_prose`](crate::SectionVm::install_lazy_prose) can
+/// substitute `{{ }}` placeholders without locking VM state itself or
+/// reimplementing Lua path traversal.
+///
+/// Its [`fmt::Debug`] implementation prints `var` and `sys` and omits `globals`
+/// with `finish_non_exhaustive`.
 pub struct ProseState<'a> {
-    /// The section's `var` table read back at the first read.
+    /// Owned JSON snapshot of the section's `var` table, read at the start of
+    /// the first `prose` read.
+    ///
+    /// Mutations made by author `__index` code invoked during [`Self::globals`]
+    /// lookups leave this snapshot unchanged for the current render.
     pub var: Json,
-    /// The live `sys` JSON borrowed at the first read.
+    /// Borrowed JSON snapshot of the live `sys` object, cloned while briefly
+    /// holding the shared `sys` lock, which is released before the render
+    /// callback runs.
+    ///
+    /// Reflects any prior
+    /// [`SectionVm::install_sys_model`](crate::SectionVm::install_sys_model)
+    /// update made before this first read. Because the lock is released before
+    /// the callback runs, author code invoked during [`Self::globals`] lookups
+    /// can read `sys` without deadlocking. `sys` is sealed read-only to Lua and
+    /// updated only from Rust via `SectionVm::install_sys_model`, which uses
+    /// copy-on-write so this snapshot stays unchanged.
     pub sys: &'a Json,
-    /// The bare-global path lookup for `{{ name }}` / `{{ name.key }}`
-    /// resolution.
+    /// Borrowed closure that resolves a bare-global dotted path (`&["name"]` or
+    /// `&["name", "key"]`) against the live section VM and converts only the
+    /// leaf to deterministic JSON.
+    ///
+    /// Pass the path segments in order and map [`GlobalLookup::MissingGlobal`],
+    /// [`GlobalLookup::MissingKey`], and `Err` outcomes to template errors.
+    /// Table hops use ordinary Lua indexing, so author `__index` metamethods
+    /// run live.
+    ///
+    /// # Errors
+    /// Returns a `LuaRuntime` failure if the first segment is `"prose"`
+    /// (recursive `{{ prose }}`), if any intermediate or final value is a
+    /// function, userdata, or thread, if the global or a table lookup raises in
+    /// Lua, or if converting the leaf to deterministic JSON fails (for example,
+    /// a sparse list gap, recursive table, non-UTF-8 string, depth or size
+    /// limit exceeded, or non-JSON value or key).
     pub globals: &'a dyn Fn(&[&str]) -> Result<GlobalLookup>,
 }
 

@@ -1,13 +1,36 @@
-//! Selectors: the word that names a kind of block, or `*` for every
-//! block, and how an index counts (1 is the first and -1 is the last).
+//! Block selectors and 1-based match indexing for parsed Markdown blocks.
+//!
+//! Reach for [`Selector`] when choosing blocks by category (`*`, a [`Kind`],
+//! or a fence language), [`position`] or [`nth`] when resolving a 1-based
+//! positive or negative index, and [`pick`] when narrowing a selector's
+//! matches in one section down to a single block.
+//!
+//! For locating a section by `/`-separated heading path instead of matching
+//! blocks by kind or fence language, use [`Path`](crate::Path) (enforcing
+//! leading `/` and no `..`) or [`split`](crate::split) (for custom path
+//! rules).
+//!
+//! This module only parses selector syntax, tests individual blocks, maps
+//! indices, and formats lookup messages; it never walks a block tree or runs
+//! a selector across a slice. Every error and miss message is a plain
+//! `String` with no caller function name in front, so the caller wraps it
+//! into its own error type.
 
 use std::fmt;
 
 use crate::{Block, Kind};
 
-/// Returns the position, from 0, of the `n`th of `len` matches, counting
-/// from 1 at the front, or from -1 at the back when `n` is negative.
-/// Zero, and an `n` past either end, names nothing.
+/// Maps a 1-based match index into a 0-based position within `len` items.
+///
+/// Positive `n` counts forward from 1 at the front (`1` becomes `0`, `2`
+/// becomes `1`), and negative `n` counts backward from -1 at the back (`-1`
+/// becomes `len - 1`). Returns `None` for `0`, any `n` past either end
+/// (including `i64::MIN`, or `i64::MAX` when `len` is less than [`i64::MAX`]),
+/// an empty range (`len == 0`), or a `len` larger than [`i64::MAX`].
+///
+/// Reach for `position` when you only have a length or need the numeric
+/// index (for example, to look up into parallel slices). When you already
+/// hold a `&[T]` and want the element itself, call [`nth`] instead.
 #[must_use]
 pub fn position(len: usize, n: i64) -> Option<usize> {
     let count = i64::try_from(len).ok()?;
@@ -15,7 +38,16 @@ pub fn position(len: usize, n: i64) -> Option<usize> {
     usize::try_from(at).ok().filter(|at| *at < len)
 }
 
-/// Returns the `n`th of `list`, as [`position`] counts.
+/// Returns a reference to the `n`th element of `list`, using the same
+/// 1-based positive and negative indexing as [`position`].
+///
+/// Positive `n` counts from `1` at the front and negative `n` counts from
+/// `-1` at the back. Returns `None` for `0`, indices past either end
+/// (including `i64::MIN`, or `i64::MAX` when `list.len()` is less than
+/// [`i64::MAX`]), empty slices, or slice lengths exceeding [`i64::MAX`].
+///
+/// Choose `nth` when you want `&T` directly without panicking; choose
+/// [`position`] when you need the 0-based index itself.
 #[must_use]
 pub fn nth<T>(list: &[T], n: i64) -> Option<&T> {
     list.get(position(list.len(), n)?)
@@ -53,15 +85,34 @@ impl fmt::Display for AtLines<'_> {
     }
 }
 
-/// What a selector matches.
+/// A parsed rule that matches one Markdown block by `*`, kind, or fence language.
+///
+/// Build one with [`Selector::parse`] from selector text (`*`, a lowercase
+/// [`Kind`] name, or `fence <lang>`), then test individual blocks with
+/// [`Selector::selects`] or raw `kind`/`lang` fields with
+/// [`Selector::matches`]. A `Selector` does not carry a match index or walk
+/// section trees; the caller collects matching blocks and passes their line
+/// numbers (and any index) to [`pick`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
-    /// Every block, of whatever kind. It is written `*`.
+    /// Matches every block, regardless of its kind or language.
+    ///
+    /// Written as `*` in selector syntax. [`Selector::matches`] returns
+    /// `true` for this variant even when `kind` is empty or unrecognized.
     Any,
-    /// Every block of one kind.
+    /// Matches every block whose kind equals the contained [`Kind`].
+    ///
+    /// Written as a canonical lowercase kind name from [`Kind::name`]
+    /// (`frontmatter`, `section`, `prose`, `fence`, `list`, or `rule`).
+    /// `Selector::Kind(Kind::Fence)` matches fences of any language,
+    /// including unnamed ones.
     Kind(Kind),
-    /// A fence whose language is exactly this one. The empty string is a
-    /// fence with no language.
+    /// Matches only [`Kind::Fence`] blocks whose language equals this
+    /// string exactly and case-sensitively.
+    ///
+    /// An empty string (written `fence ""` in selector syntax) matches a
+    /// fence with no language (`lang` is `Some("")`). It does not match a
+    /// block that has no `lang` field (`None`).
     Fence(String),
 }
 
@@ -69,15 +120,36 @@ pub enum Selector {
 const ANY: &str = "*";
 
 impl Selector {
-    /// Reads a selector: `*`, a kind, or `fence` and a language. The
-    /// language `""`, written as two quote characters, is that of a fence
-    /// with none. Whitespace around the selector and extra spaces between
-    /// its two words are ignored.
+    /// Parses selector text into a [`Selector`].
+    ///
+    /// Accepts three forms: `*` for every block, a lowercase [`Kind::name`]
+    /// (`frontmatter`, `section`, `prose`, `fence`, `list`, or `rule`), or
+    /// `fence` followed by a single language token. Surrounding whitespace
+    /// and extra whitespace between the two words are ignored. The exact
+    /// token `""` (two ASCII double quotes) parses as `Selector::Fence("")`
+    /// to match fences with no language; every other language token is kept
+    /// verbatim with no unquoting or escaping.
+    ///
+    /// `parse` does not accept section paths or `[n]` indices; parse section
+    /// paths with [`Path::parse`](crate::Path::parse) or
+    /// [`split`](crate::split), and pass any match index separately to
+    /// [`pick`].
     ///
     /// # Errors
-    /// Returns the message for a first word that is neither `*` nor a
-    /// kind, a language on anything other than `fence`, or more than one
-    /// language.
+    ///
+    /// Returns a plain `String` message (with no caller function name
+    /// prefix) when:
+    ///
+    /// - `given` is empty, whitespace-only, or starts with a word that is
+    ///   neither `*` nor a lowercase [`Kind::name`] (matching is
+    ///   case-sensitive, so `"Fence"` fails).
+    /// - A language or extra word follows `*` or any kind other than
+    ///   `fence`.
+    /// - More than one word follows `fence`.
+    ///
+    /// In the first case, the message quotes only the first word (or `""`
+    /// when `given` is empty or whitespace-only); in the second and third
+    /// cases, it quotes `given` verbatim without trimming.
     pub fn parse(given: &str) -> Result<Selector, String> {
         let mut words = given.split_whitespace();
         let word = words.next().unwrap_or_default();
@@ -103,13 +175,22 @@ impl Selector {
         }
     }
 
-    /// Whether the selector matches a block whose `kind` field is `kind`
-    /// and whose `lang` field, when it has one, is `lang`.
+    /// Reports whether this selector matches raw `kind` and optional `lang`
+    /// fields.
     ///
-    /// `*` matches whatever `kind` holds. A kind compares by its name, so
-    /// a `kind` that names none matches no other selector. A language
-    /// compares exactly and case-sensitively, and a block with no `lang`
-    /// has no language to match.
+    /// Reach for `matches` when testing serialized or foreign block records
+    /// (such as tables holding string fields). When you already have a
+    /// parsed [`Block`], call [`Selector::selects`] instead so `kind` and
+    /// `lang` are extracted automatically.
+    ///
+    /// - [`Selector::Any`] always returns `true`, even when `kind` is empty
+    ///   or does not name a known [`Kind`].
+    /// - [`Selector::Kind`] compares `kind` exactly and case-sensitively
+    ///   against [`Kind::name`], so unknown strings return `false`.
+    /// - [`Selector::Fence`] requires `kind` to equal `Kind::Fence.name()`
+    ///   (`"fence"`) and `lang` to equal `Some(wanted)` exactly and
+    ///   case-sensitively. `lang` of `None` returns `false`, including when
+    ///   the selector's language is empty (`""`).
     #[must_use]
     pub fn matches(&self, kind: &str, lang: Option<&str>) -> bool {
         match self {
@@ -119,7 +200,16 @@ impl Selector {
         }
     }
 
-    /// Whether the selector matches `block`.
+    /// Reports whether this selector matches `block` itself.
+    ///
+    /// Extracts `lang` as `Some(lang)` for [`Block::Fence`] and `None` for
+    /// every other [`Block`] variant, then delegates to
+    /// [`Selector::matches`]. Only `block` is inspected; it does not
+    /// descend into a [`Block::Section`]'s child blocks.
+    ///
+    /// Choose `selects` when filtering parsed [`Block`] values directly.
+    /// Choose [`Selector::matches`] when you only have raw `kind` and
+    /// `lang` strings.
     #[must_use]
     pub fn selects(&self, block: &Block) -> bool {
         let lang = match block {
@@ -130,26 +220,60 @@ impl Selector {
     }
 }
 
-/// Which of a selector's matches a lookup keeps.
+/// Outcome of choosing one match from a section's selector results via
+/// [`pick`].
+///
+/// Absence is returned as `Ok(Pick::Missing(..))` rather than `Err(..)` so
+/// the caller can decide whether a miss is an empty result or a hard error.
+/// Ambiguity (multiple matches with no index) is returned as `Err(..)` from
+/// [`pick`] because only the caller can choose which match to keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// The match at this position, counted from 0.
+    /// The 0-based position of the chosen match in the `lines` slice passed
+    /// to [`pick`] (and in the caller's parallel list of matched blocks).
     Match(usize),
-    /// None: the block is not there. The message says what is missing.
+    /// No block matched at the requested position, either because zero
+    /// blocks matched or because `n` was `0`, out of range, or `lines.len()`
+    /// exceeded [`i64::MAX`].
+    ///
+    /// Carries a plain `String` diagnostic naming the trimmed selector and
+    /// `place`, with no caller function name prefix.
     Missing(String),
 }
 
-/// Picks one of the blocks a selector matched in one section.
+/// Resolves a list of selector matches in one section down to a single
+/// 0-based match position, or explains why none or more than one matched.
 ///
-/// `lines` holds the line of each match, in order, or `None` for a match
-/// that records none. With `n`, the pick is the `n`th match. Without it,
-/// the selector has to match exactly one block. `given` is the selector
-/// as it was written, and `place` names the section in a miss.
+/// `pick` does not parse `given` or run a [`Selector`]; the caller collects
+/// all matches in order and passes their line numbers in `lines` (using
+/// `None` for any match without a recorded line). `given` is trimmed for
+/// display in messages, and `place` names the searched container verbatim
+/// (for example, `"/Guide"` or ``section `Template` ``) in
+/// [`Pick::Missing`] messages. `place` is not included in the ambiguity
+/// `Err` message.
+///
+/// Behavior by case:
+///
+/// - Zero matches (`lines` is empty): always returns
+///   `Ok(Pick::Missing(..))` saying no block matches in `place`, even when
+///   `n` is `Some(0)` or out of range.
+/// - Non-empty `lines` with `Some(n)`: resolves `n` using [`position`] and
+///   returns `Ok(Pick::Match(at))`, or `Ok(Pick::Missing(..))` with the
+///   match count, `place`, and `n` when `n` names no match.
+/// - Exactly one match with `None`: returns `Ok(Pick::Match(0))`.
+/// - Multiple matches with `None`: returns `Err(..)` asking for an index.
+///
+/// Choose `pick` when enforcing single-match semantics and building user
+/// diagnostics; choose [`position`] or [`nth`] when you already require a
+/// specific index and do not need miss or ambiguity messages.
 ///
 /// # Errors
-/// Returns the message that asks for an index when there is no `n` and
-/// the selector matched several blocks. That is a choice only the caller
-/// can make, not an absence.
+///
+/// Returns a plain `String` message (with no caller function name prefix)
+/// when `n` is `None` and `lines` has two or more entries. If every entry in
+/// `lines` is `Some`, the message lists all of them (for example,
+/// `, at lines 20, 24, and 30`). If any entry is `None`, the line list is
+/// omitted completely so the message never reports partial line numbers.
 pub fn pick(
     given: &str,
     place: &str,

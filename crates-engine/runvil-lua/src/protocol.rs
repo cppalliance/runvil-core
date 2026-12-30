@@ -1,21 +1,55 @@
-//! The coroutine protocol: validated request and answer types for the
-//! yield/resume boundary between section Lua and the scheduler driver.
+//! Defines and enforces the validated yield/resume boundary between a
+//! section's Lua shims and the scheduler driver.
 //!
 //! Every suspending Engine call is a Lua-side shim that yields a request
-//! table; the driver validates the yield into a [`Request`], dispatches it,
-//! and resumes the coroutine with the `(ok, result)` envelope rendered from
-//! an [`Answer`]. The two enums are
-//! the audit surface: what a script can cause the Engine to do is one
-//! short read, and each variant's fields are the compiler-checked
-//! per-message contract.
+//! table from script space. This module validates that table into a typed
+//! [`Request`] (or classifies why validation failed), and renders the
+//! caller's [`Answer`] or error back into the `(ok, ...)` Lua resume
+//! envelope. Together, [`Request`] and [`Answer`] form the audit surface for
+//! what a script (or shim) can ask the Engine to do and receive back.
 //!
-//! The submodules split the protocol along that boundary: `request` the
-//! request vocabulary (the [`Request`] enum), `record` the
-//! message-record types a chat request is built from and their
-//! validation, `answer` the answer vocabulary (the [`Answer`] enum and its
-//! payload types), and `parse` the yield-to-request validation; this module
-//! holds the answer-to-envelope rendering and the [`NonEmpty`] sequence
-//! that `request` and `parse` use.
+//! ## When to Use It
+//!
+//! This module is crate-private; its public types are re-exported at the
+//! crate root. Reach for those types when driving a suspended block
+//! coroutine, dispatching a validated [`Request`], building an [`Answer`],
+//! or auditing the yield/resume contract. Pick [`crate::LuaProgram`] and
+//! [`crate::SectionVm`] to compile chunks and manage VM setup,
+//! [`crate::prepare_dispatch`] and [`crate::prepare_model_dispatch`] to
+//! apply tool dispatch results, and the scheduler outside `runvil-lua` to
+//! own run state.
+//!
+//! ## Caller Duties vs Automatic Behavior
+//!
+//! - **Automatic:** Validation reads request table fields (and `tool_calls`
+//!   entries and their fields) raw so script metatables cannot forge or
+//!   intercept them, reads `join_any` `tasks` elements via
+//!   `sequence_values`, separates malformed or direct yields
+//!   ([`YieldParse::Malformed`]) from author-argument errors
+//!   ([`YieldParse::Refused`]), and wraps wait-set task ids in [`NonEmpty`]
+//!   so empty sets cannot reach [`Request::JoinAny`]. Envelope output
+//!   renders errors as Lua error tables (placed at the author's call line)
+//!   and retains typed errors for `Err` answers and failed
+//!   [`Answer::JoinAny`] deliveries so uncaught raises preserve them.
+//! - **Caller duties:** Call [`crate::SectionVm::request_from_yield`] and
+//!   branch on [`YieldParse`]: on [`YieldParse::Malformed`], fail the block
+//!   directly without mutating scheduler state or resuming; on
+//!   [`YieldParse::Refused`], pass `Err(error)` to
+//!   [`crate::SectionVm::resume_block_coro_answer`] so the shim raises it at
+//!   the call site; and on [`YieldParse::Request`], dispatch the request and
+//!   pass the resulting `Result<Answer, Error>` to
+//!   [`crate::SectionVm::resume_block_coro_answer`].
+//!
+//! ## Submodules
+//!
+//! - `request`: the suspending call vocabulary ([`Request`], [`ModelCall`],
+//!   and [`AdhocToolOutcome`]).
+//! - `record`: [`ToolCallRecord`] and message-record validation used when
+//!   building chat requests.
+//! - `answer`: the outcome vocabulary ([`Answer`] and its payload types).
+//! - `parse`: [`YieldParse`] and yield-table validation.
+//! - This file: [`NonEmpty`] and the crate-internal answer-to-envelope
+//!   rendering.
 
 mod answer;
 mod parse;
@@ -39,7 +73,22 @@ pub use record::ToolCallRecord;
 pub(crate) use record::parse_record;
 pub use request::{AdhocToolOutcome, ModelCall, Request};
 
-/// A vector holding at least one element.
+/// An ordered sequence guaranteed to hold at least one `T` element.
+///
+/// One instance represents a validated non-empty collection crossing the
+/// coroutine protocol boundary, such as the task ids in
+/// [`Request::JoinAny`], so downstream dispatch code can index or pick a
+/// member without re-checking for emptiness. `runvil-lua` builds instances
+/// internally during yield validation, rejecting empty sequences as
+/// [`YieldParse::Malformed`].
+///
+/// Dereferencing as `&[T]`, iterating by value or shared reference, adding
+/// elements via [`Extend`], and serializing as a JSON array via
+/// [`serde::Serialize`] all work directly and preserve the non-emptiness
+/// guarantee. Only shared slice access is exposed, keeping the sequence
+/// non-empty; call [`NonEmpty::into_vec`] when you need an owned `Vec<T>`
+/// or mutable access (whereas `&[T]` and [`IntoIterator`] cover borrowing
+/// and consuming iteration).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NonEmpty<T>(Vec<T>);
 
@@ -54,7 +103,13 @@ impl<T> NonEmpty<T> {
         }
     }
 
-    /// The elements, in order.
+    /// Consumes this sequence and returns its elements in order as a [`Vec`].
+    ///
+    /// This moves the underlying buffer out without reallocating or copying.
+    /// Reach for it when you need an owned `Vec<T>` or mutable access
+    /// (for example, moving task ids into scheduler state); otherwise use
+    /// `&[T]` or [`IntoIterator`] for borrowing and consuming iteration.
+    /// Once returned, the [`Vec`] no longer enforces non-emptiness.
     #[must_use]
     pub fn into_vec(self) -> Vec<T> {
         self.0

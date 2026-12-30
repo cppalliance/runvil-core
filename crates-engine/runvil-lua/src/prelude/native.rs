@@ -1,12 +1,36 @@
-//! Native preludes and the handle-based Lua context (`LuaHost`, `LuaValue`,
-//! `LuaKind`, `LuaMark`, `LuaIter`, `LuaStatus`, and `UserdataSpec`).
+//! Handle-based Lua bridge for Pack native preludes, built around [`LuaHost`].
+//!
+//! Reach for this module when running a Pack's native prelude opener inside a
+//! section VM or implementing [`PreludeOps`] over an `mlua::Lua` state. For
+//! ordinary Lua-source preludes, use [`crate::install_preludes`]
+//! instead; for Plugin-side code that must stay independent of any Lua VM,
+//! use `runvil_prelude` directly rather than linking `runvil-lua`.
 //!
 //! A Pack's native prelude runs once per section VM in the Pack's prelude
-//! environment table `env`, before any `lua_prelude` chunk runs in the
-//! same environment. Every Lua operation goes through [`LuaHost`], which
-//! wraps the Engine's own `mlua` state so lists share `lua.array_metatable()`,
-//! `var` and `args` views keep their guards, `pairs` order stays
-//! deterministic, and Lua errors never unwind across FFI.
+//! environment table `env`, before any Lua source prelude runs in that same
+//! environment. [`LuaHost::run_open`] creates one call frame over the VM and
+//! hands the caller a [`LuaHost`] plus a [`LuaValue`] handle for `env`. Every
+//! value operation validates handles against the active frame, preserves the
+//! Engine's list metatable and Engine view protections, walks tables in
+//! deterministic `pairs` order, catches Lua errors, and catches Rust panics
+//! inside closures created by [`LuaHost::new_function`] before they unwind
+//! across FFI.
+//!
+//! The caller creates the `env` table and installs globals after the opener
+//! returns. Everything else - handle lifetime tracking, sticky fatal errors
+//! for memory limits and cancellation, deterministic key sorting, and drop
+//! guard retention for native functions and userdata - happens automatically
+//! inside [`LuaHost`].
+//!
+//! Scalar values (`nil`, `json.null`, booleans, integers, numbers, and light
+//! userdata) live inline in [`LuaValue`]. Strings, tables, functions,
+//! userdata, and opaque Lua values stay in the frame's arena and remain valid
+//! until released with [`LuaHost::release_to`] or the end of the call frame.
+//!
+//! For the VM-independent wire types and trait contract, this module
+//! re-exports [`LuaIter`], [`LuaKind`], [`LuaMark`], [`LuaStatus`],
+//! [`LuaValue`], [`NativeCallback`], [`PreludeFrame`], [`PreludeOps`], and
+//! [`UserdataSpec`] from `runvil_prelude`.
 
 use std::ffi::c_void;
 use std::fmt;
@@ -30,16 +54,35 @@ use crate::json::{json_of_text, to_json};
 use crate::order::{self, FirstRefusal, WalkPlace};
 use crate::proxy::{Unsealed, unseal, view_data};
 
-/// Maximum number of values passed to or returned from a single call.
+/// Maximum number of values passed to or returned from a single native call.
+///
+/// Matches `runvil_prelude::MAX_VALUES`. Enforced by [`LuaHost::call`] (on
+/// both argument count and `nresults`), by [`LuaHost::return_values`], and on
+/// arguments passed from Lua into closures or userdata callbacks created
+/// through `create_native_function`, [`LuaHost::new_function`], or
+/// [`LuaHost::new_userdata`].
 pub const MAX_VALUES: usize = 255;
 
-/// Maximum number of GC-traced Lua user values per userdata instance.
+/// Maximum number of GC-traced Lua user-value slots per userdata instance.
+///
+/// Matches `runvil_prelude::MAX_USER_VALUES`. Enforced by
+/// [`LuaHost::new_userdata`], [`LuaHost::get_user_value`], and
+/// [`LuaHost::set_user_value`].
 pub const MAX_USER_VALUES: u32 = 4;
 
-/// Maximum bytes in a function/type name or error message.
+/// Maximum byte length allowed for diagnostic labels, function names, and
+/// raised error messages.
+///
+/// Matches `runvil_prelude::MAX_LINE_BYTES`. Enforced by [`LuaHost::raise`],
+/// [`LuaHost::new_function`] (`name`), [`LuaHost::from_json`] (`who`), and
+/// [`LuaHost::to_json`] (`who`). [`LuaHost::misuse`] does not cap its message
+/// length.
 pub const MAX_LINE_BYTES: usize = 1024;
 
-/// Maximum bytes in a method or type segment name.
+/// Maximum byte length allowed for a userdata type name.
+///
+/// Matches `runvil_prelude::MAX_NAME_BYTES`. Enforced by
+/// [`LuaHost::new_userdata`], which also rejects empty names.
 pub const MAX_NAME_BYTES: usize = 64;
 
 const _: () = {
@@ -315,8 +358,32 @@ struct VmErrors {
     fatal: Option<mlua::Error>,
 }
 
-/// One active native prelude or native function call frame over a
-/// section VM's [`Lua`].
+/// One active native prelude or native function call frame over a section
+/// VM's [`Lua`] state.
+///
+/// One `LuaHost` owns a table-backed handle arena for non-scalar Lua values
+/// created or retrieved during a single call, plus a list of active
+/// deterministic table iterators ([`LuaIter`]) and one held error slot.
+/// Handles and iterators belong strictly to this frame and are rejected with
+/// [`LuaStatus::ErrMisuse`] if passed to another frame, including nested
+/// calls on the same VM.
+///
+/// Use [`LuaHost::run_open`] to open a frame for a Pack's native prelude
+/// initializer (`RV_PACK_OPEN`). Native Lua closures created with
+/// [`LuaHost::new_function`] open their own frames automatically when Lua
+/// calls them, so callers never construct `LuaHost` directly.
+///
+/// Fatal errors - memory quota exhaustion and execution cancellation - are
+/// shared across nested frames on the same VM through an internal slot. Once
+/// recorded, a fatal error stays sticky for the active frame (and any nested
+/// frames while open): [`LuaHost::clear_error`] leaves it in place, and
+/// subsequent operations return [`LuaStatus::ErrFatal`]. Exiting
+/// [`LuaHost::run_open`] or a native callback consumes the VM's shared fatal
+/// slot via `take_fatal`.
+///
+/// The frame borrows the VM's [`Lua`] state for `'lua` and releases its
+/// arena table when dropped, allowing Lua's garbage collector to reclaim
+/// unreferenced objects.
 pub struct LuaHost<'lua> {
     lua: &'lua Lua,
     cx_bits: u64,
@@ -339,11 +406,33 @@ impl fmt::Debug for LuaHost<'_> {
 }
 
 impl<'lua> LuaHost<'lua> {
-    /// Runs `body` inside a fresh [`LuaHost`] frame for `RV_PACK_OPEN`,
-    /// passing the `LuaHost` and the handle for `env`.
+    /// Runs `body` inside a fresh [`LuaHost`] frame for a Pack's native
+    /// prelude opener (`RV_PACK_OPEN`), passing the frame and a handle for
+    /// `env`.
+    ///
+    /// Inside this frame, [`LuaHost::return_values`] is refused with
+    /// [`LuaStatus::ErrMisuse`] because an opener populates `env` instead of
+    /// returning Lua values. The caller is responsible for creating `env` and
+    /// reading back its entries after `run_open` returns `Ok(())`; handle
+    /// arena setup and teardown happen automatically.
+    ///
+    /// Unlike callbacks created with [`LuaHost::new_function`], `run_open`
+    /// does not catch Rust panics thrown by `body`.
     ///
     /// # Errors
-    /// Returns an [`Error`] if the prelude fails or raises an error.
+    /// Frame initialization failures return [`ErrorCode::LuaRuntime`] rather
+    /// than [`ErrorCode::LuaQuota`] or [`ErrorCode::Canceled`]. After `body`
+    /// runs (even when it returns `Ok(())`), `run_open` consumes the VM's
+    /// shared fatal slot via `take_fatal` (rather than calling `check_fatal`),
+    /// so cancellation is surfaced only when a frame operation inside `body`
+    /// (such as [`LuaHost::check_cancel`]) already observed and recorded it,
+    /// or when a fatal error was already sitting in the shared slot. Returned
+    /// errors are classified as:
+    /// - [`ErrorCode::Canceled`] when execution is canceled.
+    /// - [`ErrorCode::LuaQuota`] when the root cause is a Lua memory error.
+    /// - [`ErrorCode::LuaRuntime`] otherwise; if `body` returns an empty
+    ///   `message` and a non-fatal error is held on the frame, that held
+    ///   error's message is used.
     pub fn run_open<F>(lua: &'lua Lua, env: &Table, body: F) -> Result<(), Error>
     where
         F: FnOnce(&mut LuaHost<'lua>, LuaValue) -> Result<(), String>,
@@ -401,8 +490,13 @@ impl<'lua> LuaHost<'lua> {
         })
     }
 
-    /// Returns this frame's opaque `RvCx.bits` token. Its numeric value
-    /// depends on other active VMs and is not a deterministic run input.
+    /// Returns this frame's opaque `RvCx.bits` token.
+    ///
+    /// Allocated from a process-wide monotonic counter shared across all VMs,
+    /// with the high bit clear so it cannot collide with [`LuaMark`] values.
+    /// Because other active VMs advance the same counter, the numeric value
+    /// is not deterministic across runs and must not be exposed to Lua code
+    /// or recorded in replay output.
     #[must_use]
     pub const fn cx_bits(&self) -> u64 {
         self.cx_bits
@@ -467,7 +561,14 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::ErrFatal
     }
 
-    /// Records a misuse error and returns [`LuaStatus::ErrMisuse`].
+    /// Records a contract misuse error on this frame and returns
+    /// [`LuaStatus::ErrMisuse`], or [`LuaStatus::ErrFatal`] if a sticky fatal
+    /// error or cancellation is active.
+    ///
+    /// Use this for invalid handles, wrong flags, or out-of-contract calls;
+    /// use [`LuaHost::raise`] for ordinary Lua author errors. Unlike
+    /// [`LuaHost::raise`], `misuse` does not enforce [`MAX_LINE_BYTES`] on
+    /// `message`.
     pub fn misuse(&mut self, message: impl Into<String>) -> LuaStatus {
         if self.check_fatal().is_err() {
             return LuaStatus::ErrFatal;
@@ -612,8 +713,15 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::raise`: holds an author error with `message` and returns
-    /// `RV_ERR_LUA`.
+    /// Holds an author-visible Lua error with `message` on this frame and
+    /// returns [`LuaStatus::ErrLua`].
+    ///
+    /// Use this for catchable runtime errors raised from Pack code; use
+    /// [`LuaHost::misuse`] for contract violations. Returns
+    /// [`LuaStatus::ErrFatal`] if a sticky fatal error or cancellation is
+    /// already active (leaving the fatal error in place), or records and
+    /// returns [`LuaStatus::ErrMisuse`] when `message.len()` exceeds
+    /// [`MAX_LINE_BYTES`].
     pub fn raise(&mut self, message: &str) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -630,11 +738,18 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::ErrLua
     }
 
-    /// `RvLua::error_message`: borrows the held error's message, valid
-    /// until `clear_error` or the end of the call.
+    /// Borrows the held error's message on this frame, or returns `""` when no
+    /// error is held.
+    ///
+    /// Works for both fatal and non-fatal held errors without checking
+    /// cancellation or replacing the held error. The returned slice borrows
+    /// `self` mutably until dropped and reflects the held message as of this
+    /// call (which later mutating calls such as [`LuaHost::clear_error`] may
+    /// clear or replace).
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if a check fails.
+    /// Returns [`LuaStatus`] on failure to match [`PreludeOps`]; the current
+    /// implementation always returns `Ok`.
     pub fn error_message(&mut self) -> Result<&str, LuaStatus> {
         if let Some(held) = &self.held_error {
             Ok(held.message.as_str())
@@ -643,8 +758,11 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::clear_error`: drops a held non-fatal error, or returns
-    /// `RV_ERR_FATAL` when a fatal error is held.
+    /// Clears a held non-fatal error on this frame and returns
+    /// [`LuaStatus::Ok`].
+    ///
+    /// If a sticky fatal error or cancellation is active on the VM, leaves it
+    /// in place and returns [`LuaStatus::ErrFatal`].
     pub fn clear_error(&mut self) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -653,7 +771,13 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::Ok
     }
 
-    /// `RvLua::check_cancel`: returns `RV_ERR_FATAL` when canceled.
+    /// Reports whether execution has been canceled or a sticky fatal error
+    /// (such as memory quota exhaustion) is active on the VM.
+    ///
+    /// Returns [`LuaStatus::Ok`] when the frame may continue, or
+    /// [`LuaStatus::ErrFatal`] otherwise. If cancellation is observed for the
+    /// first time, it is recorded as sticky on both this frame and the VM's
+    /// shared error slot.
     pub fn check_cancel(&mut self) -> LuaStatus {
         match self.check_fatal() {
             Ok(()) => LuaStatus::Ok,
@@ -661,17 +785,41 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::mark`: records the current position in the handle arena.
+    /// Records the current top of this frame's handle arena so later handles
+    /// can be released together with [`LuaHost::release_to`].
+    ///
+    /// When the arena is empty, the mark encodes this frame's
+    /// [`LuaHost::cx_bits`] token. Marks are tagged with the high bit so they
+    /// cannot be passed back as value handles or iterator tokens, and are
+    /// only valid for this frame while the marked slot remains live.
     ///
     /// # Errors
-    /// Returns [`LuaStatus::ErrFatal`] if a fatal error is held.
+    /// Returns [`LuaStatus::ErrFatal`] if a sticky fatal error or cancellation
+    /// is active.
     pub fn mark(&mut self) -> Result<LuaMark, LuaStatus> {
         self.check_fatal()?;
         let top = self.slots.last().map_or(self.cx_bits, |s| s.token);
         Ok(LuaMark(MARK_TAG | top))
     }
 
-    /// `RvLua::release_to`: releases every handle created after `mark`.
+    /// Releases every handle created in this frame after `mark`, leaving
+    /// handles at or before `mark` intact.
+    ///
+    /// Released slots are cleared to `nil` in the backing Lua arena table so
+    /// Lua's garbage collector can reclaim the values, and their tokens are
+    /// never reused. Iterators created with [`LuaHost::iter_begin`] live for
+    /// the whole frame and are not invalidated by `release_to`. Any scalar
+    /// [`LuaValue`] stays valid regardless of arena releases.
+    ///
+    /// Returns [`LuaStatus::ErrMisuse`] if `mark` lacks the mark tag, belongs
+    /// to another frame, or refers to a slot that was already released.
+    /// Returns [`LuaStatus::ErrFatal`] if a sticky fatal error or cancellation
+    /// is active. If clearing a popped slot in the arena table via `raw_set`
+    /// fails, the failure goes through `lua_error` (yielding
+    /// [`LuaStatus::ErrLua`], or [`LuaStatus::ErrFatal`] on memory quota
+    /// failure or cancellation); the popped slot is no longer usable while its
+    /// Lua value stays pinned in the arena table until overwritten or frame
+    /// drop, and earlier slots down to `mark` remain live.
     pub fn release_to(&mut self, mark: LuaMark) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -696,10 +844,18 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::Ok
     }
 
-    /// `RvLua::new_string`: copies `bytes` into a new Lua string handle.
+    /// Copies arbitrary raw `bytes` (not required to be UTF-8) into a new Lua
+    /// string and returns a [`LuaKind::String`] handle for it.
+    ///
+    /// Also caches a copy of `bytes` in the handle's arena slot so
+    /// [`LuaHost::string_bytes`] can borrow them directly without querying
+    /// Lua again. The handle stays live until released with
+    /// [`LuaHost::release_to`] or the end of the frame.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if allocation fails.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or Lua memory quota failure, or [`LuaStatus::ErrLua`] if Lua string
+    /// creation or arena insertion fails.
     pub fn new_string(&mut self, bytes: &[u8]) -> Result<LuaValue, LuaStatus> {
         self.check_fatal()?;
         let s = self
@@ -723,10 +879,17 @@ impl<'lua> LuaHost<'lua> {
             .map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::string_bytes`: borrows a string handle's cached bytes.
+    /// Borrows the cached bytes of a [`LuaKind::String`] handle without
+    /// allocating or calling back into Lua.
+    ///
+    /// The returned slice remains valid until the handle is released with
+    /// [`LuaHost::release_to`] or the end of the frame.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `value` is not a valid string handle.
+    /// Returns [`LuaStatus::ErrFatal`] if a sticky fatal error or cancellation
+    /// is active, [`LuaStatus::ErrType`] if `value` is a valid non-string
+    /// value, or [`LuaStatus::ErrMisuse`] if `value` is malformed, released,
+    /// or belongs to another frame.
     pub fn string_bytes(&mut self, value: LuaValue) -> Result<&[u8], LuaStatus> {
         self.check_fatal()?;
         if value.kind != LuaKind::String.raw() || value.reserved != 0 {
@@ -742,11 +905,17 @@ impl<'lua> LuaHost<'lua> {
         Ok(self.slots[index].string_bytes.as_deref().unwrap_or(&[]))
     }
 
-    /// `RvLua::new_table`: creates a new table, marking it as a list when
-    /// `flags` sets `1` (`RV_TABLE_LIST`).
+    /// Creates a new Lua table pre-sized with `list_hint` sequence slots and
+    /// `field_hint` hash slots, and returns a [`LuaKind::Table`] handle.
+    ///
+    /// Set `flags` to `1` (`RV_TABLE_LIST`) to attach the Engine's list
+    /// metatable so the table encodes as a JSON array instead of an object
+    /// (the same marker used by `json.array`). Pass `0` for a plain table.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `flags` is invalid or allocation fails.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `flags` sets any
+    /// bit other than bit 0, or [`LuaStatus::ErrLua`] if table creation fails.
     pub fn new_table(
         &mut self,
         list_hint: u32,
@@ -770,8 +939,20 @@ impl<'lua> LuaHost<'lua> {
             .map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::mark_list`: marks `table` as a list with `json.array(t)`'s
-    /// rules.
+    /// Marks an existing table in place with the Engine's list metatable,
+    /// matching `json.array(t)`.
+    ///
+    /// If `table` already carries the list metatable, returns
+    /// [`LuaStatus::Ok`] unchanged. If `table` has any other metatable
+    /// (including a sealed or read-only Engine view proxy), refuses the change
+    /// with [`LuaStatus::ErrLua`] instead of unsealing or replacing it.
+    ///
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
+    /// cancellation, [`LuaStatus::ErrMisuse`] on an invalid handle,
+    /// [`LuaStatus::ErrType`] if `table` is not a table, or
+    /// [`LuaStatus::ErrLua`] if `t.set_metatable(Some(marker))` fails (or
+    /// [`LuaStatus::ErrFatal`] if that failure is quota exhaustion or
+    /// cancellation).
     pub fn mark_list(&mut self, table: LuaValue) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -796,11 +977,18 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::is_list`: returns whether `value` is a table marked with the
-    /// Engine's list metatable.
+    /// Returns whether `value` is a table marked with the Engine's list
+    /// metatable.
+    ///
+    /// Unlike [`LuaHost::mark_list`], `is_list` reads through table-backed
+    /// Engine views to inspect the backing table's metatable. Non-table values
+    /// return `Ok(false)` rather than [`LuaStatus::ErrType`].
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `value` is an invalid handle.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
+    /// cancellation, [`LuaStatus::ErrMisuse`] if `value` is an invalid or
+    /// released handle, or [`LuaStatus::ErrLua`] if unwrapping an Engine view
+    /// fails.
     pub fn is_list(&mut self, value: LuaValue) -> Result<bool, LuaStatus> {
         self.check_fatal()?;
         let val = self.resolve_value(value)?;
@@ -813,11 +1001,20 @@ impl<'lua> LuaHost<'lua> {
             .is_some_and(|mt| mt == self.lua.array_metatable()))
     }
 
-    /// `RvLua::get`: `object[key]`, running `__index`.
+    /// Reads `object[key]`, invoking `__index` if present.
+    ///
+    /// Prefer [`LuaHost::get_field`] when `key` is a known UTF-8 field name
+    /// so no arena slot is consumed for the key string, or
+    /// [`LuaHost::raw_get`] when metamethods must be skipped. If `key` is
+    /// `nil`, returns `Ok(LuaValue::nil())` without checking `object`'s type.
+    /// Non-scalar results are pushed into the frame's handle arena.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `object` cannot be indexed or `__index`
-    /// raises.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if either handle is
+    /// invalid, [`LuaStatus::ErrType`] if `object` is neither a table nor a
+    /// userdata (when `key` is non-nil), or [`LuaStatus::ErrLua`] if
+    /// `__index` raises.
     pub fn get(&mut self, object: LuaValue, key: LuaValue) -> Result<LuaValue, LuaStatus> {
         self.check_fatal()?;
         let obj = self.resolve_value(object)?;
@@ -843,11 +1040,19 @@ impl<'lua> LuaHost<'lua> {
         self.push_value(out).map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::get_field`: `object[name]`, running `__index`.
+    /// Reads `object[name]` for a UTF-8 field name, invoking `__index` if
+    /// present.
+    ///
+    /// Choose this over [`LuaHost::get`] for constant or repeated field
+    /// lookups: the temporary Lua key string and its bytes are never placed
+    /// in the handle arena, so only a non-scalar result uses a slot.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `object` cannot be indexed or `__index`
-    /// raises.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `object` is an
+    /// invalid handle, [`LuaStatus::ErrType`] if `object` is neither a table
+    /// nor a userdata, or [`LuaStatus::ErrLua`] if key creation fails or
+    /// `__index` raises.
     pub fn get_field(&mut self, object: LuaValue, name: &str) -> Result<LuaValue, LuaStatus> {
         let (obj, key) = self.field(object, name)?;
         self.get_resolved(obj, key)
@@ -865,11 +1070,20 @@ impl<'lua> LuaHost<'lua> {
         Ok((self.resolve_value(object)?, Value::String(key)))
     }
 
-    /// `RvLua::raw_get`: `table[key]` without metamethods. Read the same
-    /// backing table as raw length and iteration for Engine views.
+    /// Reads `table[key]` directly without invoking metamethods.
+    ///
+    /// For table-backed Engine views, unwraps the view to its backing data
+    /// table so reads match [`LuaHost::raw_len`] and [`LuaHost::iter_begin`].
+    /// Use [`LuaHost::get`] when reading userdata or when `__index` should
+    /// run. Unlike [`LuaHost::get`], `table` must be a table even when `key`
+    /// is `nil` (which then returns `Ok(LuaValue::nil())`).
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `table` is not a table.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if either handle is
+    /// invalid, [`LuaStatus::ErrType`] if `table` is not a table, or
+    /// [`LuaStatus::ErrLua`] if unwrapping an Engine view or reading the
+    /// backing table fails.
     pub fn raw_get(&mut self, table: LuaValue, key: LuaValue) -> Result<LuaValue, LuaStatus> {
         self.check_fatal()?;
         let t_val = self.resolve_value(table)?;
@@ -887,7 +1101,19 @@ impl<'lua> LuaHost<'lua> {
         self.push_value(out).map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::set`: `object[key] = value`, running `__newindex`.
+    /// Writes `object[key] = value`, invoking `__newindex` if present.
+    ///
+    /// Prefer [`LuaHost::set_field`] when `key` is a known UTF-8 field name
+    /// so no arena slot is consumed for the key string. Rejects `nil` and
+    /// `NaN` keys with [`LuaStatus::ErrLua`] before checking `object`'s type.
+    ///
+    /// Returns [`LuaStatus::Ok`] on success, [`LuaStatus::ErrFatal`] on a
+    /// sticky fatal error, cancellation, or memory quota failure,
+    /// [`LuaStatus::ErrMisuse`] if any handle is invalid,
+    /// [`LuaStatus::ErrType`] if `object` is neither a table nor a userdata,
+    /// or [`LuaStatus::ErrLua`] if the key is `nil` or `NaN` or if `__newindex`
+    /// raises (including read-only proxies and userdata without a `newindex`
+    /// callback).
     pub fn set(&mut self, object: LuaValue, key: LuaValue, value: LuaValue) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -932,7 +1158,17 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::set_field`: `object[name] = value`, running `__newindex`.
+    /// Writes `object[name] = value` for a UTF-8 field name, invoking
+    /// `__newindex` if present.
+    ///
+    /// Choose this over [`LuaHost::set`] for constant or repeated field
+    /// writes: the temporary Lua key string is kept out of the handle arena.
+    ///
+    /// Returns [`LuaStatus::Ok`] on success, [`LuaStatus::ErrFatal`] on a
+    /// sticky fatal error, cancellation, or memory quota failure,
+    /// [`LuaStatus::ErrMisuse`] if `object` or `value` is an invalid handle,
+    /// [`LuaStatus::ErrType`] if `object` is neither a table nor a userdata,
+    /// or [`LuaStatus::ErrLua`] if key creation fails or `__newindex` raises.
     pub fn set_field(&mut self, object: LuaValue, name: &str, value: LuaValue) -> LuaStatus {
         match self.field(object, name) {
             Ok((obj, key)) => self.set_resolved(obj, key, value),
@@ -940,11 +1176,17 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::raw_len`: a table's border length without `__len`, unsealing
-    /// table-backed Engine views.
+    /// Returns a table's raw Lua border length without invoking `__len`,
+    /// saturated to `i64::MAX` on overflow.
+    ///
+    /// Unwraps table-backed Engine views to their backing data table so the
+    /// length matches [`LuaHost::raw_get`] and [`LuaHost::iter_begin`].
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `table` is not a table.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
+    /// cancellation, [`LuaStatus::ErrMisuse`] if `table` is an invalid
+    /// handle, [`LuaStatus::ErrType`] if `table` is not a table, or
+    /// [`LuaStatus::ErrLua`] if unwrapping an Engine view fails.
     pub fn raw_len(&mut self, table: LuaValue) -> Result<i64, LuaStatus> {
         self.check_fatal()?;
         let val = self.resolve_value(table)?;
@@ -955,9 +1197,18 @@ impl<'lua> LuaHost<'lua> {
         Ok(i64::try_from(data.raw_len()).unwrap_or(i64::MAX))
     }
 
-    /// `RvLua::set_metatable`: sets `metatable` (`table` or `nil`) on
-    /// `table`, honoring `__metatable` protection and refusing `__gc`,
-    /// `__mode`, and `__close`.
+    /// Sets `metatable` (a table, or `nil` to clear it) on `table`.
+    ///
+    /// Honors sandbox protections automatically: refuses to alter the VM's
+    /// globals table (`_G`) or any table whose existing metatable defines a
+    /// non-nil `__metatable`, and rejects any new metatable whose raw entries
+    /// contain a non-nil `__gc`, `__mode`, or `__close`.
+    ///
+    /// Returns [`LuaStatus::Ok`] on success, [`LuaStatus::ErrFatal`] on a
+    /// sticky fatal error or cancellation, [`LuaStatus::ErrMisuse`] if either
+    /// handle is invalid, [`LuaStatus::ErrType`] if `table` is not a table or
+    /// `metatable` is neither a table nor `nil`, or [`LuaStatus::ErrLua`] if
+    /// protection or sandbox checks refuse the change.
     pub fn set_metatable(&mut self, table: LuaValue, metatable: LuaValue) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -1012,10 +1263,21 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::raw_equal`: `rawequal(a, b)` without metamethods.
+    /// Compares `a` and `b` for Lua raw equality (`rawequal(a, b)`) without
+    /// invoking `__eq`.
+    ///
+    /// Uses exact IEEE-754 equality for floats (`NaN` is unequal to itself;
+    /// `-0.0` equals `0.0`), exact numeric equality across integer and float
+    /// values within `i64`'s range, byte equality for strings, and pointer
+    /// identity for tables, functions, userdata, threads, and light userdata.
+    /// Non-thread opaque values (`Value::Error`, `Value::Other`) compare
+    /// unequal to everything, including themselves. Because `json.null` is a
+    /// null light userdata, it equals itself and does not equal `nil`.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if either handle is invalid.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
+    /// cancellation, or [`LuaStatus::ErrMisuse`] if either handle is invalid
+    /// or released.
     pub fn raw_equal(&mut self, a: LuaValue, b: LuaValue) -> Result<bool, LuaStatus> {
         self.check_fatal()?;
         let va = self.resolve_value(a)?;
@@ -1046,12 +1308,25 @@ impl<'lua> LuaHost<'lua> {
         Ok(eq)
     }
 
-    /// `RvLua::iter_begin`: captures `table`'s keys once in the Engine's
-    /// deterministic `pairs` order.
+    /// Starts a deterministic walk over `table`, capturing its keys once in
+    /// the Engine's `pairs` order.
+    ///
+    /// Sequential integer keys from 1 through the table's list prefix come
+    /// first in ascending order, followed by the remaining non-nil keys sorted
+    /// by deterministic key order. For table-backed Engine views, walks the
+    /// backing data table; for unreadable function-backed Engine views (such
+    /// as `sys`, `tools.packs`, and `tools.stats`), returns an already
+    /// finished iterator without error.
+    ///
+    /// The returned [`LuaIter`] belongs to this frame and stays valid until
+    /// the frame ends - [`LuaHost::release_to`] does not invalidate it.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `table` is not a table or holds an
-    /// unorderable key.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `table` is an
+    /// invalid handle, [`LuaStatus::ErrType`] if `table` is not a table, or
+    /// [`LuaStatus::ErrLua`] if any non-nil key has no deterministic order
+    /// across runs or if inspecting the table fails.
     pub fn iter_begin(&mut self, table: LuaValue) -> Result<LuaIter, LuaStatus> {
         self.check_fatal()?;
         let val = self.resolve_value(table)?;
@@ -1113,11 +1388,22 @@ impl<'lua> LuaHost<'lua> {
         Ok(LuaIter(token))
     }
 
-    /// `RvLua::iter_next`: returns `Ok(Some((key, value)))` for the next
-    /// live entry, or `Ok(None)` at the end of the walk.
+    /// Advances an iterator started by [`LuaHost::iter_begin`], returning the
+    /// next live `(key, value)` pair or `Ok(None)` when finished.
+    ///
+    /// Reads live values from the backing table in the key order captured at
+    /// `iter_begin`: updates to existing keys are returned, keys set to `nil`
+    /// are skipped, and keys inserted after `iter_begin` are not visited. If
+    /// reading an entry fails, the cursor stays at that entry. Once
+    /// exhausted, the snapshot tables are dropped immediately, and repeated
+    /// calls keep returning `Ok(None)`. Non-scalar keys and values are pushed
+    /// into this frame's handle arena.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `iter` is invalid.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `iter` is unknown
+    /// or belongs to another frame, or [`LuaStatus::ErrLua`] if reading the
+    /// table or pushing handles fails.
     pub fn iter_next(&mut self, iter: LuaIter) -> Result<Option<(LuaValue, LuaValue)>, LuaStatus> {
         self.check_fatal()?;
         let Ok(idx) = self.iters.binary_search_by_key(&iter.0, |it| it.token) else {
@@ -1134,11 +1420,27 @@ impl<'lua> LuaHost<'lua> {
         Ok(Some((k_handle, v_handle)))
     }
 
-    /// `RvLua::new_function`: wraps `callback` and `drop_guard` in an
-    /// `mlua::Function`.
+    /// Wraps `callback` and `drop_guard` in a Lua function and returns a
+    /// [`LuaKind::Function`] handle.
+    ///
+    /// `name` is validated against [`MAX_LINE_BYTES`] and is not currently
+    /// attached to the Lua closure. `drop_guard` is retained by the closure
+    /// until Lua collects it (typically at VM teardown).
+    ///
+    /// Each time Lua invokes the returned function, the Engine automatically
+    /// rejects calls with more than [`MAX_VALUES`] arguments, opens a fresh
+    /// nested [`LuaHost`] frame (where [`LuaHost::return_values`] is
+    /// allowed), catches any Rust panic (leaking the panic payload and
+    /// surfacing an internal error), propagates sticky fatal errors to the
+    /// VM, and forwards the values set by [`LuaHost::return_values`] when
+    /// `callback` returns [`LuaStatus::Ok`]. Non-`Ok` statuses raise the held
+    /// error message (or a generic status error when none is held).
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `name` is invalid or allocation fails.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `name.len()`
+    /// exceeds [`MAX_LINE_BYTES`], or [`LuaStatus::ErrLua`] if Lua function
+    /// creation fails.
     pub fn new_function(
         &mut self,
         name: &str,
@@ -1155,11 +1457,22 @@ impl<'lua> LuaHost<'lua> {
             .map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::call`: calls `callee` with `args`, keeping `nresults`
-    /// results and filling missing ones with `nil`.
+    /// Calls `callee` with `args` and returns exactly `nresults` handles.
+    ///
+    /// Extra return values beyond `nresults` are discarded without entering
+    /// the handle arena; missing return values are padded with
+    /// [`LuaValue::nil`]. Accepts functions, tables with a non-nil raw
+    /// `__call` metafield, and userdata whose metatable `__call` lookup is
+    /// non-nil. For `__call`, Lua supplies `callee` as the receiver
+    /// automatically, so pass only the explicit arguments in `args`.
+    /// Callability is checked before resolving `args`.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `callee` is not callable or raises.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `args.len()` or
+    /// `nresults` exceeds [`MAX_VALUES`] or if any handle is invalid,
+    /// [`LuaStatus::ErrType`] if `callee` is not callable, or
+    /// [`LuaStatus::ErrLua`] if the call raises.
     pub fn call(
         &mut self,
         callee: LuaValue,
@@ -1215,8 +1528,18 @@ impl<'lua> LuaHost<'lua> {
         Ok(out)
     }
 
-    /// `RvLua::return_values`: sets the current Pack function's return
-    /// values. Refused inside `RV_PACK_OPEN`.
+    /// Sets the Lua return values for the current native function callback.
+    ///
+    /// Replaces any values stored by an earlier `return_values` call on this
+    /// frame only after every handle in `values` resolves successfully, so a
+    /// failed call leaves the previous pending returns unchanged. The stored
+    /// values are returned to Lua only if the callback exits with
+    /// [`LuaStatus::Ok`].
+    ///
+    /// Refused with [`LuaStatus::ErrMisuse`] inside [`LuaHost::run_open`],
+    /// when `values.len()` exceeds [`MAX_VALUES`], or when any handle in
+    /// `values` is invalid or released. Returns [`LuaStatus::ErrFatal`] if a
+    /// sticky fatal error or cancellation is active.
     pub fn return_values(&mut self, values: &[LuaValue]) -> LuaStatus {
         if let Err(s) = self.check_fatal() {
             return s;
@@ -1238,11 +1561,32 @@ impl<'lua> LuaHost<'lua> {
         LuaStatus::Ok
     }
 
-    /// `RvLua::new_userdata`: creates a userdata instance of `spec` holding
-    /// `data` and `drop_guard`.
+    /// Creates a userdata instance described by `spec`, carrying the raw
+    /// pointer `data` and retaining `drop_guard` until Lua collects the
+    /// object.
+    ///
+    /// When `spec.user_values` is greater than 0, allocates a backing Lua
+    /// table for GC-traced user-value slots `0..spec.user_values` (initially
+    /// `nil`). The Engine wires Lua metamethods automatically from `spec`:
+    /// - `__index` checks `spec.methods` first (verifying the receiver's
+    ///   `type_id`) and falls back to `spec.index`.
+    /// - `__newindex` raises a read-only error when `spec.newindex` is `None`.
+    /// - `__tostring` returns `spec.name` when `spec.tostring` is `None`.
+    /// - `__len` and `__call` raise errors when their callbacks are `None`.
+    /// - `__eq` returns `false` across types and falls back to pointer
+    ///   equality when `spec.eq` is `None`.
+    /// - `__lt` and `__le` raise errors across types or when absent.
+    /// - `getmetatable(u)` returns `spec.name` as a protected string.
+    ///
+    /// The caller must keep `data` valid (or use `drop_guard` to own and free
+    /// it) until Lua garbage-collects the userdata, typically at VM teardown.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `spec` is invalid or allocation fails.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if
+    /// `spec.user_values` exceeds [`MAX_USER_VALUES`] or `spec.name` is empty
+    /// or longer than [`MAX_NAME_BYTES`], or [`LuaStatus::ErrLua`] if Lua
+    /// allocation fails.
     pub fn new_userdata(
         &mut self,
         spec: Arc<UserdataSpec>,
@@ -1277,11 +1621,18 @@ impl<'lua> LuaHost<'lua> {
             .map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::userdata_data`: returns the `data` pointer of an instance of
-    /// `type_id`, or `RV_ERR_TYPE` for any other value or userdata type.
+    /// Returns the raw `data` pointer stored in a userdata instance whose
+    /// `spec.id` equals `type_id`.
+    ///
+    /// The pointer is restored with exposed provenance and remains valid only
+    /// while the userdata's `drop_guard` has not run. Callers must not
+    /// dereference it after the userdata is collected or the VM is dropped.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `value` is not an instance of `type_id`.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
+    /// cancellation, [`LuaStatus::ErrMisuse`] if `value` is an invalid or
+    /// released handle, or [`LuaStatus::ErrType`] if `value` is not a native
+    /// Pack userdata or belongs to a different `type_id`.
     pub fn userdata_data(
         &mut self,
         value: LuaValue,
@@ -1301,11 +1652,19 @@ impl<'lua> LuaHost<'lua> {
         Ok(std::ptr::with_exposed_provenance_mut(borrowed.data))
     }
 
-    /// `RvLua::get_user_value`: reads user-value slot `index` (`0..user_values`).
+    /// Reads 0-based GC-traced user-value slot `index` (`0..user_values`)
+    /// from a userdata instance matching both `type_id` and `user_values`.
+    ///
+    /// Checks slot bounds before resolving `value`. Non-scalar results are
+    /// pushed into this frame's handle arena.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `value` is not an instance of `type_id` or
-    /// `index` is out of bounds.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `index >=
+    /// user_values`, `user_values > MAX_USER_VALUES`, or `value` is an
+    /// invalid handle, [`LuaStatus::ErrType`] if `value` is not a native Pack
+    /// userdata matching `type_id` and `user_values`, or [`LuaStatus::ErrLua`]
+    /// if reading the backing user-value table fails.
     pub fn get_user_value(
         &mut self,
         value: LuaValue,
@@ -1335,8 +1694,20 @@ impl<'lua> LuaHost<'lua> {
         self.push_value(item).map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::set_user_value`: writes `item` to user-value slot `index`
-    /// (`0..user_values`).
+    /// Writes `item` into 0-based GC-traced user-value slot `index`
+    /// (`0..user_values`) on a userdata instance matching both `type_id` and
+    /// `user_values`.
+    ///
+    /// Checks slot bounds before resolving `value` and `item`. Stored values
+    /// are traced by Lua's garbage collector for as long as the userdata
+    /// lives.
+    ///
+    /// Returns [`LuaStatus::Ok`] on success, [`LuaStatus::ErrFatal`] on a
+    /// sticky fatal error or cancellation, [`LuaStatus::ErrMisuse`] if
+    /// `index >= user_values`, `user_values > MAX_USER_VALUES`, or either
+    /// handle is invalid, [`LuaStatus::ErrType`] if `value` is not a native
+    /// Pack userdata matching `type_id` and `user_values`, or
+    /// [`LuaStatus::ErrLua`] if writing the backing user-value table fails.
     pub fn set_user_value(
         &mut self,
         value: LuaValue,
@@ -1378,11 +1749,19 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// `RvLua::from_json`: parses `json` using `json.decode`'s rules,
-    /// prefixing errors with `who`.
+    /// Parses a single JSON document in `json` using `json.decode`'s rules,
+    /// prefixing raised error messages with `who`.
+    ///
+    /// Inputs larger than 8 MiB (8,388,608 bytes) are refused. Non-scalar
+    /// decoded values (strings, arrays, and objects) are pushed into this
+    /// frame's handle arena; JSON `null` returns a [`LuaKind::Null`] value.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `json` is invalid or exceeds limits.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `who` is empty or
+    /// longer than [`MAX_LINE_BYTES`], or [`LuaStatus::ErrLua`] if `json`
+    /// exceeds the 8 MiB limit, fails to parse, or cannot be converted to a
+    /// Lua value.
     pub fn from_json(&mut self, who: &str, json: &str) -> Result<LuaValue, LuaStatus> {
         self.check_fatal()?;
         if who.is_empty() || who.len() > MAX_LINE_BYTES {
@@ -1404,11 +1783,20 @@ impl<'lua> LuaHost<'lua> {
         self.push_value(lua_val).map_err(|err| self.lua_error(err))
     }
 
-    /// `RvLua::to_json`: encodes `value` using `json.encode`'s strict rules
-    /// (reading through Engine views), prefixing errors with `who`.
+    /// Encodes `value` as compact UTF-8 JSON bytes using `json.encode`'s
+    /// strict (non-debug) rules, prefixing raised error messages with `who`.
+    ///
+    /// Reads through table-backed Engine views automatically and reuses the
+    /// serialized byte buffer directly inside the returned [`LuaKind::String`]
+    /// arena slot so [`LuaHost::string_bytes`] can borrow it without an extra
+    /// copy.
     ///
     /// # Errors
-    /// Returns [`LuaStatus`] if `value` cannot be encoded as JSON.
+    /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error, cancellation,
+    /// or memory quota failure, [`LuaStatus::ErrMisuse`] if `who` is empty or
+    /// longer than [`MAX_LINE_BYTES`] or if `value` is an invalid handle, or
+    /// [`LuaStatus::ErrLua`] if `value` violates `json.encode` rules or
+    /// serialization fails.
     pub fn to_json(&mut self, who: &str, value: LuaValue) -> Result<LuaValue, LuaStatus> {
         self.check_fatal()?;
         if who.is_empty() || who.len() > MAX_LINE_BYTES {

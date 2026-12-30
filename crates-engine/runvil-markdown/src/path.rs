@@ -1,48 +1,118 @@
-//! Section paths: titles separated by `/`.
+//! Section path parsing, escaping, and error formatting for `/`-separated
+//! titles.
 //!
-//! [`split`] is the one grammar every path shares: the steps, the
-//! escapes, the trimming, and what makes an index. What a path may start
-//! with and which forms it may use depend on what takes it, so each taker
-//! checks the [`Steps`] it gets back. [`Path`] is the check for a path
-//! over parsed text.
+//! Reach for [`split`] when the caller enforces its own rules on which
+//! path forms are allowed, such as relative paths, `..`, `//`, or `[n]`
+//! indices. Reach for [`Path`] when targeting a section inside parsed
+//! Markdown blocks, where paths must start with `/` and cannot contain
+//! `..`. Use [`escape_title`] or [`push_escaped_title`] to turn a
+//! non-empty, trimmed section title back into a step that [`split`] reads
+//! unchanged.
+//!
+//! For matching blocks by kind (or `*` for every block) rather than
+//! locating a section by heading path, use [`crate::Selector`] instead.
+//!
+//! This module only parses syntax, escapes titles, and formats lookup
+//! diagnostics; it never walks blocks or evaluates indices itself. Every
+//! failure is a plain `String` message with no caller function name in
+//! front, so the caller wraps it into its own error type.
 
 use std::fmt;
 
 use crate::selector::at_lines;
 
-/// One step of a path: a section's title, and how the step finds it.
+/// One parsed step in a section path: its search depth, decoded title, and
+/// optional match index.
+///
+/// You inspect `Step` values from [`Steps::steps`] or [`Path::steps`] when
+/// walking a section tree. Its [`fmt::Display`] output formats the step
+/// back into path syntax (`//` prefix if [`Step::deep`], escaped
+/// [`Step::title`], and `[n]` suffix if [`Step::index`] is set).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// Whether the step was written after `//`, which searches at any
-    /// depth.
+    /// Whether this step was preceded by `//`, asking the caller's lookup
+    /// to search at any depth rather than only direct children.
+    ///
+    /// Note that a leading `//` in a path such as `//Extras` sets both
+    /// [`Steps::from_top`] and `deep: true` on the first step.
     pub deep: bool,
-    /// The title the step names, with its escapes read and its
-    /// surrounding whitespace removed. It is never empty.
+    /// The section title named by this step, with escapes decoded and
+    /// surrounding Unicode whitespace trimmed.
+    ///
+    /// Guaranteed non-empty for steps returned by [`split`] and
+    /// [`Path::parse`].
     pub title: String,
-    /// The `[n]` written after the title, which is never zero.
+    /// The optional nonzero `[n]` index written at the end of this step.
+    ///
+    /// [`split`] accepts any nonzero `i64` without interpreting its sign
+    /// (overflowing digits saturate to `i64::MAX` or `i64::MIN`). Callers
+    /// following this crate's indexing convention ([`crate::position`] and
+    /// [`crate::nth`]) count positive values from 1 at the front and
+    /// negative values from -1 at the back.
     pub index: Option<i64>,
 }
 
-/// A path split into its steps.
+/// The raw result of [`split`]: whether a path started with `/` and its
+/// ordered steps.
+///
+/// Use `Steps` when the caller applies custom rules to path forms - for
+/// example, accepting relative or `..` steps while rejecting `//` or `[n]`
+/// indices. If you are addressing a section in parsed Markdown blocks, use
+/// [`Path`] via [`Path::parse`] instead so those rules are enforced for
+/// you.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Steps {
-    /// Whether the path starts with `/`.
+    /// Whether the trimmed path began with `/`.
+    ///
+    /// A leading `//` also sets this to `true` and marks the first step's
+    /// [`Step::deep`] as `true`.
     pub from_top: bool,
-    /// The steps, in order. There is at least one.
+    /// The parsed steps in order, guaranteed to contain at least one step
+    /// when returned by [`split`].
     pub steps: Vec<Step>,
 }
 
-/// Splits a path into its steps.
+/// Parses a `/`-separated section path into [`Steps`] using the shared
+/// path grammar.
 ///
-/// Whitespace around the path and around each step is ignored. `\/` is a
-/// slash inside a title, `\\` a backslash, and `\[` a bracket that would
-/// otherwise open an index. A bracketed integer at the very end of a step
-/// is its index, and an index too large to count with is kept as the
-/// largest one, which no match reaches.
+/// Use `split` when the caller decides for itself whether to allow
+/// relative paths, `..`, `//`, or `[n]` indices (for example, prompt
+/// section paths). To enforce parsed-text rules up front (leading `/`
+/// required, `..` rejected, `//` and `[n]` allowed), call [`Path::parse`]
+/// instead.
+///
+/// # Grammar
+///
+/// - Leading and trailing Unicode whitespace around `given` and around
+///   each step's title is trimmed.
+/// - A single leading `/` sets [`Steps::from_top`] to `true`; `//` before
+///   any step sets [`Step::deep`] to `true` on that step (including a
+///   leading `//`, which sets both).
+/// - The only escape sequences are `\/` (literal `/`), `\\` (literal `\`),
+///   and `\[` (literal `[` that does not open an index).
+/// - Only the last `[` in a step can open an index. A trailing `[integer]`
+///   (an optional `-` followed by one or more ASCII digits) whose `[` is
+///   not escaped is parsed as [`Step::index`]. Trailing whitespace after
+///   `]` is allowed. Other brackets (such as `[old]`, `[+1]`, `[1.5]`,
+///   `[ 1 ]`, or `[]`) stay in the title.
+/// - Integer values outside `i64` saturate to `i64::MAX` for positive
+///   numbers or `i64::MIN` for negative numbers.
+/// - `..` is returned as a normal [`Step::title`] without special meaning.
+///
+/// For example, `"/a\\[1][2]"` splits into one step with title `a[1]` and
+/// index `Some(2)`, while `"/a[1]\\[2]"` keeps `a[1][2]` as the title with
+/// index `None`.
 ///
 /// # Errors
-/// Returns the message for an empty step, a backslash that starts none of
-/// the three escapes, or an index of zero.
+///
+/// Returns an `Err(String)` message (without a caller function prefix) if
+/// `given` contains:
+///
+/// - an empty step (such as `""`, `"/"`, `"//"`, `"a/"`, `"///a"`,
+///   `"/a/ /b"`, or `"[1]"` with no title before the index),
+/// - an unknown escape (any `\` not followed by `/`, `\`, or `[`) or a
+///   trailing `\`, or
+/// - an index equal to zero (such as `[0]`, `[-0]`, or `[000]`).
 pub fn split(given: &str) -> Result<Steps, String> {
     let trimmed = given.trim();
     let (from_top, mut rest) = match trimmed.strip_prefix('/') {
@@ -169,9 +239,21 @@ fn is_integer(text: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Writes a title as a path step: `\` and `/` escaped, and the bracket of
-/// a bracketed integer at its end escaped, so the step reads back as the
-/// title.
+/// Returns `title` escaped for use as a single path step, without adding
+/// any `/` separator, so [`split`] reads a non-empty, trimmed `title` back
+/// unchanged.
+///
+/// Escapes every `\`, every `/`, and the `[` of a trailing `[integer]`
+/// suffix (an optional `-` followed by one or more ASCII digits at the very
+/// end of `title`). For example, `"Appendix [2]"` becomes `r"Appendix \[2]"`
+/// and `"Notes [old]"` is returned unchanged. Trailing zero or oversized
+/// integer suffixes such as `"[0]"` are also escaped so [`split`] does not
+/// reject or parse them as indices.
+///
+/// This function does not trim `title` or reject empty strings; if `title`
+/// is empty or whitespace-only, [`split`] will still reject the resulting
+/// step. Choose [`push_escaped_title`] instead when building a multi-step
+/// path into an existing `String` buffer.
 #[must_use]
 pub fn escape_title(title: &str) -> String {
     let mut step = String::new();
@@ -179,8 +261,20 @@ pub fn escape_title(title: &str) -> String {
     step
 }
 
-/// Appends one escaped title to a path without adding a separator.
-/// A caller assembling multiple steps can write them into the same buffer.
+/// Appends `title`, escaped as a single path step, onto `path` without
+/// adding a `/` separator.
+///
+/// Applies the exact same escaping rules as [`escape_title`]: escapes every
+/// `\`, every `/`, and the `[` of a trailing `[integer]` suffix (an
+/// optional `-` followed by one or more ASCII digits at the very end of
+/// `title`). The caller is responsible for pushing any `/` separator before
+/// calling this function.
+///
+/// Prefer this over [`escape_title`] when assembling a multi-step path in a
+/// loop so all steps reuse `path`'s buffer. It writes directly into `path`
+/// with no intermediate `String`, calling `push_str` directly when nothing
+/// needs escaping and reserving `title.len() + extra` bytes upfront (for
+/// `title` plus the inserted backslashes) otherwise.
 pub fn push_escaped_title(path: &mut String, title: &str) {
     // Size the output before writing. Only the last bracket can open
     // an index, and an integer suffix contains no characters to escape.
@@ -214,8 +308,15 @@ pub fn push_escaped_title(path: &mut String, title: &str) {
 }
 
 impl fmt::Display for Step {
-    /// Writes the step as a path shows it: `//` in front when it searches
-    /// at any depth, and its index behind.
+    /// Formats this step back into path syntax: `//` if [`Step::deep`] is
+    /// `true`, the escaped [`Step::title`], and `[n]` if [`Step::index`]
+    /// is `Some(n)`.
+    ///
+    /// Does not write a single leading `/` for non-deep steps, so callers
+    /// assembling a full path add `/` before non-deep steps except the
+    /// first step of a relative path (`Steps::from_top == false`), and
+    /// never add an extra `/` directly before a deep step (which already
+    /// starts with `//`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.deep {
             f.write_str("//")?;
@@ -228,8 +329,19 @@ impl fmt::Display for Step {
     }
 }
 
-/// A path over parsed text: from the top of a list of blocks, with `//`
-/// and `[n]` allowed and no `..`.
+/// A validated section path over parsed Markdown blocks.
+///
+/// For a `Path`, its trimmed input started with `/`, decoded into at least
+/// one non-empty step, and contains no `..` step, while allowing `//` deep
+/// searches and nonzero `[n]` indices.
+///
+/// Use `Path` via [`Path::parse`] when looking up sections in parsed
+/// Markdown documents. For path grammars with different rules (such as
+/// relative or `..` paths without `//` or `[n]`), use [`split`] instead.
+/// `Path` does not retain the original input string or perform the lookup
+/// itself; the caller walks its blocks using [`Path::steps`] and passes the
+/// original string to [`Path::no_match`] or [`Path::ambiguous`] to format
+/// failures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Path {
     /// The steps, in order. There is at least one.
@@ -237,11 +349,21 @@ pub struct Path {
 }
 
 impl Path {
-    /// Reads a path over parsed text.
+    /// Parses and validates a section path over parsed Markdown blocks.
+    ///
+    /// Calls [`split`] for the shared step, escape, trimming, and index
+    /// grammar, then enforces that the path starts with `/` and contains no
+    /// `..` step. Deep `//` steps (including a leading `//`) and nonzero
+    /// `[n]` indices are accepted.
+    ///
+    /// Use [`split`] instead if the caller allows relative paths or `..`
+    /// steps, or needs to reject `//` or `[n]`.
     ///
     /// # Errors
-    /// Returns the message for a path [`split`] refuses, one with no
-    /// leading `/`, or one with a `..` step.
+    ///
+    /// Returns an `Err(String)` message (without a caller function prefix)
+    /// if [`split`] rejects `given`, if the trimmed path does not start
+    /// with `/`, or if any step's decoded title is `".."`.
     pub fn parse(given: &str) -> Result<Path, String> {
         let Steps { from_top, steps } = split(given)?;
         if !from_top {
@@ -255,15 +377,25 @@ impl Path {
         Ok(Path { steps })
     }
 
-    /// The steps, in order. There is at least one.
+    /// Returns the validated steps in order, guaranteed non-empty.
+    ///
+    /// The caller walks its parsed blocks against this slice to resolve the
+    /// path, using [`Step::deep`] to choose between direct children and
+    /// descendants and [`Step::index`] to pick among duplicate titles.
     #[must_use]
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
 
-    /// The message for a path that names no section because step `number`,
-    /// counted from 1, kept nothing. `given` is the path as it was
-    /// written.
+    /// Formats an error message reporting that step `number` (1-based)
+    /// matched no section.
+    ///
+    /// Pass the original `given` string handed to [`Path::parse`] (it is
+    /// trimmed in the output) and the 1-based index of the step that failed
+    /// to match. The referenced step is rendered with [`Step`]'s [`fmt::Display`]
+    /// implementation.
+    /// If `number` is zero or greater than the step count, the quoted step
+    /// name in the message is empty.
     #[must_use]
     pub fn no_match(&self, given: &str, number: usize) -> String {
         let step = number
@@ -277,8 +409,19 @@ impl Path {
         )
     }
 
-    /// The message for a path whose last step kept several sections, one
-    /// on each of `lines`. A match that records no line is `None`.
+    /// Formats an error message reporting that the final step of `given`
+    /// matched multiple sections and suggesting an index such as
+    /// `"{given}[1]"`.
+    ///
+    /// Pass the original path string (it is trimmed in the output) and one
+    /// entry in `lines` per matching section, holding that section's line
+    /// number or `None` if unknown. The message includes `, at line ...` or
+    /// `, at lines ...` only when every entry in `lines` is `Some(_)`; if
+    /// any entry is `None` or `lines` is empty, line numbers are omitted so
+    /// the message never prints a partial list.
+    ///
+    /// This helper formats the message verbatim without checking that
+    /// `lines.len() >= 2` or whether `given` already ends with an index.
     #[must_use]
     pub fn ambiguous(given: &str, lines: &[Option<i64>]) -> String {
         let given = given.trim();

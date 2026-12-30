@@ -1,4 +1,18 @@
-//! Per-run params and resource limits: [`RunParams`] and [`RunLimits`].
+//! Configures one prompt execution through [`RunParams`] and [`RunLimits`].
+//!
+//! Reach for this module when constructing inputs for [`Run::new`](super::Run::new):
+//! the run's seed, start timestamp, cancel handle, resource limits, filesystem,
+//! tool catalog, Pack roster, Pack preludes, model role map, model catalog, and
+//! optional deferred-binding or model-decision hooks. The Engine validates most
+//! of these inputs on the run's first [`Run::step`](super::Run::step) rather
+//! than when builder methods are called.
+//!
+//! This module carries only Engine inputs. Use [`Run`](super::Run),
+//! [`Step`](super::Step), [`Effect`](super::Effect), and
+//! [`EffectAnswer`](super::EffectAnswer) to drive execution and handle side
+//! effects, and manage model clients, observers, tool implementations, and
+//! captures outside the Engine. Installing Packs and assembling each run's
+//! catalog and roster is the Harness's responsibility.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,24 +28,27 @@ use runvil_prompt::MAX_TOOL_ITERATIONS;
 use runvil_types::{ModelCatalog, ModelDecisions, ModelDescriptor, ModelRole, PackId, Timestamp};
 use runvil_vfs::VfsRef;
 
-/// The inputs for one run of a prompt.
+/// All caller-supplied inputs for one run of a prompt.
 ///
-/// The caller builds the params with `new` and the `with_*` builder
-/// methods, among them the run's tool catalog
-/// ([`with_tools`](RunParams::with_tools)), Pack roster
-/// ([`with_packs`](RunParams::with_packs)), Pack preludes
-/// ([`with_preludes`](RunParams::with_preludes)), and role map
-/// ([`with_models`](RunParams::with_models)). Building the run fills the
-/// five model roles from the role map, and the run's first step checks
-/// the params against what the prompt requires. The Engine owns the
-/// params for the run. Each `RunParams` belongs to exactly one run.
+/// Start with [`RunParams::new`] to supply the run's seed and start timestamp,
+/// then chain builder methods such as [`with_tools`](Self::with_tools),
+/// [`with_packs`](Self::with_packs), [`with_preludes`](Self::with_preludes),
+/// [`with_models`](Self::with_models), and [`with_catalog`](Self::with_catalog).
+/// Passing `RunParams` to [`Run::new`](super::Run::new) consumes it for that
+/// single run: building the run populates all five model roles from the role
+/// map when `default` is present or when
+/// [`with_deferred_models`](Self::with_deferred_models) or
+/// [`with_model_decisions`](Self::with_model_decisions) is set (an empty map
+/// without either hook leaves the role set empty), attaches each prompt's Pack
+/// and prelude slices, and the first [`Run::step`](super::Run::step) checks the
+/// inputs against what the prompt and its linked prompts require.
 ///
-/// The params hold only the Engine's input. The observer, client, tool
-/// implementations, broker, and capture belong to the caller. The Engine
-/// reports events and issues effects as values: each effect comes back from
-/// `step`, and each event comes back from `step` or from `deliver`.
-///
-/// The caller supplies the run's clock and randomness through `new`.
+/// This type carries only Engine inputs. The observer, model client, tool
+/// implementations, broker, and debug capture live outside the Engine: the
+/// Engine returns effects from `step` and events from `step` or `deliver` as
+/// values. Its `Debug` output prints the configured fields (formatting
+/// `preludes` as Pack ids) while omitting `seed` and replay-resolution state,
+/// ending with `..`.
 pub struct RunParams {
     /// The run's seed, as the caller supplied it: the source of the
     /// untrusted-envelope nonce and every other in-run random choice.
@@ -47,8 +64,8 @@ pub struct RunParams {
     pub(super) limits: RunLimits,
     /// The filesystem the run's tool calls work in; set by `with_vfs`.
     pub(super) vfs: VfsRef,
-    /// The caller's role map, which fills the run's five roles; set by
-    /// `with_models`.
+    /// The caller's role map, which fills the run's five roles when `default`
+    /// is present or deferred or decision hooks are set; set by `with_models`.
     pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
     pub(super) resolution: ModelResolution,
     /// The caller's model catalog exposed to `models.available`; set by
@@ -73,17 +90,20 @@ pub(super) struct ModelResolution {
 }
 
 impl RunParams {
-    /// Params for one run with the given `seed` and `started_at`.
+    /// Creates inputs for one run with the given `seed` and `started_at`.
     ///
-    /// The new params have a fresh cancel flag, debug reporting off,
-    /// default [`RunLimits`], and the default filesystem, which is one
-    /// empty memory mount at `/`.
+    /// Defaults to a fresh unshared cancel handle (so the run cannot be
+    /// canceled unless you call [`Self::with_cancel`]), debug reporting off,
+    /// [`RunLimits::default`], an empty memory VFS mounted at `/`, empty tool
+    /// and model catalogs, an empty role map, no Pack roster (skipping
+    /// declared-Pack checks), no preludes, and eager model binding without
+    /// decision recording.
     ///
-    /// `seed` is the source of the untrusted-envelope nonce. For a live
-    /// run, the caller must draw its 32 bytes from a CSPRNG,
-    /// because a predictable seed makes a guessable nonce. `started_at` is
-    /// the instant every section reads as `sys.when`. The caller records
-    /// both values, and a replay passes them back verbatim.
+    /// `seed` drives derived randomness inside the Engine (the untrusted-envelope
+    /// nonce and each section's `math.random` source). For a live run, draw its
+    /// 32 bytes from a CSPRNG so derived values stay unpredictable. `started_at`
+    /// is rendered as RFC 3339 into every section's `sys.when`. Record both
+    /// values and pass them back verbatim when replaying.
     #[must_use]
     pub fn new(seed: RunSeed, started_at: Timestamp) -> RunParams {
         RunParams {
@@ -102,106 +122,116 @@ impl RunParams {
         }
     }
 
-    /// Reports `Request` and `Response` debug events for model answers.
-    /// A successful reply supplies the attached exchange or two JSON nulls.
-    /// A failed round reports a request summary (or null) and a synthesized
-    /// error response, including for an empty reply.
+    /// Controls whether model rounds emit `Request` and `Response` debug events.
     ///
-    /// The default, `false`, turns both events off, so the rounds never
-    /// clone a body for them. A caller that wants the pair in the event
-    /// stream, such as for a debug capture, passes `true`.
+    /// When `true`, a successful round reports its attached raw exchange or two
+    /// JSON nulls, and a failed round (including an empty reply) reports the
+    /// request summary (or JSON null) paired with a synthesized
+    /// `{"error": {"code", "message"}}` payload. When `false` (the default),
+    /// rounds skip building and cloning debug bodies. Pass `true` only when
+    /// attaching a debug capture.
     #[must_use]
     pub fn with_report_debug(mut self, report: bool) -> RunParams {
         self.report_debug = report;
         self
     }
 
-    /// Sets the run's cancel flag, replacing the one that `new` created.
+    /// Installs a caller-owned [`CancelHandle`] so the run can be canceled from
+    /// outside, replacing the unshared handle created by [`Self::new`].
     ///
-    /// The caller keeps its own clone of `handle` and cancels the run by
-    /// setting it, from any thread. The flag `new` created is the run's
-    /// alone, so a run built without this call cannot be canceled.
+    /// Keep your own clone of `handle` and set it from any thread to request
+    /// cancellation; without calling this method, a run cannot be canceled by
+    /// the caller. Internally the Engine wraps `handle` in a private child
+    /// handle, so Engine-triggered interruption (for example, a corrupt
+    /// model-decision outcome or stamp exhaustion) cancels only this run
+    /// without flipping `handle`.
     ///
-    /// The flag is a synchronous [`CancelHandle`] that the Engine polls
-    /// between chain steps and from the Lua instruction hook, so running
-    /// Lua code sees it too. The next [`step`](super::Run::step) tears down
-    /// every chain and lists every effect still outstanding in its
-    /// `withdrawn`. The run then reports itself as canceled once every
-    /// outstanding effect is answered. Cancellation is a request that later
-    /// steps complete: the caller answers each effect it abandons with
+    /// The Engine polls this synchronous flag between chain steps and from the
+    /// Lua instruction hook so running Lua code observes it. Once set, the next
+    /// [`Run::step`](super::Run::step) tears down active chains and lists every
+    /// still-outstanding effect in `withdrawn`. Cancellation finishes only
+    /// after the caller answers every withdrawn effect, typically with
     /// [`EffectAnswer::Dropped`](super::EffectAnswer::Dropped).
     ///
-    /// A caller that cancels through an awaitable token must bridge the
-    /// token to this flag by setting the flag when the token fires.
+    /// If you cancel through an awaitable token, bridge that token to set
+    /// `handle` when it fires.
     #[must_use]
     pub fn with_cancel(mut self, handle: CancelHandle) -> RunParams {
         self.cancel = handle;
         self
     }
 
-    /// Sets the resource limits honored across the run.
+    /// Sets the [`RunLimits`] enforced across the run, replacing
+    /// [`RunLimits::default`].
+    ///
+    /// Use this to override tool-loop iteration caps, task concurrency, idle
+    /// task retention, or per-VM Lua memory.
     #[must_use]
     pub fn with_limits(mut self, limits: RunLimits) -> RunParams {
         self.limits = limits;
         self
     }
 
-    /// Sets the run's VFS handle: the filesystem the run's tool calls work
-    /// in.
+    /// Sets the [`VfsRef`] filesystem that tool-call file operations act on,
+    /// replacing the default empty memory mount at `/`.
     ///
-    /// Every file operation a tool call asks for works on this
-    /// filesystem, so the run's tools share one set of files, which the
-    /// caller can fill before the run and read after it through its own
-    /// clone of `vfs`. The default is one empty memory mount at `/`.
+    /// Every tool file operation in the run shares this filesystem, so the
+    /// caller can populate inputs before the run and inspect outputs afterward
+    /// through its own clone of `vfs`.
     ///
-    /// No store of the run is part of it. Every section's `store` table
-    /// operates on a store the Engine makes empty and keeps to the run:
-    /// one for the run's own prompt, and one more for each prompt an
-    /// `execute` runs. So nothing the caller puts in `vfs` reaches
-    /// `store`, and what a prompt hands back is the text it returns.
+    /// This filesystem is separate from prompt stores. Each section's `store`
+    /// table uses an empty in-memory store created by the Engine per prompt
+    /// (one for the root prompt and one for each prompt run via `execute`), so
+    /// files placed in `vfs` never appear in `store`, and the caller cannot
+    /// widen or retain Engine stores directly.
     #[must_use]
     pub fn with_vfs(mut self, vfs: VfsRef) -> RunParams {
         self.vfs = vfs;
         self
     }
 
-    /// Sets the run's tool catalog: the `ToolDescriptor` values of every tool of
-    /// every Pack the caller can serve this run, declared by the prompt or
-    /// not. Lua calls a catalog tool by id, and a section offers one to its
-    /// model with `tools.offer`. A run uses more than the catalog holds: a
-    /// section's adhoc tools, the two discovery tools, and the model-only
-    /// tools a Pack's render adds. The caller performs every call.
+    /// Sets the run's [`ToolCatalog`] containing the `ToolDescriptor` of every
+    /// Pack tool the caller can serve during this run, whether or not a prompt
+    /// declares that Pack.
+    ///
+    /// Lua invokes catalog tools by id and offers them to a model with
+    /// `tools.offer`. This catalog excludes a section's adhoc tools, the
+    /// Engine's two discovery tools, and model-only tools added by a Pack's
+    /// render. The caller performs every issued tool call. Use
+    /// [`Self::with_packs`] to report Pack availability and vendors, and
+    /// [`Self::with_preludes`] to install Lua or native definitions for
+    /// declared Packs.
     #[must_use]
     pub fn with_tools(mut self, tools: ToolCatalog) -> RunParams {
         self.tools = tools;
         self
     }
 
-    /// Sets the run's roster: every installed Pack that can serve the run,
-    /// declared by the prompt or not, with its vendor, and every one that
-    /// can't, with the reason. A Pack listed twice keeps its last entry.
+    /// Sets the run's Pack roster: every installed Pack that can serve (with
+    /// its vendor) and every Pack that cannot serve (with a model-facing
+    /// reason).
     ///
-    /// Each usable Pack gets an object in the run's Lua, with or without
-    /// tools. An unavailable one gets none, and offering it raises its
-    /// reason. The first step refuses a run whose tool catalog includes
-    /// a tool from a Pack marked unavailable, even if no prompt declares
-    /// that Pack. An undeclared Pack with catalog tools still gets an
-    /// object when it has no roster entry. Without a roster, the run's
-    /// Lua sees the declared Packs and the Packs with a tool in the catalog.
+    /// If the same [`PackId`] appears more than once in `roster`, the last
+    /// entry wins. Every declared Pack, every usable roster Pack (with or
+    /// without tools), every other Pack with a catalog tool, and `adhoc` get a
+    /// Pack object in Lua. An undeclared Pack marked unavailable gets no
+    /// object, and offering it by name raises its `reason`.
     ///
-    /// The run's first step checks each Pack that the prompt, or a prompt
-    /// it links, declares against the roster by [`PackId`] (matching a
-    /// `uses:` entry's vendor is the caller's job before assembling the
-    /// roster): one the roster lacks is missing, and one it lists as
-    /// unavailable fails the run with its reason. Reserved Pack ids (`adhoc`,
-    /// `dynamic`, and `engine`) in the roster or tool catalog also count as
-    /// gaps. Omitting `with_packs` skips declared-Pack checks, whereas
-    /// passing an empty roster rejects every declared Pack as missing.
+    /// On the first [`Run::step`](super::Run::step), the Engine checks each
+    /// Pack declared under `uses:` by the root prompt or any linked prompt
+    /// against this roster by [`PackId`] (matching a `uses:` entry's vendor
+    /// before building the roster is the caller's job). A missing or
+    /// unavailable declared Pack fails the run with
+    /// `ErrorCode::RequirementsUnmet`. A catalog tool belonging to a Pack
+    /// marked unavailable also fails the first step even when no prompt
+    /// declares that Pack, and reserved Pack ids (`adhoc`, `dynamic`, and
+    /// `engine`) in either the roster or tool catalog are rejected.
     ///
-    /// The caller reports each usable Pack's vendor, as it picked the
-    /// Pack. Every tool-call and tool-result event for a catalog tool of
-    /// that Pack records the vendor, and a run given no roster records
-    /// none.
+    /// Omitting `with_packs` skips declared-Pack checks, whereas passing an
+    /// empty roster rejects every declared Pack as missing. Tool-call and
+    /// tool-result events record the vendor from each usable roster entry
+    /// (none for unavailable or unlisted Packs, or when no roster is given).
+    /// Engine discovery tools always report `runvil` regardless of the roster.
     #[must_use]
     pub fn with_packs(
         mut self,
@@ -211,87 +241,110 @@ impl RunParams {
         self
     }
 
-    /// Sets the run's Pack preludes, which the section VMs of the run
-    /// install.
+    /// Sets the Pack [`Prelude`]s that section VMs install before running
+    /// prompt Lua blocks.
     ///
-    /// A prelude contributes Lua source, a native opener
-    /// ([`Prelude::native`]), or both
-    /// ([`Prelude::with_native`]). When both are
-    /// present, the native opener runs first. A section VM
-    /// installs the preludes of the Packs its own prompt declares, in the
-    /// order that prompt declares them, and no other: the run's prompt and
-    /// each prompt it links has its own `uses:` list. So the caller passes
-    /// the prelude of each Pack that any of those prompts declares, in any
-    /// order. A section VM installs each of its preludes after the other
-    /// Engine globals and before `require` and any block, so a prelude
-    /// cannot call `require` while it installs, while every block, and
-    /// every library a block loads with `require`, can call what the
-    /// preludes define.
+    /// Each prelude supplies Lua source ([`Prelude::new`]), a native opener
+    /// ([`Prelude::native`]), or both ([`Prelude::new`] combined with
+    /// [`Prelude::with_native`], which runs the native opener first). Each
+    /// section VM installs only the preludes of Packs its own prompt declares
+    /// under `uses:`, in that prompt's declaration order, so the caller passes
+    /// the preludes for all Packs declared by the root prompt and its linked
+    /// prompts in any order.
     ///
-    /// A prelude fails the run with an `ErrorCode::LuaRuntime` error if it
-    /// fails to load, or if it defines a global that another prelude of
-    /// the same prompt, an Engine global, or a reserved name already
-    /// holds. The failure happens when the first section VM that installs
-    /// the prelude is set up. For a Pack that the run's prompt declares,
-    /// that is before the run issues any effect.
+    /// Preludes install after the Engine globals, control globals, and
+    /// coroutine shims, and before `require` and any prompt block. A prelude
+    /// therefore cannot call `require` while installing, while every block and
+    /// every library loaded with `require` can call the globals the preludes
+    /// define.
+    ///
+    /// Installation runs when each section VM for a prompt starts (for the root
+    /// prompt, the first VM starts before any effect is issued). Load failures,
+    /// non-string or invalid UTF-8 global keys, Lua prelude cancel-hook aborts,
+    /// non-preserved native opener errors, and collisions with an earlier
+    /// prelude, a reserved name, or any non-`nil` raw-bound `_G` global fail
+    /// the run with `ErrorCode::LuaRuntime` (check the cancel handle after
+    /// `ErrorCode::LuaRuntime` to distinguish cancellation). Native openers
+    /// preserve `ErrorCode::Canceled`, `ErrorCode::LuaQuota`, and
+    /// `ErrorCode::Internal`, and Rust panics report `ErrorCode::Internal`.
     #[must_use]
     pub fn with_preludes(mut self, preludes: Vec<Prelude>) -> RunParams {
         self.preludes = preludes;
         self
     }
 
-    /// Sets the caller's role map, which fills the run's five model roles
-    /// (`default`, `strong`, `small`, `fast` and `creative`) when the run
-    /// is built.
+    /// Sets the role map used to populate the five model roles (`default`,
+    /// `strong`, `small`, `fast`, and `creative`) when the run is built.
     ///
-    /// A role's model is its own entry in `models`, else the `default`
-    /// entry, so one entry for `default` fills all five roles. Every prompt
-    /// gets all five roles, whether or not it declares them. A role's
-    /// declared `thinking` requirement turns thinking on or off for the
-    /// rounds that role makes in the sections of the prompt that declares
-    /// it.
+    /// When `default` is present or when [`Self::with_deferred_models`] or
+    /// [`Self::with_model_decisions`] is set, each role takes its own entry
+    /// from `models` when present and otherwise falls back to `default`, so a
+    /// single `default` entry fills all five roles; every prompt receives all
+    /// five roles whether or not it declares them. A role's declared `thinking`
+    /// requirement enables or disables thinking for rounds that role makes in
+    /// sections of that prompt.
     ///
-    /// A fresh run's first step checks the `min_context` and `thinking`
-    /// requirements of each role that the prompt, or a prompt it links,
-    /// declares against the info of the model that fills the role, and
-    /// fails the run naming each one that falls short, with the required
-    /// and actual values.
+    /// On a fresh run, the first [`Run::step`](super::Run::step) checks each
+    /// declared role's `min_context` and `thinking` requirements across the
+    /// root prompt and its linked prompts against the filling model, failing
+    /// with `ErrorCode::RequirementsUnmet` and naming each shortfall (with
+    /// required and actual values for `min_context` and fixed `thinking`
+    /// capabilities, or the validation error otherwise).
     ///
-    /// On a fresh run an empty `models` skips these checks and model rounds
-    /// fail at run time. A nonempty map must include `default`. During
-    /// playback, [`Self::with_deferred_models`] allows a partial or empty
-    /// map; an unresolved role keeps its requirements for live dispatch.
+    /// Without [`Self::with_deferred_models`] or [`Self::with_model_decisions`],
+    /// an empty `models` map leaves the role set empty and skips those startup
+    /// checks (model rounds then fail at run time), while a nonempty map
+    /// lacking `default` fails the first step with
+    /// `ErrorCode::RequirementsUnmet`. For replay, combine this with
+    /// [`Self::with_deferred_models`] to allow a partial or empty map while
+    /// keeping role requirements attached for live dispatch. Use
+    /// [`Self::with_catalog`] separately to control what `models.available`
+    /// exposes to Lua.
     #[must_use]
     pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
         self.models = models;
         self
     }
 
-    /// Treat the supplied roles as a partial local view. The caller must
-    /// bind and validate each live request before sending it. Use this for
-    /// replay even if the history supplies only recorded answers.
+    /// Treats the supplied role map as a partial local view and defers role
+    /// binding checks until live dispatch.
+    ///
+    /// Call this for replay even when the history stores only recorded answers.
+    /// Startup skips `min_context`, `thinking`, and missing-`default` refusals
+    /// while keeping each role's prompt requirements attached (including the
+    /// largest `min_context` across the root and linked prompts). The caller
+    /// must bind and validate every live request before sending it.
     #[must_use]
     pub fn with_deferred_models(mut self) -> RunParams {
         self.resolution.deferred = true;
         self
     }
 
-    /// Records or replays each task's model-dependent checks and Lua model
-    /// observations (`models.available`, handle reads, and `sys.model`) before
-    /// dispatch. During playback, recorded observations replay up to each
-    /// task's cutoff, while new reads inspect the current catalog; role
-    /// requirements are checked when the caller binds new work. An undecodable
-    /// outcome notifies [`ModelDecisions::invalid_outcome`] and interrupts
-    /// only the affected run through its private child cancel handle. The
-    /// caller must rebind resumed requests before sending them to a deployment.
+    /// Attaches a [`ModelDecisions`] stream to record or replay each task's
+    /// model-dependent checks and Lua observations (`models.available`,
+    /// `models.current`, handle reads, and `sys.model`) before dispatch.
+    ///
+    /// During playback, recorded observations replay up to each task's cutoff
+    /// while new reads inspect the current catalog; role requirements are
+    /// checked when the caller binds new work. If a recorded outcome fails to
+    /// decode, the Engine returns `ErrorCode::RecorderFailed`, notifies
+    /// [`ModelDecisions::invalid_outcome`], and permanently cancels the run's
+    /// private child cancel handle (leaving caller-held handles unchanged).
+    /// Retrying after a corrupt outcome is unsafe because `invalid_outcome` has
+    /// fired and the stream may have advanced. The caller must rebind resumed
+    /// requests before sending them to a deployment.
     #[must_use]
     pub fn with_model_decisions(mut self, decisions: Arc<dyn ModelDecisions>) -> RunParams {
         self.resolution.decisions = Some(decisions);
         self
     }
 
-    /// Sets the catalog of models `models.available` exposes to Lua during
-    /// the run.
+    /// Sets the [`ModelCatalog`] exposed to Lua via `models.available` during
+    /// the run, defaulting to [`ModelCatalog::empty`].
+    ///
+    /// Choose [`Self::with_models`] to bind the five model roles used for
+    /// inference rounds; this method controls only the catalog list Lua can
+    /// inspect.
     #[must_use]
     pub fn with_catalog(mut self, catalog: ModelCatalog) -> RunParams {
         self.catalog = catalog;
@@ -320,51 +373,58 @@ impl fmt::Debug for RunParams {
     }
 }
 
-/// Resource limits for one run.
+/// Resource limits enforced across one run.
 ///
-/// The defaults are built-in constants and are safe to use as they are. A
-/// caller changes one by setting its field:
-/// `let mut limits = RunLimits::default(); limits.max_concurrency = n;`.
+/// The defaults from [`RunLimits::default`] are safe for ordinary runs. Because
+/// this struct is `#[non_exhaustive]`, start from [`RunLimits::default`] and
+/// update individual fields (for example,
+/// `let mut limits = RunLimits::default(); limits.max_concurrency = n;`), then
+/// pass the result to [`RunParams::with_limits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RunLimits {
-    /// The default maximum number of tool iterations per `models.loop` call.
+    /// Default maximum number of tool iterations per `models.loop` call.
     ///
-    /// A tool iteration is one model round of such a call; `models.infer`
-    /// rounds do not count. A prompt's frontmatter `max_tool_iterations`
-    /// field overrides this default for that prompt, and
-    /// [`tool_iterations_ceiling`](Self::tool_iterations_ceiling) caps
-    /// both.
+    /// One tool iteration equals one model round inside `models.loop`;
+    /// `models.infer` rounds do not count. A prompt's frontmatter
+    /// `max_tool_iterations` overrides this default for that prompt, and
+    /// [`Self::tool_iterations_ceiling`] caps both values. Defaults to 24.
     pub max_tool_iterations: NonZeroU32,
-    /// The most tool iterations any `models.loop`
-    /// call may run, whatever the prompt's
-    /// `max_tool_iterations` declares; it caps
-    /// `max_tool_iterations` too. The default is
-    /// 1000, the most a prompt may declare.
-    pub tool_iterations_ceiling: NonZeroU32,
-    /// The run's concurrency ceiling: the most tasks the scheduler admits
-    /// at once across the whole run.
+    /// Hard upper bound on tool iterations for any `models.loop` call in the
+    /// run.
     ///
-    /// A chain's `tasks.concurrency` call sets its own limit, clamped to its
-    /// enclosing chain's limit, and this ceiling is the root's. Each spawned
-    /// task counts against its owner's limit and every ancestor's, so limits
-    /// nest: a fanout started inside one arm of another fanout runs within
-    /// that arm's remaining share.
+    /// Clamps both [`Self::max_tool_iterations`] and any prompt's frontmatter
+    /// `max_tool_iterations`. Defaults to `MAX_TOOL_ITERATIONS` (1000), the
+    /// highest value a prompt may declare.
+    pub tool_iterations_ceiling: NonZeroU32,
+    /// Maximum number of tasks the scheduler admits concurrently across the
+    /// whole run.
+    ///
+    /// This value is the root chain's limit. A chain calling
+    /// `tasks.concurrency` sets its own limit clamped to its enclosing chain's
+    /// limit, so nested fanouts share their parent's remaining allowance.
+    /// Defaults to 8.
     pub max_concurrency: NonZeroUsize,
-    /// The most tasks the run holds idle after a
-    /// reply. One more reply closes another, its
-    /// latest reply its result: the one idle longest
-    /// that owns no live task, or else the one idle
-    /// longest. Defaults to 8.
+    /// Maximum number of idle tasks kept open after a task replies.
+    ///
+    /// When a reply leaves more than this many tasks idle, the scheduler closes
+    /// one other idle task (not the task that just replied), preferring the
+    /// longest-idle task that owns no live task, or else the longest-idle task
+    /// overall. Closing abandons any tasks it still owns and reports
+    /// `Event::TaskSucceeded` with its latest reply as its result. Defaults
+    /// to 8.
     pub max_idle_tasks: NonZeroUsize,
-    /// The memory ceiling for each Lua virtual machine, in bytes.
+    /// Per-VM memory ceiling in bytes for each Lua virtual machine created
+    /// during the run.
+    ///
+    /// Applied independently to every section VM rather than summed across the
+    /// run. Defaults to 64 MiB.
     pub lua_memory_bytes: NonZeroUsize,
 }
 
 impl Default for RunLimits {
-    /// Returns limits with the default values: 24 tool iterations under a
-    /// ceiling of 1000, 8 concurrent tasks, 8 idle tasks, and 64 MiB of Lua
-    /// memory.
+    /// Returns the default limits: 24 tool iterations under a ceiling of 1000,
+    /// 8 concurrent tasks, 8 idle tasks, and 64 MiB of memory per Lua VM.
     fn default() -> RunLimits {
         RunLimits {
             max_tool_iterations: const { NonZero::new(24).unwrap() },

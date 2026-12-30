@@ -1,16 +1,28 @@
-//! The synchronous cancellation handle the Engine observes.
+//! A synchronous, tree-structured cancellation flag that the Engine polls
+//! and callers can also await.
 //!
-//! The Engine is a pure state machine, so it polls a flag between chain
-//! steps and from the Lua instruction hook rather than awaiting a
-//! cancellation; the caller sets that flag from whichever thread it likes.
-//! [`CancelHandle`] is that flag, arranged as a tree so a caller that runs
-//! several runs can give each one a child of a shared parent, and cancel
-//! them together or one at a time. Every task of a run shares the run's
-//! handle; `tasks.cancel` stops a single task.
+//! Because the Engine is a pure state machine, it checks a flag between
+//! chain steps and from the Lua instruction hook rather than awaiting a
+//! cancellation future. [`CancelHandle`] is that flag: the caller cancels
+//! it from any thread, arranges handles in a parent-child tree to cancel
+//! runs together or individually, and awaits [`CancelHandle::canceled`]
+//! when async code needs to wait on the same signal instead of polling on
+//! a timer.
 //!
-//! This is the handle the Engine's `RunParams` holds. A caller that must
-//! wait on the flag itself awaits [`CancelHandle::canceled`], a std-only
-//! future the cancel itself wakes, in place of a timer that polls the flag.
+//! Reach for this module when canceling an entire run or a group of runs
+//! (for example, passing a handle to `RunParams::with_cancel` and keeping
+//! a clone to trigger it). Pick something else for finer-grained stops:
+//!
+//! - To stop a single task inside a run, use `tasks.cancel` in Lua; every
+//!   task in a run shares that run's handle.
+//! - To abort one non-withdrawn awaited effect without tearing down the
+//!   run, answer it with `EffectAnswer::Dropped`, which resumes its chain
+//!   with `ErrorCode::Canceled` while leaving the handle clear (except
+//!   `VfsAsker::Tool`, which leaves the tool call open). See `Run::resume`
+//!   for the full rule.
+//!
+//! A caller that already cancels through another async token bridges it
+//! by calling [`CancelHandle::cancel`] when that token fires.
 
 use std::fmt;
 use std::future::Future;
@@ -26,33 +38,47 @@ mod tests;
 /// The source of each [`Canceled`]'s registration key.
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
 
-/// A cloneable cancellation flag in a parent-child tree.
+/// A cloneable handle to one cancellation flag in a parent-child tree.
 ///
-/// # Semantics
+/// Use a `CancelHandle` to signal cancellation from any thread, poll it
+/// cheaply in synchronous loops (such as the Engine's step loop and Lua
+/// instruction hook), or hand out scoped child handles for individual runs.
 ///
-/// - **Shared state.** [`Clone`] produces another handle over the *same*
-///   flag. Canceling any clone cancels every clone.
-/// - **Downward propagation.** [`child`](Self::child) mints a handle that
-///   reports canceled when its own flag is set *or* any ancestor's is. A
-///   child's cancel reaches only that child and its descendants. Children
-///   nest to any depth. A child minted after its parent is canceled starts
-///   canceled.
-/// - **Idempotent and permanent.** Repeated calls to
-///   [`cancel`](Self::cancel) have the effect of one, and once
-///   [`is_canceled`](Self::is_canceled) returns `true`, it always returns
-///   `true`.
-/// - **Upward links.** A child holds its parent, and every link points
-///   upward. The links form a tree, and dropping a handle just releases its
-///   reference.
-/// - **Awaitable.** [`canceled`](Self::canceled) returns a future that
-///   the cancel wakes, for a caller that waits on the flag alongside other
-///   event sources. Checking the flag stays a plain read. Each waiter
-///   stores one waker on every node up its chain. A cancel drops the
-///   wakers it fires, and a waiter removes its own when it is dropped.
+/// # Behavior
 ///
-/// Reading walks the ancestor chain, one atomic load per level. The chain is
-/// as deep as the caller built it with [`CancelHandle::child`], so a check
-/// from the Engine's Lua instruction hook stays a handful of loads.
+/// - **Shared state.** [`Clone`] returns another handle to the same flag,
+///   so canceling any clone cancels every clone of that node.
+/// - **Downward propagation.** [`child`](Self::child) creates a handle that
+///   reports canceled when its own flag or any ancestor's flag is set.
+///   Canceling a child affects only that child and its descendants, leaving
+///   parents and siblings active. Children nest to any depth, and a child
+///   created after its parent is canceled starts canceled.
+/// - **One-way and repeatable.** Calling [`cancel`](Self::cancel) multiple
+///   times has the effect of one call. Once
+///   [`is_canceled`](Self::is_canceled) returns `true`, it returns `true`
+///   on every later call.
+/// - **Awaitable.** [`canceled`](Self::canceled) returns a [`Canceled`]
+///   future that wakes directly on cancel so async callers can select over
+///   it alongside other event sources.
+/// - **Ownership and cleanup.** Each child retains its parent link, and
+///   dropping a handle releases its reference. Deep chains drop iteratively
+///   so releasing a long branch stays within the caller's stack.
+///
+/// # Performance and caller duties
+///
+/// Checking cancellation is lock-free and performs up to one atomic acquire
+/// load per level from this handle up to the root, stopping at the first
+/// canceled node. Keep the tree shallow when polling from hot paths such
+/// as a Lua instruction hook.
+///
+/// The handle manages thread safety, downward propagation, waker cleanup,
+/// and iterative drops automatically. The caller keeps its own clone to
+/// trigger cancellation and bridges any external cancellation token by
+/// calling [`cancel`](Self::cancel).
+///
+/// [`Default`] returns an uncanceled root handle equivalent to
+/// [`new`](Self::new). [`fmt::Debug`] formats `canceled` (the effective
+/// state, including ancestors) and `depth` (hops to the root).
 #[derive(Clone, Default)]
 pub struct CancelHandle {
     inner: Arc<Node>,
@@ -131,13 +157,28 @@ impl Node {
     }
 }
 
-/// A future that completes when the handle it came from reports canceled.
+/// A future that completes when its [`CancelHandle`] (or any ancestor) is
+/// canceled.
 ///
-/// Returned by [`CancelHandle::canceled`]. The future is `Unpin` and owns
-/// its handle, so the caller can hold it across awaits or select over it
-/// alongside other event sources. Each registered node can wake the waiter:
-/// canceling a child and its parent can wake it twice before the next poll.
-/// Completion releases the registrations even if the future stays alive.
+/// Created by [`CancelHandle::canceled`]. Use it in async code to await or
+/// select over cancellation alongside other event sources instead of
+/// polling on a timer.
+///
+/// A `Canceled` owns a clone of the handle it came from and is [`Unpin`],
+/// so the caller can hold it across awaits or poll it directly. While
+/// incomplete, each poll registers the latest waker on every node up the
+/// handle's chain before checking cancellation; once the handle reports
+/// canceled, it drops both its registrations and its cloned handle before
+/// returning `Poll::Ready(())`. Each `Canceled` uses its own registration
+/// key, so dropping one of two waiters polled by the same task leaves the
+/// other registered.
+///
+/// Dropping an incomplete future automatically removes its registrations
+/// from every node. Letting it complete does the same, even while the
+/// caller keeps holding the completed future afterward. Polling it again
+/// after `Poll::Ready(())` keeps returning `Poll::Ready(())`. Because each
+/// ancestor node wakes waiters independently, canceling both a child and an
+/// ancestor before the next poll can wake the task more than once.
 #[derive(Debug)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Canceled {
@@ -166,6 +207,10 @@ impl Drop for Waiter {
 impl Future for Canceled {
     type Output = ();
 
+    /// While incomplete, registers `cx.waker()` on every node up the chain
+    /// before checking cancellation. When canceled, drops its registrations
+    /// and handle clone before returning `Poll::Ready(())`, and keeps
+    /// returning `Poll::Ready(())` on every later poll.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let state = self.get_mut();
         let Some(waiter) = &state.waiter else {
@@ -187,22 +232,31 @@ impl Future for Canceled {
 }
 
 impl CancelHandle {
-    /// Creates a root handle with its flag clear.
+    /// Creates an uncanceled root handle independent of every other handle.
     ///
-    /// The returned handle is independent of any other until it is cloned
-    /// or given children.
+    /// Equivalent to [`Default::default`]. Use `new` to start a fresh
+    /// cancellation tree; use [`Clone`] to share an existing flag or
+    /// [`child`](Self::child) to branch from one.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Returns a new child handle that reports canceled when this handle or
-    /// any ancestor is canceled. A cancel on the child reaches only the
-    /// child and its descendants.
+    /// Creates a child handle that reports canceled when this handle or any
+    /// ancestor is canceled.
     ///
-    /// The usual pattern gives each of several runs a child of one parent
-    /// handle, so canceling the parent stops them all. Every task of a run
-    /// shares that run's handle; `tasks.cancel` stops a single task.
+    /// Canceling the returned child affects only that child and its
+    /// descendants, leaving this handle, its ancestors, and other children
+    /// active. Choose
+    /// `child` over [`Clone`] when a sub-operation or run needs its own
+    /// stop switch under a shared parent. If this handle is already
+    /// canceled, the new child starts canceled.
+    ///
+    /// In typical Engine usage, each run receives a child of one shared
+    /// parent so canceling the parent stops them all; every task inside a
+    /// run shares that run's handle, and `tasks.cancel` stops a single task.
+    /// Because [`is_canceled`](Self::is_canceled) walks up to the root, keep
+    /// nesting shallow on hot polling paths.
     #[must_use]
     pub fn child(&self) -> CancelHandle {
         CancelHandle {
@@ -214,11 +268,19 @@ impl CancelHandle {
         }
     }
 
-    /// Marks this handle (and every clone and descendant) canceled and
-    /// wakes every [`canceled`](Self::canceled) future waiting on it or
+    /// Permanently marks this handle (along with all clones and descendants)
+    /// canceled and wakes every [`Canceled`] future waiting on this node or
     /// on a descendant.
     ///
-    /// Idempotent and permanent.
+    /// Safe to call from any thread and safe to repeat: later calls have
+    /// the effect of the first, and ancestors and siblings stay active.
+    /// Registered wakers are drained under the node's lock and invoked after
+    /// releasing it, so a waker can safely touch this handle without
+    /// deadlocking.
+    ///
+    /// Calling `cancel` only flips the flag and wakes waiters. For an
+    /// Engine run, teardown happens on subsequent steps once the Engine
+    /// observes the flag.
     pub fn cancel(&self) {
         self.inner.canceled.store(true, Ordering::Release);
         let wakers = std::mem::take(
@@ -233,11 +295,18 @@ impl CancelHandle {
         }
     }
 
-    /// Returns a future that completes when this handle reports canceled.
+    /// Returns a [`Canceled`] future that completes when this handle reports
+    /// canceled.
     ///
-    /// The future is ready on its first poll if the handle is already
-    /// canceled. Otherwise it completes when a cancel lands on this handle
-    /// or on an ancestor, and that cancel wakes it.
+    /// Choose `canceled` in async code that waits on cancellation alongside
+    /// other futures; choose [`is_canceled`](Self::is_canceled) for
+    /// synchronous loops and hooks that only need an immediate snapshot.
+    ///
+    /// The returned future owns a clone of this handle and registers before
+    /// reading the flag on each poll, preventing lost wakeups when
+    /// [`cancel`](Self::cancel) races with polling. It resolves to `()` on
+    /// its first poll if this handle is already canceled, and cleans up its
+    /// registrations automatically on completion or drop.
     pub fn canceled(&self) -> Canceled {
         Canceled {
             waiter: Some(Waiter {
@@ -247,11 +316,15 @@ impl CancelHandle {
         }
     }
 
-    /// Returns whether [`cancel`](Self::cancel) has been called on this
+    /// Returns `true` if [`cancel`](Self::cancel) has been called on this
     /// handle, any clone, or any ancestor.
     ///
-    /// Monotonic: once it returns `true`, it returns `true` on every later
-    /// call.
+    /// Choose `is_canceled` for cheap, lock-free checks in synchronous code
+    /// such as the Engine's step loop or Lua instruction hook; choose
+    /// [`canceled`](Self::canceled) when async code needs to wait for a
+    /// change. It performs up to one atomic acquire load per level from
+    /// this handle up to the root, stopping at the first canceled node.
+    /// Once it returns `true`, every later call returns `true`.
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.inner.is_canceled()

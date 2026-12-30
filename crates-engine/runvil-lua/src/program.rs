@@ -1,4 +1,19 @@
-//! Compiled Lua chunks: bytecode compilation with or without debug info and chunk-line to prompt-line mapping.
+//! Compiled Lua 5.5 programs and chunk-line to prompt-line diagnostic mapping.
+//!
+//! Reach for [`LuaProgram`] when you need to compile a prompt block or an
+//! embedded Engine Lua chunk once in memory and load it into one or more
+//! process-local [`mlua::Lua`] VMs without executing it at compile time.
+//! Compiled programs retain their original source for diagnostics. Prompt
+//! blocks keep chunk-relative Lua positions aligned with prompt-source line
+//! numbers, while embedded chunks use line 1 and `@`-prefixed file paths.
+//!
+//! Pick a different module for other stages of the lifecycle: `runvil-prompt`
+//! parses prompt files and compiles their `lua` fences into [`LuaProgram`]
+//! values for you (reach for [`LuaProgram::compile`] directly only when
+//! compiling standalone blocks outside `Prompt::parse`). Use
+//! [`SectionVm::start_block_coro`](crate::SectionVm::start_block_coro) to
+//! execute a compiled prompt block inside a sandboxed VM with cancellation,
+//! coroutine yielding, and runtime error mapping.
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
@@ -295,56 +310,84 @@ struct LuaProgramInner {
     source_line: NonZeroU32,
 }
 
-/// Compiled Lua 5.5 source that can be loaded into multiple process-local VMs.
+/// A compiled Lua 5.5 chunk ready to load into one or more process-local VMs.
 ///
-/// A program retains its original source for diagnostics and stores bytecode
-/// produced once by Lua 5.5. The bytecode is an in-memory implementation detail:
-/// it is not a stable or portable serialization format and must not be persisted.
+/// One instance wraps an `Arc` holding the original source text, in-memory
+/// bytecode compiled once by Lua 5.5, and positional metadata for diagnostics.
+/// Cloning a `LuaProgram` shares that allocation instead of copying source or
+/// bytecode, making it cheap to reuse across section VMs.
 ///
-/// Compilation does not execute the source. Loading a program ([`load`](Self::load))
-/// creates a function in the supplied VM but likewise does not call it.
+/// Build a prompt block with [`compile`](Self::compile) or a crate-embedded
+/// Engine chunk with [`compile_internal`](Self::compile_internal). Neither
+/// constructor runs the Lua code, and [`load`](Self::load) only materializes a
+/// function in the supplied VM without calling it. The bytecode is strictly an
+/// in-memory implementation detail: it is neither stable nor portable across
+/// builds or processes and must not be persisted.
 ///
 /// # Sensitivity
-/// A program retains the author's original prompt Lua source verbatim, and
-/// [`source`](Self::source) exposes it. Prompt source can embed
-/// author-sensitive material (system instructions, embedded credentials in a
-/// poorly written prompt, private policy text), so treat the value returned by
-/// [`source`](Self::source) as sensitive: it is a full-fidelity diagnostic
-/// accessor, not a value to log at info level, echo to untrusted sinks, or place
-/// in a model-facing message. [`location`](Self::location) and
-/// [`source_line`](Self::source_line) are safe positional metadata (a display
-/// name and a line number) and hold no source text. The crate itself never logs the
-/// retained source.
+///
+/// A program retains its original source verbatim and exposes it through
+/// [`source`](Self::source). Prompt Lua source can contain sensitive material
+/// such as system instructions, private policy text, or accidentally embedded
+/// credentials, so treat [`source`](Self::source) as a diagnostic-only value:
+/// do not log it at info level, echo it to untrusted sinks, or include it in a
+/// model-facing message. [`location`](Self::location) and
+/// [`source_line`](Self::source_line) hold only positional metadata and no
+/// source text. This crate never logs the retained source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LuaProgram {
     inner: Arc<LuaProgramInner>,
 }
 
 impl LuaProgram {
-    /// Compiles `source` as Lua 5.5 bytecode without executing it.
+    /// Compiles a prompt Lua block into Lua 5.5 bytecode without executing it.
     ///
-    /// `location` identifies the source region in diagnostics, and `file`
-    /// is the prompt file the region is in. The chunk
-    /// itself compiles under the name `line {source_line}`, which Lua
-    /// renders as `[string "line 120"]`: no two blocks of one prompt start
-    /// on the same line, and the name never reaches the length at which Lua
-    /// cuts it. The wrapper captures the Engine's marker and calls the
-    /// block with zero arguments. A guard keeps the author's frame on the
-    /// stack for a call in a top-level `return`. Only a block that runs
-    /// off its end returns the marker. The source is checked first, so a failure
-    /// reads as it does for the source alone, and no line of the block
-    /// moves. [`source`](Self::source) is the source as given.
+    /// Choose this for author-written prompt blocks; choose
+    /// [`compile_internal`](Self::compile_internal) for Lua source embedded in
+    /// the Engine crate itself.
+    ///
+    /// Supply the raw block `source`, the prompt `file` path for error
+    /// locations, a human-readable `location` label (such as a section prologue
+    /// name), and the 1-based `source_line` where the block begins. When
+    /// multiple blocks from the same prompt share a VM's error mapping, give
+    /// each block a distinct `source_line` so its generated chunk name
+    /// (`line {source_line}`) uniquely identifies it during line rewriting.
+    ///
+    /// What happens automatically:
+    ///
+    /// - The source is first syntax-checked on its own in a fresh, temporary
+    ///   VM with only `string`, `table`, `math`, and `utf8` loaded, so constructs
+    ///   like `end do` fail as written rather than closing the wrapper block.
+    /// - Valid source is wrapped so it receives zero varargs, adds a
+    ///   to-be-closed tail-call guard (`local {marker}_site <close> = nil;`)
+    ///   that prevents tail-call elimination so top-level `return` calls keep
+    ///   their traceback line numbers on the stack, and returns its first
+    ///   argument only when execution runs off the end of the block. The
+    ///   prefix stays on line 1 so `source` starts on line 1, and the trailer
+    ///   starts on a fresh line after `source` (so a trailing comment cannot
+    ///   swallow it), keeping chunk-relative line numbers aligned with
+    ///   `source`.
+    /// - The generated chunk name `line {source_line}` is at most 15 bytes,
+    ///   staying short enough that Lua never truncates it in diagnostics.
+    /// - [`source`](Self::source) retains the unwrapped `source` as passed.
     ///
     /// # Errors
-    /// Returns a `LuaCompile` failure when `source` is not syntactically
-    /// valid, or compiles alone and exceeds one of Lua's limits inside the
-    /// wrapper: its message names the region and holds the Lua
-    /// diagnostic, its `Section` fact names the region, it is located on
-    /// the line of `file` the diagnostic names, and its author prose names
-    /// what failed.
-    /// Returns an `Internal` failure located at this crate's Rust source,
-    /// whose message holds the `mlua` error's text, if the temporary
-    /// compiler VM cannot be created.
+    ///
+    /// Compilation runs inside a disposable VM and leaves caller state
+    /// unchanged, so retrying after fixing `source` is safe.
+    ///
+    /// - Returns [`ErrorCode::LuaCompile`](runvil_types::ErrorCode::LuaCompile)
+    ///   when `source` fails to parse as standalone Lua, or when it parses alone
+    ///   but hits a Lua limit (such as parser nesting depth) inside the
+    ///   wrapper. The error message names `location`, `source_line`, and the
+    ///   Lua error text; [`ErrorFact::Section`](runvil_types::ErrorFact::Section)
+    ///   records `location`; the span points at the diagnostic's mapped line in
+    ///   `file` (falling back to `source_line` if the diagnostic names no line
+    ///   or the addition overflows `u32`); and the prose summarizes the failure
+    ///   for the author.
+    /// - Returns [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal)
+    ///   located at this crate's Rust source if the temporary compiler VM
+    ///   cannot be created.
     pub fn compile(
         source: &str,
         file: &str,
@@ -382,47 +425,95 @@ impl LuaProgram {
         })
     }
 
-    /// Compiles one of the crate's embedded Lua chunks.
+    /// Compiles a crate-embedded Engine Lua chunk without wrapping or executing it.
     ///
-    /// Internal chunks are crate source, not author prompt source.
-    /// `chunk_name` serves as both the chunk name and the display
-    /// location; an `@`-prefixed name renders as a file path in errors,
-    /// which the line mapper never rewrites. Every embedded chunk is
-    /// included with `include_str!`, so chunk line 1 is file line 1, and
-    /// compiles once in a `LazyLock`; a compile failure is a crate bug
-    /// that each install clones.
+    /// Choose this for Engine-owned Lua shims and helpers; choose
+    /// [`compile`](Self::compile) for author-written prompt blocks that need
+    /// prompt-line mapping and ran-off-end detection.
+    ///
+    /// Embedded chunks follow three conventions:
+    ///
+    /// - **Embed:** supply `source` via `include_str!` so chunk line 1 matches
+    ///   file line 1.
+    /// - **`@`-name:** pass `chunk_name` prefixed with `@` so Lua renders it
+    ///   verbatim as a file path instead of `[string "..."]`. `chunk_name` is
+    ///   used as both the chunk name and [`location`](Self::location), is not
+    ///   rewritten by prompt-line mapping when prefixed with `@`, and should
+    ///   stay at most 59 bytes after the `@` so Lua prints the full name
+    ///   without truncating it.
+    /// - **Compile once:** initialize each embedded chunk once inside a
+    ///   [`LazyLock`](std::sync::LazyLock) and clone the resulting `LuaProgram`
+    ///   on each install. A failure here is a crate bug rather than an author
+    ///   error.
+    ///
+    /// Compilation keeps full debug info (chunk name, line numbers, and
+    /// local/upvalue names), sets [`source_line`](Self::source_line) to
+    /// [`NonZeroU32::MIN`], and compiles in a temporary VM with only `string`,
+    /// `table`, `math`, and `utf8` loaded.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the temporary compiler VM cannot be
-    /// created or the source fails to compile.
+    ///
+    /// Returns [`ErrorCode::LuaRuntime`](runvil_types::ErrorCode::LuaRuntime)
+    /// if the temporary compiler VM cannot be created or if `source` fails to
+    /// compile. Nothing is executed and no caller state is modified.
     pub fn compile_internal(source: &str, chunk_name: &str) -> Result<Self> {
         Self::compile_embedded(source, chunk_name, false)
     }
 
-    /// Returns the original Lua source retained for diagnostics.
+    /// Returns the original, unwrapped Lua source retained for diagnostics.
+    ///
+    /// For programs built with [`compile`](Self::compile), this is the exact
+    /// author text before the to-be-closed tail-call guard and ran-off wrapper
+    /// were added.
+    /// Because prompt source may contain sensitive text, treat the returned
+    /// slice as diagnostic-only material: do not log it at info level, forward
+    /// it to untrusted sinks, or place it in model-facing messages.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.inner.source
     }
 
-    /// Returns the 1-based prompt-source line where this Lua region begins.
+    /// Returns the 1-based line number where this Lua region begins.
+    ///
+    /// For [`compile`](Self::compile), this is the prompt-source line supplied
+    /// at compile time. For [`compile_internal`](Self::compile_internal), this
+    /// is always [`NonZeroU32::MIN`] (line 1). This is safe positional metadata
+    /// with no source text.
     #[must_use]
     pub fn source_line(&self) -> NonZeroU32 {
         self.inner.source_line
     }
 
-    /// Loads the compiled function into `lua` without executing it.
+    /// Loads this program's bytecode into `lua` as a callable function without
+    /// running it.
     ///
-    /// The bytecode is loaded only into a VM in the same process and is never
-    /// exposed as a persistence format. A prompt block's wrapper returns
-    /// its first argument when the block runs off its end, so a caller that needs to
-    /// tell that from a `return` calls it with the Engine's marker, as
+    /// The bytecode is valid only inside the same process and is never meant
+    /// for persistence. The returned [`Function`](mlua::Function) uses `lua`'s
+    /// default environment.
+    ///
+    /// For a prompt block compiled with [`compile`](Self::compile), prefer
     /// [`SectionVm::start_block_coro`](crate::SectionVm::start_block_coro)
-    /// does.
+    /// rather than calling the loaded function yourself. The compiled wrapper
+    /// returns its first argument only when the block runs off its end (and
+    /// returns the block's own values on an explicit `return`, including
+    /// `return` with no values or `return nil`). `start_block_coro` supplies
+    /// the Engine's private ran-off marker automatically, attaches the
+    /// cancellation hook, and maps runtime errors. If you invoke a
+    /// `compile`-built function directly without that private marker, running
+    /// off the end cannot be reliably distinguished from `return nil` (or
+    /// `return <arg>` if you pass an argument).
+    ///
+    /// For an Engine chunk compiled with
+    /// [`compile_internal`](Self::compile_internal), there is no wrapper, so
+    /// the returned function runs `source` directly with whatever arguments you
+    /// pass.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the VM rejects the internally
-    /// compiled bytecode.
+    ///
+    /// Returns [`ErrorCode::LuaRuntime`](runvil_types::ErrorCode::LuaRuntime)
+    /// if `lua` rejects the in-memory bytecode. Loading does not execute the
+    /// chunk, so `lua`'s globals remain untouched and retrying in a compatible
+    /// VM is safe.
     pub fn load(&self, lua: &Lua) -> Result<Function> {
         lua.load(self.inner.bytecode.as_slice())
             .into_function()
@@ -524,8 +615,12 @@ impl LuaProgram {
         authored_at(failure, file, line, what.as_deref().map(failure_text))
     }
 
-    /// Display location recorded at compile time (parser location string),
-    /// the name mapped runtime errors give this chunk.
+    /// Returns the display location recorded at compile time for diagnostics.
+    ///
+    /// Mapped runtime errors use this label to identify the chunk: it is the
+    /// `location` string passed to [`compile`](Self::compile), or the
+    /// `chunk_name` passed to [`compile_internal`](Self::compile_internal).
+    /// This is safe positional metadata with no source text.
     #[must_use]
     pub fn location(&self) -> &str {
         &self.inner.location

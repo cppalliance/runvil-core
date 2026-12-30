@@ -1,19 +1,30 @@
-//! The fanout collection's member enumeration and the item renderer, the
-//! two captures the `fanout` shim runs over.
+//! Deterministic member enumeration and item rendering for `tasks.fanout`.
 //!
-//! A section's Lua calls `tasks.fanout(worker, collection)`; the collection
-//! is any Lua table, and the shim spawns one arm per member in a fixed
-//! order. The list comes first, in order: the indices from 1 up to the
-//! first that holds nothing, which [`listed`] counts. Every other entry
-//! follows as a `{ key, value }` pair table, in the order of [`WalkPlace`],
-//! because the order of Lua's own walk depends on the string hash seed and
-//! a fanout's arm order must not. That is the order the Engine's `pairs`
-//! visits the keys in, so the arms of a collection come as a `pairs` loop
-//! over it meets its keys. A member of the list arrives as the arm's
-//! `item` value as itself; a keyed member arrives as the pair table
-//! (`item.key` / `item.value`), and so does an index past a gap, which
-//! comes before every key that is no integer from 1 up. A collection that
-//! is a sealed view enumerates as the table it stands for.
+//! This module backs the two privileged captures installed in the `fanout`
+//! shim: enumerating a collection table into a fixed arm order, and rendering
+//! a fanout item for tool-loop-exhausted stub headings. Outside `runvil-lua`,
+//! the crate root re-exports [`render_item`] and [`append_item`] so prose
+//! substitution can format `{{ item }}` and other JSON values the same way
+//! the shim formats tool-loop-exhausted headings.
+//!
+//! Reach for [`render_item`] or [`append_item`] when inserting a JSON value
+//! into human-readable prompt text or headings where strings should stay
+//! unquoted. Pick JSON encoding (`json.encode` or `serde_json`) instead when
+//! strings must be quoted and escaped for parsing back as JSON. Inside
+//! `runvil-lua`, use the crate-private helpers here when changing how
+//! `tasks.fanout` enumerates a collection; for general deterministic table
+//! ordering outside fanout, reach for `crate::order`.
+//!
+//! For `tasks.fanout`'s `collection` argument, a Lua table with sortable
+//! scalar keys and data values is accepted (a sealed Engine view enumerates
+//! as the table it stands for); functions, userdata, threads, non-finite
+//! number keys, and non-UTF-8 string keys are rejected. The list part
+//! comes first, covering integer indices from 1 up to the first gap counted
+//! by [`listed`], and each list member arrives as the arm's `item` value
+//! itself. Every remaining entry follows as a `{ key, value }` pair table
+//! (`item.key` / `item.value`), including integer keys past a gap, ordered
+//! by [`WalkPlace`] - the same order the Engine's `pairs` visits keys - so
+//! arm order never depends on Lua's hash seed.
 
 use std::fmt;
 
@@ -133,9 +144,32 @@ fn check_member(member: &Value, index: impl fmt::Display) -> Result<()> {
     }
 }
 
-/// Renders a fanout arm's item for prose substitution and stub text:
-/// strings verbatim, numbers and booleans in their natural string form, and
-/// arrays, objects, and null as compact JSON.
+/// Renders a JSON item as human-readable text in a new `String`.
+///
+/// Strings are returned verbatim without surrounding quotes or escaping.
+/// Numbers and booleans use their natural text form, and arrays, objects,
+/// and `null` render as compact JSON with no extra whitespace. This matches
+/// `{{ item }}` prose substitution and `tasks.fanout`'s incomplete-section
+/// stub headings.
+///
+/// Choose `render_item` when you need a standalone owned `String`; choose
+/// [`append_item`] when you already have an output buffer and want to avoid
+/// an extra allocation. Pick `serde_json` serialization instead when strings
+/// must be quoted and escaped as valid JSON.
+///
+/// This function is infallible and renders `serde_json::Value::Null` as
+/// `"null"`; callers that disallow `null` must check `item.is_null()`
+/// beforehand.
+///
+/// ```text
+/// "plain"                      -> plain
+/// 7                            -> 7
+/// 2.5                          -> 2.5
+/// true                         -> true
+/// [7, "x"]                     -> [7,"x"]
+/// {"key": "alpha", "value": 1} -> {"key":"alpha","value":1}
+/// null                         -> null
+/// ```
 #[must_use]
 pub fn render_item(item: &serde_json::Value) -> String {
     let mut out = String::new();
@@ -143,7 +177,22 @@ pub fn render_item(item: &serde_json::Value) -> String {
     out
 }
 
-/// Appends the same text as [`render_item`] directly to an existing buffer.
+/// Appends a JSON item's rendered text directly onto `out`.
+///
+/// Strings are pushed verbatim without surrounding quotes or escaping.
+/// Numbers and booleans use their natural text form, and arrays, objects,
+/// and `null` are written as compact JSON with no extra whitespace. Existing
+/// content in `out` stays intact, and the rendered text is added at the end.
+///
+/// Choose `append_item` when assembling text into an existing buffer, such
+/// as prose substitution; choose [`render_item`] when you need a standalone
+/// owned `String`. Pick `serde_json` serialization instead when strings must
+/// be quoted and escaped as valid JSON.
+///
+/// This function is infallible and appends `"null"` for
+/// `serde_json::Value::Null`; callers that treat `null` as an error must
+/// check `item.is_null()` before calling. Formatting a `serde_json::Value`
+/// into a `String` cannot fail, so `out` always receives the complete item.
 pub fn append_item(out: &mut String, item: &serde_json::Value) {
     use std::fmt::Write as _;
 

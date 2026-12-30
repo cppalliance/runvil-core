@@ -1,4 +1,22 @@
-//! Splits a prompt's YAML frontmatter from its body and models what it declares.
+//! Splits a prompt file's YAML frontmatter from its Markdown body, validates
+//! the header schema, and models the parsed declarations as [`Frontmatter`],
+//! [`RoleRequirements`], and [`MAX_TOOL_ITERATIONS`].
+//!
+//! Reach for this module (private to `runvil-prompt`, with its three public
+//! items re-exported at the crate root) when splitting or decoding frontmatter
+//! and recording top-level key line numbers for diagnostics, or when reading
+//! parsed header declarations through [`Frontmatter`]. Direct [`Deserialize`]
+//! on [`Frontmatter`] lets you inspect standalone YAML header text without a
+//! Markdown body or linked prompts.
+//!
+//! Pick [`Prompt::parse`](crate::Prompt::parse) instead when you need a full
+//! prompt validated, including body sections, compiled Lua fences, and
+//! reachable linked prompts. Pick [`crate::detail::key_line`] to look up a
+//! top-level key's 1-based file line on an already parsed prompt, or
+//! [`crate::detail::accept_args`] and [`crate::detail::accept_args_value`] to
+//! check caller arguments against the parsed `args` declaration. Pick
+//! `runvil-engine` when you are outside the Engine or want to execute a
+//! prompt.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,12 +63,24 @@ struct RawAnnotations {
     open_world: Option<bool>,
 }
 
-/// The requirements a prompt puts on one model role.
+/// Model requirements a prompt declares for one [`ModelRole`] under the
+/// `models:` frontmatter key.
 ///
-/// `min_context` is the smallest context window, in tokens, the model that
-/// fills the role may have. `thinking: true` requires a model that can think
-/// and turns thinking on for the role's requests, and `thinking: false`
-/// requires a model that can run without thinking and turns it off.
+/// Obtain a value through [`Frontmatter::role_requirements`] after parsing a
+/// prompt or deserializing [`Frontmatter`]; there is no public constructor.
+///
+/// In YAML, each role entry maps to a table with optional `min_context` (a
+/// positive integer token count) and optional `thinking` (a boolean). An empty
+/// table such as `fast: {}` still produces a `RoleRequirements` with both
+/// accessors returning `None`; omitting the role leaves
+/// [`Frontmatter::role_requirements`] returning `None`.
+///
+/// # Validation
+///
+/// Deserialization rejects unknown fields (anything other than `min_context`
+/// or `thinking`) and rejects `0`, negative numbers, or out-of-range values
+/// for `min_context`. Parsing does not check available models against these
+/// requirements; the caller enforces them when binding models for a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleRequirements {
@@ -63,15 +93,24 @@ pub struct RoleRequirements {
 }
 
 impl RoleRequirements {
-    /// Returns the minimum context window in tokens, when declared.
+    /// Returns the smallest context window, in tokens, allowed for a model
+    /// filling this role, or `None` when the prompt declares no minimum.
+    ///
+    /// Deserialization guarantees any `Some` value is positive (rejecting `0`,
+    /// negatives, and values outside `u32`). The caller is responsible for
+    /// checking that the bound model meets this minimum before running.
     #[must_use]
     pub fn min_context(&self) -> Option<NonZeroU32> {
         self.min_context
     }
 
-    /// Returns the thinking requirement, when declared: `Some(true)` for a
-    /// model that can think, `Some(false)` for one that can run without
-    /// thinking.
+    /// Returns the thinking requirement for this role, or `None` when the
+    /// prompt leaves it unset.
+    ///
+    /// `Some(true)` requires a model that can think and turns thinking on for
+    /// the role's requests. `Some(false)` requires a model that can run
+    /// without thinking and turns it off. The caller enforces this when
+    /// binding models for a run.
     #[must_use]
     pub fn thinking(&self) -> Option<bool> {
         self.thinking
@@ -123,12 +162,76 @@ where
     u32::deserialize(deserializer).map(Some)
 }
 
-/// The parsed frontmatter of a prompt file.
+/// The validated YAML header of a prompt file, holding its tool metadata,
+/// optional language version and tool-loop cap, required Packs, argument
+/// schema, model role requirements, and listed child prompts.
 ///
-/// Parsing accepts only the keys this schema defines. Any other key, such as
-/// a misspelled or extra one, is a prompt authoring error and fails the parse.
-/// Direct deserialization checks the same Pack ids and listed prompt
-/// names as file parsing.
+/// Most callers obtain a `Frontmatter` from [`Prompt::frontmatter`](crate::Prompt::frontmatter)
+/// after calling [`Prompt::parse`](crate::Prompt::parse), which also checks
+/// the `---` delimiters, parses the Markdown body, compiles every Lua fence,
+/// and loads linked prompts. Deserialize `Frontmatter` directly with `serde`
+/// (for example, from standalone YAML text) when you want to inspect only a
+/// header without loading a prompt body or calling a
+/// [`PromptFinder`](crate::PromptFinder).
+///
+/// ```text
+/// name: summarize
+/// description: Summarize notes into bullet points
+/// runvil: 0
+/// uses: [web]
+/// models:
+///   strong: { min_context: 100000, thinking: true }
+/// ```
+///
+/// # Accepted Keys
+///
+/// Parsing rejects any key outside this list, so a misspelled or extra key
+/// always fails the parse instead of being ignored:
+///
+/// - `name` (required): identifier matching `[A-Za-z][A-Za-z0-9_-]{0,63}`.
+/// - `description` (required): YAML string; decoded line breaks are preserved.
+/// - `title`: optional non-empty, single-line string with no control
+///   characters, no U+2028/U+2029 line separators, and no leading or trailing
+///   whitespace. Omitted or `null` yields `None`.
+/// - `runvil`: optional `u32` Engine major version. Omitting it yields `None`
+///   so non-Runvil files can be inspected; explicit `null` is rejected.
+/// - `max_tool_iterations`: optional integer in `1..=MAX_TOOL_ITERATIONS`.
+///   Omitted or `null` yields `None`.
+/// - `uses`: optional list of [`PackRef`] entries (bare Pack id or
+///   `vendor/name`). Rejects duplicate [`PackId`](runvil_types::PackId) values
+///   across vendors and reserved ids (`adhoc`, `dynamic`, `engine`).
+/// - `args`: optional object JSON Schema subset. When omitted, defaults to
+///   one optional string argument named `text`.
+/// - `models`: optional map from [`ModelRole`] (`default`, `strong`, `small`,
+///   `fast`, `creative`) to [`RoleRequirements`]. Rejects duplicate role keys.
+/// - `prompts`: optional list of non-empty, unique prompt names that this
+///   prompt's Lua may invoke with `execute`.
+/// - `annotations`: optional map of MCP behavior hints (`readOnlyHint`,
+///   `destructiveHint`, `idempotentHint`, `openWorldHint`), each a boolean or
+///   `null`. Rejects unknown or duplicate keys. Omitted, `{}`, and `null`
+///   leave all four hints unset rather than filling MCP defaults.
+///
+/// # Automatic Checks vs. Caller Duties
+///
+/// Both file parsing and direct [`Deserialize`] enforce the schema, value
+/// rules, `uses:` Pack uniqueness and reservation checks, and `prompts:`
+/// non-empty uniqueness checks. Neither enforces the supported `runvil:`
+/// major version (call [`Prompt::check_version`](crate::Prompt::check_version)
+/// before running), checks whether declared Packs are installed, or matches
+/// models against [`RoleRequirements`]. Direct [`Deserialize`] also does not
+/// look up or load listed `prompts:` entries.
+///
+/// # Errors
+///
+/// Direct deserialization returns the deserializer's error with the refusal
+/// message and is safe to retry after fixing the YAML. Through
+/// [`Prompt::parse`](crate::Prompt::parse), failures return
+/// [`ErrorCode::FrontmatterInvalid`](runvil_types::ErrorCode::FrontmatterInvalid)
+/// with source coordinates when available, plus
+/// [`ErrorFact::Reason`](runvil_types::ErrorFact::Reason) (`pack_duplicate`,
+/// `pack_reserved`, `prompt_empty`, `prompt_duplicate`) and
+/// [`ErrorFact::Name`](runvil_types::ErrorFact::Name) for refused `uses:` and
+/// `prompts:` lists (except `prompt_empty`, which omits `Name`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontmatter {
     /// The unified tool metadata built from `name`, `title`, `description`,
@@ -295,7 +398,13 @@ where
         .map(Option::unwrap_or_default)
 }
 
-/// The largest explicit `max_tool_iterations` a prompt may declare.
+/// The largest explicit `max_tool_iterations` count a prompt may declare in
+/// frontmatter.
+///
+/// Parsing rejects `0`, negative numbers, integers larger than `u32`, and any
+/// value greater than this constant, so [`Frontmatter::max_tool_iterations`]
+/// only ever yields `None` or a value in `1..=MAX_TOOL_ITERATIONS`. A caller
+/// executing the prompt may still apply a lower ceiling at runtime.
 pub const MAX_TOOL_ITERATIONS: u32 = 1000;
 
 /// Deserializes the `max_tool_iterations` cap: absent, or a positive count no
@@ -329,71 +438,104 @@ where
 }
 
 impl Frontmatter {
-    /// Returns the prompt's identifier, read from the `name:` key.
+    /// Returns the prompt's identifier from the required `name:` key.
     ///
-    /// The name follows the grammar `[A-Za-z][A-Za-z0-9_-]{0,63}`, so it
-    /// is a valid name for publishing the prompt as a tool.
+    /// Parsing guarantees the string matches `[A-Za-z][A-Za-z0-9_-]{0,63}`, so
+    /// it is a valid tool name when publishing the prompt and is the stable
+    /// identifier reported in events and errors. Choose [`Frontmatter::title`]
+    /// when you want the human-readable display label instead. Returns the
+    /// same slice as `self.tool_info().name()`.
     #[must_use]
     pub fn name(&self) -> &str {
         self.tool.name()
     }
 
-    /// Returns the prompt's description, including line breaks in the decoded YAML string.
+    /// Returns the prompt's description from the required `description:` key.
+    ///
+    /// Line breaks in the decoded YAML string (such as from a literal block
+    /// scalar `|`) are preserved verbatim. Returns the same slice as
+    /// `self.tool_info().description()`.
     #[must_use]
     pub fn description(&self) -> &str {
         self.tool.description()
     }
 
-    /// Returns the prompt's human-readable display name, read from the
-    /// `title:` key, or `None` when the prompt leaves it out.
+    /// Returns the prompt's human-readable display label from the optional
+    /// `title:` key, or `None` when omitted or set to `null`.
     ///
-    /// The title is non-empty, unpadded text on one line, with no control
-    /// characters. [`Frontmatter::name`] stays the identifier that events
-    /// and errors use.
+    /// Parsing guarantees any `Some` value is non-empty, sits on a single line
+    /// with no control characters or U+2028/U+2029 line separators, and has no
+    /// leading or trailing whitespace. The Engine never reads `title`; choose
+    /// [`Frontmatter::name`] for the identifier used in events and errors.
+    /// Returns the same value as `self.tool_info().title()`.
     #[must_use]
     pub fn title(&self) -> Option<&str> {
         self.tool.title()
     }
 
-    /// Returns the Engine major version that the `runvil:` key declares,
-    /// when present.
+    /// Returns the Engine major version declared by the optional `runvil:`
+    /// key, or `None` when the key is omitted.
+    ///
+    /// Presence marks the file as a Runvil prompt; omission lets callers
+    /// inspect non-Runvil files without a parse error, while an explicit
+    /// `null` is rejected during parsing. This accessor does not verify
+    /// compatibility with the current build; call
+    /// [`Prompt::check_version`](crate::Prompt::check_version) before running
+    /// the prompt.
     #[must_use]
     pub fn runvil(&self) -> Option<u32> {
         self.runvil
     }
 
-    /// Returns the declared cap on model round trips in each section's
-    /// tool-call loop.
+    /// Returns the prompt's declared cap on model round trips in each
+    /// tool-call loop (`models.loop`), or `None` when omitted or set to
+    /// `null`.
     ///
-    /// Returns `None` when the prompt omits the cap, so the caller's default
-    /// applies.
+    /// Parsing guarantees any `Some` value is in `1..=MAX_TOOL_ITERATIONS`.
+    /// When `None`, the caller's default run limit applies. A caller executing
+    /// the prompt may still enforce a lower ceiling than the declared value.
     #[must_use]
     pub fn max_tool_iterations(&self) -> Option<NonZeroU32> {
         self.max_tool_iterations
     }
 
-    /// Returns the `uses:` entries, in declaration order.
+    /// Returns the Pack references declared under `uses:`, in declaration
+    /// order, or an empty slice when `uses:` is omitted.
     ///
-    /// Every declared Pack is required, and no two entries share a Pack
-    /// id.
+    /// Every declared Pack is required by the prompt (its prelude installs in
+    /// every section VM). Parsing guarantees no two entries share a
+    /// [`PackId`](runvil_types::PackId) regardless of vendor and no entry uses
+    /// a reserved id (`adhoc`, `dynamic`, or `engine`). Parsing does not check
+    /// whether the Packs are installed; the caller verifies availability
+    /// before running.
     #[must_use]
     pub fn uses(&self) -> &[PackRef] {
         &self.uses
     }
 
-    /// Returns the requirements the prompt declares for `role`, or `None`
-    /// when it does not name the role.
+    /// Returns the [`RoleRequirements`] declared under `models:` for `role`,
+    /// or `None` when the prompt does not list that role.
+    ///
+    /// An empty role entry such as `fast: {}` still returns `Some` with both
+    /// [`RoleRequirements::min_context`] and [`RoleRequirements::thinking`]
+    /// returning `None`. Parsing accepts only the five [`ModelRole`] names
+    /// (`default`, `strong`, `small`, `fast`, `creative`) and rejects
+    /// duplicates and unknown fields. The caller checks these constraints when
+    /// binding models for a run.
     #[must_use]
     pub fn role_requirements(&self, role: ModelRole) -> Option<&RoleRequirements> {
         self.models.get(&role)
     }
 
-    /// Returns the `prompts:` entries, in declaration order: the name of
-    /// each prompt this one lists, as a
-    /// [`PromptFinder`](crate::PromptFinder) finds it. The prompt's Lua
-    /// may run each of them with `execute`, and no other prompt.
+    /// Returns the prompt names listed under `prompts:`, in declaration order,
+    /// or an empty slice when `prompts:` is omitted.
     ///
-    /// No entry is empty, and no two entries are the same name.
+    /// Each entry is the name a [`PromptFinder`](crate::PromptFinder) resolves
+    /// it under; these are the only prompts this prompt's Lua may run with
+    /// `execute`. Parsing guarantees every entry is non-empty and unique. When
+    /// loaded through [`Prompt::parse`](crate::Prompt::parse), reachable
+    /// entries are fetched and compiled transitively; direct [`Deserialize`]
+    /// checks only emptiness and uniqueness without resolving the names.
     #[must_use]
     pub fn prompts(&self) -> &[String] {
         &self.prompts
@@ -401,8 +543,21 @@ impl Frontmatter {
 
     /// Returns the unified [`ToolDescriptor`] built from the prompt's `name`,
     /// `title`, `description`, `args`, and `annotations` declarations.
-    /// [`ToolDescriptor::input_schema`] gives the argument declaration as JSON
-    /// Schema. A prompt without `args` accepts one optional string named `text`.
+    ///
+    /// Reach for this when publishing the prompt as a tool or reading all tool
+    /// metadata together, including the `args` schema as JSON Schema via
+    /// [`ToolDescriptor::input_schema`] and the four optional MCP behavior
+    /// hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+    /// `openWorldHint`). For individual scalar fields, prefer
+    /// [`Frontmatter::name`], [`Frontmatter::title`], and
+    /// [`Frontmatter::description`], which forward to this descriptor.
+    ///
+    /// A prompt that omits `args:` accepts one optional string named `text`.
+    /// Omitted or `null` hints remain `None` rather than receiving MCP
+    /// defaults (since `destructiveHint` and `openWorldHint` default to `true`
+    /// in MCP), and all hint combinations are preserved verbatim even though
+    /// write hints have no meaning when `readOnlyHint` is `true`. The Engine
+    /// never reads `title` or `annotations`.
     #[must_use]
     pub fn tool_info(&self) -> &Arc<ToolDescriptor> {
         &self.tool

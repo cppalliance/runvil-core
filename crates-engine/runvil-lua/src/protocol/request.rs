@@ -1,14 +1,42 @@
-//! The request vocabulary: the validated suspending Engine calls a shim can
-//! yield. A store call holds its operation as a `VfsOp` of `runvil-vfs`.
-//! The message-record types the chat request is built from are in
-//! `record`.
+//! Typed vocabulary of validated suspending Engine calls that a section's Lua
+//! shims can yield across the coroutine boundary.
 //!
-//! An adhoc tool call spans two requests. The first is the ordinary
-//! [`Request::ToolCall`], which the scheduler answers with the handler.
-//! The shim runs the handler inside the calling coroutine, so any
-//! suspending call the handler makes is a request of its own, and then
-//! yields [`Request::AdhocToolDone`] with how the handler ended, so the
-//! scheduler can report the call and answer it.
+//! Each variant of [`Request`] represents one parsed operation that paused a
+//! block coroutine so the scheduler driver can inspect, dispatch, and answer
+//! it. Use these types when executing a dispatched request, matching on
+//! [`super::YieldParse::Request`], or auditing what Lua scripts can ask the
+//! Engine to do.
+//!
+//! ## When to Use Something Else
+//!
+//! - Reach for [`super::YieldParse`] and [`Request::from_yield`] (or
+//!   [`crate::SectionVm::request_from_yield`]) to turn a raw yielded Lua value
+//!   into a [`Request`].
+//! - Reach for [`super::Answer`] (and [`super::ToolCallOutcome`]) to build the
+//!   outcome handed back to [`crate::SectionVm::resume_block_coro_answer`].
+//! - Reach for [`ToolCallRecord`] in the sibling `record` module for the
+//!   model-issued call entries carried inside [`Request::ToolCalls`].
+//!
+//! ## Automatic Behavior vs Caller Duties
+//!
+//! - **Automatic:** Yield parsing reads table fields raw, converts or clones
+//!   every retained value while the VM handle is live, and wraps `join_any`
+//!   task lists in [`NonEmpty`], so nothing lifetime-bound enters [`Request`].
+//! - **Caller duties:** Yield parsing checks request shapes and argument
+//!   types, not runtime preconditions. During dispatch, the caller still
+//!   enforces task ownership, call depth, store line bounds, non-empty chat
+//!   message lists, and prompt listings, and returns either the matching
+//!   [`super::Answer`] or an [`Error`] to resume.
+//!
+//! ## Multi-Yield Adhoc Tool Calls
+//!
+//! An adhoc tool call spans two requests. First the shim yields
+//! [`Request::ToolCall`], which the scheduler answers with
+//! [`ToolCallOutcome::Adhoc`](super::ToolCallOutcome::Adhoc) carrying the
+//! handler. The shim runs that handler inside the calling coroutine (so any
+//! suspending call the handler makes yields its own [`Request`]), and then
+//! yields [`Request::AdhocToolDone`] with how the handler ended so the
+//! scheduler can report the call and finish answering it.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -23,264 +51,364 @@ use super::record::ToolCallRecord;
 use crate::messages::MessageList;
 use crate::section::LibraryKey;
 
-/// A validated suspending Engine call, parsed from the yielded table.
+/// One validated suspending Engine call parsed from a coroutine's yielded Lua
+/// table.
 ///
-/// The parse happens at the resume boundary while the VM handle is live:
-/// the `args` table of a `call`, an `execute`, or a spawn converts to
-/// JSON, a spawn's `item` seed converts through the serde bridge, and the
-/// handle userdata's [`ModelBinding`] is cloned out of its borrow, so
-/// nothing lifetime-bound enters the enum.
+/// Instances are produced by [`Request::from_yield`] (typically via
+/// [`crate::SectionVm::request_from_yield`]) while the VM handle is live.
+/// Parsing copies, moves, or converts every kept value - `args` tables become
+/// JSON, `spawn` items pass through the serde data bridge, `var` snapshots
+/// clone by [`Arc`], model-handle userdata clones its frozen [`ModelBinding`],
+/// and for model-issued [`Self::ToolCall`] and [`Self::ToolCalls`] requests,
+/// `parse.rs` moves `ModelToolArgs` userdata out via `take` rather than copying
+/// it - so nothing borrowed from the Lua VM enters the enum.
+///
+/// Dispatch each variant according to its contract and resume the coroutine
+/// through [`crate::SectionVm::resume_block_coro_answer`] with the matching
+/// [`super::Answer`] or an [`Error`]. Two variants deviate from one-to-one
+/// answering: [`Self::AdhocToolDone`] closes the preceding [`Self::ToolCall`]
+/// with [`super::Answer::ToolCallResult`], and [`Self::Chat`] may be answered
+/// with [`super::Answer::Arrivals`] when inbox messages intercept the round.
 #[derive(Debug)]
 pub enum Request {
-    /// `models.infer(prompt)` (`binding: None`: resolve the section's
-    /// current model) or `models.infer(model, prompt)` (`binding: Some`:
-    /// the handle's frozen binding).
+    /// A `models.infer(prompt)` or `models.infer(model, prompt)` completion
+    /// request.
+    ///
+    /// Expects [`super::Answer::Infer`] with the generated text, or an
+    /// [`Error`] on failure.
     Infer {
-        /// The author-supplied prompt text.
+        /// The author-supplied prompt text to send to the model.
         prompt: String,
-        /// The leading handle's frozen binding, else `None`.
+        /// The frozen binding cloned from a leading model handle, or `None` to
+        /// resolve the running section's current model.
         binding: Option<ModelBinding>,
     },
-    /// `call(target, args?)`: run a contained chain over the target's
-    /// slice. The call returns the chain's final text, or nil for a chain
-    /// that ended with none.
+    /// A `call(target, args?)` request that runs a child section slice and
+    /// waits for its result.
+    ///
+    /// Expects [`super::Answer::Call`] holding the child chain's final text,
+    /// or `None` when the child chain ended without text.
     Call {
-        /// The target's section path, as the author wrote it.
+        /// The target section path exactly as the author wrote it.
         target: String,
-        /// The chain's own arguments: a JSON object for a table of named
-        /// fields, or a JSON string for a string. `None` runs the chain
-        /// under the caller's own `args`.
+        /// The child chain's arguments: a JSON object from a table of named
+        /// fields, or a JSON string. When `None`, the child chain runs under
+        /// the caller's own `args`.
         args: Option<serde_json::Value>,
-        /// The caller's `var` snapshot, seeded into the chain and discarded
-        /// when it ends.
+        /// Snapshot of the caller's `var` state, seeded into the child chain
+        /// and discarded when that chain ends.
         var: Arc<serde_json::Value>,
-        /// The library whose code made the call, when a library's did.
-        /// The target's path then starts at that library's section, and
-        /// otherwise at the section that is running.
+        /// Identity of the library whose code made the call, or `None` for a
+        /// section's own code. When `Some`, `target` resolves relative to that
+        /// library's section rather than the running section.
         from: Option<LibraryKey>,
     },
-    /// `execute(name, args?)`: run another prompt as a contained chain the
-    /// caller waits for. The call returns the chain's final text, or nil
-    /// for a chain that ended with none.
+    /// An `execute(name, args?)` request that runs another listed prompt as a
+    /// contained child chain and waits for its result.
+    ///
+    /// Expects [`super::Answer::Call`] holding the prompt chain's final text,
+    /// or `None` when it ended without text.
     Execute {
-        /// The name of the prompt to run, as the author wrote it: one of
-        /// the names the calling prompt lists under `prompts:`.
+        /// The name of the prompt to run, as written by the author. During
+        /// dispatch, the caller checks that this name appears in the calling
+        /// prompt's `prompts:` list and is held by the run.
         name: String,
-        /// The executed prompt's arguments: a JSON object for a table of
-        /// named fields, or a JSON string for a string. `None` gives it
-        /// the empty object.
+        /// The executed prompt's arguments: a JSON object from a table of named
+        /// fields, or a JSON string. When `None`, the prompt receives an empty
+        /// JSON object (`{}`).
         args: Option<serde_json::Value>,
     },
-    /// `tasks.spawn(target, opts?)`, and each arm of the `fanout` shim:
-    /// start a task chain over the target's slice and return at once. The
-    /// chain shares `call`'s target resolution and depth cap.
+    /// A `tasks.spawn(target, opts?)` or `fanout` arm request that starts a
+    /// child task chain over `target` and returns immediately without waiting.
+    ///
+    /// Shares `call`'s target resolution and depth cap. Expects
+    /// [`super::Answer::Spawn`] with the new task's id.
     Spawn {
-        /// The target's section path, as the author wrote it.
+        /// The target section path exactly as the author wrote it.
         target: String,
-        /// `opts.args`: the chain's own arguments, a JSON object for a table
-        /// of named fields, or a JSON string for a string. `None` runs the
-        /// chain under the caller's own `args`.
+        /// From `opts.args`: a JSON object from a table of named fields, or a
+        /// JSON string. When `None`, the spawned chain runs under the caller's
+        /// own `args`.
         args: Option<serde_json::Value>,
-        /// `opts.item`: the chain's `item` global and `{{ item }}` seed;
-        /// `None` installs no `item`.
+        /// From `opts.item`: the spawned chain's `item` global and `{{ item }}`
+        /// seed, or `None` to leave `item` unset.
         item: Option<serde_json::Value>,
-        /// `opts.index`: the chain's `sys.index`; `None` leaves the field
-        /// absent, as outside a fanout.
+        /// From `opts.index`: the spawned chain's `sys.index` value, or `None`
+        /// to leave that field absent (as outside a fanout).
         index: Option<u64>,
-        /// The caller's `var` snapshot, seeded into the chain and discarded
-        /// when it ends.
+        /// Snapshot of the caller's `var` state, seeded into the spawned chain
+        /// and discarded when that chain ends.
         var: Arc<serde_json::Value>,
-        /// The library whose code spawned, when a library's did. The
-        /// target's path then starts at that library's section, and
-        /// otherwise at the section that is running.
+        /// Identity of the library whose code spawned the task, or `None` for
+        /// a section's own code. When `Some`, `target` resolves relative to
+        /// that library's section rather than the running section.
         from: Option<LibraryKey>,
     },
-    /// The wait shims' internal timeout timer: a leaf request whose work
-    /// is one sleep, registered as an effect-backed task slot the caller
-    /// owns and resumed at once with the slot's id, so the shim can wait
-    /// on it beside the members and cancel it when a member wins. Never
-    /// author-visible: the shim yields it for `opts.timeout` and keeps
-    /// the id.
+    /// An internal timeout-timer request yielded by the wait shims for
+    /// `opts.timeout`.
+    ///
+    /// Never exposed to authors. Registers an effect-backed sleep slot owned
+    /// by the calling chain and expects [`super::Answer::Timer`] immediately
+    /// with the slot's [`TaskId`], so the wait shim can wait on it alongside
+    /// task members and cancel it with [`Self::CancelTimer`] when another
+    /// member wins.
     Timer {
-        /// `opts.timeout`: how long the timer runs before it fires. The
-        /// parse refuses a seconds value no `Duration` can hold.
+        /// How long the timer runs before firing. Yield parsing rejects any
+        /// seconds value that no [`Duration`] can represent.
         duration: Duration,
     },
-    /// `tasks.join_any(set)`: park the chain until the first task in `set`
-    /// ends or replies, or resume at once when one already has. The one
-    /// scheduler wait primitive: `tasks.join` is Lua over it.
+    /// A `tasks.join_any(set)` request that parks the calling chain until a
+    /// task in `set` ends or replies, or resumes immediately if one already
+    /// has.
+    ///
+    /// This is the single scheduler wait primitive (`tasks.join` is Lua built
+    /// on top of it). Expects [`super::Answer::JoinAny`] carrying the
+    /// delivered task and its outcome, or an [`Error`] if the wait fails
+    /// (for example on an unowned task or canceled timer).
     JoinAny {
-        /// The tasks to wait on, in the author's order: the first member
-        /// in this order with a result waiting, or canceled, is the one
-        /// delivered when several are.
+        /// The tasks to wait on, in the author's order. Guaranteed non-empty;
+        /// all members are checked first (so an already-delivered or unowned
+        /// member later in `tasks` fails the whole wait even when an earlier
+        /// member is ready), and when multiple members are already deliverable
+        /// or canceled, the first one in this order wins.
         tasks: NonEmpty<TaskId>,
-        /// The wait shim's internal timeout timer, kept apart from `tasks`
-        /// so author-supplied ids can never wait on a timer.
+        /// The wait shim's internal timeout timer, kept separate from `tasks`
+        /// so author-supplied task ids can never wait on a timer.
         timer: Option<TaskId>,
     },
-    /// `tasks.ready(task)`: the non-blocking check whether `task` has
-    /// ended (in any terminal state, delivered or not), or holds a reply no
-    /// wait has taken.
+    /// A non-blocking `tasks.ready(task)` check asking whether `task` has
+    /// ended (in any terminal state, delivered or not) or holds an undelivered
+    /// reply.
+    ///
+    /// Expects [`super::Answer::Ready`].
     Ready {
-        /// The task to inspect.
+        /// The owned task to inspect.
         task: TaskId,
     },
-    /// `tasks.status(task)`: the task's status table. Owner-or-self: the
-    /// caller may inspect a task it owns or the task it runs inside.
+    /// A `tasks.status(task)` snapshot request for a task the caller owns or
+    /// the task it is running inside.
+    ///
+    /// Expects [`super::Answer::Status`].
     Status {
         /// The task to inspect.
         task: TaskId,
     },
-    /// `tasks.pending()`: the caller's live tasks in spawn order.
+    /// A `tasks.pending()` request listing the caller's live author tasks in
+    /// spawn order.
+    ///
+    /// Expects [`super::Answer::Pending`].
     Pending,
-    /// `tasks.concurrency(limit?)`: set the chain's admission limit for
-    /// the tasks it spawns from here on, or read the effective limit back
-    /// with no argument.
+    /// A `tasks.concurrency(limit?)` request to update or query the calling
+    /// chain's admission limit for tasks it spawns afterward.
+    ///
+    /// When `limit` is `Some`, dispatch clamps it to the enclosing chain's
+    /// limit (or the run's `max_concurrency` on the main chain). Expects
+    /// [`super::Answer::Concurrency`] with the effective limit.
     Concurrency {
-        /// The author-supplied limit, absent for the read-only form.
+        /// The requested positive admission limit, or `None` to read the
+        /// current effective limit without changing it.
         limit: Option<NonZeroU64>,
     },
-    /// `tasks.note(text)`: publish the caller's own task's latest progress
-    /// note, read back by `tasks.status`.
+    /// A `tasks.note(text)` request publishing the calling task's latest
+    /// progress note, readable via `tasks.status`.
+    ///
+    /// Expects [`super::Answer::Note`].
     Note {
-        /// The author-supplied note text.
+        /// The author-supplied progress note text.
         text: String,
     },
-    /// `tasks.receive()`: take the oldest message in the calling chain's
-    /// inbox, or park the chain until one arrives. A `call` chain reads
-    /// its caller's inbox, since it runs inside its caller's task.
+    /// A blocking `tasks.receive()` request taking the oldest message from the
+    /// calling chain's inbox, or parking until one arrives.
+    ///
+    /// A `call` chain runs inside its caller's task and therefore reads its
+    /// caller's inbox. Expects [`super::Answer::Receive`].
     Receive,
-    /// `tasks.try_receive()`: take the oldest message or return nil immediately.
+    /// A non-blocking `tasks.try_receive()` request taking the oldest queued
+    /// message immediately or reporting an empty inbox.
+    ///
+    /// Expects [`super::Answer::Receive`] when a message was queued, or
+    /// [`super::Answer::EmptyInbox`] when empty.
     TryReceive,
-    /// `tasks.send(task, text)`: queue `text` in the
-    /// inbox of a task the caller owns, waking it when
-    /// it waits there; a task that has ended drops it.
+    /// A `tasks.send(task, text)` request queuing a message in the inbox of a
+    /// chain-backed task the caller owns, waking it if it is waiting there.
+    ///
+    /// Expects [`super::Answer::Send`] (`true` when queued, `false` when the
+    /// target task has already ended), or an [`Error`] if the task is not
+    /// owned or is an internal timer.
     Send {
-        /// The task to send to.
+        /// The owned task whose inbox receives the message.
         task: TaskId,
-        /// The author-supplied message text.
+        /// The author-supplied message text to queue.
         text: String,
     },
-    /// `tasks.reply(value)`: publish `text` as the
-    /// calling task's latest result, idle the task,
-    /// and park it on its inbox until its owner's next
-    /// message. A `call` chain replies for its
-    /// caller's task.
+    /// A `tasks.reply(value)` request publishing a reply for the calling task,
+    /// waking a waiting owner, and waiting on the task's inbox for the owner's
+    /// next message.
+    ///
+    /// If a message is already queued, dispatch resumes immediately without
+    /// idling the task; otherwise the task idles and parks on its inbox. A
+    /// `call` chain replies for its caller's task. Expects
+    /// [`super::Answer::Reply`], or an [`Error`] when called on the main chain
+    /// (which has no owner).
     Reply {
-        /// The reply, converted as a section's return
-        /// value is, `""` for nil.
+        /// The reply text, converted under the scalar-return rule (empty
+        /// string for `nil`).
         text: String,
     },
-    /// The `models.loop` step's last read of its chain's inbox before the
-    /// loop returns: takes every queued message at once and never waits.
-    /// Shim-produced, so it is never refused.
+    /// The `models.loop` shim's non-blocking inbox drain before the loop
+    /// returns.
+    ///
+    /// Shim-produced with no fields, so yield parsing always accepts it.
+    /// Takes every queued message oldest-first and expects
+    /// [`super::Answer::Arrivals`].
     Arrivals,
-    /// `tasks.cancel(task)`: end a task the caller owns. Idempotent: a
-    /// task already in a terminal state is left as it is.
+    /// A `tasks.cancel(task)` request ending a task the caller owns.
+    ///
+    /// Idempotent: a task already in a terminal state is left unchanged.
+    /// Expects [`super::Answer::Cancel`], or an [`Error`] if the caller does
+    /// not own `task`.
     Cancel {
-        /// The task to cancel.
+        /// The owned task to cancel.
         task: TaskId,
     },
-    /// Internal timeout-timer cancellation yielded by the wait shims.
+    /// An internal timeout-timer cancellation yielded by the wait shims.
+    ///
+    /// Aborts the sleep effect owned by the caller (idempotent if already
+    /// fired) and expects [`super::Answer::Cancel`], or an [`Error`] if the
+    /// caller does not own the timer.
     CancelTimer {
-        /// The timer id returned by [`Request::Timer`].
+        /// The timer id originally returned by [`Self::Timer`].
         task: TaskId,
     },
-    /// `tools.call(id_or_tool, args)`: suspending dispatch of a tool
-    /// through the shared dispatch function.
+    /// A suspending `tools.call(id_or_tool, args)` dispatch, or a single
+    /// model-issued tool call forwarded by `models.loop`.
+    ///
+    /// Expects [`super::Answer::ToolCallResult`] (for an adhoc tool, the shim
+    /// runs the returned handler and finishes with [`Self::AdhocToolDone`]).
     ToolCall {
-        /// The tool a script names by id, or the wire name a model-issued
-        /// call names.
+        /// The tool id named by script code (decoded from a string id or tool
+        /// object during yield parsing), or the wire name emitted by a
+        /// model-issued call.
         alias: String,
-        /// The author-supplied JSON arguments; an absent or nil `args`
-        /// parses as the empty object.
+        /// The tool's JSON arguments. Absent or `nil` arguments parse as the
+        /// empty JSON object (`{}`).
         args: serde_json::Value,
-        /// `Some`: a model-issued call, set by the loop shim from the
-        /// model's tool call and its round. It always resumes with content
-        /// (a tool's own failure becomes untrusted failure text). `None`:
-        /// a script call, which keeps the raise-at-call-site behavior and
-        /// reports the live turn counter.
+        /// Present only for model-issued calls set by the `models.loop` shim.
+        /// When `Some`, dispatch resumes with tool-reply content (turning
+        /// tool failures into untrusted failure text, except `Canceled` and
+        /// `Internal`, which still fail with `Err`) and reports the call
+        /// under [`ModelCall::turn`]. When `None`, the call is a script call
+        /// that raises failures at the call site and reports the live turn
+        /// counter.
         model: Option<ModelCall>,
     },
-    /// The unanswered calls of one model round, yielded by the loop's
-    /// step: the scheduler issues every catalog call up to the first call
-    /// that must run alone (a call that the catalog does not route, such
-    /// as an adhoc tool, or a call to a tool that changes files) and
-    /// answers once each issued call has landed, with one text per issued
-    /// call in call order. The loop sends the call it stopped at as an
-    /// ordinary [`Request::ToolCall`]. Shim-produced in every field, so a
-    /// wrong shape is a malformed yield.
+    /// A batch of unanswered model-issued tool calls from one round, yielded
+    /// by the `models.loop` shim.
+    ///
+    /// Unexpected structural or header shapes (`turn`, `calls`, entry tables,
+    /// and `call_id`) yield [`super::YieldParse::Malformed`], while `alias`
+    /// and `args` validation errors yield [`super::YieldParse::Refused`].
+    /// Dispatch first validates `stop = true` exclusivity and ordering (at
+    /// most one stop tool per turn, placed last); an invalid `stop = true`
+    /// batch answers with [`super::Answer::ToolCallsResult`] containing one
+    /// `is_error = true` reply per call in the batch (returning `Err` only if
+    /// routing fails or repeated invalid-argument tracking exhausts).
+    /// Otherwise it issues each catalog call in order up to the first call
+    /// that cannot be batched (an adhoc tool, a discovery tool, or a
+    /// file-changing catalog tool) and expects
+    /// [`super::Answer::ToolCallsResult`] with one reply per issued call in
+    /// call order (an empty `Vec` when the first call cannot be batched), or
+    /// an [`Error`] on the first failure. The loop shim sends the call it
+    /// stopped at as an ordinary [`Self::ToolCall`].
     ToolCalls {
-        /// The calls in the model's order, each with its call id.
+        /// The calls in the model's order, each carrying its call id, wire
+        /// name, and JSON arguments.
         calls: Vec<ToolCallRecord>,
-        /// The turn of the chat round that requested the calls.
+        /// The turn number of the chat round that requested these calls.
         turn: u32,
     },
-    /// The second yield of an adhoc tool call: the shim ran the handler the
-    /// `tool_call` answer handed it and reports how the handler ended.
-    /// Shim-produced in every field, so a wrong shape is a malformed
-    /// yield, never an error at the author's call site.
+    /// The closing yield of an adhoc tool call, reporting how the handler
+    /// finished inside the calling coroutine.
+    ///
+    /// Bad shapes for `ok`, `rejected`, or a missing or unreadable `value`
+    /// yield [`super::YieldParse::Malformed`], while a bad handler return
+    /// value (or a non-string rejection reason when `rejected` is `true`)
+    /// yields [`super::YieldParse::Request`] carrying
+    /// [`AdhocToolOutcome::BadReturn`]. Closes the innermost open adhoc call
+    /// and expects [`super::Answer::ToolCallResult`] (or an [`Error`] for
+    /// [`AdhocToolOutcome::BadReturn`]).
     AdhocToolDone {
-        /// How the handler ended.
+        /// How the adhoc tool handler ended.
         outcome: AdhocToolOutcome,
     },
-    /// One stateless tool-capable model round over the section's list,
-    /// yielded by the `models.loop` shim once per round. The round sends
-    /// the section's Static Set, which the dispatch arm freezes with the
-    /// Dynamic Set from the section's offers at the first round to reach
-    /// the merge and attaches to the list. Messages already queued in the
-    /// chain's inbox when the round would be sent, or arriving before it
-    /// answers, answer the request with
-    /// [`Answer::Arrivals`](super::Answer::Arrivals) instead: the round is
-    /// not sent, or is withdrawn.
+    /// One stateless, tool-capable model round yielded by `models.loop`.
+    ///
+    /// If `list` has no rendered tools attached yet, dispatch freezes the
+    /// Static Set and Dynamic Set from the section's offers (issuing a render
+    /// effect first when Packs are offered) and attaches them to `list`.
+    /// Expects [`super::Answer::Chat`], except that inbox messages already
+    /// queued when the round would be sent - or arriving before it answers -
+    /// withdraw or skip the round and answer with [`super::Answer::Arrivals`]
+    /// instead.
     Chat {
-        /// The list the round sends, which may be empty, since the
-        /// dispatch, not the parse, refuses an empty list. Its records
-        /// were validated as the list added them.
+        /// The conversation message list to send. Yield parsing allows an
+        /// empty list; dispatch refuses an empty list with a runtime error.
+        /// Each record was already validated when added to the list.
         list: MessageList,
-        /// The leading handle of a `models.loop` call, as its frozen
-        /// binding; `None` when the round names no handle, and the driver
-        /// resolves the section's current model.
+        /// The frozen binding cloned from a leading model handle, or `None` to
+        /// resolve the running section's current model.
         binding: Option<ModelBinding>,
     },
-    /// `store.*(...)`: one operation on the calling chain's store, as a leaf
-    /// yield.
-    /// Every operation takes this path, with no inline fast path.
+    /// A `store.*(...)` leaf operation on the calling chain's store.
+    ///
+    /// Every store call yields through this variant with no inline fast path.
+    /// Expects [`super::Answer::Store`].
     Store {
-        /// The validated operation and its author-supplied arguments: one
-        /// of the eight operations a `store` function names. The parse
-        /// checks each argument's shape, and the operation checks line
-        /// ranges when it runs.
+        /// The validated operation and arguments: one of the eight `store`
+        /// operations accepted by yield parsing (`write`, `append`, `read`,
+        /// `read_numbered`, `str_replace`, `delete`, `glob`, or `exists`).
+        /// Parsing validates argument shapes, while line-range checks run
+        /// during execution.
         op: VfsOp,
     },
 }
 
-/// The model's side of a model-issued tool call: the id the model attached
-/// to the call and the turn of the round that requested it. In a
-/// [`Request::ToolCall`] both fields are shim-produced, never
-/// author-supplied, so a `call_id` without a `turn`, or a `turn` without a
-/// `call_id`, is a malformed yield.
+/// Correlation metadata attached by the `models.loop` shim to a model-issued
+/// [`Request::ToolCall`].
+///
+/// Both fields are shim-produced together, never author-supplied: yielding
+/// `call_id` without `turn`, or `turn` without `call_id`, fails parsing as
+/// [`super::YieldParse::Malformed`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCall {
-    /// The id the model attached to its tool call; `ToolResult` fires
-    /// under it.
+    /// The call id the model attached to its tool call; emitted on tool-result
+    /// events and carried on the provider reply.
     pub call_id: String,
-    /// The turn of the chat round that requested the call, which every
-    /// report of the call carries.
+    /// The turn number of the chat round that requested the call, carried on
+    /// every report emitted for that call.
     pub turn: u32,
 }
 
-/// How an adhoc tool's handler ended, as its `adhoc_tool_done` yield
-/// reports it.
+/// How an adhoc tool handler ended, reported by [`Request::AdhocToolDone`].
 #[derive(Debug)]
 pub enum AdhocToolOutcome {
-    /// The handler returned: its first return value as text under the
-    /// scalar-return rule, `""` for nil.
+    /// The handler returned normally (its first return value converted via the
+    /// scalar-return rule, or an empty string for `nil`), or a `stop = true`
+    /// handler returned a rejection with a string reason. Both arrive as
+    /// `Returned` and emit `TOOL_CALL_SUCCEEDED`.
     Returned(String),
-    /// The handler returned a value with no text form (a table, a
-    /// function): the scalar-return rule's error.
+    /// The handler returned a value with no text form (such as a table or
+    /// function) under the scalar-return rule, or a `stop = true` rejection
+    /// supplied a non-string reason.
+    ///
+    /// Dispatch reports the tool call as failed and resumes this [`Error`] to
+    /// the calling shim.
     BadReturn(Error),
-    /// The handler raised. The shim raises the handler's own value again
-    /// at the call site, so no error crosses the boundary here.
+    /// The handler raised an error in Lua (outside cancellation, which raises
+    /// directly without yielding).
+    ///
+    /// No error crosses the boundary here: dispatch reports the call as failed
+    /// and resumes empty plain text so the shim can re-raise the handler's own
+    /// Lua value at the call site.
     Raised,
 }

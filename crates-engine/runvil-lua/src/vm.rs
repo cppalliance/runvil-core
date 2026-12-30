@@ -1,5 +1,42 @@
-//! The per-section Lua VM: its construction, Engine injection, global and
-//! shim installation, block coroutines, and state reads.
+//! Owns one prompt section's isolated, hardened, deterministic Lua VM from
+//! construction through injection, global and shim installation, block
+//! coroutine execution, state reads, and explicit teardown.
+//!
+//! Reach for [`SectionVm`] (alongside its [`Uninjected`] and [`Injected`]
+//! typestates, [`InjectFailure`], and [`CoroStep`]) when driving a section's
+//! Lua blocks from an executor or VM test. Pick `crate::LuaProgram` to compile
+//! chunks without creating a VM, `crate::protocol` for the typed yield/resume
+//! contract, `crate::globals` for the `_G` guard and [`crate::RESERVED_NAMES`],
+//! `crate::prose` for lazy `prose` rendering state, and the scheduler outside
+//! `runvil-lua` for run state, tool dispatch, and store I/O.
+//!
+//! ## Lifecycle: Automatic Behavior vs Caller Duties
+//!
+//! - **Automatic:** [`SectionVm::new_for_section`] loads only `string`,
+//!   `table`, `math`, and `utf8`, sets the 64 MiB default heap limit
+//!   (`DEFAULT_LUA_MEMORY_BYTES`), hardens the sandbox (stripping unsafe base
+//!   globals, installing the `_G` guard, deterministic iteration, stdlib
+//!   replacements, and the error metatable), installs `untrusted`, and attaches
+//!   an every-10,000-instruction cancel hook on the main state.
+//!   [`SectionVm::start_block_coro`] attaches that same cancel hook to each
+//!   block coroutine, converts Rust panics into `ErrorCode::Internal`, and maps
+//!   chunk failures onto prompt lines.
+//! - **Caller duties:** Build a `SectionVm<Uninjected>`, apply optional setup
+//!   ([`SectionVm::with_catalog`], [`SectionVm::set_model_checks`],
+//!   [`SectionVm::set_prompt_file`], [`SectionVm::apply_lua_limits`],
+//!   [`SectionVm::seed_random`], and [`SectionVm::set_cancel`]), then call
+//!   [`SectionVm::inject_values`] to reach `SectionVm<Injected>`. Next install
+//!   [`SectionVm::install_engine_globals`],
+//!   [`SectionVm::install_control_globals`],
+//!   [`SectionVm::install_coro_shims`], Pack preludes
+//!   (`crate::install_preludes`, if used), and [`SectionVm::install_require`]
+//!   (after control globals and shims so library environments inherit `prompt`,
+//!   `call`, and `tasks`). Call [`SectionVm::install_lazy_prose`] before each
+//!   block that renders `prose`, drive blocks with
+//!   [`SectionVm::start_block_coro`], [`SectionVm::request_from_yield`], and
+//!   [`SectionVm::resume_block_coro_answer`], and finish with
+//!   [`SectionVm::teardown`] (or [`InjectFailure::teardown`] if injection
+//!   fails).
 
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -52,25 +89,43 @@ type Jump = (String, Option<NonZeroU32>);
 /// The failure of a poisoned jump slot.
 const JUMP_SLOT_POISONED: &str = "jump slot poisoned";
 
-/// A section VM's stage before Engine injection: construction and the
-/// run's limits.
+/// Typestate marker for a [`SectionVm`] between construction and
+/// [`SectionVm::inject_values`].
+///
+/// While in this stage, the caller configures optional catalog, model checks,
+/// prompt file name, heap limits, RNG seed, and cancellation. Methods that
+/// install Engine globals or run block coroutines require
+/// `SectionVm<`[`Injected`]`>` instead so missing injection is caught at
+/// compile time.
 #[derive(Debug)]
 pub struct Uninjected;
 
-/// A section VM's stage once Engine injection ran, holding the live `sys`
-/// mirror injection builds from the sealed `sys`, and the selection that
-/// holds the chain's current model.
+/// Typestate marker for a [`SectionVm`] after [`SectionVm::inject_values`]
+/// succeeds.
+///
+/// Holds the shared live `sys` JSON slot (updated copy-on-write by
+/// [`SectionVm::install_sys_model`] and, once `"model"` exists, by `models.use`,
+/// and snapshotted by lazy `prose` reads) and the chain's shared current-model
+/// selection slot (read by [`SectionVm::current_model`] and updated by
+/// `models.use` and `tasks.fanout`). This is the default type parameter of
+/// [`SectionVm`].
 #[derive(Debug)]
 pub struct Injected {
-    /// Live sealed `sys` JSON, mirrored for prose snapshots.
+    /// Live sealed `sys` JSON, updated by [`SectionVm::install_sys_model`] and
+    /// `models.use` (once `"model"` exists), and mirrored for prose snapshots.
     sys_live: LiveSys,
-    /// The current model: what `models.use` stored, starting on the chain's
-    /// starting value.
+    /// The current model: what `models.use` or `tasks.fanout` stored, starting
+    /// on the chain's starting value.
     selection: Arc<Mutex<Option<ModelBinding>>>,
 }
 
-/// A refused Engine injection: the error, beside the uninjected VM it was
-/// refused on, which the caller tears down at its own boundary.
+/// Refused [`SectionVm::inject_values`] outcome bundling the uninjected VM
+/// with the error that stopped injection.
+///
+/// Unlike [`SectionVm::new_for_section`], which tears the VM down before
+/// returning an error, injection returns this wrapper so the caller chooses
+/// when to emit teardown events via [`InjectFailure::teardown`] and recover the
+/// underlying [`Error`].
 #[derive(Debug)]
 pub struct InjectFailure {
     vm: Box<SectionVm<Uninjected>>,
@@ -85,8 +140,12 @@ impl InjectFailure {
         &self.error
     }
 
-    /// Tears the refused VM down under `section` and returns why the
-    /// injection failed.
+    /// Destroys the refused uninjected VM under `section` and returns the
+    /// [`Error`] that caused [`SectionVm::inject_values`] to fail.
+    ///
+    /// Emits `event_lifecycle::LUA_TEARDOWN_STARTED`, drops the VM while
+    /// borrowing `emitter` only for this synchronous call, and then emits
+    /// `event_lifecycle::LUA_TEARDOWN_SUCCEEDED`.
     #[must_use]
     pub fn teardown(self, emitter: &Emitter, section: &str) -> Error {
         self.vm.teardown(emitter, section);
@@ -94,19 +153,44 @@ impl InjectFailure {
     }
 }
 
-/// One step of a Lua block running on a coroutine.
+/// Outcome of starting or resuming a section block coroutine.
+///
+/// Returned by [`SectionVm::start_block_coro`],
+/// [`SectionVm::resume_block_coro_answer`], and (in tests or with
+/// `test-support`) `SectionVm::resume_block_coro`. Branch on `Yielded` to
+/// validate and dispatch a suspending request, or on `Done` when the block
+/// exited with a [`LuaBlockResult`] (normal exit or recorded `jump`).
 #[derive(Debug)]
 pub enum CoroStep {
-    /// The coroutine suspended on a shim yield; the yielded values are
-    /// the request table.
+    /// The coroutine suspended on a yield before finishing.
+    ///
+    /// Pass the returned [`Thread`] back into the next resume call, and
+    /// validate the raw [`MultiValue`] with [`SectionVm::request_from_yield`]
+    /// before mutating any scheduler state.
     Yielded(Thread, MultiValue),
-    /// The coroutine ended without failing: the block ran off its end,
-    /// executed a `return`, or jumped. A recorded jump wins over the
-    /// chunk's own error.
+    /// The coroutine exited with a [`LuaBlockResult`]: it ran off its end,
+    /// executed a top-level `return`, or recorded a `jump`.
+    ///
+    /// A recorded `jump` takes precedence over both the thread's return value
+    /// and any chunk error because `jump` unwinds by raising `"jump transfer"`.
     Done(LuaBlockResult),
 }
 
-/// One hardened, isolated Lua VM for a section's complete lifecycle.
+/// One hardened, isolated, deterministic Lua VM for a single prompt section's
+/// lifecycle.
+///
+/// Parameterized by its injection stage: [`Uninjected`] after
+/// [`SectionVm::new_for_section`], transitioning to [`Injected`] (the default)
+/// on [`SectionVm::inject_values`]. One instance owns the underlying [`Lua`]
+/// state together with the section's shared tool set, model bindings, model
+/// catalog, tool offers, adhoc tool registry, conversation [`MessageList`],
+/// cancel hook, jump slot, and started block/library programs (retained for
+/// traceback line mapping).
+///
+/// Reach for [`SectionVm::new_for_section`] to build a VM for execution; pick
+/// `crate::LuaProgram` when compiling chunks without running them. Prefer
+/// [`SectionVm::teardown`] over dropping directly so teardown lifecycle events
+/// are emitted.
 #[derive(Debug)]
 pub struct SectionVm<S = Injected> {
     lua: Lua,
@@ -175,11 +259,23 @@ impl SectionVm<Uninjected> {
         Ok(vm)
     }
 
-    /// Creates a section VM sharing the tool set and the model set of the
-    /// prompt the chain runs.
+    /// Creates a hardened, uninjected section VM sharing the prompt's `tools`
+    /// and `models`.
+    ///
+    /// Automatically loads only `string`, `table`, `math`, and `utf8`, sets the
+    /// 64 MiB default heap limit (`DEFAULT_LUA_MEMORY_BYTES`), strips unsafe base
+    /// globals, installs the `_G` guard, deterministic iteration, stdlib
+    /// replacements, the error metatable, and `untrusted` bound to `nonce`, and
+    /// attaches the every-10,000-instruction cancellation hook on the main
+    /// state. On failure after the VM is allocated (during hardening,
+    /// `untrusted` install, or cancel-hook install), the VM is torn down
+    /// automatically under `section` through `emitter` before returning the
+    /// error.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the VM cannot be built or hardened.
+    /// Returns an `ErrorCode::LuaRuntime` failure if the Lua state cannot be
+    /// created, memory-limited, hardened, given `untrusted`, or hooked for
+    /// cancellation.
     pub fn new_for_section(
         nonce: &GuardNonce,
         tools: &Arc<ToolSet>,
@@ -193,30 +289,42 @@ impl SectionVm<Uninjected> {
         Ok(vm)
     }
 
-    /// Attaches the caller's model catalog so `models.available` can list it.
+    /// Attaches the caller's model catalog so `models.available` can list it
+    /// after injection.
+    ///
+    /// Consumes and returns `self` for builder-style setup; if never called,
+    /// the VM uses an empty [`ModelCatalog`].
     #[must_use]
     pub fn with_catalog(mut self, catalog: &Arc<ModelCatalog>) -> Self {
         self.model_catalog = Arc::clone(catalog);
         self
     }
 
-    /// Shares the task's ordered model checks with selection and compaction.
+    /// Stores the task's ordered [`ModelChecks`] in VM app data so model
+    /// selection and `models.loop` compaction share them.
+    ///
+    /// Read them back after injection with [`SectionVm::model_checks`].
     pub fn set_model_checks(&self, checks: ModelChecks) {
         self.lua.set_app_data(checks);
     }
 
-    /// Records `file`, the name of the prompt this VM's chain runs, as the
-    /// file its Lua failures are placed in; a VM given none places them
-    /// in `prompt`.
+    /// Records `file` as the prompt file name where this VM's Lua failures are
+    /// placed.
+    ///
+    /// A VM never passed a file name places failures in `"prompt"`.
     pub fn set_prompt_file(&self, file: &str) {
         crate::error::set_prompt_file(&self.lua, file);
     }
 
-    /// Applies the run's Lua resource limits to this VM.
+    /// Sets the VM's Lua heap limit to `memory_bytes` and updates the stored
+    /// `HeapCeiling` so `WalkBudget` conversions scale with the same ceiling.
+    ///
+    /// Replaces the 64 MiB default installed at construction. If the underlying
+    /// VM rejects the limit, the stored `HeapCeiling` stays unchanged.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the underlying VM rejects the memory
-    /// limit.
+    /// Returns an `ErrorCode::LuaRuntime` failure if the underlying Lua state
+    /// rejects `memory_bytes`.
     pub fn apply_lua_limits(&self, memory_bytes: usize) -> Result<()> {
         self.lua
             .set_memory_limit(memory_bytes)
@@ -225,11 +333,14 @@ impl SectionVm<Uninjected> {
         Ok(())
     }
 
-    /// Seeds this VM's `math.random` generator with `seed`, the two
-    /// integers `math.randomseed` takes.
+    /// Seeds this VM's deterministic `math.random` generator with `[n1, n2]`,
+    /// the two integers accepted by the replaced `math.randomseed`.
+    ///
+    /// Identical seeds produce identical random sequences across runs.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the VM rejects the seed.
+    /// Returns an `ErrorCode::LuaRuntime` failure if looking up or calling
+    /// `math.randomseed` fails.
     pub fn seed_random(&self, [n1, n2]: [i64; 2]) -> Result<()> {
         self.lua
             .globals()
@@ -239,13 +350,23 @@ impl SectionVm<Uninjected> {
             .map_err(error::make_lua_error)
     }
 
-    /// Moves `sys` into the live metadata slot, installs Engine values and
-    /// seeds `var` from an earlier VM. Both outcomes consume `sys`.
+    /// Installs `args`, `sys`, `var` (optionally seeded from `initial_var`),
+    /// `tools`, `models`, and `context`, transitioning this VM from
+    /// `SectionVm<`[`Uninjected`]`>` to `SectionVm<`[`Injected`]`>`.
+    ///
+    /// Consumes both `self` and `sys`, moving `sys` into the shared live slot
+    /// backing both the sealed `sys` table and `prose` snapshots. Clones the
+    /// `selection` mutex handle so `models.use`, coroutine shims, and
+    /// [`SectionVm::current_model`] observe the same current model. On failure,
+    /// returns [`InjectFailure`] containing both the uninjected VM and the
+    /// error; call [`InjectFailure::teardown`] to destroy the refused VM under
+    /// observed lifecycle events and recover the error.
     ///
     /// # Errors
-    /// Returns the [`InjectFailure`] holding the bridging failure if Engine
-    /// values cannot be bridged, or holding an `Internal` failure if `args`,
-    /// `sys`, or the `var` seed is not a JSON object.
+    /// Returns an [`InjectFailure`] holding an `ErrorCode::Internal` failure if
+    /// `args`, `sys`, or `initial_var` (when `Some`) is not a JSON object, or
+    /// an `ErrorCode::LuaRuntime` failure if bridging or installing any Engine
+    /// value or global fails.
     pub fn inject_values(
         self,
         args: &Json,
@@ -337,10 +458,13 @@ impl SectionVm<Uninjected> {
 }
 
 impl<S> SectionVm<S> {
-    /// Installs the run's cancel flag on this VM's instruction hook: every
-    /// block coroutine the VM starts polls it, and a set flag aborts the
-    /// running chunk as a `Canceled` failure. A VM without one is never
-    /// canceled. The first install wins.
+    /// Installs the run's cancel handle on this VM's instruction hook.
+    ///
+    /// Available before or after injection. Every chunk and every block
+    /// coroutine started by this VM polls the handle every 10,000 instructions,
+    /// aborting execution as `ErrorCode::Canceled` once set. The first install
+    /// wins and later calls are ignored; a VM without a handle is never
+    /// canceled.
     pub fn set_cancel(&self, cancel: runvil_engine_types::cancel::CancelHandle) {
         self.cancel_hook.set_cancel(cancel);
     }
@@ -352,22 +476,31 @@ impl<S> SectionVm<S> {
         &self.offers
     }
 
-    /// The adhoc tools `tools.adhoc` defined on this VM.
+    /// Returns the registry of adhoc tools defined via `tools.adhoc` on this
+    /// VM.
     #[must_use]
     pub fn adhoc_tools(&self) -> &AdhocTools {
         &self.adhoc_tools
     }
 
-    /// The section's one conversation, which the `context` global holds
-    /// from Engine injection until the VM drops.
+    /// Returns the section's shared conversation list, exposed in Lua as the
+    /// non-reassignable `context` global (mutable only through
+    /// `context:system`, `context:user`, and `context:assistant`) from
+    /// [`SectionVm::inject_values`] until the VM drops.
+    ///
+    /// Clones of the returned [`MessageList`] share the same conversation
+    /// records, last-send tracking, and attached frozen tool sets.
     #[must_use]
     pub fn messages(&self) -> &MessageList {
         &self.messages
     }
 
-    /// Destroys this section VM at an explicit observed lifecycle boundary.
+    /// Destroys this section VM at an explicit, observed lifecycle boundary.
     ///
-    /// The emitter is borrowed only for this synchronous call.
+    /// Emits `event_lifecycle::LUA_TEARDOWN_STARTED`, drops `self` to release
+    /// the underlying Lua state and its references, and then emits
+    /// `event_lifecycle::LUA_TEARDOWN_SUCCEEDED`. `emitter` is borrowed only
+    /// for this synchronous call.
     pub fn teardown(self, emitter: &Emitter, section: &str) {
         emitter.report(section, event_lifecycle::LUA_TEARDOWN_STARTED);
         drop(self);
@@ -376,28 +509,39 @@ impl<S> SectionVm<S> {
 }
 
 impl SectionVm {
-    /// Borrows the inner Lua state, for the section setup's installer of
-    /// the Pack preludes and the driver's yield parsing and answer
-    /// rendering.
+    /// Borrows the inner [`Lua`] state for section-setup installers (such as
+    /// `crate::install_preludes`) and yield/answer helpers.
+    ///
+    /// Prefer [`SectionVm`]'s typed methods when driving block coroutines,
+    /// reading `var`, or inspecting offers and models.
     #[must_use]
     pub fn lua(&self) -> &Lua {
         &self.lua
     }
 
-    /// The prompt line of the author's call the running block last yielded
-    /// on, which holds while the block is suspended on that yield: `None`
-    /// before the block's first yield, or when that yield found no author
-    /// frame running.
+    /// Returns the prompt line of the innermost author frame at the running
+    /// block's latest yield.
+    ///
+    /// Holds while the block is suspended on that yield. Returns `None` before
+    /// the block's first yield, after [`SectionVm::start_block_coro`] resets it
+    /// for a new block, or when the yield found no author frame on the Lua
+    /// stack.
     #[must_use]
     pub fn call_line(&self) -> Option<NonZeroU32> {
         crate::error::call_line(&self.lua)
     }
 
     /// Installs `log`, `json`, and `markdown` as persistent globals for the
-    /// section's whole lifecycle.
+    /// section's lifetime.
+    ///
+    /// `log` forwards UTF-8 messages to clones of `emitter` tagged with
+    /// `section`. Call [`SectionVm::install_control_globals`],
+    /// [`SectionVm::install_coro_shims`], and [`SectionVm::install_require`]
+    /// separately to complete section setup.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the globals cannot be installed.
+    /// Returns an `ErrorCode::LuaRuntime` failure if installing `log`, `json`,
+    /// or `markdown` fails.
     pub fn install_engine_globals(
         &self,
         emitter: &Emitter,
@@ -433,11 +577,19 @@ impl SectionVm {
         crate::markdown::install_prompt_reads(&self.lua, &globals, read)
     }
 
-    /// Installs the control surface: `jump` and the `prompt` reads as Rust
-    /// callbacks (none suspends).
+    /// Installs the non-suspending control globals: `jump` and the `prompt`
+    /// read table (`prompt.section` and `prompt.section_or`) backed by `read`.
+    ///
+    /// `jump` records the target section path and author prompt line, then
+    /// unwinds by raising `"jump transfer"`, which coroutine stepping converts
+    /// into `CoroStep::Done(LuaBlockResult::Jump(..))`. It refuses calls made
+    /// inside an adhoc tool handler or while a `require` library is loading.
+    /// Call this before [`SectionVm::install_require`] so library environments
+    /// inherit a `prompt` table rooted at the loaded library.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if any global cannot be installed.
+    /// Returns an `ErrorCode::LuaRuntime` failure if installing `jump` or the
+    /// `prompt` reads fails.
     pub fn install_control_globals<R, E>(&self, read: R) -> Result<()>
     where
         R: Fn(String, Option<LibraryKey>) -> std::result::Result<SectionRead, E>
@@ -450,10 +602,21 @@ impl SectionVm {
         crate::markdown::install_prompt_reads(&self.lua, &self.lua.globals(), read)
     }
 
-    /// Installs the coroutine yield shims.
+    /// Installs the coroutine yield shims, the block coroutine guard, and the
+    /// normalizing, cancellation-propagating `pcall` and `xpcall` replacements,
+    /// capping each `models.loop` call at `max_tool_iterations` rounds.
+    ///
+    /// Briefly loads Lua's `coroutine` standard library to capture `yield` and
+    /// strips the `coroutine` global again before returning. Installs
+    /// `models.infer`, `models.loop`, `tools.call`, `call`, `execute`, `store`,
+    /// `tasks`, and `tasks.fanout`. Call after [`SectionVm::inject_values`]
+    /// (enforced by the [`Injected`] typestate), and before Pack preludes
+    /// (`crate::install_preludes`) and [`SectionVm::install_require`] so
+    /// `store` is present and library environments inherit `call` and `tasks`.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the shim install fails.
+    /// Returns an `ErrorCode::LuaRuntime` failure if loading `coroutine`,
+    /// compiling or running a shim chunk, or installing any global fails.
     pub fn install_coro_shims(&mut self, max_tool_iterations: usize) -> Result<()> {
         install_shims(
             &self.lua,
@@ -466,17 +629,32 @@ impl SectionVm {
         )
     }
 
-    /// Returns the active `models.loop` call's generation when a loop is
-    /// currently running on this VM, or `None` outside `models.loop`.
+    /// Returns the active `models.loop` call's monotonic generation while a
+    /// loop is running on this VM, or `None` outside `models.loop`.
+    ///
+    /// The generation increments on each new `models.loop` entry so per-loop
+    /// retry state can distinguish consecutive loops.
     #[must_use]
     pub fn active_loop_generation(&self) -> Option<u64> {
         self.loop_generation.active_generation()
     }
 
-    /// Installs Runvil's `require` as a persistent global.
+    /// Installs Runvil's section-only `require` global backed by `resolver`,
+    /// `loader`, and `render`.
+    ///
+    /// Loads library sections inside the calling block's coroutine so their
+    /// suspending calls yield normally, reports load boundaries through clones
+    /// of `emitter` under `section`, keeps loaded library `LuaProgram` values
+    /// on the VM for error line mapping, and swaps each library block's `prose`
+    /// render in and out via `render`. Lua's standard `package` library stays
+    /// unloaded. Call after [`SectionVm::install_control_globals`],
+    /// [`SectionVm::install_coro_shims`], and Pack preludes
+    /// (`crate::install_preludes`) so library environments inherit `prompt`,
+    /// `call`, and `tasks` and preludes run before `require`.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the loader cannot install.
+    /// Returns an `ErrorCode::LuaRuntime` failure if installing the `require`
+    /// loader or its callbacks fails.
     pub fn install_require<R, L, E, P>(
         &self,
         resolver: R,
@@ -538,17 +716,27 @@ impl SectionVm {
         set_global_function(&self.lua, "jump", &jump_fn).map_err(error::make_lua_error)
     }
 
-    /// Returns the task's ordered model checks installed on this VM.
+    /// Returns the task's ordered [`ModelChecks`] installed on this VM via
+    /// [`SectionVm::set_model_checks`], or the default empty checks if none
+    /// were set.
     #[must_use]
     pub fn model_checks(&self) -> ModelChecks {
         crate::models::model_checks(&self.lua)
     }
 
-    /// Publishes the selected model on the first tool call. An unresolved
-    /// role reads as Lua nil. Earlier prose snapshots keep their values.
+    /// Publishes `model` into the live `sys` slot under `"model"` on the first
+    /// tool call.
+    ///
+    /// Updates the slot with copy-on-write (`Arc::make_mut`), so earlier
+    /// `Arc<Json>` snapshots (including one held by an in-progress `prose`
+    /// render) keep their previous values. Passing `None` stores JSON `null`,
+    /// which reads as Lua `nil` (whereas before this call, `"model"` is absent
+    /// and reading `sys.model` raises an unknown-field error). Once `"model"`
+    /// exists, subsequent `models.use` calls also update the live field.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the live slot is poisoned.
+    /// Returns an `ErrorCode::Internal` failure if the live `sys` mutex is
+    /// poisoned.
     pub fn install_sys_model(&self, model: Option<&str>) -> Result<()> {
         let mut live = self
             .state
@@ -559,12 +747,17 @@ impl SectionVm {
         Ok(())
     }
 
-    /// Installs the pending Markdown buffer as this VM's fresh read-only
-    /// lazy `prose` global, replacing any previous pair's render.
+    /// Replaces the `_G` guard's `prose` slot with a fresh read-only lazy
+    /// render backed by `render`, discarding any previous block's cached text.
+    ///
+    /// The new render evaluates on its first runtime read using snapshotted
+    /// `var` and `sys` plus a live `globals` lookup closure, then memoizes its
+    /// output for the rest of the block. See `crate::prose` for recursion and
+    /// retry rules.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the read cannot be built or the `_G` guard
-    /// cannot record it.
+    /// Returns an `ErrorCode::LuaRuntime` failure if constructing the read
+    /// closure or updating the `_G` guard slot fails.
     pub fn install_lazy_prose<F>(&self, render: F) -> Result<()>
     where
         F: Fn(ProseState<'_>) -> mlua::Result<String> + Send + Sync + 'static,
@@ -582,14 +775,32 @@ impl SectionVm {
         Ok(slot.take())
     }
 
-    /// Starts one Lua block as a coroutine on this VM and resumes it to its
-    /// first yield or its end.
+    /// Starts `program` on a fresh guarded coroutine with this VM's cancel hook
+    /// attached and resumes it until its first yield or exit.
+    ///
+    /// Automatically clears any leftover `jump`, resets
+    /// [`SectionVm::call_line`] to `None`, records `program` in the started
+    /// block list (deduplicated by `source_line`) for traceback mapping, and
+    /// runs inside panic catching so Rust panics become `ErrorCode::Internal`.
+    /// When the thread finishes or errors, a recorded `jump` wins over any
+    /// return value or chunk error and yields
+    /// `CoroStep::Done(LuaBlockResult::Jump(..))`; otherwise a valid return or
+    /// fall-off yields `CoroStep::Done`. On a chunk failure, restores the
+    /// guard's stashed traceback, maps across started blocks and
+    /// `require`-loaded libraries, and keeps fatal codes
+    /// (`ErrorCode::Canceled`, `ErrorCode::LuaQuota`) or distinct stashed typed
+    /// errors placed at the mapped prompt line (left untouched by `placed_like`
+    /// when `mapped.at` is `None` or `mapped.code == ErrorCode::Internal`).
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the jump slot is poisoned, or a
-    /// `LuaRuntime` failure if the program cannot load, the shim install
-    /// never ran on this VM, or the thread cannot be created or hooked; a
-    /// block failure returns the mapped runtime error.
+    /// Returns an `ErrorCode::Internal` failure if the jump slot,
+    /// started-block list mutex, or loaded-library list mutex
+    /// (`library_programs`) is poisoned or execution panics in Rust; an
+    /// `ErrorCode::LuaRuntime` failure if `program` cannot load,
+    /// [`SectionVm::install_coro_shims`] never ran on this VM, the thread
+    /// cannot be created or hooked, or the block returns an unsupported
+    /// non-scalar value (placed at `program.source_line()`); or the mapped
+    /// chunk error (including `ErrorCode::Canceled` when canceled).
     pub fn start_block_coro(&self, program: &LuaProgram) -> Result<CoroStep> {
         error::catch_lua_panic(|| {
             let _ = self.take_jump()?;
@@ -625,10 +836,24 @@ impl SectionVm {
         })
     }
 
-    /// Resumes a suspended block coroutine with the driver's answer values.
+    /// Resumes a suspended block coroutine `thread` with raw Lua `args`
+    /// instead of a typed [`Answer`] envelope.
+    ///
+    /// Intended for tests and `test-support` fixtures; production callers
+    /// should use [`SectionVm::resume_block_coro_answer`] so typed errors are
+    /// rendered and retained when re-raised uncaught. Unlike
+    /// [`SectionVm::start_block_coro`], this does not clear the jump slot,
+    /// reset [`SectionVm::call_line`], or append `program` to the started-block
+    /// list.
     ///
     /// # Errors
-    /// Same contract as [`start_block_coro`](Self::start_block_coro).
+    /// Returns an `ErrorCode::Internal` failure if the jump slot or
+    /// loaded-library list mutex (`library_programs`) is poisoned or execution
+    /// panics in Rust, an `ErrorCode::LuaRuntime` failure if the
+    /// block returns an unsupported non-scalar value (placed at
+    /// `program.source_line()`), or the mapped chunk failure through the same
+    /// traceback-restore path as [`SectionVm::start_block_coro`] (without
+    /// retained-error matching).
     #[cfg(any(test, feature = "test-support"))]
     pub fn resume_block_coro(
         &self,
@@ -650,18 +875,39 @@ impl SectionVm {
         })
     }
 
-    /// Validates a suspended block coroutine's yielded values into the
-    /// boundary outcome.
+    /// Validates the first value of a [`CoroStep::Yielded`] payload into a
+    /// typed [`YieldParse`].
+    ///
+    /// An empty `values` list validates as `Value::Nil` (a malformed yield).
+    /// Branch on [`YieldParse`] without mutating scheduler state on
+    /// `YieldParse::Malformed`; pass `YieldParse::Refused` errors back through
+    /// [`SectionVm::resume_block_coro_answer`] so the shim raises at the
+    /// author's call site.
     #[must_use]
     pub fn request_from_yield(&self, values: &MultiValue) -> YieldParse {
         Request::from_yield(&self.lua, values.iter().next().unwrap_or(&Value::Nil))
     }
 
-    /// Resumes a suspended block coroutine with the driver's answer.
+    /// Renders `answer` into the `(ok, ...)` Lua resume envelope and resumes a
+    /// suspended block coroutine `thread` until its next yield or exit.
+    ///
+    /// Unlike `SectionVm::resume_block_coro` (available in tests and
+    /// `test-support`), this retains any typed [`Error`] attached to an `Err`
+    /// answer or failed `join_any` delivery: if the block raises that exact
+    /// error table uncaught and the mapped failure is not fatal
+    /// (`ErrorCode::Canceled` or `ErrorCode::LuaQuota`), the original typed
+    /// error is returned placed at the mapped prompt line (left untouched by
+    /// `placed_like` when `mapped.at` is `None` or
+    /// `mapped.code == ErrorCode::Internal`). Does not clear the jump slot or
+    /// reset [`SectionVm::call_line`] before resuming.
     ///
     /// # Errors
-    /// Same contract as [`start_block_coro`](Self::start_block_coro), plus
-    /// a `LuaRuntime` failure if the envelope cannot be rendered on this VM.
+    /// Returns an `ErrorCode::Internal` failure if the jump slot or
+    /// loaded-library list mutex (`library_programs`) is poisoned or execution
+    /// panics in Rust; an `ErrorCode::LuaRuntime` failure if the
+    /// envelope cannot be rendered on this VM or the block returns an
+    /// unsupported non-scalar value (placed at `program.source_line()`); or the
+    /// mapped or retained chunk error otherwise.
     pub fn resume_block_coro_answer(
         &self,
         program: &LuaProgram,
@@ -743,31 +989,34 @@ impl SectionVm {
         program.map_runtime_error_among(error, &[&blocks, &libraries], &prompt_file(&self.lua))
     }
 
-    /// Returns the current `var` table as JSON, read from the hidden data
-    /// table behind the guarded proxy.
+    /// Reads the section's current `var` table back as deterministic JSON from
+    /// the hidden data table behind the guarded `var` proxy.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the author reassigned the `var`
-    /// global, or if `var` cannot be represented as JSON.
+    /// Returns an `ErrorCode::LuaRuntime` failure if the author reassigned the
+    /// `var` global or if `var`'s contents cannot be serialized as JSON.
     pub fn var(&self) -> Result<Json> {
         var_to_json(&self.lua)
     }
 
-    /// Installs `item`, a spawned task chain's item seed, on the `_G` guard
-    /// as a read-only JSON view (or scalar Lua value).
+    /// Installs `item`, a spawned task chain's item seed, on the `_G` guard as
+    /// a read-only JSON view (tables become read-only proxies; scalars convert
+    /// directly).
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the value cannot convert or the
-    /// guard slot cannot be set.
+    /// Returns an `ErrorCode::LuaRuntime` failure if `item` cannot convert to a
+    /// Lua value or the `_G` guard slot cannot be updated.
     pub fn install_item(&self, item: &Json) -> Result<()> {
         install_item(&self.lua, item)
     }
 
-    /// Installs `tools.stats`, the read-only Lua view of a fresh
-    /// [`ToolCallCounts`] seeded with `ids`.
+    /// Installs `tools.stats` as a read-only Lua view backed by a fresh
+    /// [`ToolCallCounts`] seeded with `ids`, stores the counts in VM app data,
+    /// and returns the handle so the scheduler can increment it on tool calls.
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure when installing `tools.stats` fails.
+    /// Returns an `ErrorCode::LuaRuntime` failure if reading the `tools`
+    /// global, building the stats proxy, or assigning `tools.stats` fails.
     pub fn install_tool_call_counts<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a ToolId>,
@@ -775,18 +1024,22 @@ impl SectionVm {
         install_tool_call_counts_impl(&self.lua, &self.tool_set, &self.adhoc_tools, ids)
     }
 
-    /// Returns the binding the section's frozen sets hold under
-    /// `wire_name`, with the set that holds it, or `None` when the section
-    /// has not frozen its sets or neither set holds that name.
+    /// Returns the [`ToolBinding`] and [`OfferMode`] held under `wire_name` in
+    /// the section's frozen tool sets, or `None` when sets have not yet been
+    /// frozen on [`SectionVm::messages`] or neither set holds `wire_name`.
     #[must_use]
     pub fn rendered_target(&self, wire_name: &str) -> Option<(ToolBinding, OfferMode)> {
         self.messages.rendered_target(wire_name)
     }
 
-    /// Returns the section's current model.
+    /// Returns a clone of the chain's currently selected [`ModelBinding`].
+    ///
+    /// Reflects the last `models.use` update, starting from the value in the
+    /// `selection` mutex passed to [`SectionVm::inject_values`].
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the selection's mutex is poisoned.
+    /// Returns an `ErrorCode::Internal` failure if the selection mutex is
+    /// poisoned.
     pub fn current_model(&self) -> Result<Option<ModelBinding>> {
         self.state
             .selection
@@ -795,12 +1048,18 @@ impl SectionVm {
             .map_err(|_| error::make_internal_error(SELECTION_POISONED))
     }
 
-    /// Reads the tools the section's static offers name without mutating the
-    /// offers.
+    /// Expands the section's `OfferMode::Static` offers without mutating them,
+    /// returning each offered tool once in call order.
+    ///
+    /// Catalog Pack offers expand in [`ToolId`] sort order. Use
+    /// [`SectionVm::current_catalog_packs`] instead when you only need the
+    /// referenced catalog Pack ids without cloning tool descriptors or adhoc
+    /// bindings.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the offers' mutex or the adhoc
-    /// tools are poisoned, or an offered id names no tool.
+    /// Returns an `ErrorCode::Internal` failure if the offers mutex or
+    /// `adhoc_tools` is poisoned, or if any Static offer's id names no catalog
+    /// or adhoc tool.
     pub fn current_static_set(&self) -> Result<Vec<OfferedTool>> {
         let mut tools: Vec<OfferedTool> = Vec::new();
         for tool in self.expanded(OfferMode::Static)? {
@@ -811,12 +1070,18 @@ impl SectionVm {
         Ok(tools)
     }
 
-    /// Reads the tools the section's dynamic offers name without mutating
-    /// the offers.
+    /// Expands the section's `OfferMode::Dynamic` offers without mutating them,
+    /// omitting any tool already present in `static_tools` or earlier in the
+    /// dynamic result.
+    ///
+    /// Catalog Pack offers expand in [`ToolId`] sort order. Pass the slice
+    /// returned by [`SectionVm::current_static_set`] so Static Set tools never
+    /// duplicate into the Dynamic Set.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the offers' mutex or the adhoc
-    /// tools are poisoned, or an offered id names no tool.
+    /// Returns an `ErrorCode::Internal` failure if the offers mutex or
+    /// `adhoc_tools` is poisoned, or if any Dynamic offer's id names no catalog
+    /// or adhoc tool.
     pub fn current_dynamic_set(&self, static_tools: &[OfferedTool]) -> Result<Vec<OfferedTool>> {
         let mut tools: Vec<OfferedTool> = Vec::new();
         for tool in self.expanded(OfferMode::Dynamic)? {
@@ -831,14 +1096,20 @@ impl SectionVm {
         Ok(tools)
     }
 
-    /// Reads the catalog Packs the section's offers name without mutating
-    /// the offers: each Pack once, in the order the section first
-    /// offered one of its tools, into either set, without cloning `ToolDescriptor`
-    /// schemas or `AdhocTools` bindings.
+    /// Returns each catalog [`PackId`] named by the section's Static or Dynamic
+    /// offers once, in first-offered order, without mutating offers or cloning
+    /// [`ToolDescriptor`] schemas or [`AdhocTools`] bindings.
+    ///
+    /// Validates that every offered catalog tool id exists in the catalog,
+    /// every offered adhoc tool id exists in `adhoc_tools`, and every adhoc
+    /// Pack offer passes `check_live`. Adhoc Packs and catalog Packs with zero
+    /// catalog tools are excluded from the returned vector. Prefer this over
+    /// [`SectionVm::current_static_set`] and
+    /// [`SectionVm::current_dynamic_set`] when only Pack membership is needed.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if the offers' mutex or the adhoc
-    /// tools are poisoned, or an offered id names no tool.
+    /// Returns an `ErrorCode::Internal` failure if the offers mutex or
+    /// `adhoc_tools` is poisoned, or if any offered id names no tool.
     pub fn current_catalog_packs(&self) -> Result<Vec<PackId>> {
         let offers = self
             .offers

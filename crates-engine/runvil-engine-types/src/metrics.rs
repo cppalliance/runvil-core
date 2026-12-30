@@ -1,39 +1,79 @@
-//! Tool calls reported by the Engine alongside the model's
-//! [`InferenceMetrics`](runvil_types::InferenceMetrics).
+//! Defines the record for the individual tool calls a model requested in a
+//! round, reported alongside [`InferenceMetrics`](runvil_types::InferenceMetrics).
+//!
+//! Reach for this module when emitting or consuming
+//! [`Event::AssistantToolCalls`](crate::event::Event::AssistantToolCalls) to
+//! log, trace, or inspect unexecuted tool requests. For token counts and round
+//! timings, use [`InferenceMetrics`](runvil_types::InferenceMetrics); for the
+//! outcome after a tool runs, inspect
+//! [`Event::ToolResult`](crate::event::Event::ToolResult). Events only report
+//! outcomes, so Engine execution never branches on them.
 
 use runvil_types::ToolId;
 use serde::{Deserialize, Serialize};
 
-/// Records one tool call the model requested.
+/// One unexecuted tool call requested by a model during an inference round.
 ///
-/// It holds the call's id, name, and raw arguments, the bound tool the
-/// name resolved to, and the vendor of the Pack that answers it.
+/// Holds the provider call id, the prompt-local alias the model emitted, raw
+/// JSON arguments, and optional resolution metadata identifying the bound
+/// [`ToolId`] and answering Pack vendor. Use it to correlate model requests
+/// with later [`Event::ToolResult`](crate::event::Event::ToolResult) reports
+/// in logs, UIs, or traces.
+///
+/// Because this struct is `#[non_exhaustive]`, construct instances with
+/// [`ToolCallEvent::new`] and optionally chain [`with_tool`](Self::with_tool)
+/// and [`with_vendor`](Self::with_vendor). Under `serde`, `tool` and `vendor`
+/// are omitted when `None` and default to `None` when absent on read,
+/// preserving the wire shape of calls without resolution metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ToolCallEvent {
-    /// The provider-issued tool-call id. Providers recycle ids like
-    /// `call_1` across rounds, so consumers scope the id by turn.
+    /// Provider-issued identifier for this tool call, used to match it to its
+    /// result.
+    ///
+    /// Providers can recycle short ids such as `call_1` across rounds, so scope
+    /// this value by turn (and round if needed) rather than treating it as
+    /// globally unique.
     pub id: String,
-    /// The tool name the model called: the prompt's alias, such as `fetch`.
+    /// Tool name exactly as the model emitted it, typically the prompt's local
+    /// alias such as `fetch`.
+    ///
+    /// This string can fall outside the round's active tool scope; inspect
+    /// [`tool`](Self::tool) to tell whether it resolved to a bound tool.
     pub name: String,
-    /// The call arguments exactly as the model produced them.
+    /// Raw JSON arguments exactly as the model produced them.
+    ///
+    /// This type stores the value verbatim without schema validation, so
+    /// consumers should validate or handle unexpected shapes when reading it.
     pub arguments: serde_json::Value,
-    /// The tool `name` resolved to; `None` for a name outside the round's
-    /// scope.
+    /// The bound [`ToolId`] that [`name`](Self::name) resolved to in the
+    /// round's frozen tool scope, or `None` for an out-of-scope name.
+    ///
+    /// Omitted during serialization when `None` and defaulted to `None` when
+    /// missing on deserialization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolId>,
-    /// `runvil` for the Engine's discovery tools even without a roster.
-    /// Otherwise the Pack's roster vendor, or `None` for an adhoc tool,
-    /// an out-of-scope name or a missing vendor. A vendor is one segment,
-    /// so `vendor/tool` is the vendor-qualified name, such as
-    /// `runvil/web/fetch`, and only when `vendor` is present.
+    /// Vendor segment of the Pack that answers [`tool`](Self::tool), or `None`
+    /// for an adhoc tool, an out-of-scope name, or a tool with no known vendor.
+    ///
+    /// Engine discovery tools report `runvil` even without a roster. A vendor
+    /// is one segment, so when present, prefixing `tool` with `{vendor}/`
+    /// produces the vendor-qualified name such as `runvil/web/fetch`. Omitted
+    /// during serialization when `None` and defaulted to `None` when missing on
+    /// deserialization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
 }
 
 impl ToolCallEvent {
-    /// Builds the record of call `id` to `name` with `arguments`, bound to
-    /// no tool and naming no vendor.
+    /// Creates an event for call `id` invoking `name` with verbatim
+    /// `arguments`, leaving [`tool`](Self::tool) and [`vendor`](Self::vendor)
+    /// as `None`.
+    ///
+    /// Use this constructor to build a [`ToolCallEvent`] from a model response,
+    /// then chain [`with_tool`](Self::with_tool) and
+    /// [`with_vendor`](Self::with_vendor) once resolution metadata is known.
+    /// Construction is pure and infallible.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -49,14 +89,25 @@ impl ToolCallEvent {
         }
     }
 
-    /// Sets the bound tool the name resolved to.
+    /// Sets [`tool`](Self::tool) to the resolved [`ToolId`] (or clears it with
+    /// `None`) and returns the updated event.
+    ///
+    /// Call this after looking up [`name`](Self::name) in the round's frozen
+    /// tool scope. Leave it `None` for an unverified or out-of-scope call.
+    /// This helper leaves [`vendor`](Self::vendor) unchanged.
     #[must_use]
     pub fn with_tool(mut self, tool: Option<ToolId>) -> ToolCallEvent {
         self.tool = tool;
         self
     }
 
-    /// Sets the vendor of the Pack that answers the bound tool.
+    /// Sets [`vendor`](Self::vendor) to the answering Pack's vendor segment (or
+    /// clears it with `None`) and returns the updated event.
+    ///
+    /// Pass `Some("runvil".to_owned())` for Engine discovery tools or the
+    /// Pack's roster vendor for other tools. This helper stores the string as
+    /// given without checking segment syntax or matching it against
+    /// [`tool`](Self::tool).
     #[must_use]
     pub fn with_vendor(mut self, vendor: Option<String>) -> ToolCallEvent {
         self.vendor = vendor;

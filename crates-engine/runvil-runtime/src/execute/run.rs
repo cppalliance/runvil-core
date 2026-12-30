@@ -1,8 +1,49 @@
-//! The run: the Engine's boundary with its caller, which `Run`'s methods
-//! cross by exchanging effects and events as values, plus the effect
-//! vocabulary ([`Effect`], [`EffectAnswer`], [`EffectId`], [`InferenceRound`],
+//! Exchanges effects, answers, messages, and events between a running prompt
+//! and its caller.
+//!
+//! Reach for this module to drive one parsed prompt through [`Run`]'s loop of
+//! [`Run::step`] and [`Run::resume`], deliver external messages with
+//! [`Run::deliver`], report file requests from open tool calls with
+//! [`Run::request_file`], and handle or record the effect vocabulary
+//! ([`Step`], [`IssuedEffect`], [`EffectId`], [`Effect`], [`EffectAnswer`],
 //! [`PackToolSets`], [`VfsAsker`], [`VfsReceipt`], [`ToolCallOrigin`],
-//! [`ToolCaller`](runvil_types::ToolCaller)).
+//! [`InferenceRound`], and [`ToolCaller`](runvil_types::ToolCaller)). When
+//! constructing the inputs passed to [`Run::new`], use
+//! [`RunParams`](super::RunParams) and [`RunLimits`](super::RunLimits) instead.
+//! External callers import these re-exports from `runvil-engine` rather than
+//! from this private module.
+//!
+//! ## Automatic vs. Caller Duties
+//!
+//! - **Automatic:** [`Run`] validates startup requirements on the first
+//!   [`Run::step`], steps all chains deterministically, creates isolated run
+//!   stores, derives [`Access`] views for Lua `store` operations at
+//!   [`Effect::Vfs`] dispatch and for tool calls at [`Effect::ToolCall`]
+//!   dispatch (reused on their file requests), tracks outstanding effects, and
+//!   emits lifecycle events.
+//! - **Caller:** Drive [`Run::step`] until [`Step::Done`], record returned
+//!   events, perform each issued [`Effect`] outside the Engine, and answer
+//!   every issued [`EffectId`] exactly once through [`Run::resume`] in any
+//!   order. Drop or abort any effect listed in `withdrawn` of [`Step::Pending`]
+//!   and still answer it with [`EffectAnswer::Dropped`]. Pass user messages via
+//!   [`Run::deliver`] and open tool-call file requests via
+//!   [`Run::request_file`]. In production, the Harness installs Packs,
+//!   assembles catalogs and rosters, and executes the yielded effects.
+//!
+//! ## Ordinary Loop
+//!
+//! ```text
+//! loop:
+//!   match run.step():
+//!     Step::Pending { effects, events, withdrawn, waiting_for_input }:
+//!       record events
+//!       for id in withdrawn: drop or abort work and call resume(id, EffectAnswer::Dropped)
+//!       for issued in effects not in withdrawn: perform issued.effect and call resume(issued.id, answer)
+//!       if waiting_for_input: call deliver(next_message) or cancel
+//!     Step::Done { result, events, unread }:
+//!       record events
+//!       return result and unread
+//! ```
 
 use std::borrow::Cow;
 use std::fmt;
@@ -25,87 +66,108 @@ use super::context::ChainState;
 use super::params::RunParams;
 use super::scheduler::Scheduler;
 
-/// The outcome of one call to [`Run::step`]: the run either continues or
-/// is over.
+/// Outcome of one call to [`Run::step`]: the run either waits for further
+/// work or has finished.
 ///
-/// Closed on purpose, like [`Effect`]: the caller's loop names both
-/// outcomes, and a new one breaks every caller's build.
+/// Handle both variants directly; the enum is intentionally closed (like
+/// [`Effect`]) so adding a new outcome forces every caller loop to handle it
+/// at compile time.
 #[derive(Debug)]
 pub enum Step {
-    /// The run continues.
+    /// The run is still active and needs either effect answers or main-chain
+    /// input to advance.
     Pending {
-        /// The effects issued since the previous step, in issue order,
-        /// each with the provenance of the task that built it, for the
-        /// caller to perform and answer through [`Run::resume`]: those
-        /// [`Run::request_file`] issued for a tool's file requests, those a
-        /// render's answer issued when `Run::resume` took it, then those
-        /// this step issued. An empty list means the run waits on
-        /// effects an earlier step issued, or, when `waiting_for_input`
-        /// is set, on the main chain's next message.
+        /// Effects issued since the previous step, in issue order, each paired
+        /// with the provenance of the task that requested it.
+        ///
+        /// Order is: inter-step effects issued by [`Run::request_file`] and
+        /// [`Run::resume`] (when taking a [`Render`](Effect::Render) answer) in
+        /// call order, followed by effects issued during this [`Run::step`]. An
+        /// empty list means the run is waiting on effects from earlier steps,
+        /// or (if `waiting_for_input` is true) on the next message from
+        /// [`Run::deliver`]. Perform every entry not also listed in
+        /// `withdrawn`, and answer every entry exactly once via
+        /// [`Run::resume`].
         effects: Vec<IssuedEffect>,
-        /// The events reported since the previous step, in order, less
-        /// those [`Run::deliver`] already returned.
+        /// Lifecycle and diagnostic events emitted since the previous step, in
+        /// order, excluding events already returned by [`Run::deliver`]. Record
+        /// these before handling `effects` and `withdrawn`.
         events: Vec<Event>,
-        /// The effects this step withdrew, in effect-id order. Their
-        /// answers will be discarded, so the caller may drop each one
-        /// unperformed, or abort it, and answer it
-        /// [`EffectAnswer::Dropped`]; it still owes each one answer. A step
-        /// withdraws every effect whose chain stopped waiting on it, and
-        /// the step that decides the run's result re-lists every effect
-        /// still outstanding (including earlier unanswered withdrawals), so
-        /// a caller that follows this list drops everything it holds for
-        /// the run. During normal execution each withdrawn id is reported
-        /// once. It may name an effect that `effects` lists, because one
-        /// step can issue an effect and then withdraw it.
+        /// Unanswered effects whose waiting chain stopped waiting, sorted by
+        /// [`EffectId`].
+        ///
+        /// The Engine discards answers to withdrawn effects, so you may skip
+        /// unstarted work or abort in-flight work and answer each id with
+        /// [`EffectAnswer::Dropped`]. Every withdrawn id still requires one
+        /// [`Run::resume`] answer before [`Run::step`] can return
+        /// [`Step::Done`]. During normal execution each withdrawn id appears
+        /// once; on the step that decides the run's result, every unanswered
+        /// effect (including earlier unanswered withdrawals) is listed here
+        /// again so callers can drop all remaining work. An id may appear in
+        /// both `effects` and `withdrawn` when the same step issues and then
+        /// withdraws it.
         withdrawn: Vec<EffectId>,
-        /// The main chain waits on its inbox, so only [`Run::deliver`] or
-        /// a cancel can move it.
+        /// Whether the main chain is parked on its empty inbox. When true,
+        /// only [`Run::deliver`] or canceling through the run's cancel handle
+        /// can wake the main chain.
         waiting_for_input: bool,
     },
-    /// The run is over.
+    /// The run has finished and every issued effect has been answered.
     ///
-    /// Carries the run's result and its last events. A step returns `Done`
-    /// only after every issued effect has been answered. The event that
-    /// marks the run's end comes with `Done`, or with an earlier `Pending`
-    /// step when effects were still outstanding as the run ended, or from
-    /// a [`Run::deliver`] made after an answer ended the run.
+    /// The run's terminal event may arrive in this variant's `events`, in an
+    /// earlier [`Step::Pending`] when effects were still outstanding as the
+    /// run ended, or in `prior_events` from a [`Run::deliver`] call made after
+    /// an answer ended the run. Calling [`Run::step`] again after `Done`
+    /// returns another `Done` with
+    /// [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal).
     Done {
-        /// The run's result. `Ok` holds the run's final text, which for a
-        /// prompt that declines its task is its reason for declining. `Err`
-        /// holds the error that ended the run: a cancel is the error whose
-        /// code is `ErrorCode::Canceled`, and any other error is a failure.
-        /// An `Err` never holds a caller code, one in the 8xx family.
+        /// Final outcome of the run.
+        ///
+        /// `Ok` holds the final output text (or, for a prompt that declines
+        /// its task, its reason for declining). `Err` holds the error that
+        /// ended the run: cancellation uses
+        /// [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled), and any
+        /// other code indicates failure. Caller-family error codes (800 to
+        /// 899) are remapped to
+        /// [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) and
+        /// never appear here.
         result: Result<String, Error>,
-        /// The events reported since the previous step, in order, less
-        /// those [`Run::deliver`] already returned.
+        /// Final events emitted since the previous step, in order, excluding
+        /// events already returned by [`Run::deliver`].
         events: Vec<Event>,
-        /// The main chain's unread messages, oldest first: still in its
-        /// inbox when the run ended.
+        /// Messages queued for the main chain that remained unread when the
+        /// run ended, oldest first.
         unread: Vec<String>,
     },
 }
 
-/// One effect a step issued, which the caller performs and answers
-/// through [`Run::resume`].
+/// One piece of external work issued by [`Run::step`], paired with the id and
+/// provenance needed to execute and answer it via [`Run::resume`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct IssuedEffect {
-    /// The effect's id, which the caller passes back with its answer.
+    /// Opaque, run-scoped identifier that you pass back to [`Run::resume`]
+    /// with the effect's answer (or to [`Run::request_file`] when this is an
+    /// [`Effect::ToolCall`]).
     pub id: EffectId,
-    /// The provenance of the task that built the effect.
+    /// Provenance of the task that requested this effect.
     pub provenance: Provenance,
-    /// The outside work the run asks for.
+    /// Work the Engine asks the caller to perform outside the state machine.
     pub effect: Effect,
 }
 
-/// One run of one prompt, which the caller drives through
-/// [`step`](Self::step) and [`resume`](Self::resume), and cancels through
-/// the flag it supplies with
-/// [`RunParams::with_cancel`](super::RunParams::with_cancel).
+/// Single-prompt execution state machine driven by exchanging effects,
+/// answers, messages, and events with the caller.
 ///
-/// `Run` is `Send`: one caller drives it at a time, and the thread may
-/// change between calls. It holds its prompt through an `Arc`, so the
-/// caller can parse a prompt once and run it many times.
+/// Construct one run per execution with [`Run::new`], advance it with
+/// [`Run::step`], supply answers with [`Run::resume`], deliver main-chain
+/// messages with [`Run::deliver`], report tool file requests with
+/// [`Run::request_file`], and request cancellation through the handle supplied
+/// to [`RunParams::with_cancel`](super::RunParams::with_cancel).
+///
+/// `Run` is `Send`, so a single caller may move it between threads between
+/// calls, though only one call may run at a time. The parsed [`Prompt`] is
+/// held in an `Arc` so you can parse once and start many independent runs.
 pub struct Run {
     /// The scheduler that steps every chain of the run.
     scheduler: Box<Scheduler>,
@@ -121,9 +183,12 @@ impl fmt::Debug for Run {
 }
 
 impl Run {
-    /// Builds a run of `prompt` with the arguments `args` and the params
-    /// `params`. `args` is the text of one JSON object, such as `{}` for
-    /// a run with nothing to pass.
+    /// Creates a new run for `prompt` with JSON object string `args` and run
+    /// configuration `params`.
+    ///
+    /// Pass `{}` when the prompt takes no arguments. Construction does not
+    /// execute the prompt or emit events; startup validation (prompt version,
+    /// arguments, Packs, and model roles) happens on the first [`Run::step`].
     #[must_use]
     pub fn new(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Run {
         Self::from_state(ChainState::root(prompt, args, params))
@@ -149,56 +214,111 @@ impl Run {
         }
     }
 
-    /// Advances the run until it needs an answer, and returns the effects
-    /// it issued and the events it reported.
+    /// Advances the run until it waits on external work or finishes, returning
+    /// newly issued effects, withdrawn ids, and buffered events.
     ///
-    /// Calling `step` again after it has returned [`Step::Done`] returns
-    /// [`Step::Done`] with [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal).
+    /// On the first call, this automatically checks startup requirements,
+    /// emits the start event, and begins the root walk. On subsequent calls, it
+    /// applies messages queued by [`Run::deliver`], polls the cancel handle,
+    /// and steps every ready chain until no chain can advance without an
+    /// answer or main-chain input.
+    ///
+    /// If the run ends (by returning, failing, or being canceled) while effects
+    /// remain unanswered, `step` returns [`Step::Pending`] with every
+    /// unanswered id listed in `withdrawn`, and waits to return [`Step::Done`]
+    /// until you answer all of them. Calling `step` again after it has returned [`Step::Done`] returns
+    /// another [`Step::Done`] carrying
+    /// [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) and an empty
+    /// `unread` list.
     pub fn step(&mut self) -> Step {
         self.scheduler.step()
     }
 
-    /// Delivers the answer to one effect the run issued.
+    /// Delivers the answer for one issued effect so its waiting chain can
+    /// resume on the next [`Run::step`].
     ///
-    /// Effects may be answered in any order, each exactly once. A
-    /// [`Vfs`](Effect::Vfs) effect takes [`EffectAnswer::Vfs`] for
-    /// [`VfsAsker::Lua`] and [`EffectAnswer::VfsReceipt`] for
-    /// [`VfsAsker::Tool`]. Answering a non-withdrawn awaited effect with
-    /// [`EffectAnswer::Dropped`] resumes its waiting chain with
-    /// [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled) (which Lua
-    /// `pcall` can catch while the run's cancel handle stays clear; for
-    /// `VfsAsker::Tool` it leaves the tool call open). A wrong variant, a
-    /// `Vfs` / `VfsReceipt` mismatch, an unknown id, or a duplicate answer
-    /// ends the run with [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal).
-    /// After [`Step::Done`], `resume` is a no-op.
+    /// You may answer issued effects in any order, exactly once each. Match the
+    /// answer variant to the issued [`Effect`]: for [`Effect::Vfs`], supply
+    /// [`EffectAnswer::Vfs`] when `asker` is [`VfsAsker::Lua`] and
+    /// [`EffectAnswer::VfsReceipt`] when `asker` is [`VfsAsker::Tool`]. For a
+    /// [`Render`](Effect::Render) answer, `resume` may immediately queue the
+    /// entry's first [`Effect::Chat`] for the next [`Run::step`].
+    ///
+    /// Answering a withdrawn effect discards the answer silently. Answering a
+    /// non-withdrawn awaited effect with [`EffectAnswer::Dropped`] leaves the
+    /// run's cancel handle clear and varies by effect kind:
+    ///
+    /// - For [`Chat`](Effect::Chat), [`Render`](Effect::Render),
+    ///   [`ToolCall`](Effect::ToolCall), and [`VfsAsker::Lua`] file effects,
+    ///   it resumes the waiting chain with
+    ///   [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled), which Lua
+    ///   `pcall` can catch.
+    /// - For [`Timer`](Effect::Timer), it stops the timer task with
+    ///   `Stop::Canceled` and, only if the timer was still live and the cancel
+    ///   handle is clear, resumes the waiting owner with
+    ///   [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled) (catchable
+    ///   by `pcall`; otherwise ends the run canceled), or clears
+    ///   `Parked::Simple(Blocked::Queued)` and re-queues the owner if it is
+    ///   between join rounds.
+    /// - For [`VfsAsker::Tool`] file effects, it discards the answer and leaves
+    ///   the parent tool call open.
+    ///
+    /// Passing a wrong variant, mismatching `Vfs` and `VfsReceipt`, naming an
+    /// unknown id, or answering an id twice ends the run with
+    /// [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) on the next
+    /// [`Run::step`] (unless a result is already decided). After [`Step::Done`],
+    /// `resume` is a no-op.
     pub fn resume(&mut self, id: EffectId, answer: EffectAnswer) {
         self.scheduler.resume(id, answer);
     }
 
-    /// Queues `text` for the main chain's inbox and returns `(prior_events,
-    /// inbox_event)`. Record `prior_events` first (events emitted by answers
-    /// resumed since the previous `step`), then `inbox_event` when `Some`.
-    /// When the run is `Done`, ending without room, or reaches the stamp
-    /// limit, `inbox_event` is `None` and `text` is returned in `unread` at
-    /// completion (or ignored after `Done`).
+    /// Queues an external message `text` for the main chain's inbox and returns
+    /// `(prior_events, inbox_event)`.
+    ///
+    /// Record `prior_events` (events emitted by answers passed to
+    /// [`Run::resume`] since the previous [`Run::step`]) before `inbox_event`
+    /// when `inbox_event` is `Some`. The queued message takes effect on the
+    /// next [`Run::step`]: it wakes the main chain if it is parked on its
+    /// inbox, interrupts an active main-chain `models.loop` chat round (not
+    /// `models.infer`), or waits in the inbox otherwise.
+    ///
+    /// If the run is already ending and stamps are exhausted or the event
+    /// sequence is full, `inbox_event` is `None` and `text` is preserved in
+    /// `unread` of [`Step::Done`]. If stamps run out while recording this message,
+    /// the run ends with a stamp-limit error, `inbox_event` is `None`, and
+    /// `text` is preserved in `unread`. If the run is ending with room to emit
+    /// `inbox_event`, `inbox_event` is `Some` and `text` is still placed in
+    /// `unread` at completion because no reader can wake. After [`Step::Done`],
+    /// `deliver` returns `(Vec::new(), None)` and ignores `text`.
     pub fn deliver(&mut self, text: String) -> (Vec<Event>, Option<Event>) {
         self.scheduler.queue_message(text)
     }
 
-    /// Reports one file request of an open tool call: the tool behind the
-    /// `ToolCall` effect `call` asks for `op`.
+    /// Requests a file operation `op` on behalf of the open
+    /// [`Effect::ToolCall`] identified by `call`.
     ///
-    /// Returns `Ok(Some(id))` with the `EffectId` that the next `step` lists
-    /// (which may already appear in `withdrawn`). Do not perform the operation
-    /// until `step` issues it. Returns `Ok(None)` when no effect is issued:
-    /// `call` was withdrawn, the run is already `Done`, stamps ran out, or
-    /// `call` is unknown/closed/not a tool call (which schedules `Internal` on
-    /// the next `step` unless a result is already decided).
+    /// On `Ok(Some(id))`, do not perform `op` until the next [`Run::step`]
+    /// returns the corresponding [`Effect::Vfs`] (and skip performing it if
+    /// that same step also lists `id` in `withdrawn`, still answering it with
+    /// [`EffectAnswer::Dropped`]). Tool-call file requests emit no event;
+    /// their [`Effect::Vfs`] and [`EffectAnswer::VfsReceipt`] are their whole
+    /// report.
+    ///
+    /// Returns `Ok(None)` without issuing an effect when:
+    ///
+    /// - the run has already returned [`Step::Done`];
+    /// - `call` was withdrawn;
+    /// - event stamps ran out (which ends the run with a stamp-limit error on
+    ///   the next [`Run::step`] unless a result is already decided); or
+    /// - `call` is unknown, already answered, or not an [`Effect::ToolCall`]
+    ///   (which ends the run with
+    ///   [`ErrorCode::Internal`](runvil_types::ErrorCode::Internal) on the next
+    ///   [`Run::step`] unless a result is already decided).
     ///
     /// # Errors
-    /// Returns [`VfsError::PermissionDenied`] when a tool whose
-    /// descriptor leaves `changes_files` false requests a mutating file
-    /// operation, issuing no `Vfs` effect.
+    /// Returns [`VfsError::PermissionDenied`] and issues no [`Effect::Vfs`]
+    /// when a tool whose descriptor leaves `changes_files` false requests a
+    /// mutating file operation.
     pub fn request_file(
         &mut self,
         call: EffectId,
@@ -237,19 +357,22 @@ impl Run {
     }
 }
 
-/// The identifier of one in-flight effect, which pairs an issued
-/// [`Effect`] with its [`EffectAnswer`].
+/// Opaque identifier pairing one issued [`Effect`] with its [`EffectAnswer`]
+/// within a single run.
 ///
-/// The id is opaque. The run allocates it from a run-wide counter, so the
-/// same effect may get a different id in another run. Ids order by issue
-/// within a run: an effect issued later has a greater id.
+/// The run allocates ids from a monotonic run-wide counter, so an effect
+/// issued later in the same run compares greater than an earlier one. Ids are
+/// only meaningful inside the run that issued them; another run may assign
+/// different ids to equivalent effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EffectId(pub(crate) u64);
 
 impl EffectId {
-    /// Returns the id as a raw number. The caller can use it as a key, for
-    /// example in its log or its task table. The number is meaningful only
-    /// within the run that issued it.
+    /// Returns the raw numeric value of this id for use as a key in caller
+    /// tables or logs.
+    ///
+    /// The value is unique and ordered by issue within the run that created
+    /// it, and must not be reused across runs.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -262,27 +385,28 @@ impl std::fmt::Display for EffectId {
     }
 }
 
-/// One catalog Pack's tools for each set of a section entry, in order: the
-/// tools the section offered from the Pack, or the tools the Pack's render
-/// returned for them. A set the section did not offer the Pack into is
-/// empty. A render effect and its answer hold each tool's [`ToolDescriptor`],
-/// and the effect's record holds each tool's [`ToolId`].
+/// One catalog Pack's tools split into a section entry's Static Set and
+/// Dynamic Set, preserving order within each set.
+///
+/// Used in [`Effect::Render`] and [`EffectAnswer::Render`] with `T` =
+/// [`ToolDescriptor`], and in recorded forms with `T` = [`ToolId`]. A set that
+/// the section did not offer the Pack into is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PackToolSets<T> {
-    /// The Pack.
+    /// Identifier of the Pack that owns the tools in both sets.
     pub pack: PackId,
-    /// The Pack's tools for the Static Set, which every model round of the
-    /// section entry advertises.
+    /// Tools for the Static Set, advertised directly in every model round of
+    /// the section entry.
     pub static_set: Vec<T>,
-    /// The Pack's tools for the Dynamic Set, which the model reaches
-    /// through the Engine's two discovery tools.
+    /// Tools for the Dynamic Set, discovered on demand by the model through
+    /// the Engine's two discovery tools.
     pub dynamic_set: Vec<T>,
 }
 
 impl<T> PackToolSets<T> {
-    /// Builds the Pack `pack`'s tools: `static_set` for the Static Set and
-    /// `dynamic_set` for the Dynamic Set.
+    /// Creates a `PackToolSets` pairing `pack` with its ordered `static_set`
+    /// and `dynamic_set` tool lists.
     #[must_use]
     pub fn new(pack: PackId, static_set: Vec<T>, dynamic_set: Vec<T>) -> PackToolSets<T> {
         PackToolSets {
@@ -293,67 +417,65 @@ impl<T> PackToolSets<T> {
     }
 }
 
-/// Who asked for the operation of an [`Effect::Vfs`]. The asker settles
-/// the files the operation works on: the prompt's Lua works on its
-/// chain's store, and a tool call works on the filesystem the caller gave
-/// the run.
+/// Identifies who requested an [`Effect::Vfs`] operation, which determines
+/// both which files it operates on and which [`EffectAnswer`] variant it
+/// expects.
 ///
-/// Closed on purpose, like [`Effect`]: the caller's `match` names every
-/// asker and needs no wildcard arm. A new asker breaks every caller's
-/// build, rather than reaching a caller that gives its effect the answer
-/// of another asker.
+/// Answer [`VfsAsker::Lua`] with [`EffectAnswer::Vfs`] and [`VfsAsker::Tool`]
+/// with [`EffectAnswer::VfsReceipt`]. The enum is intentionally closed (like
+/// [`Effect`]) so adding a new asker forces every caller `match` to handle it
+/// at compile time instead of passing the wrong answer variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VfsAsker {
-    /// A `store` call of the prompt's Lua, on the store made for this
-    /// chain.
+    /// A `store` call from the prompt's Lua, operating on that chain's
+    /// isolated Engine-created store. Answer with [`EffectAnswer::Vfs`].
     Lua {
-        /// Which store the operation is on: the id of the chain the store
-        /// was made for. That is the root chain's id, `0`, for the store
-        /// the run starts with, and for a store an `execute` made, the id
-        /// of the chain that runs the executed prompt. Two operations on
-        /// one path are on the same file only when this id is the same.
+        /// Id of the chain whose store this operation targets: the root chain's
+        /// id (0) for the initial store, or the child chain's id for a store
+        /// created by `execute`. Two operations on the same path refer to the
+        /// same file only when `store` matches.
         store: ChainId,
     },
-    /// The open tool call with this id, on the filesystem the caller gave
-    /// the run.
+    /// A file request reported via [`Run::request_file`] for an open tool
+    /// call, operating on the caller-supplied filesystem. Answer with
+    /// [`EffectAnswer::VfsReceipt`].
     Tool {
-        /// The id of the tool call's [`ToolCall`](Effect::ToolCall)
-        /// effect.
+        /// [`EffectId`] of the open [`Effect::ToolCall`] that asked for this
+        /// file operation.
         call: EffectId,
     },
 }
 
-/// What a run's record keeps of the outcome of a file operation that a
-/// tool call asked for: a count where the outcome holds content.
+/// Compact summary of a tool-call file operation's outcome recorded by the
+/// Engine instead of copying read contents.
 ///
-/// The caller hands the tool the whole [`VfsOutcome`] and answers the
-/// effect with the receipt, so the run holds no copy of the bytes of a
-/// read. The tool's own result is the answer of its
-/// [`ToolCall`](Effect::ToolCall) effect.
-///
-/// The enum is `#[non_exhaustive]`, so a `match` on it outside this crate
-/// needs a wildcard arm.
+/// Pass the full [`VfsOutcome`] directly to the tool, and answer the
+/// [`Effect::Vfs`] with a `VfsReceipt` (typically via [`VfsReceipt::of`]). The
+/// tool's own result comes back separately as the answer to its
+/// [`Effect::ToolCall`]. Marked `#[non_exhaustive]` so external `match`
+/// expressions must include a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum VfsReceipt {
-    /// The operation succeeded and returned nothing.
+    /// Operation succeeded with no return payload (`VfsOutcome::Unit`).
     Done,
-    /// The operation returned this many bytes: the text of a `Read` or a
-    /// `ReadNumbered`, or the bytes of a `ReadRange`.
+    /// Operation returned this many bytes (`VfsOutcome::Text` or
+    /// `VfsOutcome::Bytes`, covering `Read`, `ReadNumbered`, and `ReadRange`).
     Bytes(u64),
-    /// The operation returned this many items: the entries of a `List`,
-    /// or the paths of a `Glob`.
+    /// Operation returned this many entries or paths (`VfsOutcome::Entries` or
+    /// `VfsOutcome::Paths`, covering `List` and `Glob`).
     Count(u64),
-    /// Whether the path of an `Exists` exists.
+    /// Existence result returned by `Exists` (`VfsOutcome::Bool`).
     Bool(bool),
-    /// The metadata of the path of a `Stat`.
+    /// File or directory metadata returned by `Stat` (`VfsOutcome::Stat`).
     Stat(Stat),
 }
 
 impl VfsReceipt {
-    /// Returns the receipt of `outcome`: the outcome itself where it is a
-    /// stat, a bool, or nothing, and the count of its bytes, entries, or
-    /// paths otherwise.
+    /// Converts a full [`VfsOutcome`] into its compact [`VfsReceipt`],
+    /// keeping metadata, booleans, and unit outcomes verbatim and replacing
+    /// text, byte, entry, and path payloads with their lengths (saturating at
+    /// `u64::MAX`).
     #[must_use]
     pub fn of(outcome: &VfsOutcome) -> VfsReceipt {
         let count = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
@@ -369,98 +491,119 @@ impl VfsReceipt {
     }
 }
 
-/// One piece of work the Engine asks the caller to perform.
+/// One piece of external work the Engine asks the caller to perform outside
+/// the state machine.
 ///
-/// The enum is closed on purpose: it has no `#[non_exhaustive]`, so the
-/// caller's `match` names every kind and needs no wildcard arm. A new
-/// effect kind breaks every caller's build, rather than reaching a caller
-/// that cannot perform it.
+/// Answer every issued effect once through [`Run::resume`] using its matching
+/// [`EffectAnswer`] variant (or [`EffectAnswer::Dropped`] when withdrawn or
+/// abandoned). The enum is intentionally closed (no `#[non_exhaustive]`) so
+/// adding a new effect kind breaks every caller `match` at compile time rather
+/// than silently going unhandled.
 #[derive(Debug)]
 pub enum Effect {
-    /// One model round: send `messages` to the model with `tools`
-    /// advertised, using the options `binding` freezes. A nested
-    /// `models.infer` round sends one user message with an empty tool
-    /// list, and the Engine consumes only its completed reply.
+    /// One model round: send `messages` to the model under `binding` with
+    /// `tools` advertised, and answer with [`EffectAnswer::Chat`].
+    ///
+    /// A nested `models.infer` round sends a single user message with no tools
+    /// and uses only the completed reply text.
     Chat {
-        /// The binding the round runs under.
+        /// Model binding supplying the alias, invocation options, and resolved
+        /// dispatch details for this round.
         binding: ModelBinding,
-        /// The conversation to send, in wire order.
+        /// Conversation projection to send, in wire order.
         messages: runvil_context::Projection,
-        /// The earlier round whose request this one extends, the previous
-        /// send of the same section's `messages` list, with how many
-        /// leading messages this request shares with that round's request.
-        /// `None` on a section's first send and on a nested `models.infer`
-        /// round.
+        /// Previous round of the same section's message list that this request
+        /// extends, paired with the count of shared leading messages. `None` on
+        /// a section's first send and on nested `models.infer` rounds.
         after: Option<(InferenceRoundId, u64)>,
-        /// The tools advertised to the model for this round.
+        /// Tools advertised to the model for this round (the entry's Static Set
+        /// for a loop round, or empty for `models.infer`).
         tools: Vec<Arc<ToolDescriptor>>,
-        /// The round's id and origin. The caller needs to forward live
-        /// deltas only for a round whose origin is
+        /// Round identifier and origin. Forward live streaming deltas only when
+        /// `round.origin` is
         /// [`InferenceRoundOrigin::Chat`](runvil_types::InferenceRoundOrigin::Chat).
-        /// The effect's record keeps the id and drops the origin, because
-        /// the request sent to the model is the same for either origin.
+        /// [`Effect::record`] keeps `round.id` and drops `round.origin`.
         round: InferenceRound,
-        /// The section `entry` and its validated `static_set` and
-        /// `dynamic_set`, in binding order, on every loop round. Each
-        /// member is the effective `ToolDescriptor` with its `id`, model `alias`,
-        /// `vendor`, `script_callable` and adhoc `stop` flag. Only the
-        /// Static Set goes to the model as `tools`. [`Effect::record`]
-        /// keeps just those wire names. `None` for `models.infer`.
+        /// Snapshot of the section `entry` and its validated `static_set` and
+        /// `dynamic_set` bindings (in binding order) for a loop round, or
+        /// `None` for `models.infer`.
+        ///
+        /// Each binding holds its effective `ToolDescriptor`, `id`, model wire
+        /// `alias`, optional `vendor`, `script_callable` flag, and `stop` flag
+        /// (reflecting the binding's flag, which adhoc stop tools use) after
+        /// shadowing, catalog flag restoration, and discovery tool insertion.
+        /// Only `static_set` is sent to the model in `tools`;
+        /// [`Effect::record`] omits this field and keeps only those wire names.
         frozen_tools: Option<Value>,
     },
-    /// The render of the catalog Packs a section entry offered, issued at
-    /// the entry's first loop round before that round's request is
+    /// Request to render the catalog Packs offered by a section entry, issued
+    /// once at the entry's first loop round before that round's request is
     /// built.
+    ///
+    /// Answer with [`EffectAnswer::Render`] on success,
+    /// [`EffectAnswer::RenderFailed`] when preparation or model binding failed
+    /// before rendering (which ends the run without resuming Lua), or
+    /// [`EffectAnswer::Dropped`] when a Pack declines the render (which
+    /// resumes the chain with
+    /// [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled)).
     Render {
-        /// The section entry, the value its Lua reads as `sys.id`, which
-        /// the origin of each of the entry's tool calls also names.
+        /// Identifier of the section entry (exposed to its Lua as `sys.id` and
+        /// named in the origin of the entry's tool calls).
         entry: String,
-        /// The binding the entry's first round runs under.
+        /// Model binding that the section entry's first round will run under.
         binding: ModelBinding,
-        /// Each offered catalog Pack once, in the order its first tool was
-        /// offered, with the tools the section offered from it into each
-        /// set.
+        /// Each offered catalog Pack once, ordered by its first offered tool,
+        /// with the tools offered from it into each set.
         offered: Vec<PackToolSets<ToolDescriptor>>,
     },
-    /// One call to a Pack's tool: a run catalog tool, or a tool only the
-    /// model sees, from the section entry's render.
+    /// One call to a tool (a run catalog tool, an adhoc tool, or a model-only
+    /// tool introduced by a section entry's render).
+    ///
+    /// Report any file operations the tool needs while open through
+    /// [`Run::request_file`], then answer with [`EffectAnswer::ToolCall`].
     ToolCall {
-        /// The tool's stable live identity.
+        /// Stable live identity of the tool being called.
         tool: ToolId,
-        /// The tool's wire name for a model call, or its id for a script call.
+        /// Wire name for a model-issued call, or tool id for a script call.
         alias: String,
-        /// The call's arguments.
+        /// JSON arguments passed to the tool.
         args: Value,
-        /// Who made the call: the section and its entry, and the
-        /// section's script or the model whose round asked for it.
+        /// Caller origin naming the section, entry, whether script or model
+        /// requested the call, and (for model calls) the model name.
         origin: ToolCallOrigin,
-        /// The model of the round that asked for the call; `None` for a
-        /// script call.
+        /// Model descriptor of the round that requested the call, or `None` for
+        /// a script call.
         model: Option<ModelDescriptor>,
-        /// Whether a caller-driven cooperative stop leaves the call in flight,
-        /// from the binding the call resolved to: the run catalog's flag for
-        /// a catalog tool, and the flag the section entry's render gave a tool
-        /// only the model sees. Canceling through `CancelHandle::cancel` tears
-        /// down every chain and withdraws every outstanding effect, including
-        /// calls with `survives_stop: true`.
+        /// Whether a caller-driven cooperative stop lets this call finish in
+        /// flight.
+        ///
+        /// Comes from the resolved binding: the run catalog's flag for catalog
+        /// tools, or the render's flag for model-only tools. Canceling through
+        /// the run's cancel handle (`CancelHandle::cancel`) tears down every
+        /// chain and withdraws all outstanding effects regardless of this flag.
         survives_stop: bool,
     },
-    /// One file operation, which the caller performs with
-    /// [`Access::perform`] on `access`. `asker` says who asked for it, and
-    /// with that which files it works on and which answer it takes.
+    /// One file operation to execute via [`Access::perform`] using only the
+    /// supplied `access` view, without widening or retaining it.
+    ///
+    /// Check `asker` to tell both the target files and the required answer
+    /// variant: answer [`VfsAsker::Lua`] with [`EffectAnswer::Vfs`] and
+    /// [`VfsAsker::Tool`] with [`EffectAnswer::VfsReceipt`].
     Vfs {
-        /// Who asked for the operation.
+        /// Identifies whether Lua `store` or an open tool call asked for `op`.
         asker: VfsAsker,
-        /// The access the operation runs on: the chain's view of its
-        /// store, or the tool call's own access.
+        /// Scoped access handle for this operation: the chain's view of its
+        /// isolated store for [`VfsAsker::Lua`], or the tool call's forked
+        /// access on the caller-supplied filesystem for [`VfsAsker::Tool`].
         access: Arc<Access>,
-        /// The validated operation.
+        /// Validated filesystem operation to perform.
         op: VfsOp,
     },
-    /// One sleep of `duration`, which the Engine uses as the timeout
-    /// behind a timed wait.
+    /// One sleep of `duration` backing an Engine timed wait. Answer with
+    /// [`EffectAnswer::Timer`] when the duration elapses, or
+    /// [`EffectAnswer::Dropped`] if withdrawn or abandoned.
     Timer {
-        /// How long the sleep lasts.
+        /// How long to wait before answering with [`EffectAnswer::Timer`].
         duration: Duration,
     },
 }
@@ -484,12 +627,16 @@ fn vfs_receipt_record(receipt: &VfsReceipt) -> Value {
 }
 
 impl Effect {
-    /// Returns the effect's record: the same request with its live handles
-    /// removed, as the JSON value that a run log stores and a replay
-    /// compares. A Chat record keeps the requested settings at top level
-    /// and the locally resolved options under `effective`. During playback
-    /// this can be null when the current deployment is unknown or would
-    /// reject the request.
+    /// Converts this effect into its loggable and replay-comparable JSON
+    /// record, omitting live handles and unrecorded fields (`access`,
+    /// `round.origin`, `frozen_tools`, `model`, `survives_stop`, and all of
+    /// `Render`'s `binding` except `alias`).
+    ///
+    /// For [`Effect::Chat`], the record stores requested invocation settings at
+    /// top level, omits the first `keep` shared leading messages, records only
+    /// each tool's effective wire name, and stores locally resolved options
+    /// under `effective` (which may be `null` during playback if the current
+    /// deployment is unknown or would reject the request).
     #[must_use]
     pub fn record(&self) -> Value {
         match self {
@@ -684,43 +831,55 @@ impl Effect {
     }
 }
 
-/// The answer to one [`Effect`], including separate answers for fatal
-/// render failures and file operations requested by tools, plus
-/// [`Dropped`](EffectAnswer::Dropped) for an effect the caller gave up on.
-/// Every effect receives exactly one answer.
+/// Response delivered to [`Run::resume`] for one issued [`Effect`].
 ///
-/// Closed on purpose, like [`Effect`]: a new answer kind arrives with a
-/// new effect kind, and both break every caller's build.
+/// Every issued effect (including withdrawn ones) takes exactly one answer.
+/// Use [`EffectAnswer::RenderFailed`] for fatal pre-render failures,
+/// [`EffectAnswer::VfsReceipt`] for tool-call file requests, and
+/// [`EffectAnswer::Dropped`] for withdrawn or abandoned effects. The enum is
+/// intentionally closed (like [`Effect`]) so new effect and answer variants
+/// force every caller `match` to update at compile time.
 #[derive(Debug)]
 pub enum EffectAnswer {
-    /// The model round's completion paired with the resolved dispatch model
-    /// descriptor, or its failure.
+    /// Completion of an [`Effect::Chat`] round paired with its resolved
+    /// dispatch [`ModelDescriptor`], or the round's failure.
     Chat(std::result::Result<(Box<InferenceResponse>, Box<ModelDescriptor>), runvil_types::Error>),
-    /// Each offered Pack's rendered tools for each set, in the order the
-    /// render asked.
+    /// Rendered tools returned for an [`Effect::Render`], one entry per
+    /// offered Pack in the exact order requested.
     Render(Vec<PackToolSets<ToolDescriptor>>),
-    /// Preparation or model binding failed before rendering. Ends the run
-    /// without resuming Lua. A Pack declining a render uses [`Self::Dropped`].
+    /// Fatal preparation or model-binding failure before an [`Effect::Render`]
+    /// could run. Ends the run immediately with this error without resuming
+    /// Lua. Choose [`EffectAnswer::Dropped`] instead when a Pack declines a
+    /// render.
     RenderFailed(runvil_types::Error),
-    /// The tool's own output or its own failure, before the Engine applies
-    /// its trust rule.
+    /// Raw output or failure from an [`Effect::ToolCall`], before the Engine
+    /// applies its trust rule.
     ToolCall(std::result::Result<ToolOutput, runvil_types::Error>),
-    /// The answer to a `Vfs` effect that the prompt's Lua asked for: the
-    /// whole outcome of the operation on the effect's store view, or the
-    /// store's own structured failure. The `store` call resumes with it.
+    /// Full outcome or structured failure for a Lua-requested [`Effect::Vfs`]
+    /// ([`VfsAsker::Lua`]); the waiting `store` call resumes with it.
     Vfs(std::result::Result<VfsOutcome, VfsError>),
-    /// The answer to a `Vfs` effect that a tool call asked for: the
-    /// receipt of the operation's outcome, or the operation's failure.
+    /// Compact receipt or structured failure for a tool-requested
+    /// [`Effect::Vfs`] ([`VfsAsker::Tool`]); does not resume Lua or close the
+    /// parent tool call.
     VfsReceipt(std::result::Result<VfsReceipt, VfsError>),
-    /// The timer fired.
+    /// Signals that an [`Effect::Timer`] duration elapsed.
     Timer,
-    /// The caller gave up on the effect and dropped it.
+    /// Signals that the caller skipped, aborted, or gave up on the effect.
+    ///
+    /// Always use this for ids listed in `withdrawn` of [`Step::Pending`]. When
+    /// used on a non-withdrawn awaited effect, the run's cancel handle stays
+    /// clear; see [`Run::resume`] for the per-effect behavior.
     Dropped,
 }
 
 impl EffectAnswer {
-    /// Returns the answer's record: the parts of its outcome that a log can
-    /// hold whole, as a JSON value.
+    /// Converts this answer into its loggable JSON record, keeping the fields
+    /// a run log stores verbatim.
+    ///
+    /// For [`EffectAnswer::Chat`]`(Ok)`, the resolved [`ModelDescriptor`] is
+    /// omitted and `reply` is `null` only when visible text is empty while
+    /// pending tool calls are present. Error answers record `kind` and
+    /// `message`.
     #[must_use]
     pub fn record(&self) -> Value {
         match self {

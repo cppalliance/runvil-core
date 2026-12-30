@@ -1,49 +1,71 @@
-//! Guard-wrapping for untrusted external data, currently disabled.
+//! Per-run nonce and pass-through wrapper for untrusted external text, with
+//! guard wrapping currently disabled.
 //!
-//! The following describes the retained encoder when enabled.
+//! [`GuardNonce::wrap`] and [`GuardNonce::wrap_owned`] currently return their
+//! input unchanged so models receive exact source text and Lua prompts can
+//! decode JSON directly. Trust classification still travels separately with
+//! tool outputs and run events, and callers must still treat external content
+//! as untrusted data and limit the tools available to any model reading it.
 //!
-//! Tool results from untrusted sources and stored content bound for a model
-//! are wrapped in an XML-style envelope whose tag name includes a random
-//! nonce, so fetched content cannot forge the closing delimiter and break out
-//! of the block. One nonce is minted per run and shared by every envelope the
-//! run wraps: identical content then produces a byte-identical envelope, which
-//! keeps KV-cache prefixes shared across tool-loop rounds and fanout arms and
-//! keeps snapshot tests deterministic, while the nonce stays unguessable
-//! across runs. The tool loop calls [`GuardNonce::wrap`] directly; Lua prompts
-//! reach it through the `untrusted(s)` global.
+//! ## What this module solves
 //!
-//! The envelope is defense in depth, not a security boundary: the preface tells
-//! the model the block is data, the nonce makes the real closing delimiter
-//! unguessable, and the content encoding escapes *every* literal `<` so no
-//! markup the content supplies can survive as a live tag (forged open/close
-//! delimiters included). The escaping is the load-bearing half - it holds
-//! regardless of nonce knowledge. A determined model can still be told to
-//! ignore the preface; the guard raises the cost of an accidental or
-//! opportunistic break-out, it does not make one impossible.
+//! When guard wrapping is enabled, the retained envelope wraps untrusted tool
+//! results and prompt-marked text in an XML-style block whose tag name embeds
+//! a per-run nonce (`<untrusted_input_{nonce}>`), making it harder for fetched
+//! text to forge the closing delimiter. One nonce is derived per run and
+//! shared across every envelope in that run, so identical input produces
+//! byte-identical output for replay determinism and shared KV-cache prefixes
+//! while staying unguessable across runs.
 //!
-//! ## Control-markup neutralization
+//! ## When to use it
 //!
-//! Angle escaping cannot reach chat-template control markup that needs no
-//! `<`: bracket delimiters such as `[INST]` and `[TOOL_CALLS]`, and the
-//! envelope's own nonce quoted back as plain text (delimiter mimicry, the
-//! documented counter-attack against nonce envelopes). Special-token
-//! injection through exactly these delimiters is documented in the attack
-//! literature (ChatInject, ChatBug, virtual-context). The gold standard is
-//! tokenizer-level separation - HF's `split_special_tokens`, vLLM's
-//! per-origin tokenization, and llama.cpp's jinja input marking keep
-//! special-token strings in user content from ever tokenizing to their
-//! reserved ids - but the caller does not control tokenization on remote
-//! paths. `encode` therefore adds the string-level layer of the
-//! defense-in-depth stack: after `<` escaping it spaces the opener of every
-//! delimiter in the control-markup inventory found in the content and breaks
-//! every occurrence of the run's nonce. On the local path llama.cpp's input
-//! marking composes with this layer. The inventory is closed on purpose and
-//! includes structural tokens the tokenizer does not flag as special; the
-//! pass is deterministic, single-pass, and allocation-bounded, so the
-//! byte-identical wrapping invariant above still holds. Only untrusted tool
-//! and Lua content is swept: assistant replay and tool_call wire payloads are
-//! model-generated structure the template re-renders, and mutating them would
-//! break the wire format.
+//! Reach for [`GuardNonce`] when building or calling code that handles
+//! untrusted text bound for a model or Lua prompt: `runvil-runtime` derives
+//! one nonce per run and calls [`GuardNonce::wrap`] on untrusted discovery
+//! tool replies and adhoc listing results, and `runvil-lua` calls
+//! [`GuardNonce::wrap_owned`] on untrusted tool outputs other than
+//! script-issued listing calls, [`GuardNonce::wrap`] on model-issued tool
+//! failure prose, and [`GuardNonce::wrap`] behind the `untrusted(s)` Lua
+//! global.
+//!
+//! Pick something else when:
+//!
+//! - You need to preserve whether a value is trusted or untrusted: pass the
+//!   trust flag alongside the text (as `runvil-types` does with
+//!   [`ToolOutput`](runvil_types::ToolOutput) and
+//!   [`ToolOutputTrust`](runvil_types::ToolOutputTrust)). This module only
+//!   transforms strings and does not carry trust metadata.
+//! - You are handling assistant replay messages or tool-call wire payloads:
+//!   leave them outside this module so model-generated protocol structure is
+//!   not altered.
+//! - You need a hard security boundary against prompt injection: even with
+//!   the envelope enabled, this is defense in depth, not a security boundary.
+//!   A model can still follow instructions inside the block, so restrict the
+//!   tools available to models that read untrusted text.
+//!
+//! ## Automatic behavior and caller duties
+//!
+//! - **Automatic:** [`GuardNonce::from_seed`] deterministically derives the
+//!   same 32-character lowercase hex nonce from the same [`RunSeed`], so the
+//!   Engine reads no randomness of its own. While wrapping is disabled,
+//!   [`GuardNonce::wrap`] and [`GuardNonce::wrap_owned`] return input verbatim
+//!   without tags, prefaces, or escaping.
+//! - **Caller duty:** Draw each live run's [`RunSeed`] from a CSPRNG (and
+//!   supply the recorded seed on replay), mint one [`GuardNonce`] per run,
+//!   and do not rely on [`GuardNonce::wrap`] to sanitize or isolate external
+//!   instructions.
+//!
+//! ## Retained encoder (currently disabled)
+//!
+//! The private envelope encoder is kept for tests and future restoration. When
+//! enabled, it adds a short preface sentence naming the tag, wraps the text in
+//! `<untrusted_input_{nonce}>` / `</untrusted_input_{nonce}>`, escapes every
+//! literal `<` to `&lt;`, and inserts a space after the opening character of
+//! matched bracket-form control-markup delimiters (such as `[INST]` becoming
+//! `[ INST]`) and after the first character of any occurrence of the run's
+//! nonce. That single-pass neutralization is deterministic and addresses
+//! delimiter mimicry and non-angle-bracket chat-template tokens on paths where
+//! the caller does not control tokenization.
 
 use std::fmt;
 
@@ -220,30 +242,40 @@ const FULLWIDTH_BAR: char = '\u{ff5c}';
 /// name, matching the upstream `{0,39}` bound.
 const FULLWIDTH_NAME_MAX: usize = 39;
 
-/// A run's guard-tag nonce.
+/// One run's derived guard-tag nonce, carried by the caller across every
+/// untrusted-text wrap in that run.
 ///
-/// Constructed by [`GuardNonce::from_seed`], which derives the value from
-/// the run's seed, so a run given the same seed wraps identically; the
-/// Engine itself reads no RNG. The wrapped hex string is a private field,
-/// so the nonce is always the digest of a seed, and its unpredictability
-/// and reuse follow the seed: one value is minted at run start and shared
-/// by every [`GuardNonce::wrap`] in the run.
+/// Build a single `GuardNonce` at run start with [`GuardNonce::from_seed`] and
+/// share or clone it wherever untrusted text is passed to [`GuardNonce::wrap`]
+/// or [`GuardNonce::wrap_owned`]. Because the inner 32-character lowercase hex
+/// string is private, callers can only construct a nonce from a [`RunSeed`],
+/// tying unpredictability and replay determinism directly to the seed.
+///
+/// While guard wrapping is disabled, [`GuardNonce::wrap`] and
+/// [`GuardNonce::wrap_owned`] return their input unchanged and do not embed
+/// this nonce in output. Keeping the type in place preserves per-run replay
+/// derivation and makes restoring the envelope a localized change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GuardNonce(String);
 
 impl GuardNonce {
-    /// Derives the run nonce from the run's `seed`: the same seed always
-    /// yields the same nonce, which is what lets a replayed run reproduce
-    /// its envelopes byte for byte. A run has one nonce, shared by every
-    /// envelope the run wraps.
+    /// Derives the run's guard nonce deterministically from `seed`.
     ///
-    /// The nonce is the first 16 bytes of `derive()` under the ASCII tag
-    /// `runvil.guard-nonce.v1`, rendered as 32 lowercase hex digits.
-    /// The derivation is part of the run's replay contract and never
-    /// changes silently. It is one-way: the nonce appears in every envelope
-    /// the model sees, but it does not give back the seed. The caller must
-    /// draw the seed from a CSPRNG, and then the nonce's unpredictability
-    /// is its full 128 bits.
+    /// This is the only public way to construct a [`GuardNonce`]. Call it once
+    /// at run start and reuse the returned value for the whole run so the same
+    /// seed always reproduces the same nonce during replay.
+    ///
+    /// The nonce is the first 16 bytes of SHA-256 over the ASCII tag
+    /// `runvil.guard-nonce.v1` followed by `seed`'s 32 bytes, formatted as 32
+    /// lowercase hex digits. That derivation is part of the run's replay
+    /// contract and never changes silently. Because hashing is one-way,
+    /// exposing the nonce (through [`Display`](fmt::Display) or, when wrapping
+    /// is enabled, inside envelopes) does not reveal `seed` or other values
+    /// derived from it.
+    ///
+    /// **Caller duty:** Draw `seed` from a CSPRNG for each live run so the
+    /// nonce has full 128-bit unpredictability; pass the recorded seed back on
+    /// replay. The Engine reads no randomness of its own.
     #[must_use]
     pub fn from_seed(seed: &RunSeed) -> GuardNonce {
         let digest = derive(NONCE_DOMAIN, seed);
@@ -257,14 +289,37 @@ impl GuardNonce {
         &self.0
     }
 
-    /// Returns the original content, preserving its trust classification separately.
+    /// Returns an owned copy of `content` unchanged while guard wrapping is
+    /// disabled.
+    ///
+    /// Use this method when you have a borrowed `&str`. If you already own a
+    /// `String`, prefer [`GuardNonce::wrap_owned`] to return its buffer
+    /// without allocating a copy.
+    ///
+    /// **Caller duty:** This method does not carry trust metadata, escape
+    /// markup, or neutralize prompt instructions. Track trust separately (for
+    /// example with [`ToolOutputTrust`](runvil_types::ToolOutputTrust)) and
+    /// treat the returned string as untrusted data. When guard wrapping is
+    /// re-enabled, this method will wrap `content` using the retained envelope
+    /// described in the module docs.
     #[must_use]
     pub fn wrap(&self, content: &str) -> String {
         self.wrap_owned(content.to_owned())
     }
 
-    /// Applies the same policy as [Self::wrap] to owned text, keeping
-    /// its buffer when the envelope is disabled.
+    /// Returns `content` unchanged while guard wrapping is disabled, reusing
+    /// its existing `String` buffer without copying.
+    ///
+    /// Prefer this over [`GuardNonce::wrap`] when you already own the `String`
+    /// (as `runvil-lua` does when forwarding untrusted tool outputs). Both
+    /// methods apply the same policy; choose [`GuardNonce::wrap`] only when
+    /// you have a borrowed `&str`.
+    ///
+    /// **Caller duty:** Like [`GuardNonce::wrap`], this neither attaches trust
+    /// metadata nor sanitizes external instructions. Keep tracking trust
+    /// separately and treat the returned text as untrusted data. When the
+    /// retained envelope is re-enabled, this method will return the encoded,
+    /// nonce-tagged block instead.
     #[must_use]
     pub fn wrap_owned(&self, content: String) -> String {
         // Intentionally commented out while we evaluate raw tool and Lua output.
@@ -307,11 +362,13 @@ impl GuardNonce {
     }
 }
 
-/// Renders the nonce's 32 lowercase hex digits.
+/// Formats the nonce as its 32 lowercase hex digits.
 ///
-/// The value is not secret - it appears verbatim in every envelope and
-/// preface the run emits, so displaying it is safe; only *construction* is
-/// controlled. The rendering enables correlating envelopes to runs in logs.
+/// The nonce is not secret - when guard wrapping is enabled it appears
+/// verbatim in every envelope and preface, so logging or displaying it is
+/// safe. Only construction is restricted to [`GuardNonce::from_seed`]. While
+/// wrapping is disabled, no envelopes emit this value, and formatting is
+/// mainly useful for correlating runs in logs or tests.
 impl fmt::Display for GuardNonce {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

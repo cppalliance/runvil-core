@@ -1,4 +1,27 @@
-//! The section's append-only Lua context and shared engine history.
+//! Holds a prompt section's shared conversation history, last-send tracking,
+//! and frozen tool sets behind the Lua `context` global.
+//!
+//! This module lets author Lua code (`context:system`, `context:user`,
+//! `context:assistant`), `models.loop` compaction and replay checks, and the
+//! Engine's chat dispatch and tool-call attribution all work against the same
+//! ordered conversation. Reach for [`MessageList`] when you have a section VM
+//! (via `SectionVm::messages`) or a parsed chat request and need to snapshot
+//! records, validate messages for inference, fingerprint history for replay
+//! checks, track consecutive model sends, or attach and read the section's
+//! frozen tool sets.
+//!
+//! Pick `runvil_context::Conversation` directly when you only need a
+//! standalone conversation value without cross-clone sharing, send tracking,
+//! frozen tool sets, or Lua `UserData` access. Pick [`Projection`] once you
+//! already hold a `Vec<SharedItem>` to wrap with `Projection::from`, or a
+//! projection already produced by `Conversation::project`.
+//!
+//! All [`MessageList`] clones share one mutex-guarded state. Operations that
+//! serialize or validate ([`MessageList::input_digest`] and
+//! [`MessageList::project`]) clone a cheap snapshot under the lock and release
+//! it before doing that work. Each mutation leaves the inner state valid, so
+//! calls recover from a poisoned mutex via `PoisonError::into_inner` rather
+//! than failing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,7 +54,28 @@ pub(crate) fn install_messages(lua: &Lua, list: &MessageList) -> Result<()> {
     crate::globals::set_messages(lua, userdata)
 }
 
-/// A section's history, shared by context and private chat requests.
+/// A cloneable handle to a section's shared conversation history, last
+/// committed model send, and frozen tool sets.
+///
+/// One instance backs both the section VM's `context` Lua global and
+/// Engine-side chat requests, so every clone observes the same records, send
+/// metadata, and attached [`RenderedTools`]. [`MessageList::default`] creates
+/// an empty list with a detached loop-running flag (false) for standalone
+/// callers and tests; section execution uses the list returned by
+/// `SectionVm::messages` so loop-running guards stay tied to the VM.
+///
+/// From Lua, `UserData` exposes `context:system(content)`,
+/// `context:user(content)`, and `context:assistant(content)`. Each call
+/// rejects appends while `models.loop` is running, requires one
+/// JSON-representable argument, and validates content shape, nesting depth,
+/// and the VM's walk budget via `parse_record`. Loop, arity, JSON conversion,
+/// record parse, and record push failures (such as a system message after a
+/// non-system message) all surface as `LuaRuntime` errors via
+/// `mlua::Error::external`, while other `mlua` errors (such as allocation
+/// failures) propagate unchanged.
+///
+/// Clones share one `Arc<Mutex<_>>`. Each edit leaves the inner state valid,
+/// so calls recover from a poisoned lock instead of failing.
 #[derive(Clone, Debug, Default)]
 pub struct MessageList(Arc<Mutex<ListState>>);
 
@@ -70,31 +114,77 @@ impl MessageList {
         self.state().loop_running.store(running, Ordering::Relaxed);
     }
 
-    /// Identifies the complete input, including aliases, summary markers and replay.
+    /// Computes a lowercase hex SHA-256 digest of the list's current records
+    /// in order.
+    ///
+    /// Snapshots the conversation under the lock, releases it, and streams JSON
+    /// directly through [`input_digest`] without buffering a serialized copy.
+    /// Includes record order, duplicates, multipart flags (`parts`), aliases,
+    /// `reply_alias`, summary markers, and private replay data, so pass this
+    /// digest into model-check details to detect any history change across rounds
+    /// or replays. Use [`MessageList::to_records`]
+    /// when you need the [`Record`] values themselves, or
+    /// [`MessageList::project`] when validating messages for inference.
+    ///
+    /// On failure, no list state changes, so retrying is safe once the records
+    /// serialize cleanly.
     ///
     /// # Errors
-    /// Returns a recorder failure if the records cannot be serialized.
+    /// Returns `ErrorCode::RecorderFailed` if the records cannot be serialized
+    /// to JSON.
     pub fn input_digest(&self) -> Result<String> {
         input_digest(&self.snapshot().records())
     }
 
-    /// Shallow record handles in conversation order.
+    /// Returns shallow-cloned [`Record`] handles for the current conversation
+    /// in order.
+    ///
+    /// Choose this when inspecting or comparing stored records directly,
+    /// including aliases and private replay state. Choose
+    /// [`MessageList::project`] to build a validated request for inference, or
+    /// [`MessageList::input_digest`] when you only need a change-detection
+    /// fingerprint.
+    ///
+    /// The snapshot is taken under the lock, which is released before copying the
+    /// vector, so later appends, exchanges, compaction rewrites, or rollbacks
+    /// leave the returned `Vec` unchanged.
     #[must_use]
     pub fn to_records(&self) -> Vec<Record> {
         self.snapshot().records().to_vec()
     }
 
-    /// Freeze the current conversation, then validate outside the section lock.
+    /// Freezes the current conversation and validates it into a [`Projection`]
+    /// ready for inference.
+    ///
+    /// Choose this before sending a model request or planning compaction.
+    /// Unlike [`MessageList::to_records`], this checks leading-system placement,
+    /// invalid fragment combinations, duplicate local IDs, orphan tool records,
+    /// and incomplete tool batches. Repeated calls on an unchanged snapshot reuse
+    /// the conversation's cached projection or validation error until a mutation
+    /// replaces it.
+    ///
+    /// The snapshot is taken under the lock and validated after releasing it.
+    /// Validation allows an empty list; call [`MessageList::is_empty`] first
+    /// when at least one message is required. On failure, no list state changes,
+    /// so retrying is safe once the conversation records are valid.
     ///
     /// # Errors
-    /// Reports invalid fragment combinations and incomplete tool batches.
+    /// Returns `ErrorCode::LuaRuntime` with the validation message when the
+    /// snapshot violates leading-system placement or contains invalid fragment
+    /// combinations, duplicate local IDs, orphan tool records, or incomplete tool
+    /// batches.
     pub fn project(&self) -> Result<Projection> {
         self.snapshot()
             .project()
             .map_err(|error| make_lua_runtime_error(error.message))
     }
 
-    /// Whether a loop would start without any messages.
+    /// Returns `true` when the list holds no conversation records.
+    ///
+    /// Use this before dispatching a chat round or starting a loop that
+    /// requires at least one message. Because the lock is released on return,
+    /// another clone can append or rewrite records before a later
+    /// [`MessageList::project`] call.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -134,9 +224,21 @@ impl MessageList {
         self.restore(conversation);
     }
 
-    /// Records `sent` as the list's send in `round` to `model`, and
-    /// returns the previous send's round and how many leading messages
-    /// `sent` shares with that send; `None` on the first.
+    /// Records `sent` as the list's latest issued model send and returns how
+    /// many leading messages it shares with the previous send.
+    ///
+    /// Returns `None` on the first commit for this list. On later commits,
+    /// returns `Some((previous_round, shared_prefix_len))`, counting equal
+    /// leading items between the prior committed [`Projection`] and `sent`
+    /// (saturating at `u64::MAX`). Equality includes private replay data and
+    /// tool error status, so changes to either shorten the shared prefix.
+    ///
+    /// Every commit replaces the previous send's tracked model. Pass `None` for
+    /// `model` when the deployment is deferred until the reply arrives; this
+    /// clears the tracked model until [`MessageList::set_round_model`] sets one
+    /// for that round. Passing a [`ModelDescriptor`] or `Some(descriptor)` stores
+    /// it immediately. Only last-send tracking updates; conversation records are
+    /// untouched, and history rollbacks leave this tracking intact.
     #[must_use]
     pub fn commit(
         &self,
@@ -156,8 +258,14 @@ impl MessageList {
         })
     }
 
-    /// Records the resolved dispatch model for `round` once its reply
-    /// arrives, when `round` matches the committed send.
+    /// Stores the resolved dispatch `model` on the last committed send when its
+    /// round matches `round`.
+    ///
+    /// Call this when an inference reply arrives so later
+    /// [`MessageList::last_model`] lookups (for example, tool-call attribution)
+    /// report the actual resolved model. A matching round overwrites any
+    /// previously stored model. If no send has been committed yet, or if the
+    /// tracked send's round does not match `round`, this leaves state unchanged.
     pub fn set_round_model(&self, round: InferenceRoundId, model: ModelDescriptor) {
         let mut state = self.state();
         if let Some((sent_round, slot, _)) = state.last_send.as_mut()
@@ -167,7 +275,12 @@ impl MessageList {
         }
     }
 
-    /// Returns the current deployment of the last send, when known.
+    /// Returns a clone of the [`ModelDescriptor`] recorded for the last
+    /// committed send, if one is known.
+    ///
+    /// Returns `None` before the first [`MessageList::commit`], or when the
+    /// last commit passed `None` and [`MessageList::set_round_model`] has not
+    /// yet recorded a matching resolved model.
     #[must_use]
     pub fn last_model(&self) -> Option<ModelDescriptor> {
         self.state()
@@ -176,7 +289,11 @@ impl MessageList {
             .and_then(|(_, model, _)| model.clone())
     }
 
-    /// The attached frozen sets, if they are attached.
+    /// Returns the frozen tool sets attached to this list, or `None` before the
+    /// first [`MessageList::attach_rendered_tools`] call.
+    ///
+    /// Returns a cheap `Arc` clone pointing to the immutable Static Set and
+    /// Dynamic Set shared across all clones of this list.
     #[must_use]
     pub fn rendered_tools(&self) -> Option<Arc<RenderedTools>> {
         self.state().rendered.as_ref().map(Arc::clone)
@@ -190,10 +307,15 @@ impl MessageList {
         state.rendered.as_ref()?.binding(wire_name)
     }
 
-    /// Attaches `tools` as the section's frozen sets and returns the sets
-    /// the list holds. A list that already holds some keeps them.
+    /// Attaches `tools` as the list's permanent frozen tool sets if none are
+    /// attached yet, returning the sets the list holds.
     ///
-    /// The Engine calls this only on a list with none attached.
+    /// Once attached, the frozen sets stay in place for the lifetime of this
+    /// list and its clones. If sets are already attached, the existing sets are
+    /// kept, `tools` is dropped, and the returned `Arc` points to the original
+    /// attachment. Callers ordinarily invoke this only when
+    /// [`MessageList::rendered_tools`] is `None`, though repeated calls are
+    /// safe and preserve the first set.
     #[must_use]
     pub fn attach_rendered_tools(&self, tools: RenderedTools) -> Arc<RenderedTools> {
         Arc::clone(self.state().rendered.get_or_insert_with(|| Arc::new(tools)))

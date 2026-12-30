@@ -1,13 +1,31 @@
-//! The crate's failures, each the universal [`Error`].
+//! Constructors for the universal [`Error`] values that `runvil-lua` and
+//! `runvil-runtime` share, plus crate-internal helpers for placing failures
+//! on prompt lines and cleaning `mlua` error text.
 //!
-//! A site builds its failure where it raises it, with the constructors
-//! here, which the Engine shares for the failures it raises itself, so
-//! each failure has one text. A failure raised through Lua crosses the
-//! `mlua` boundary as a typed value, `mlua::Error::external(error)`, and
-//! the boundary that reads it back downcasts to [`Error`]. A failure that
-//! crosses into Lua is placed on the author's line of the prompt's file,
-//! which the VM holds, and one the prompt's own Lua caused gets author
-//! prose that names what failed.
+//! Reach for these constructors (re-exported at the crate root) when raising
+//! a Lua runtime failure, context exhaustion, `log()` quota exhaustion, task
+//! lifecycle error, tool-loop cap exhaustion, or internal invariant violation
+//! so every call site produces the same code, facts, default prose, and
+//! message shape. Pick `error_value.rs` instead when you need to classify a
+//! universal [`Error`] into a Lua error table (`{ kind, code, message, ... }`)
+//! with [`crate::error_kind`] and [`crate::error_fields`], or convert a
+//! `VfsError` store failure with [`crate::make_store_error`].
+//!
+//! Every constructor here builds an [`Error`] with its code's default prose
+//! and required facts. Except for [`make_internal_error`] and
+//! [`make_internal_at_error`], which pin `at` to a Rust source line, the
+//! returned errors start unplaced; the crate's internal VM helpers place
+//! non-internal errors on the prompt line and rewrite default prose to
+//! author-facing prose for the Lua-caused subset (`LuaRuntime`, `LuaQuota`,
+//! `TaskNotOwned`, `TaskConsumed`, among others) when routing a failure across
+//! the Lua boundary. To pass a constructed [`Error`]
+//! through Lua, wrap it with `mlua::Error::external(error)` so the receiving
+//! boundary can downcast it back to [`Error`]. When a failure returns through
+//! Lua, `pcall` and `xpcall` normalization keeps any downcast [`Error`], while
+//! chunk-level error mapping in `program.rs` returns already-located
+//! `Internal` and `Substitution` errors untouched, keeps `ContextExhausted`,
+//! `LuaQuota`, and `InvalidValue`, and re-wraps other downcast errors as
+//! `LuaRuntime`.
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -19,12 +37,24 @@ use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan, make_failure_error, 
 
 use crate::program::{STRING_CHUNK_OPENING, prompt_line, without_engine_position};
 
-/// An Engine quota on Lua that a block can exhaust.
+/// Vocabulary identifying the `log()` quota resource for a structured
+/// [`ErrorCode::LuaQuota`] refusal built with [`make_lua_quota_error`].
+///
+/// `log()` currently enforces no quota; this enum is retained alongside
+/// [`make_lua_quota_error`] for structured quota refusals and tests.
+///
+/// `Display` formats the human-readable resource name used in the error
+/// message (`log event` or `log byte`), while [`make_lua_quota_error`] maps
+/// each variant to its [`ErrorFact::Reason`] tag (`log_event` or `log_byte`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaResource {
-    /// The per-VM `log()` event budget.
+    /// The `log()` event count quota resource.
+    ///
+    /// Formats as `"log event"` and records `Reason = "log_event"`.
     LogEvent,
-    /// The cumulative `log()` byte budget.
+    /// The cumulative `log()` byte quota resource.
+    ///
+    /// Formats as `"log byte"` and records `Reason = "log_byte"`.
     LogByte,
 }
 
@@ -48,19 +78,36 @@ struct PromptFile {
     call_line: Option<NonZeroU32>,
 }
 
-/// A condition the prompt author caused and can fix in Lua, such as an
-/// empty `messages` list or a path that names no section, as a
-/// `LuaRuntime` failure. The message is the specific failure as a noun
-/// phrase, with no `lua error:` label, since a failed run classifies it as
-/// a Lua failure.
+/// Builds an [`ErrorCode::LuaRuntime`] failure for a condition caused by
+/// prompt Lua code that the prompt author can fix, such as an empty `messages`
+/// list or a path that names no section.
+///
+/// In Lua error tables this maps to [`crate::ErrorKind::Lua`] (`"lua"`).
+/// Choose [`make_lua_quota_error`] instead for a `log()` quota refusal, and
+/// [`make_internal_error`] for Engine invariant violations that the author
+/// cannot fix.
+///
+/// Pass `message` as a noun phrase naming what failed, without a `lua error:`
+/// prefix, since a failed run already classifies it as a Lua failure. The
+/// constructor attaches [`ErrorCode::LuaRuntime`]'s default prose
+/// automatically.
 #[must_use]
 pub fn make_lua_runtime_error(message: impl Into<String>) -> Error {
     make_failure_error(ErrorCode::LuaRuntime, message)
 }
 
-/// A request exhausted the model's context window, with `reason`:
-/// `precheck` or `provider` after an overflow. The `Reason` fact is
-/// `reason`.
+/// Builds an [`ErrorCode::ContextExhausted`] failure when a model request does
+/// not fit the context window even after compaction.
+///
+/// Sets [`ErrorFact::Reason`] to `reason` and formats `message` as
+/// `context exhausted: <detail>`, expanding known overflow tags via
+/// `runvil_context::exhaustion_detail`. In Lua error tables this maps to
+/// [`crate::ErrorKind::ContextExhausted`] with a `reason` field.
+///
+/// Pass a canonical tag such as `"precheck"` (estimated overflow before
+/// dispatch) or `"provider"` (overflow returned by the provider) so the fact
+/// and expanded message match. Any other string is placed verbatim in both
+/// `message` and [`ErrorFact::Reason`].
 #[must_use]
 pub fn make_context_exhausted_error(reason: &str) -> Error {
     let text = format!(
@@ -74,8 +121,20 @@ pub fn make_context_exhausted_error(reason: &str) -> Error {
     )
 }
 
-/// An exhausted Lua quota on `resource`, whose tag (`log_event` or
-/// `log_byte`) is the `Reason` fact.
+/// Builds a structured [`ErrorCode::LuaQuota`] failure for a `log()` quota
+/// refusal naming `resource`.
+///
+/// `log()` currently enforces no quota; this constructor is retained for
+/// quota refusals and tests.
+///
+/// Sets `message` to `lua <resource> quota exceeded` (using `resource`'s
+/// `Display` text) and attaches [`ErrorFact::Reason`] as `"log_event"` for
+/// [`QuotaResource::LogEvent`] or `"log_byte"` for [`QuotaResource::LogByte`].
+/// In Lua error tables this maps to [`crate::ErrorKind::Lua`] without a
+/// `reason` field (the [`ErrorFact::Reason`] fact stays on the universal
+/// [`Error`]). Prefer this over [`make_lua_runtime_error`] for quota refusals
+/// so the [`ErrorCode::LuaQuota`] code and `Reason` fact stay distinct and
+/// survive chunk-level error mapping.
 #[must_use]
 pub fn make_lua_quota_error(resource: QuotaResource) -> Error {
     let tag = match resource {
@@ -92,7 +151,16 @@ pub fn make_lua_quota_error(resource: QuotaResource) -> Error {
     )
 }
 
-/// A task operation that named `task`, which belongs to another chain.
+/// Builds an [`ErrorCode::TaskNotOwned`] failure when a task operation names a
+/// `task` that exists in the run but is not owned by (or visible to) the
+/// calling chain.
+///
+/// Attaches [`ErrorFact::Task`] with `task`'s string form and formats a
+/// message stating that this chain does not own the task. In Lua error tables
+/// this maps to [`crate::ErrorKind::TaskNotOwned`] with a `task` field. Choose
+/// [`make_task_not_found_error`] instead when no task entry exists for `task`
+/// in the run; both share [`ErrorCode::TaskNotOwned`] so Lua callers handle
+/// them under one kind while the message distinguishes the cause.
 #[must_use]
 pub fn make_task_not_owned_error(task: &TaskId) -> Error {
     make_task_failure_error(
@@ -102,10 +170,16 @@ pub fn make_task_not_owned_error(task: &TaskId) -> Error {
     )
 }
 
-/// A task operation that named `task`, which does not exist in this run.
-/// Keeps `ErrorCode::TaskNotOwned` (`err.kind == "task_not_owned"`) so Lua
-/// callers handle missing and unowned task ids under one kind while seeing
-/// clearly why the lookup failed.
+/// Builds an [`ErrorCode::TaskNotOwned`] failure when a task operation names a
+/// `task` that does not exist in the run.
+///
+/// Attaches [`ErrorFact::Task`] with `task`'s string form and formats a
+/// message stating that the task does not exist. In Lua error tables this maps
+/// to [`crate::ErrorKind::TaskNotOwned`] (`kind == "task_not_owned"`) with a
+/// `task` field. Choose [`make_task_not_owned_error`] instead when the task
+/// exists but belongs to another chain or is otherwise not accessible. Keeping
+/// [`ErrorCode::TaskNotOwned`] lets Lua callers handle missing and unowned
+/// task IDs under one kind while still seeing why the lookup failed.
 #[must_use]
 pub fn make_task_not_found_error(task: &TaskId) -> Error {
     make_task_failure_error(
@@ -115,7 +189,15 @@ pub fn make_task_not_found_error(task: &TaskId) -> Error {
     )
 }
 
-/// A wait that named `task`, whose result was already delivered once.
+/// Builds an [`ErrorCode::TaskConsumed`] failure when a wait names a `task`
+/// whose result was already delivered once.
+///
+/// Attaches [`ErrorFact::Task`] with `task`'s string form and explains that a
+/// task's result is taken by one wait. In Lua error tables this maps to
+/// [`crate::ErrorKind::TaskConsumed`] with a `task` field. Use
+/// [`make_task_canceled_error`] instead when the task was canceled before
+/// delivery, and [`make_task_not_owned_error`] or
+/// [`make_task_not_found_error`] when the caller cannot access the task.
 #[must_use]
 pub fn make_task_consumed_error(task: &TaskId) -> Error {
     make_task_failure_error(
@@ -125,8 +207,15 @@ pub fn make_task_consumed_error(task: &TaskId) -> Error {
     )
 }
 
-/// The failure a wait delivers for `task`, which its owner canceled
-/// instead of letting it end on its own.
+/// Builds an [`ErrorCode::TaskCanceled`] failure delivered when a wait targets
+/// a `task` whose owner canceled it before it ended on its own.
+///
+/// Attaches [`ErrorFact::Task`] with `task`'s string form. In Lua error
+/// tables this maps to [`crate::ErrorKind::Canceled`] (sharing the kind with
+/// run cancellation) while still carrying the `task` field and
+/// [`ErrorCode::TaskCanceled`]'s code tag. Choose
+/// [`make_task_consumed_error`] instead for a wait targeting a task whose
+/// result was already delivered.
 #[must_use]
 pub fn make_task_canceled_error(task: &TaskId) -> Error {
     make_task_failure_error(
@@ -145,7 +234,12 @@ fn make_task_failure_error(code: ErrorCode, message: String, task: &TaskId) -> E
     )
 }
 
-/// The tool-call loop ran its iteration cap without a final text reply.
+/// Builds an [`ErrorCode::ToolLoopExhausted`] failure when a model tool-call
+/// loop hits its iteration cap without producing a final text reply.
+///
+/// Uses the fixed message `"tool-call loop did not converge"` and applies
+/// [`ErrorCode::ToolLoopExhausted`]'s default prose. In Lua error tables this
+/// maps to [`crate::ErrorKind::ToolLoopExhausted`].
 #[must_use]
 pub fn make_tool_loop_exhausted_error() -> Error {
     make_failure_error(
@@ -154,10 +248,21 @@ pub fn make_tool_loop_exhausted_error() -> Error {
     )
 }
 
-/// An internal invariant failure constructed at `site`: a state the
-/// surrounding code has already guaranteed cannot occur, surfaced rather
-/// than skipped. Its location is that Rust source position, which a failed
-/// run's message ends with. The message is owned when it names a value.
+/// Builds an [`ErrorCode::Internal`] failure for a violated invariant, pinned
+/// to an explicit Rust source location `site`.
+///
+/// Formats `message` as `internal invariant violated: <message>` (taking a
+/// `Cow<'static, str>` so static strings avoid allocation and dynamic messages
+/// can be owned) and sets `at` to `SourceSpan::line(site.file(), line)` when
+/// `site.line()` is non-zero. [`place`] leaves [`ErrorCode::Internal`]
+/// unchanged so the Rust location stays intact instead of being replaced by a
+/// prompt line; Lua error tables keep the prose alone in their `message` field
+/// for internal errors and map them to [`crate::ErrorKind::Internal`].
+///
+/// Choose [`make_internal_error`] when reporting the failure directly at the
+/// violating call site. Choose this function when constructing or forwarding
+/// the failure from a location captured elsewhere (for example, inside a
+/// helper or test).
 #[must_use]
 pub fn make_internal_at_error(
     message: impl Into<Cow<'static, str>>,
@@ -222,8 +327,14 @@ pub(crate) fn make_lua_error(source: mlua::Error) -> Error {
     make_lua_runtime_error(lua_text(&source))
 }
 
-/// An internal invariant failure, at the call site as its construction
-/// site. The message is owned when it names a value.
+/// Builds an [`ErrorCode::Internal`] failure for a violated invariant, pinned
+/// to the caller's Rust source location.
+///
+/// Uses `#[track_caller]` and delegates to [`make_internal_at_error`] with
+/// `std::panic::Location::caller()`, so `at`, `message`, default prose, and
+/// placement behavior match [`make_internal_at_error`]. Choose this for
+/// ordinary internal invariant checks at the failing site; choose
+/// [`make_internal_at_error`] when passing a location captured somewhere else.
 #[must_use]
 #[track_caller]
 pub fn make_internal_error(message: impl Into<Cow<'static, str>>) -> Error {

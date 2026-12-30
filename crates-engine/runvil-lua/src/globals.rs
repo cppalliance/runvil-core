@@ -1,43 +1,81 @@
-//! The `_G` guard: the one metatable on a section VM's globals table.
+//! Protects a section VM's `_G` table behind a single guard metatable and
+//! publishes the authoritative list of reserved global names.
 //!
-//! The guard owns the four Engine-owned globals, and no metatable author
-//! code sets on `_G` ever sees any of their keys. `args`, the read-only
-//! table of the chain's arguments ([`set_args`]), is never a raw
-//! global: reads return the table injection installed and writes raise
-//! the read-only refusal. `item`, a spawned task chain's read-only item
-//! ([`install_item`]), is never a raw global either: reads return the
-//! installed item (or nil when none is seeded) and writes raise the
-//! read-only refusal. `prose`, each block's
-//! lazily rendered text ([`crate::prose`]), is never a raw global either:
-//! reads render through the Engine and writes raise the read-only refusal.
-//! `context`, the section's one conversation ([`crate::messages`]), is
-//! never a raw global: reads return the list injection installed and
-//! writes raise the reassignment refusal. Every other global read or write
-//! goes to the author metatable's `__index` or `__newindex`, looked up
-//! live on each access, and otherwise behaves as on a table with no
-//! metatable.
+//! Reach for this module's public items ([`RESERVED_NAMES`], [`Reserved`], and
+//! [`reserved_name`]) when checking whether a Pack prelude global may be
+//! installed or when verifying the globals a section VM holds after setup.
+//! Inside `runvil-lua`, reach for the crate-internal helpers here to attach the
+//! `_G` guard, populate the Engine-owned slots (`args`, `item`, `prose`, and
+//! `context`), build the sealed `sys` table, and install `log` and
+//! `untrusted`. Pick `crate::proxy` to
+//! wrap an ordinary read-only table, `crate::hardening` to strip unsafe base
+//! globals and bind global functions, `crate::prose` to manage per-block prose
+//! rendering, and `crate::messages` for the section's conversation list type.
 //!
-//! The guard carries `__metatable`, and the VM's `setmetatable` and
-//! `getmetatable` globals are replacements that treat the globals table,
-//! compared by raw identity, as the one special case:
-//! `setmetatable(_G, mt)` records `mt` as the author's metatable behind the
-//! guard, copying its other fields onto the guard, and `getmetatable(_G)`
-//! returns the author's metatable (or its `__metatable` field), never the
-//! guard. For every other value both behave as the base functions,
-//! argument errors and `__metatable` protection included, except that
-//! `setmetatable` refuses, on every target, a metatable with a `__gc` or
-//! `__mode` field: finalizers and weak tables are not available in the
-//! sandbox. With no debug library, `rawset`, or code loading in the
-//! sandbox, author code has no route to the guard or to a raw `args`,
-//! `item`, `prose`, or `context` global.
+//! ## What the guard does automatically
 //!
-//! The Lua side lives in `__impl_globals.lua`; the Rust side is the slot
-//! table the chunk reads, held in the registry.
+//! Once installed, the guard metatable (implemented in `__impl_globals.lua` and
+//! compiled without debug info) is the sole metatable on `_G` and carries
+//! `__metatable = "_G is guarded"`. Its four Engine-owned globals (`args`,
+//! `item`, `prose`, and `context`) live in a registry-backed slot table
+//! alongside `author` (the author's `_G` metatable), never as raw keys on `_G`,
+//! so no author metatable ever sees them:
 //!
-//! [`RESERVED_NAMES`] is the other half of `_G`'s contract: every name the
-//! globals table holds once section setup ends, before any Pack
-//! prelude installs, plus the Lua keywords. A Pack prelude global may not
-//! take one.
+//! - `args` returns the read-only table installed by [`install_args`] /
+//!   [`set_args`] (or `nil` before injection). Writes always raise
+//!   [`ARGS_ASSIGNMENT_REFUSAL`].
+//! - `item` returns the read-only value installed by [`install_item`] (or `nil`
+//!   when no spawned task item is seeded). Writes always raise
+//!   [`ITEM_ASSIGNMENT_REFUSAL`].
+//! - `prose` invokes the render function stored by [`replace_prose`] on each
+//!   read (or returns `nil` when the slot is `nil`). Writes always raise
+//!   `crate::prose::ASSIGNMENT_REFUSAL`.
+//! - `context` returns the section's list installed by [`set_messages`] (or
+//!   `nil` before injection). Writes always raise
+//!   `crate::messages::ASSIGNMENT_REFUSAL`.
+//!
+//! Every other global read or write checks the author metatable's raw `__index`
+//! or `__newindex` live on each access (tail-calling it when it is a function
+//! so error levels and yields match a native metamethod). When absent, reads
+//! return `nil` and writes `rawset` directly on `_G`.
+//!
+//! The replacement `setmetatable` and `getmetatable` globals treat `_G`
+//! (compared by raw identity) specially:
+//!
+//! - `setmetatable(_G, mt)` stores `mt` in the `author` slot, replaces all
+//!   non-guard fields copied onto the guard (every key except `__index`,
+//!   `__newindex`, and `__metatable`), and refuses the change when the existing
+//!   author metatable has a non-nil raw `__metatable` field. Passing `nil`
+//!   clears the author metatable and strips its forwarded fields.
+//! - `getmetatable(_G)` returns `nil`, the author metatable's raw `__metatable`
+//!   field if non-nil, or the author metatable itself - never the guard.
+//! - On every target, `setmetatable` refuses a metatable with a raw `__gc` or
+//!   `__mode` field so finalizers and weak tables stay out of the sandbox.
+//! - For values other than `_G`, `getmetatable` returns a Pack userdata
+//!   instance's protected type name when present before delegating to the base
+//!   `getmetatable`. Other behavior and argument errors match the base
+//!   functions.
+//!
+//! Because the sandbox omits `debug`, `rawset`, and code loading, author code
+//! has no path to the guard or to raw `args`, `item`, `prose`, or `context`
+//! globals.
+//!
+//! ## Caller responsibilities
+//!
+//! Inside `runvil-lua`, call [`install`] during VM construction before
+//! hardening strips the base functions `__impl_globals.lua` captures and before
+//! other chunks capture `setmetatable` or `getmetatable`. Populate `args`,
+//! `item` (when seeding a spawned task chain), `prose` (per block), and
+//! `context` through the installers here; writes to those four globals are
+//! refused even while their slots are still `nil`. Note that [`seal_sys`]
+//! returns a sealed proxy table for the caller to install as `sys`, rather than
+//! mutating `_G` itself.
+//!
+//! For the reserved-name contract, keep [`RESERVED_NAMES`] in lockstep with
+//! section setup: any global added or removed before Pack preludes install must
+//! be updated there so the Engine's bidirectional section setup tests pass and
+//! [`crate::install_preludes`] continues reporting the right reserved kind (and
+//! refusing unset globals such as `item` and `prose`).
 
 use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -399,14 +437,29 @@ fn refusal(lua: &Lua, message: &'static str) -> Result<Function> {
 }
 
 /// Why a name is reserved in a section VM's global namespace.
+///
+/// Returned by [`reserved_name`] and paired with each entry in
+/// [`RESERVED_NAMES`] so callers checking a candidate Pack prelude global or
+/// auditing section setup can distinguish Engine-installed globals, kept Lua
+/// standard-library globals, and Lua keywords. Its [`Display`](fmt::Display)
+/// implementation formats each variant as a short noun phrase suitable for
+/// error messages: `"an Engine global"`, `"a Lua standard-library global"`, or
+/// `"a Lua keyword"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reserved {
-    /// A global the Engine installs: on every section VM, or only on some
-    /// (`item` in a spawned chain).
+    /// A global installed by the Engine during section setup - either on every
+    /// section VM (such as `args`, `sys`, `store`, or `tools`) or conditionally
+    /// when bound (such as `item` in a spawned task chain or `prose` during a
+    /// block).
     EngineGlobal,
-    /// A Lua standard-library global the sandbox keeps.
+    /// A Lua standard-library global that the hardened sandbox keeps (such as
+    /// `_G`, `pairs`, `string`, or `utf8`).
     LuaGlobal,
-    /// A Lua 5.5 keyword.
+    /// A Lua 5.5 keyword that cannot be used as a global name.
+    ///
+    /// Includes `global`, which the vendored Lua 5.5 build parses as a
+    /// contextual keyword under `LUA_COMPAT_GLOBAL` rather than a hard
+    /// reserved word; Runvil reserves it all the same.
     LuaKeyword,
 }
 
@@ -420,13 +473,21 @@ impl fmt::Display for Reserved {
     }
 }
 
-/// Every name reserved in a section VM's global namespace, sorted within
-/// each kind: the globals a section VM holds once section setup
-/// ends, before any Pack prelude installs, and the Lua 5.5 keywords.
+/// Every name reserved in a section VM's global namespace, paired with its
+/// [`Reserved`] kind.
 ///
-/// A global section setup installs must be listed here: the Engine's
-/// section setup tests compare this list against a set-up VM's globals in
-/// both directions.
+/// Covers all globals a section VM holds once section setup finishes and before
+/// any Pack prelude installs (including conditionally bound globals like `item`
+/// and `prose`), plus the Lua 5.5 keywords (including `global`, which the
+/// vendored build treats as a contextual keyword under `LUA_COMPAT_GLOBAL`).
+/// Entries are unique and sorted alphabetically within each [`Reserved`] kind.
+///
+/// Reach for `RESERVED_NAMES` when you need to iterate or diff the full set;
+/// call [`reserved_name`] instead when checking a single candidate name.
+/// [`crate::install_preludes`] refuses any Pack prelude global listed here. If
+/// section setup adds or removes a global, update this array in the same
+/// change: the Engine's section setup tests compare it against a fully bound
+/// VM's globals in both directions.
 pub const RESERVED_NAMES: [(&str, Reserved); 61] = [
     ("args", Reserved::EngineGlobal),
     ("call", Reserved::EngineGlobal),
@@ -495,8 +556,18 @@ pub const RESERVED_NAMES: [(&str, Reserved); 61] = [
 ];
 
 /// Returns why `name` is reserved in a section VM's global namespace, or
-/// `None` when a Pack prelude global may take it. The match is
-/// case-sensitive, as Lua names are.
+/// `None` if [`RESERVED_NAMES`] does not reserve it.
+///
+/// The match is exact and case-sensitive, following Lua identifier rules (for
+/// example, `"store"` returns `Some(Reserved::EngineGlobal)`, while `"Store"`
+/// and `"stores"` return `None`). Reach for `reserved_name` when checking a
+/// single candidate Pack prelude global; iterate [`RESERVED_NAMES`] when you
+/// need the full set.
+///
+/// This lookup consults only the static [`RESERVED_NAMES`] table and does not
+/// inspect a live VM, so callers installing multiple Pack preludes must also
+/// check for collisions with globals already installed by another prelude or
+/// present in `_G`.
 #[must_use]
 pub fn reserved_name(name: &str) -> Option<Reserved> {
     RESERVED_NAMES
