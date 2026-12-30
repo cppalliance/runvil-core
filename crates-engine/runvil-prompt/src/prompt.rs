@@ -372,10 +372,9 @@ impl fmt::Debug for PromptFile {
 ///
 /// One instance holds the prompt's lookup name ([`file`](Self::file)), exact
 /// original UTF-8 text ([`source`](Self::source)), validated frontmatter
-/// ([`frontmatter`](Self::frontmatter)), compiled section tree (reached by
-/// Engine crates through [`crate::detail`]), and - on the root prompt returned
-/// by [`Prompt::parse`] - every transitively reached prompt
-/// ([`linked`](Self::linked)).
+/// ([`frontmatter`](Self::frontmatter)), compiled section tree, and - on the
+/// root prompt returned by [`Prompt::parse`] - every transitively reached
+/// prompt ([`linked`](Self::linked)).
 ///
 /// Construct a `Prompt` with [`Prompt::parse`]. Call
 /// [`check_version`](Self::check_version) before running it if you need to

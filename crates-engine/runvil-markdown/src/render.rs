@@ -93,9 +93,7 @@ fn source_bytes(blocks: &[Block]) -> usize {
 /// levels (clamped at level 6).
 ///
 /// Choose `write_shifted` when embedding raw Markdown under an outer heading
-/// and appending directly into an existing `String` buffer. Choose
-/// [`render`](fn@render) or [`Writer`] when you already have parsed blocks or
-/// want verbatim source output without rewriting headings.
+/// and appending directly into an existing `String` buffer.
 ///
 /// # Behavior by Input
 ///
@@ -104,15 +102,15 @@ fn source_bytes(blocks: &[Block]) -> usize {
 /// - **Zero `delta`:** appends `text` to `out` verbatim. No parsing, byte
 ///   order mark removal, line-ending normalization, or heading rewriting runs,
 ///   and blank-only input is copied as given.
-/// - **Nonzero `delta`:** parses `text` with [`parse_body`](crate::parse_body)
-///   starting at line 1. Opening delimiter lines are treated as body Markdown
-///   rather than YAML frontmatter, a single leading UTF-8 byte order mark
-///   (`\u{feff}`) is dropped, `\r\n` and lone `\r` line endings become `\n`,
-///   and blank-only input produces no blocks and appends nothing. Every
-///   [`Block::Section`] heading (including nested sections) is rewritten as an
-///   ATX heading at `level.saturating_add(delta).min(6)`. Non-section blocks
-///   (such as fenced code blocks, including `#` comments inside them) keep
-///   their normalized source unchanged.
+/// - **Nonzero `delta`:** parses `text` as body Markdown starting at line 1.
+///   Opening delimiter lines are treated as body Markdown rather than YAML
+///   frontmatter, a single leading UTF-8 byte order mark (`\u{feff}`) is
+///   dropped, `\r\n` and lone `\r` line endings become `\n`, and blank-only
+///   input produces no blocks and appends nothing. Every section heading
+///   (including nested sections) is rewritten as an ATX heading at
+///   `level.saturating_add(delta).min(6)`. Non-section blocks (such as fenced
+///   code blocks, including `#` comments inside them) keep their normalized
+///   source unchanged.
 ///
 /// # Heading Rewriting Details
 ///

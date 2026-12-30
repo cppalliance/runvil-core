@@ -436,7 +436,7 @@ pub enum VfsAsker {
         /// same file only when `store` matches.
         store: ChainId,
     },
-    /// A file request reported via [`Run::request_file`] for an open tool
+    /// A file request reported via `Run::request_file` for an open tool
     /// call, operating on the caller-supplied filesystem. Answer with
     /// [`EffectAnswer::VfsReceipt`].
     Tool {
@@ -494,7 +494,7 @@ impl VfsReceipt {
 /// One piece of external work the Engine asks the caller to perform outside
 /// the state machine.
 ///
-/// Answer every issued effect once through [`Run::resume`] using its matching
+/// Answer every issued effect once through `Run::resume` using its matching
 /// [`EffectAnswer`] variant (or [`EffectAnswer::Dropped`] when withdrawn or
 /// abandoned). The enum is intentionally closed (no `#[non_exhaustive]`) so
 /// adding a new effect kind breaks every caller `match` at compile time rather
@@ -560,7 +560,7 @@ pub enum Effect {
     /// tool introduced by a section entry's render).
     ///
     /// Report any file operations the tool needs while open through
-    /// [`Run::request_file`], then answer with [`EffectAnswer::ToolCall`].
+    /// `Run::request_file`, then answer with [`EffectAnswer::ToolCall`].
     ToolCall {
         /// Stable live identity of the tool being called.
         tool: ToolId,
@@ -831,7 +831,7 @@ impl Effect {
     }
 }
 
-/// Response delivered to [`Run::resume`] for one issued [`Effect`].
+/// Response delivered to `Run::resume` for one issued [`Effect`].
 ///
 /// Every issued effect (including withdrawn ones) takes exactly one answer.
 /// Use [`EffectAnswer::RenderFailed`] for fatal pre-render failures,
@@ -866,9 +866,9 @@ pub enum EffectAnswer {
     Timer,
     /// Signals that the caller skipped, aborted, or gave up on the effect.
     ///
-    /// Always use this for ids listed in `withdrawn` of [`Step::Pending`]. When
+    /// Always use this for ids listed in `withdrawn` of `Step::Pending`. When
     /// used on a non-withdrawn awaited effect, the run's cancel handle stays
-    /// clear; see [`Run::resume`] for the per-effect behavior.
+    /// clear; see `Run::resume` for the per-effect behavior.
     Dropped,
 }
 

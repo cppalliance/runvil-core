@@ -13,11 +13,8 @@
 //!   [`runvil_types::ErrorCode`], [`runvil_types::PackId`],
 //!   [`runvil_types::Timestamp`], and [`runvil_types::InferenceMetrics`]
 //!   directly from `runvil_types`.
-//! - Pick `runvil-runtime` only inside the Engine (or its bench driver); pick
-//!   `runvil-prompt` when you only need to parse or inspect prompts without
-//!   running them; pick `runvil-markdown` for general Markdown parsing and
-//!   rendering; pick `runvil-vfs` for the underlying filesystem machinery and
-//!   in-memory `Store`.
+//! - Pick `runvil-vfs` for the underlying filesystem machinery and in-memory
+//!   `Store`.
 //!
 //! Role modules group the facade's supporting types: [`effect`] for external
 //! work and answers, [`event`] for emitted records, [`ids`] for task/chain IDs
@@ -302,9 +299,8 @@ pub mod prompt {
     //! Pick the crate root ([`Prompt`](super::Prompt),
     //! [`PromptFinder`](super::PromptFinder), [`engine_help`](super::engine_help),
     //! [`engine_global_docs`](super::engine_global_docs)) to load prompts and
-    //! read embedded reference pages, [`packs`](super::packs) for `uses:`
-    //! entries and preludes, or `runvil-prompt` directly when working inside
-    //! the Engine on low-level prompt internals.
+    //! read embedded reference pages, or [`packs`](super::packs) for `uses:`
+    //! entries and preludes.
 
     pub use runvil_prompt::Frontmatter;
     pub use runvil_prompt::RoleRequirements;
@@ -420,10 +416,8 @@ pub mod markdown {
     //! detection, drops blank-only input, and rewrites headings as ATX
     //! headings.
     //!
-    //! Pick `runvil-markdown` directly when you need full source-preserving
-    //! Markdown parsing, rendering, section paths, or block selectors, or pick
-    //! `runvil-prompt` when parsing Runvil prompt files with frontmatter and
-    //! Lua fences.
+    //! Pick [`Prompt`](super::Prompt) when parsing Runvil prompt files with
+    //! frontmatter and Lua fences.
 
     pub use runvil_markdown::write_shifted;
 }

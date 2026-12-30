@@ -379,7 +379,7 @@ impl fmt::Debug for RunParams {
 /// this struct is `#[non_exhaustive]`, start from [`RunLimits::default`] and
 /// update individual fields (for example,
 /// `let mut limits = RunLimits::default(); limits.max_concurrency = n;`), then
-/// pass the result to [`RunParams::with_limits`].
+/// pass the result to `RunParams::with_limits` or `RunSetup::limits`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RunLimits {

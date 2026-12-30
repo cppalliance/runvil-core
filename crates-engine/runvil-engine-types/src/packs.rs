@@ -58,9 +58,9 @@ const ENTRY_FORMS: &str = "a Pack id, such as `web`, or vendor/name, such as `ac
 /// Deserializing validates shape and segment spelling (see
 /// [`serde::Deserialize`]), but it does not check whether a `uses:` list
 /// repeats a Pack id across vendors or names a reserved id (`adhoc`,
-/// `dynamic`, or `engine`). Frontmatter validation in `runvil-prompt` enforces
-/// those list-level rules, and the caller decides whether the referenced Pack
-/// is installed for a run.
+/// `dynamic`, or `engine`). Frontmatter validation enforces those list-level
+/// rules, and the caller decides whether the referenced Pack is installed for
+/// a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackRef {
     /// The vendor, `runvil` for a bare entry.
@@ -258,7 +258,7 @@ impl Prelude {
     /// Lua chunk, chain [`Prelude::with_native`]. Choose [`Prelude::native`]
     /// instead when the Pack supplies no Lua source at all.
     ///
-    /// Passing `""` still sets [`Prelude::has_lua`] to `true`, so `runvil-lua`
+    /// Passing `""` still sets [`Prelude::has_lua`] to `true`, so the Engine
     /// loads and executes the empty chunk during installation. The `pack` id
     /// labels tracebacks, error messages, and the `...` argument passed to the
     /// chunk.
@@ -278,7 +278,7 @@ impl Prelude {
     ///
     /// Choose this constructor when a Pack defines its globals purely through
     /// a [`NativePrelude`] opener. [`Prelude::has_lua`] returns `false` and
-    /// [`Prelude::source`] returns `""`, so `runvil-lua` skips loading a Lua
+    /// [`Prelude::source`] returns `""`, so the Engine skips loading a Lua
     /// chunk and runs only the opener. To supply both a native opener and Lua
     /// source, use [`Prelude::new`] followed by [`Prelude::with_native`].
     #[must_use]
@@ -337,8 +337,7 @@ impl Prelude {
     /// Returns `true` if this prelude carries a [`NativePrelude`] opener.
     ///
     /// Use this check on public facades (such as `runvil-engine`) that do not
-    /// re-export [`native_opener`]. Inside the Engine, call [`native_opener`]
-    /// to borrow the opener itself.
+    /// expose the opener accessor directly.
     #[must_use]
     pub fn has_native(&self) -> bool {
         self.native.is_some()

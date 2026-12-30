@@ -12,7 +12,7 @@
 //!
 //! Reach for another module when you need to:
 //! - Emit, buffer, or assign sequence numbers to events inside the Engine:
-//!   use [`emitter`](crate::emitter) ([`Emitter`](crate::emitter::Emitter)
+//!   use [`emitter`](crate::emitter) (`Emitter`
 //!   and [`EventSink`](crate::emitter::EventSink)).
 //! - Parse, format, or order task ids and provenance keys: use
 //!   [`ids`](crate::ids).
@@ -23,7 +23,7 @@
 //!
 //! # Automatic behavior vs. caller duties
 //! The Engine automatically emits events through
-//! [`Emitter`](crate::emitter::Emitter) and stamps each event with the task's
+//! `Emitter` and stamps each event with the task's
 //! next sequence number (shared with effects issued by that task). The caller
 //! drains batches from `Run::step` and receives `(prior_events, inbox_event)`
 //! from `Run::deliver`; on `Run::deliver`, record `prior_events` before
@@ -153,13 +153,13 @@ events! {
     ///
     /// - Lifecycle variants, from [`RunStarted`](Self::RunStarted) through
     ///   [`Lua`](Self::Lua), mark operational boundaries. Most carry only the
-    ///   two coordinates and have matching [`Lifecycle`] constants in this
+    ///   two coordinates and have matching `Lifecycle` constants in this
     ///   module. The `Vfs*` variants report the run's `store.*` operations,
     ///   which are performed by the caller.
     /// - Task variants report when a spawned task chain starts or ends.
     /// - Content variants hold model, tool, or inbox content (and inbox wait
     ///   parks via [`InboxWaiting`](Self::InboxWaiting), which has no
-    ///   [`Lifecycle`] constant).
+    ///   `Lifecycle` constant).
     /// - Debug variants capture opt-in, unredacted model request and response
     ///   bodies.
     ///
@@ -173,29 +173,29 @@ events! {
         // Lifecycle: the run and its sections.
         /// Reports that a run passed its startup checks and began executing.
         ///
-        /// Emitted under the prompt's name. See [`RUN_STARTED`] for the
-        /// [`Lifecycle`] constructor.
+        /// Emitted under the prompt's name. See `RUN_STARTED` for the
+        /// `Lifecycle` constructor.
         RunStarted {},
         /// Reports that a run completed and returned a value.
         ///
-        /// Emitted under the prompt's name. See [`RUN_SUCCEEDED`] for the
-        /// [`Lifecycle`] constructor.
+        /// Emitted under the prompt's name. See `RUN_SUCCEEDED` for the
+        /// `Lifecycle` constructor.
         RunSucceeded {},
         /// Reports that a run ended with an error, including when a task
         /// exhausts its `u32::MAX` provenance stamp allowance.
         ///
         /// Inspect the run's returned [`Error`](runvil_types::Error) for the
         /// failure cause and whether retrying is safe; this event carries only
-        /// coordinates. See [`RUN_FAILED`] for the [`Lifecycle`] constructor.
+        /// coordinates. See `RUN_FAILED` for the `Lifecycle` constructor.
         RunFailed {},
         /// Reports that execution entered a section.
         ///
         /// `section` holds the heading text (or is empty for the preamble).
-        /// See [`SECTION_STARTED`] for the [`Lifecycle`] constructor.
+        /// See `SECTION_STARTED` for the `Lifecycle` constructor.
         SectionStarted {},
         /// Reports that a section entry completed without error.
         ///
-        /// See [`SECTION_FINISHED`] for the [`Lifecycle`] constructor.
+        /// See `SECTION_FINISHED` for the `Lifecycle` constructor.
         SectionFinished {},
         // Lifecycle: model turns and tool calls.
         /// Reports that a model round trip completed and produced a response.
@@ -205,14 +205,14 @@ events! {
         /// on success, or the synthesized error debug pair when the reply is
         /// [`ErrorCode::EmptyReply`](runvil_types::ErrorCode::EmptyReply).
         /// Any [`ModelMetadataDegraded`](Self::ModelMetadataDegraded) reports
-        /// follow it. See [`MODEL_TURN_COMPLETED`] for the [`Lifecycle`]
+        /// follow it. See `MODEL_TURN_COMPLETED` for the `Lifecycle`
         /// constructor.
         ModelTurnCompleted {},
         /// Reports that a model round trip returned an error.
         ///
         /// Inspect the run's error or debug [`Response`](Self::Response)
         /// (when enabled) for the error code and message. See
-        /// [`MODEL_TURN_FAILED`] for the [`Lifecycle`] constructor.
+        /// `MODEL_TURN_FAILED` for the `Lifecycle` constructor.
         ModelTurnFailed {},
         /// Reports that a model turn's reply stopped at the model's length
         /// limit (`length`).
@@ -220,7 +220,7 @@ events! {
         /// Emitted before the reply when an
         /// [`AssistantReply`](Self::AssistantReply) is emitted (omitted when a
         /// truncated turn only requests tool calls with empty text and no
-        /// metrics). See [`MODEL_TURN_TRUNCATED`] for the [`Lifecycle`]
+        /// metrics). See `MODEL_TURN_TRUNCATED` for the `Lifecycle`
         /// constructor.
         ModelTurnTruncated {},
         /// Reports that one metadata section of a completed model turn's
@@ -242,14 +242,14 @@ events! {
         /// Reports that a dispatched tool call completed without error.
         ///
         /// Paired with [`ToolResult`](Self::ToolResult) for the tool's output.
-        /// See [`TOOL_CALL_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `TOOL_CALL_SUCCEEDED` for the `Lifecycle` constructor.
         ToolCallSucceeded {},
         /// Reports that a dispatched tool call returned an error.
         ///
         /// This event carries only coordinates; inspect the paired
         /// [`ToolResult`](Self::ToolResult) when emitted, or the run or tool
-        /// error channel otherwise. See [`TOOL_CALL_FAILED`] for the
-        /// [`Lifecycle`] constructor.
+        /// error channel otherwise. See `TOOL_CALL_FAILED` for the
+        /// `Lifecycle` constructor.
         ToolCallFailed {},
         // Lifecycle: the section VM.
         /// Reports that a section VM began loading a library section into the
@@ -275,109 +275,109 @@ events! {
         },
         /// Reports that a section VM began executing a Lua chunk.
         ///
-        /// See [`LUA_CHUNK_STARTED`] for the [`Lifecycle`] constructor.
+        /// See `LUA_CHUNK_STARTED` for the `Lifecycle` constructor.
         LuaChunkStarted {},
         /// Reports that a section VM executed a Lua chunk without error.
         ///
-        /// See [`LUA_CHUNK_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `LUA_CHUNK_SUCCEEDED` for the `Lifecycle` constructor.
         LuaChunkSucceeded {},
         /// Reports that a section VM failed while executing a Lua chunk.
         ///
-        /// See [`LUA_CHUNK_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `LUA_CHUNK_FAILED` for the `Lifecycle` constructor.
         LuaChunkFailed {},
         /// Reports that a section VM began tearing down its state.
         ///
-        /// See [`LUA_TEARDOWN_STARTED`] for the [`Lifecycle`] constructor.
+        /// See `LUA_TEARDOWN_STARTED` for the `Lifecycle` constructor.
         LuaTeardownStarted {},
         /// Reports that a section VM finished tearing down its state.
         ///
-        /// See [`LUA_TEARDOWN_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `LUA_TEARDOWN_SUCCEEDED` for the `Lifecycle` constructor.
         LuaTeardownSucceeded {},
         // Lifecycle: validation.
         /// Reports that semantic validation of a model-visible tool scope
         /// began.
         ///
-        /// See [`TOOL_SCOPE_VALIDATION_STARTED`] for the [`Lifecycle`]
+        /// See `TOOL_SCOPE_VALIDATION_STARTED` for the `Lifecycle`
         /// constructor.
         ToolScopeValidationStarted {},
         /// Reports that a model-visible tool scope passed semantic validation.
         ///
-        /// See [`TOOL_SCOPE_VALIDATION_SUCCEEDED`] for the [`Lifecycle`]
+        /// See `TOOL_SCOPE_VALIDATION_SUCCEEDED` for the `Lifecycle`
         /// constructor.
         ToolScopeValidationSucceeded {},
         /// Reports that a model-visible tool scope failed semantic validation.
         ///
-        /// See [`TOOL_SCOPE_VALIDATION_FAILED`] for the [`Lifecycle`]
+        /// See `TOOL_SCOPE_VALIDATION_FAILED` for the `Lifecycle`
         /// constructor.
         ToolScopeValidationFailed {},
         // Lifecycle: operations on a store view of the run (the `store.*` calls).
         /// Reports that a caller-performed `store.write` call succeeded.
         ///
-        /// See [`VFS_WRITE_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_WRITE_SUCCEEDED` for the `Lifecycle` constructor.
         VfsWriteSucceeded {},
         /// Reports that a caller-performed `store.write` call failed.
         ///
-        /// See [`VFS_WRITE_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_WRITE_FAILED` for the `Lifecycle` constructor.
         VfsWriteFailed {},
         /// Reports that a caller-performed `store.append` call succeeded.
         ///
-        /// See [`VFS_APPEND_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_APPEND_SUCCEEDED` for the `Lifecycle` constructor.
         VfsAppendSucceeded {},
         /// Reports that a caller-performed `store.append` call failed.
         ///
-        /// See [`VFS_APPEND_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_APPEND_FAILED` for the `Lifecycle` constructor.
         VfsAppendFailed {},
         /// Reports that a caller-performed `store.read` call (which reads
         /// verbatim) succeeded.
         ///
-        /// See [`VFS_READ_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_READ_SUCCEEDED` for the `Lifecycle` constructor.
         VfsReadSucceeded {},
         /// Reports that a caller-performed `store.read` call (which reads
         /// verbatim) failed.
         ///
-        /// See [`VFS_READ_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_READ_FAILED` for the `Lifecycle` constructor.
         VfsReadFailed {},
         /// Reports that a caller-performed `store.read_numbered` call
         /// succeeded.
         ///
-        /// See [`VFS_READ_NUMBERED_SUCCEEDED`] for the [`Lifecycle`]
+        /// See `VFS_READ_NUMBERED_SUCCEEDED` for the `Lifecycle`
         /// constructor.
         VfsReadNumberedSucceeded {},
         /// Reports that a caller-performed `store.read_numbered` call failed.
         ///
-        /// See [`VFS_READ_NUMBERED_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_READ_NUMBERED_FAILED` for the `Lifecycle` constructor.
         VfsReadNumberedFailed {},
         /// Reports that a caller-performed `store.str_replace` call succeeded.
         ///
-        /// See [`VFS_REPLACE_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_REPLACE_SUCCEEDED` for the `Lifecycle` constructor.
         VfsReplaceSucceeded {},
         /// Reports that a caller-performed `store.str_replace` call failed.
         ///
-        /// See [`VFS_REPLACE_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_REPLACE_FAILED` for the `Lifecycle` constructor.
         VfsReplaceFailed {},
         /// Reports that a caller-performed `store.delete` call succeeded.
         ///
-        /// See [`VFS_DELETE_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_DELETE_SUCCEEDED` for the `Lifecycle` constructor.
         VfsDeleteSucceeded {},
         /// Reports that a caller-performed `store.delete` call failed.
         ///
-        /// See [`VFS_DELETE_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_DELETE_FAILED` for the `Lifecycle` constructor.
         VfsDeleteFailed {},
         /// Reports that a caller-performed `store.glob` call succeeded.
         ///
-        /// See [`VFS_GLOB_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_GLOB_SUCCEEDED` for the `Lifecycle` constructor.
         VfsGlobSucceeded {},
         /// Reports that a caller-performed `store.glob` call failed.
         ///
-        /// See [`VFS_GLOB_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_GLOB_FAILED` for the `Lifecycle` constructor.
         VfsGlobFailed {},
         /// Reports that a caller-performed `store.exists` check succeeded.
         ///
-        /// See [`VFS_EXISTS_SUCCEEDED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_EXISTS_SUCCEEDED` for the `Lifecycle` constructor.
         VfsExistsSucceeded {},
         /// Reports that a caller-performed `store.exists` check failed.
         ///
-        /// See [`VFS_EXISTS_FAILED`] for the [`Lifecycle`] constructor.
+        /// See `VFS_EXISTS_FAILED` for the `Lifecycle` constructor.
         VfsExistsFailed {},
         // Lifecycle: the author's checkpoints.
         /// Reports a validated Lua `log(message)` checkpoint emitted by the
@@ -554,8 +554,7 @@ events! {
             vendor: Option<String>,
             /// Tool output text. Treat as untrusted unless `trusted` is
             /// `true` (and note that guard wrapping for untrusted text is
-            /// currently disabled in `runvil-engine-types`, so external text
-            /// passes through unchanged).
+            /// currently disabled, so external text passes through unchanged).
             content: String,
             /// Whether dispatch treated the output as trusted
             /// ([`ToolOutputTrust::Trusted`](runvil_types::ToolOutputTrust::Trusted)),
@@ -580,13 +579,13 @@ events! {
         ///
         /// Emitted under the waiting chain's provenance in the step where it
         /// parks. Serializes with `kind` set to `inbox_waiting`. This variant
-        /// has no [`Lifecycle`] constant.
+        /// has no `Lifecycle` constant.
         InboxWaiting {},
         // Debug.
         /// Captures the opt-in debug request for one model turn.
         ///
         /// Emitted only when debug capture is enabled on the run's
-        /// [`Emitter`](crate::emitter::Emitter). Treat `body` as unredacted:
+        /// `Emitter`. Treat `body` as unredacted:
         /// even a synthesized failure summary can include the full prompt.
         Request {
             /// 1-based model-turn counter shared across the run (saturates at
@@ -603,7 +602,7 @@ events! {
         /// parsed metadata.
         ///
         /// Emitted only when debug capture is enabled on the run's
-        /// [`Emitter`](crate::emitter::Emitter). Treat `body` and metadata as
+        /// `Emitter`. Treat `body` and metadata as
         /// unredacted backend output.
         Response {
             /// 1-based model-turn counter shared across the run (saturates at
@@ -627,7 +626,7 @@ events! {
 /// Function pointer that constructs one payload-free lifecycle [`Event`]
 /// variant from a `section` name and [`Provenance`] replay key.
 ///
-/// Use the uppercase constants in this module (such as [`RUN_STARTED`]) when
+/// Use the uppercase constants in this module (such as `RUN_STARTED`) when
 /// calling [`Emitter::report`](crate::emitter::Emitter::report) or storing a
 /// table of boundary constructors instead of spelling out struct variants.
 pub type Lifecycle = fn(String, Provenance) -> Event;

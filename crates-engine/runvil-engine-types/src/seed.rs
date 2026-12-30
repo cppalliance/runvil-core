@@ -37,11 +37,10 @@ const REQUIRED: &str = "a run seed is 64 lowercase hex characters";
 /// The 32-byte root seed supplied by the caller to drive a single run's
 /// deterministic, seed-derived values.
 ///
-/// One instance seeds every derived value in the run, including its
-/// [`LuaRandom`] source for section `math.random` generators and its
-/// [`GuardNonce`](crate::untrusted::GuardNonce). For a live run, draw the 32
-/// bytes from a CSPRNG and record the seed; for a replay, pass the recorded
-/// seed back verbatim.
+/// One instance seeds every derived value in the run, including each
+/// section's `math.random` generator and the untrusted-text guard nonce. For a
+/// live run, draw the 32 bytes from a CSPRNG and record the seed; for a
+/// replay, pass the recorded seed back verbatim.
 ///
 /// [`Display`](fmt::Display) and [`Serialize`] intentionally emit all 64
 /// lowercase hex characters so callers can persist and reload the seed.
