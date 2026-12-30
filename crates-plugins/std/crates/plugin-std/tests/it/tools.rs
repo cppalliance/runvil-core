@@ -48,7 +48,7 @@ fn the_plugin_inserts_the_one_pack_runvil_std() {
     assert_eq!(packs.len(), 1);
     assert_eq!(packs[0].name, PACK);
     let summary = &packs[0].description;
-    assert!(!summary.trim().is_empty());
+    assert_ne!(summary.trim(), "");
     assert!(!summary.contains(['\r', '\n']));
 }
 
