@@ -723,6 +723,9 @@ impl Driver<'_> {
             && let Some(expected) = self.log.replayed(waiting)?
         {
             self.act_on_stop(Reach::AllButSurvivors, waiting, Some(expected))?;
+            if !self.control.cancel.is_canceled() {
+                self.apply_catalogs(StopCheck::Waiting)?;
+            }
             return Ok(None);
         }
         if let Some(next) = self.log.next_stop()
