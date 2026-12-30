@@ -44,7 +44,7 @@ fn attachment(name: &str) -> Attachment {
 
 #[test]
 fn only_published_history_is_visible_and_terminal_notes_are_local() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("archive.db");
     let journal = SqliteJournal::open_or_create(&path)?;
     let another = SqliteJournal::open_existing(&path)?;
@@ -153,7 +153,7 @@ fn only_published_history_is_visible_and_terminal_notes_are_local() -> Test {
 
 #[test]
 fn root_admission_rechecks_after_an_independent_writer_interrupts() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("admission.db");
     let host = SqliteJournal::open_or_create(&path)?;
     assert!(host.runs()?.is_empty());
@@ -252,7 +252,7 @@ fn failed_verification_never_reveals_parent_records() -> Test {
 
 #[test]
 fn rollback_leaves_owner_and_version_usable() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("failure.db");
     let journal = SqliteJournal::open_or_create(&path)?;
     let mut root = journal.begin_archive(Origin::Root, "input")?;
@@ -295,7 +295,7 @@ fn rollback_leaves_owner_and_version_usable() -> Test {
 
 #[test]
 fn standalone_guard_outlives_clones_and_live_readers_follow_commits() -> Test {
-    let source = tempfile::tempdir()?;
+    let source = tempfile::tempdir().expect("create source tempdir");
     let path = source.path().join("source.db");
     let journal = SqliteJournal::open_or_create(&path)?;
     let live = SqliteJournal::open_read_only(&path)?;
@@ -304,10 +304,10 @@ fn standalone_guard_outlives_clones_and_live_readers_follow_commits() -> Test {
     writer.commit(&history(&["a"], &[]))?;
     assert_eq!(live.runs()?[0].end, Position(1));
     journal.checkpoint()?;
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().expect("create tempdir");
     let copy = dir.path().join("standalone #100%.db");
-    fs::copy(&path, &copy)?;
-    let before = fs::read(&copy)?;
+    fs::copy(&path, &copy).expect("copy db");
+    let before = fs::read(&copy).expect("read copy");
     let reader = SqliteJournal::open_read_only(&copy)?;
     let clone = reader.clone();
     drop(reader);
@@ -316,8 +316,8 @@ fn standalone_guard_outlives_clones_and_live_readers_follow_commits() -> Test {
     assert_eq!(archive.entries(Position(0)..Position(1))?[0].body, "a");
     drop(archive);
     drop(clone);
-    assert_eq!(fs::read(&copy)?, before);
-    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    assert_eq!(fs::read(&copy).expect("read copy after close"), before);
+    assert_eq!(fs::read_dir(dir.path()).expect("read dir").count(), 1);
     let reopened = SqliteJournal::open_existing(&copy)?;
     assert_eq!(reopened.runs()?.len(), 1);
     Ok(())
@@ -325,21 +325,22 @@ fn standalone_guard_outlives_clones_and_live_readers_follow_commits() -> Test {
 
 #[test]
 fn orphan_wal_is_recovered_only_by_writable_open() -> Test {
-    let source = tempfile::tempdir()?;
+    let source = tempfile::tempdir().expect("create source tempdir");
     let path = source.path().join("journal.db");
     let journal = SqliteJournal::open_or_create(&path)?;
     let mut writer = journal.begin_archive(Origin::Root, "root")?;
     journal.checkpoint()?;
     writer.commit(&history(&["in WAL"], &[]))?;
-    let copy = tempfile::tempdir()?;
+    let copy = tempfile::tempdir().expect("create copy tempdir");
     let target = copy.path().join("journal.db");
-    fs::copy(&path, &target)?;
+    fs::copy(&path, &target).expect("copy db");
     fs::copy(
         source.path().join("journal.db-wal"),
         copy.path().join("journal.db-wal"),
-    )?;
+    )
+    .expect("copy wal");
     assert!(SqliteJournal::open_read_only(&target).is_err());
-    assert_eq!(fs::read_dir(copy.path())?.count(), 2);
+    assert_eq!(fs::read_dir(copy.path()).expect("read copy dir").count(), 2);
     assert_eq!(
         SqliteJournal::open_existing(&target)?.runs()?[0].end,
         Position(1)
@@ -349,25 +350,25 @@ fn orphan_wal_is_recovered_only_by_writable_open() -> Test {
 
 #[test]
 fn rejected_wal_databases_keep_uncheckpointed_changes() -> Test {
-    let source = tempfile::tempdir()?;
+    let source = tempfile::tempdir().expect("create source tempdir");
     let foreign = rusqlite::Connection::open(source.path().join("other.db"))?;
     foreign.execute_batch(
         "PRAGMA journal_mode=WAL; CREATE TABLE foreign_data(id INTEGER);
          PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO foreign_data VALUES(42);",
     )?;
     for with_index in [false, true] {
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::tempdir().expect("create tempdir");
         let path = dir.path().join("other.db");
         let wal = dir.path().join("other.db-wal");
         let shm = dir.path().join("other.db-shm");
-        fs::copy(source.path().join("other.db"), &path)?;
-        fs::copy(source.path().join("other.db-wal"), &wal)?;
+        fs::copy(source.path().join("other.db"), &path).expect("copy foreign db");
+        fs::copy(source.path().join("other.db-wal"), &wal).expect("copy foreign wal");
         if with_index {
-            fs::copy(source.path().join("other.db-shm"), &shm)?;
+            fs::copy(source.path().join("other.db-shm"), &shm).expect("copy foreign shm");
         }
-        let database = fs::read(&path)?;
-        let frames = fs::read(&wal)?;
-        let index = with_index.then(|| fs::read(&shm)).transpose()?;
+        let database = fs::read(&path).expect("read foreign db");
+        let frames = fs::read(&wal).expect("read foreign wal");
+        let index = with_index.then(|| fs::read(&shm).expect("read foreign shm"));
         assert!(!frames.is_empty());
         for attempt in 0..3 {
             match attempt {
@@ -382,16 +383,19 @@ fn rejected_wal_databases_keep_uncheckpointed_changes() -> Test {
                 )),
             }
             assert!(
-                fs::read(&path)? == database,
+                fs::read(&path).expect("read foreign db after attempt") == database,
                 "foreign database checkpointed"
             );
-            assert!(fs::read(&wal)? == frames, "foreign WAL changed");
+            assert!(
+                fs::read(&wal).expect("read foreign wal after attempt") == frames,
+                "foreign WAL changed"
+            );
             assert!(
                 fs::read(&shm).ok() == index,
                 "foreign WAL index changed on attempt {attempt}"
             );
             assert_eq!(
-                fs::read_dir(dir.path())?.count(),
+                fs::read_dir(dir.path()).expect("read foreign dir").count(),
                 2 + usize::from(with_index)
             );
         }
@@ -401,7 +405,7 @@ fn rejected_wal_databases_keep_uncheckpointed_changes() -> Test {
 
 #[test]
 fn inspection_and_incompatible_opens_preserve_the_original_file() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("missing.db");
     assert!(SqliteJournal::open_read_only(&path).is_err());
     assert!(SqliteJournal::open_existing(&path).is_err());
@@ -413,7 +417,7 @@ fn inspection_and_incompatible_opens_preserve_the_original_file() -> Test {
     ] {
         let foreign = dir.path().join(name);
         rusqlite::Connection::open(&foreign)?.execute_batch(sql)?;
-        let original = fs::read(&foreign)?;
+        let original = fs::read(&foreign).expect("read foreign file");
         assert!(matches!(
             SqliteJournal::open_read_only(&foreign),
             Err(Error::Corrupt(_))
@@ -426,7 +430,7 @@ fn inspection_and_incompatible_opens_preserve_the_original_file() -> Test {
             SqliteJournal::open_existing(&foreign),
             Err(Error::Corrupt(_))
         ));
-        assert_eq!(fs::read(&foreign)?, original);
+        assert_eq!(fs::read(&foreign).expect("re-read foreign file"), original);
     }
     Ok(())
 }
