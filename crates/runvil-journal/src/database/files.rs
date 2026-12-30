@@ -8,11 +8,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn io_err(op: &str, path: impl AsRef<Path>, error: &io::Error) -> io::Error {
+fn io_err(op: &str, path: impl AsRef<Path>, error: &io::Error) -> super::Failure {
     io::Error::new(
         error.kind(),
         format!("{op} {}: {error}", path.as_ref().display()),
     )
+    .into()
 }
 
 fn canonical(path: &Path, create: bool) -> Sql<String> {
@@ -164,9 +165,9 @@ pub(super) fn reader(name: &str, immutable: bool) -> Sql<Connection> {
 
 fn sidecar_exists(name: &str, suffix: &str) -> Sql<bool> {
     let path = format!("{name}-{suffix}");
-    Ok(Path::new(&path)
+    Path::new(&path)
         .try_exists()
-        .map_err(|e| io_err("check sidecar", &path, &e))?)
+        .map_err(|e| io_err("check sidecar", &path, &e))
 }
 
 fn live_wal(name: &str) -> Sql<bool> {

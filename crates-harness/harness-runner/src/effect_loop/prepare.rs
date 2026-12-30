@@ -20,6 +20,16 @@ impl Flights {
             .iter()
             .find_map(|(&id, slot)| matches!(slot.kind, FlightKind::Pending(_)).then_some(id))
     }
+
+    fn first_pending_render(&self) -> Option<EffectId> {
+        self.slots.iter().find_map(|(&id, slot)| {
+            matches!(
+                &slot.kind,
+                FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Render { .. })
+            )
+            .then_some(id)
+        })
+    }
 }
 
 impl Driver<'_> {
@@ -56,17 +66,19 @@ impl Driver<'_> {
 
     /// Interrupting preparation leaves the request in the same stop and
     /// withdrawal group. The ordinary wait handles the signal before dispatch.
-    pub(super) async fn prepare_models(&mut self, first: EffectId) -> Result<(), Error> {
+    pub(super) async fn prepare_models(&mut self) -> Result<(), Error> {
         let control = self.control;
         if control.cancel.is_canceled() || control.stop.is_raised() {
             return Ok(());
         }
-        if let Err(error) = self.guard_first_render(first) {
-            let Some(slot) = self.flights.slots.remove(&first) else {
+        if let Some(render_id) = self.flights.first_pending_render()
+            && let Err(error) = self.guard_first_render(render_id)
+        {
+            let Some(slot) = self.flights.slots.remove(&render_id) else {
                 unreachable!()
             };
             self.flights.start(
-                first,
+                render_id,
                 slot.provenance,
                 false,
                 Box::pin(std::future::ready(EffectAnswer::RenderFailed(error))),

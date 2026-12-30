@@ -660,8 +660,8 @@ impl Driver<'_> {
                     self.handoff()?;
                     if self.replay.is_none()
                         && self.models.ready().is_none()
-                        && let Some(id) = self.flights.first_pending()
-                        && let Err(error) = self.prepare_models(id).await
+                        && self.flights.first_pending().is_some()
+                        && let Err(error) = self.prepare_models().await
                     {
                         // Setup failed before any provider attempt. Settle the
                         // committed requests and end outside the prompt's pcall.
