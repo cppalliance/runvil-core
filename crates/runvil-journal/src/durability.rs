@@ -25,7 +25,7 @@ fn sync_error() -> rusqlite::Error {
 #[cfg(unix)]
 #[test]
 fn closing_last_wal_handle_keeps_the_next_writer_guarded() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let path = dir.path().join("handoff.db");
     let first = SqliteJournal::open_or_create(&path)?;
     let name = first.0.name.clone().ok_or("missing database name")?;
@@ -100,7 +100,7 @@ fn uncertain_admission_never_exposes_a_reusable_row_id() -> Test {
 
 #[test]
 fn full_sync_failure_never_acknowledges_terminal_commit() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let (journal, mut writer) = setup(&dir)?;
     {
         let db = journal.connection();
@@ -138,7 +138,7 @@ fn full_sync_failure_never_acknowledges_terminal_commit() -> Test {
 
 #[test]
 fn ambiguous_sync_retry_recovers_position_without_rewinding() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let (journal, mut writer) = setup(&dir)?;
     let run = writer.id();
     let prior = StreamBatch::new("first".parse()?, "first");
@@ -168,7 +168,7 @@ fn ambiguous_sync_retry_recovers_position_without_rewinding() -> Test {
 
 #[test]
 fn disk_full_rolls_back_and_permits_identical_retry() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let (journal, mut writer) = setup(&dir)?;
     let pages: i64 = journal
         .connection()
@@ -197,7 +197,7 @@ fn disk_full_rolls_back_and_permits_identical_retry() -> Test {
 
 #[test]
 fn pending_commit_retains_lease_while_reader_observes_committed_state() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let (journal, mut writer) = setup(&dir)?;
     let run = writer.id();
     let blocker = rusqlite::Connection::open(dir.path().join("journal.db"))?;
@@ -219,7 +219,7 @@ fn pending_commit_retains_lease_while_reader_observes_committed_state() -> Test 
 
 #[test]
 fn reject_invalid_page_bounds_and_deleted_cursor_anchor() -> Test {
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create tempdir: {e}"))?;
     let (journal, mut writer) = setup(&dir)?;
     let reader = journal.reader(&"chat".parse()?)?;
     let mut batch = StreamBatch::new("batch".parse()?, "a");

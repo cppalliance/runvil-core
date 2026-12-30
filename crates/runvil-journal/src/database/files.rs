@@ -8,13 +8,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+fn io_err(op: &str, path: impl AsRef<Path>, error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("{op} {}: {error}", path.as_ref().display()),
+    )
+}
+
 fn canonical(path: &Path, create: bool) -> Sql<String> {
     if path.as_os_str().is_empty() || path == Path::new(":memory:") {
         return Err(Error::Invalid("expected a persistent journal path".into()).into());
     }
     let path = match path.canonicalize() {
         Ok(resolved) => resolved,
-        Err(e) if create && e.kind() == io::ErrorKind::NotFound => std::path::absolute(path)?,
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            std::path::absolute(path).map_err(|err| io_err("resolve path", path, &err))?
+        }
         Err(e) => return Err(e.into()),
     };
     if let Ok(info) = path.metadata() {
@@ -40,7 +49,14 @@ pub(super) fn open(path: &Path, create: bool) -> Sql<SqliteJournal> {
     let name = canonical(path, create)?;
     // Probe before creating any lock or WAL sidecars. The writer rechecks
     // the schema on its own connection after acquiring the bootstrap gate.
-    if Path::new(&name).try_exists()? && fs::metadata(&name)?.len() != 0 {
+    if Path::new(&name)
+        .try_exists()
+        .map_err(|e| io_err("check journal path", &name, &e))?
+        && fs::metadata(&name)
+            .map_err(|e| io_err("stat journal", &name, &e))?
+            .len()
+            != 0
+    {
         probe(&name, create)?;
     }
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -96,7 +112,11 @@ impl Inspection {
 
 pub(super) fn inspect(path: &Path) -> Sql<SqliteReader> {
     let name = canonical(path, false)?;
-    if fs::metadata(&name)?.len() == 0 {
+    if fs::metadata(&name)
+        .map_err(|e| io_err("stat journal", &name, &e))?
+        .len()
+        == 0
+    {
         return Err(Error::Corrupt("empty journal file".into()).into());
     }
     let (db, standalone) = validate_reader(&name, false)?;
@@ -143,7 +163,10 @@ pub(super) fn reader(name: &str, immutable: bool) -> Sql<Connection> {
 }
 
 fn sidecar_exists(name: &str, suffix: &str) -> Sql<bool> {
-    Ok(Path::new(&format!("{name}-{suffix}")).try_exists()?)
+    let path = format!("{name}-{suffix}");
+    Ok(Path::new(&path)
+        .try_exists()
+        .map_err(|e| io_err("check sidecar", &path, &e))?)
 }
 
 fn live_wal(name: &str) -> Sql<bool> {
@@ -169,7 +192,7 @@ fn guard_standalone(name: &str) -> Sql<fs::File> {
 
 #[cfg(not(windows))]
 fn guard_standalone(name: &str) -> Sql<fs::File> {
-    let file = fs::File::open(name)?;
+    let file = fs::File::open(name).map_err(|e| io_err("open journal", name, &e))?;
     file.try_lock_shared().map_err(super::lock_error)?;
     // Probe the writer handoff without creating a file.
     match fs::File::open(format!("{name}-open")) {
@@ -198,7 +221,11 @@ pub(super) fn guard_writer_open(name: &str) -> Sql<fs::File> {
     // A standalone reader might already own the database. Check before
     // creating any sidecar. macOS requires releasing this inode lock before
     // SQLite's first query, so hand off to the gate while still holding it.
-    let file = fs::File::options().read(true).write(true).open(name)?;
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(name)
+        .map_err(|e| io_err("open journal for lock", name, &e))?;
     file.try_lock().map_err(super::lock_error)?;
     match opening {
         Some(opening) => Ok(opening),

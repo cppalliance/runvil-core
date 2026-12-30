@@ -182,7 +182,8 @@ fn claim(name: &str) -> Sql<File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(name)?;
+        .open(name)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("open lock file {name}: {e}")))?;
     file.try_lock().map_err(lock_error)?;
     Ok(file)
 }

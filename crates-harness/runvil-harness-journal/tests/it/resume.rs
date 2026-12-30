@@ -1828,6 +1828,7 @@ async fn a_path_that_only_starts_like_memory_is_a_locked_file_journal() {
         name.clone(),
         format!("{name}-wal"),
         format!("{name}-lck"),
+        format!("{name}-open"),
     ]));
     let path = Path::new(&name);
     let first = Phase::journaled(path, DESK, &[]);
