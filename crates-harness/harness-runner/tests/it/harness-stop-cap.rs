@@ -13,8 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use harness_runner::RunControl;
 use harness_runner::recorder::{
-    MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
-    make_recorder_error,
+    MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopCheck, make_recorder_error,
 };
 use runvil_context::InferenceResponse;
 use runvil_types::{Error, ToolCall};
@@ -180,7 +179,7 @@ async fn a_stop_over_a_call_waiting_for_a_slot_counts_it_and_a_run_given_the_not
         setup(again.clone(), calls_once(vec!["harness_hold"; 2]))
             .max_tool_calls_in_flight(NonZeroUsize::new(1).unwrap())
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let rerun = run_beside(harness, |_control| async {})
         .await
@@ -516,11 +515,16 @@ impl RunRecorder for CancelsAsItNotesAStop {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        action: &Control,
+    ) -> Result<(), Error> {
         if let Some(control) = self.control.get() {
             control.cancel();
         }
-        self.records.record_stop(run, stop)
+        self.records.record_control(run, point, action)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
@@ -541,7 +545,12 @@ impl RunRecorder for RefusesStops {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, _run: RunId, _stop: StopAt) -> Result<(), Error> {
+    fn record_control(
+        &self,
+        _run: RunId,
+        _point: ControlPoint,
+        _action: &Control,
+    ) -> Result<(), Error> {
         Err(make_recorder_error(io::Error::other("the note is refused")))
     }
 
@@ -549,3 +558,5 @@ impl RunRecorder for RefusesStops {
         self.records.end_run(run, result)
     }
 }
+
+use harness_runner::recorder::{Control, ControlPoint};

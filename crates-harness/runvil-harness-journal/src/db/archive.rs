@@ -33,7 +33,7 @@ struct Final {
 }
 
 fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>, JournalError> {
-    let invalid = || JournalError::Corrupt("invalid version 1 archive manifest".into());
+    let invalid = || JournalError::Corrupt("invalid version 2 archive manifest".into());
     let entry = fields
         .get("entry")
         .and_then(Value::as_str)
@@ -42,7 +42,9 @@ fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>,
         .get("sources")
         .and_then(Value::as_object)
         .ok_or_else(invalid)?;
-    if fields.get("version").and_then(Value::as_u64) != Some(1)
+    if fields.get("version").and_then(Value::as_u64) != Some(2)
+        || (fields.get("ready") == Some(&Value::Bool(true))
+            && fields.get("models").and_then(Value::as_i64).is_none())
         || !fields.get("ready").is_some_and(Value::is_boolean)
         || !sources.contains_key(entry)
         || !sources.values().all(Value::is_string)
@@ -106,7 +108,19 @@ impl Db {
         origin: Origin,
         manifest: &Value,
     ) -> Result<DbWriter, JournalError> {
-        self.admit(launch, seed, started_at, origin, &mut manifest.clone())
+        let root =
+            matches!(origin, Origin::Root) || matches!(&origin,Origin::Fork(p) if p.end.0==0);
+        let mut fields = manifest.clone();
+        let mut writer = self.admit(launch, seed, started_at, origin, &mut fields)?;
+        if root && fields["ready"] == true {
+            fields["models"] = Value::Null;
+            writer.ready(
+                &mut fields,
+                &runvil_types::ModelCatalog::empty(),
+                &runvil_types::ModelSelection::default(),
+            )?;
+        }
+        Ok(writer)
     }
 
     pub(crate) fn admit(
@@ -137,6 +151,7 @@ impl Db {
             .transpose()?;
         let writer = backend.begin_archive(origin, &serde_json::to_string(&summary)?)?;
         let mut active = DbWriter {
+            ordinal: 0,
             #[cfg(test)]
             db: self.clone(),
             writer,
@@ -312,6 +327,26 @@ fn materialize(
 }
 
 impl DbWriter {
+    pub(crate) fn ready(
+        &mut self,
+        fields: &mut Value,
+        catalog: &runvil_types::ModelCatalog,
+        selection: &runvil_types::ModelSelection,
+    ) -> Result<(), JournalError> {
+        let initial = fields["models"].is_null();
+        if initial {
+            fields["models"] = Value::from(self.id());
+        }
+        let mut batch = metadata(fields, self.source_count)?;
+        if initial {
+            batch.attachments.push(super::models::attachment(
+                "initial".into(),
+                catalog,
+                selection,
+            )?);
+        }
+        self.commit(&batch)
+    }
     pub(crate) fn set_metadata(&mut self, fields: &Value) -> Result<(), JournalError> {
         self.commit(&metadata(fields, self.source_count)?)
     }

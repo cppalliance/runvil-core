@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, Uri};
 use runvil_context::InferenceBroker;
-use runvil_harness::harness::{BrokerSource, FindTextPrompt, MemoryRecorder};
+use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_harness_journal::{Journal, Launch};
 use runvil_host::client::{BaseUrl, Broker, BrokerConfig, Endpoint, provider_by_name};
@@ -135,9 +135,9 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
         .setup(broker.clone(), Arc::new(tokio::time::sleep));
     assert!(matches!(
         (ordinary.broker(), recorded.broker()),
-        (BrokerSource::Ready(a), BrokerSource::Ready(b)) if Arc::ptr_eq(a, b)
+        (Ok(a), Ok(b)) if Arc::ptr_eq(a, b)
     ));
-    let catalog = broker.models().await.unwrap();
+    let catalog = broker.catalog();
     let ids: Vec<_> = catalog.models().iter().map(ModelDescriptor::id).collect();
     assert_eq!(ids, [&id(FLASH), &id(PRO)]);
     assert!(calls.lock().unwrap().is_empty());

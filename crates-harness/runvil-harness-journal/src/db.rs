@@ -26,6 +26,7 @@ use crate::{answer, history_codec};
 
 mod archive;
 mod history;
+pub(crate) mod models;
 pub(crate) use history::{History, ReplayHistory};
 
 pub(crate) type Stored = crate::inspect::StoredRecord;
@@ -375,6 +376,7 @@ fn decode_row(entry: &Entry, index: usize) -> Result<(Stored, Option<EffectAnswe
 
 #[derive(Serialize, Deserialize)]
 struct Stop {
+    kind: String,
     check: u32,
     at: String,
     reached: u32,
@@ -388,7 +390,7 @@ fn decode_stop(note: &Note) -> Result<StopAt, JournalError> {
         ))
     };
     let stop: Stop = serde_json::from_str(&note.body).map_err(|_| invalid())?;
-    if stop.check == 0 {
+    if stop.kind != "stop" || stop.check == 0 {
         return Err(invalid());
     }
     Ok(StopAt {
@@ -402,6 +404,7 @@ fn decode_stop(note: &Note) -> Result<StopAt, JournalError> {
 pub(crate) struct DbWriter {
     #[cfg(test)]
     db: Db,
+    ordinal: u64,
     writer: Box<dyn ArchiveWriter>,
     end: Position,
     selected: Option<Position>,
@@ -449,6 +452,11 @@ impl DbWriter {
                 end.0
             )));
         }
+        self.ordinal = if self.end == end {
+            self.ordinal + batch.notes.len() as u64
+        } else {
+            0
+        };
         self.end = end;
         Ok(())
     }
@@ -531,6 +539,7 @@ impl DbWriter {
         }
         self.commit(&ArchiveBatch {
             notes: vec![serde_json::to_string(&Stop {
+                kind: "stop".into(),
                 check: stop.check,
                 at: stop.at.as_str().to_owned(),
                 reached: stop.reached,

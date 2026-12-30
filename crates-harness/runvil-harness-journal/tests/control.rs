@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::event::Event;
-use runvil_harness::harness::{FindTextPrompt, LiveServices, Record, RecordKind, RunId, Timer};
+use runvil_harness::harness::{FindTextPrompt, Record, RecordKind, RunId, Timer};
 use runvil_harness::{Harness, Host, RunReport};
 use runvil_harness_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
 use runvil_types::{
@@ -20,20 +20,24 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Default)]
 struct Gate {
+    catalog: ModelCatalog,
     started: Notify,
     release: Arc<Notify>,
     calls: AtomicUsize,
-    lookups: AtomicUsize,
     catalogs: AtomicUsize,
 }
 
-struct Resolver(Arc<Gate>);
-
-impl LiveServices for Resolver {
-    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.0.lookups.fetch_add(1, Ordering::SeqCst);
-        let broker: Arc<dyn InferenceBroker> = self.0.clone();
-        Box::pin(std::future::ready(Ok(broker)))
+impl Gate {
+    fn new() -> Result<Self, Error> {
+        Ok(Self {
+            catalog: ModelCatalog::new([ModelDescriptor::new(
+                ModelId::new("test", "stub")?,
+                "stub",
+                None,
+                ThinkingSupport::Never,
+            )])?,
+            ..Self::default()
+        })
     }
 }
 
@@ -52,16 +56,10 @@ impl RecordObserver for Gate {
 }
 
 impl InferenceBroker for Gate {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            ModelCatalog::new([ModelDescriptor::new(
-                ModelId::new("test", "stub")?,
-                "stub",
-                None,
-                ThinkingSupport::Never,
-            )])
-        })
+
+        self.catalog.clone()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -98,13 +96,10 @@ fn harness(session: &Session, gate: &Arc<Gate>, script: &str) -> Result<Harness,
     );
     let host = Host::builder(FindTextPrompt::new("input.md", source)).build();
     let prompt = host.parse("input.md")?;
-    let setup = if session.replay_ready()? {
-        session.setup_deferred(Arc::new(Resolver(gate.clone())), gate.clone())?
-    } else {
-        session.setup(gate.clone(), gate.clone())
-    }
-    .has_user(true)
-    .observe(gate.clone());
+    let setup = session
+        .setup(gate.clone(), gate.clone())
+        .has_user(true)
+        .observe(gate.clone());
     Ok(Harness::new(host, prompt, setup))
 }
 
@@ -121,7 +116,7 @@ async fn recorded(script: &str, action: Input<'_>) -> TestResult<(Journal, RunRe
         args: "{}".to_owned(),
         model: None,
     });
-    let gate = Arc::new(Gate::default());
+    let gate = Arc::new(Gate::new()?);
     let run = harness(&session, &gate, script)?;
     let control = run.control();
     let input = async {
@@ -159,14 +154,13 @@ async fn replay_twice(
     assert_eq!(gate.catalogs.load(Ordering::SeqCst), 1);
     let records = journal.stored_records(original.run_id)?;
     let mut parent = original.run_id;
-    for _ in 0..2 {
+    for i in 0..2 {
         let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None)?;
         let replay = timeout(Duration::from_secs(5), harness(&fork, gate, script)?.run()).await??;
         assert_eq!(replay.result, original.result);
         assert_eq!(replay.unread, original.unread);
         assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
-        assert_eq!(gate.lookups.load(Ordering::SeqCst), 0);
-        assert_eq!(gate.catalogs.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.catalogs.load(Ordering::SeqCst), 2 + i);
         assert_eq!(journal.stored_records(replay.run_id)?, records);
         parent = replay.run_id;
     }
@@ -184,7 +178,7 @@ async fn steering_an_inherited_pending_round_reuses_the_prepared_broker() -> Tes
         .position(|row| row.payload.pointer("/Chat/Ok").is_some())
         .ok_or("missing parent completion")?;
     let child = journal.fork(parent.run_id, ForkPoint::Record(cut), None)?;
-    let gate = Arc::new(Gate::default());
+    let gate = Arc::new(Gate::new()?);
     let run = harness(&child, &gate, CHAT)?;
     let control = run.control();
     let steer = async {
@@ -201,7 +195,6 @@ async fn steering_an_inherited_pending_round_reuses_the_prepared_broker() -> Tes
         report.result?,
         "re: hi\n\nThis message arrived while you were working:\n\ninstead"
     );
-    assert_eq!(gate.lookups.load(Ordering::SeqCst), 1);
     assert_eq!(gate.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(gate.calls.load(Ordering::SeqCst), 2);
     let continued = journal.records(report.run_id)?;

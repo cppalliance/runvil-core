@@ -113,18 +113,6 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
             answers.next().expect("the script covers every round")
         }
         Effect::Render { .. } => pass_through(effect),
-        Effect::Models(query) => EffectAnswer::Models(match query {
-            crate::execute::ModelQuery::List { .. } => {
-                crate::execute::ModelQueryAnswer::List(vec![
-                    crate::test_support::scenario::test_model("m"),
-                ])
-            }
-            crate::execute::ModelQuery::Resolve { .. } => {
-                crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(
-                    crate::test_support::scenario::test_model("m"),
-                )))
-            }
-        }),
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
         other => panic!("only rounds, the loop's render, and the echo call are issued: {other:?}"),
     });
@@ -220,14 +208,6 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
             answers.next().expect("scripted round")
         }
         Effect::Render { .. } => pass_through(effect),
-        Effect::Models(query) => EffectAnswer::Models(match query {
-            crate::execute::ModelQuery::List { .. } => {
-                crate::execute::ModelQueryAnswer::List(vec![*model("gemini")])
-            }
-            crate::execute::ModelQuery::Resolve { .. } => {
-                crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(*model("gemini"))))
-            }
-        }),
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
         other => panic!("unexpected effect: {other:?}"),
     });
@@ -327,18 +307,6 @@ fn signed_turns_keep_both_item_order_and_provider_ids_across_loops() {
                     .map(|r| (Box::new(r), Box::new(binding.render_info()))),
             )
         }
-        Effect::Models(query) => EffectAnswer::Models(match query {
-            crate::execute::ModelQuery::List { .. } => {
-                crate::execute::ModelQueryAnswer::List(vec![
-                    crate::test_support::scenario::test_model("m"),
-                ])
-            }
-            crate::execute::ModelQuery::Resolve { .. } => {
-                crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(
-                    crate::test_support::scenario::test_model("m"),
-                )))
-            }
-        }),
         other => panic!("only adhoc tools: {other:?}"),
     });
     assert_eq!(text_of(result), "done");
@@ -425,18 +393,6 @@ fn interrupted_batches_never_reach_the_handler_or_the_list() {
                     .expect("one round")
                     .map(|r| (Box::new(r), Box::new(binding.render_info()))),
             ),
-            Effect::Models(query) => EffectAnswer::Models(match query {
-                crate::execute::ModelQuery::List { .. } => {
-                    crate::execute::ModelQueryAnswer::List(vec![
-                        crate::test_support::scenario::test_model("m"),
-                    ])
-                }
-                crate::execute::ModelQuery::Resolve { .. } => {
-                    crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(
-                        crate::test_support::scenario::test_model("m"),
-                    )))
-                }
-            }),
             other => panic!("an interrupted round issued {other:?}"),
         });
         assert_eq!(text_of(result), "refused");

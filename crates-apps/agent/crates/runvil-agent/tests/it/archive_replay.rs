@@ -340,7 +340,7 @@ fn standalone_journal_replays_deleted_graph_and_preserves_edited_fork() {
 }
 
 #[test]
-fn replay_reads_the_recorded_catalog_then_the_current_local_catalog() {
+fn replay_switches_catalog_only_with_live_credentials() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("catalog.md"),
@@ -374,6 +374,7 @@ return tostring(var.count) .. ':' .. tostring(#models.available('chat'))
         stdout(
             isolated_bin(dir.path())
                 .current_dir(dir.path())
+                .env("OPENAI_API_KEY", "catalog-test-key")
                 .env("OPENAI_BASE_URL", format!("http://{}/v1", provider.addr()))
                 .args(args)
                 .args([
@@ -407,7 +408,7 @@ return tostring(var.count) .. ':' .. tostring(#models.available('chat'))
         "openai/primary",
     ]);
     let unavailable = run(&["replay", "1", "--until-after", "Catalog", "--offline"]);
-    assert_eq!([selected, unavailable], ["2:1\n", "2:0\n"]);
+    assert_eq!([selected, unavailable], ["2:1\n", "2:2\n"]);
     // A full replay of the child preserves both generations of observations.
     assert_eq!(run(&["replay", "2", "--offline"]), "2:1\n");
     assert_eq!(connections.load(Ordering::SeqCst), 0);

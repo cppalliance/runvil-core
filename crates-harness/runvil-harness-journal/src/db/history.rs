@@ -1,6 +1,8 @@
 //! Select a logical prefix and its boundary notes from one pinned archive.
 
-use runvil_harness::harness::{RecordKind, StopAt};
+use runvil_harness::harness::RecordKind;
+#[cfg(test)]
+use runvil_harness::harness::StopAt;
 use runvil_journal::{ArchiveView, Entry, Note, Position, Revision};
 use serde_json::Value;
 
@@ -86,6 +88,7 @@ impl<'a> History<'a> {
         Ok(records)
     }
 
+    #[cfg(test)]
     pub(crate) fn stops(&self, end: u64) -> Result<Vec<StopAt>, JournalError> {
         if end == 0 {
             return Ok(Vec::new());
@@ -93,6 +96,7 @@ impl<'a> History<'a> {
         self.view
             .notes(Position(0)..Position(end))?
             .iter()
+            .filter(|n| !super::models::is_switch(n))
             .map(decode_stop)
             .collect()
     }
@@ -177,7 +181,7 @@ impl<'a> History<'a> {
         // An unselected model answer need not have a restorable detail.
         Ok(next.kind == RecordKind::Answer.as_str()
             && serde_json::from_str::<Body>(&next.body)?.payload == "Dropped"
-            && self.notes_at(cut)?.is_empty())
+            && self.notes_at(cut)?.iter().all(super::models::is_switch))
     }
 
     pub(crate) fn visit_tail(
@@ -188,7 +192,11 @@ impl<'a> History<'a> {
     ) -> Result<bool, JournalError> {
         for pos in cut..end {
             let item = decode(&self.entry_at(pos)?, pos)?;
-            let notes = self.notes_at(pos)?;
+            let notes: Vec<_> = self
+                .notes_at(pos)?
+                .into_iter()
+                .filter(|n| !super::models::is_switch(n))
+                .collect();
             // The boundary precedes the stops and any file receipt at pos.
             if search.before(pos, &item.record, !notes.is_empty()) {
                 return Ok(true);
@@ -214,7 +222,10 @@ pub(crate) struct ReplayHistory {
     pub(crate) snapshot: Snapshot,
     pub(crate) records: Vec<Stored>,
     pub(crate) answers: Answers,
+    #[cfg(test)]
     pub(crate) stops: Vec<StopAt>,
+    pub(crate) controls: super::models::Controls,
+    pub(crate) models: Option<super::models::Models>,
     pub(crate) manifest: Option<Value>,
 }
 
@@ -249,7 +260,20 @@ impl Db {
         // records to explain an out-of-range cut.
         let limit = cut.min(clean);
         history.through(limit)?;
-        let stops = history.stops(limit as u64)?;
+        let controls = self.controls(view.as_ref(), limit as u64)?;
+        let models = manifest
+            .as_ref()
+            .filter(|m| m["ready"] == true)
+            .map(|m| {
+                self.initial(
+                    view.as_ref(),
+                    m["models"]
+                        .as_i64()
+                        .ok_or_else(|| JournalError::Corrupt("missing models".into()))?,
+                )
+            })
+            .transpose()?;
+        let stops = super::models::stops(&controls);
         let receipts = journal::replay::check_cut(
             &row,
             &history.selected,
@@ -259,6 +283,8 @@ impl Db {
         )?;
         history.answers.extend(receipts);
         Ok(ReplayHistory {
+            #[cfg(test)]
+            stops,
             row,
             snapshot: Snapshot {
                 info,
@@ -266,7 +292,8 @@ impl Db {
             },
             records: history.selected,
             answers: history.answers,
-            stops,
+            controls,
+            models,
             manifest,
         })
     }

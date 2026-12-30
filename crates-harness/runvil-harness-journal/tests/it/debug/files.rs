@@ -134,7 +134,6 @@ impl sdk::Pack for Blobs {
 
 #[derive(Default)]
 struct Services {
-    lookups: AtomicUsize,
     preparations: AtomicUsize,
     calls: AtomicUsize,
     renders: AtomicUsize,
@@ -152,15 +151,9 @@ struct Broker {
 
 impl Services {
     fn setup(self: &Arc<Self>, session: &Session) -> RunSetup {
-        if session.replay_ready().unwrap() {
-            session
-                .setup_deferred(self.clone(), Arc::new(FixedTimer))
-                .unwrap()
-        } else {
-            session
-                .setup(self.broker.clone(), Arc::new(FixedTimer))
-                .live_services(self.clone())
-        }
+        session
+            .setup(self.broker.clone(), Arc::new(FixedTimer))
+            .live_services(self.clone())
     }
 }
 
@@ -177,12 +170,6 @@ impl LiveServices for Services {
             return Err(error);
         }
         Ok(())
-    }
-
-    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.lookups.fetch_add(1, Ordering::SeqCst);
-        let broker: Arc<dyn InferenceBroker> = self.broker.clone();
-        Box::pin(std::future::ready(Ok(broker)))
     }
 
     fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
@@ -203,7 +190,7 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     let services = Arc::new(Services::default());
     let host = with_blobs(FindTextPrompt::new("archive.md", PROGRAM), &services);
     let prompt = host.parse("archive.md").unwrap();
-    let fresh = !session.replay_ready().unwrap();
+
     let setup = services.setup(session).vfs(services.files.mount(files));
     let report = timeout(
         Duration::from_secs(10),
@@ -212,13 +199,9 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(
-        services.broker.catalogs.load(Ordering::SeqCst),
-        usize::from(fresh)
-    );
+    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), 1);
     assert!(services.broker.models.lock().unwrap().is_empty());
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
-    assert_eq!(services.lookups.load(Ordering::SeqCst), 0);
     assert_eq!(services.preparations.load(Ordering::SeqCst), calls);
     assert_eq!(services.calls.load(Ordering::SeqCst), calls);
     services.files.assert_operations(operations);
@@ -360,9 +343,9 @@ const DRAFT: &str = "---\nname: draft\ndescription: Draft\nrunvil: 0\n---\n\n## 
 const SIGNATURE: &str = "c2lnbmVk";
 
 impl InferenceBroker for Broker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(two_models()))
+        two_models().unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -455,12 +438,7 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     assert!(report.result.is_ok(), "{:?}", report.result);
     assert_eq!(*services.broker.models.lock().unwrap(), expected_models);
     let fresh = usize::from(recording);
-    let lookups = usize::from(!recording && !expected_models.is_empty());
-    assert_eq!(services.lookups.load(Ordering::SeqCst), lookups);
-    assert_eq!(
-        services.broker.catalogs.load(Ordering::SeqCst),
-        fresh + lookups
-    );
+    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(services.renders.load(Ordering::SeqCst), fresh);
     assert_eq!(services.preparations.load(Ordering::SeqCst), fresh);
     assert_eq!(services.calls.load(Ordering::SeqCst), fresh);
@@ -497,7 +475,7 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     let archive = Journal::open_read_only(&copy).unwrap().unwrap();
     let saved = archive.manifest(id).unwrap().unwrap();
     assert_eq!(saved, manifest);
-    assert!(saved.get("models").is_none());
+    assert!(saved["models"].is_i64());
     let rows = archive.stored_records(id).unwrap();
     assert_eq!(rows, trace);
     let chats = rows
@@ -631,8 +609,7 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     );
     assert_eq!(services.guards.load(Ordering::SeqCst), 1);
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
-    assert_eq!(services.lookups.load(Ordering::SeqCst), 0);
-    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), 2);
     assert!(services.broker.models.lock().unwrap().is_empty());
     assert_eq!(services.preparations.load(Ordering::SeqCst), 0);
     assert_eq!(services.calls.load(Ordering::SeqCst), 0);

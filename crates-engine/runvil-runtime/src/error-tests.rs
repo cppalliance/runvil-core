@@ -137,15 +137,10 @@ fn a_refusal_notice_is_the_prose_and_the_whole_message() {
 }
 
 #[test]
-fn a_missing_model_names_its_section() {
-    let error = make_model_required_error("Only");
+fn missing_model_uses_standard_prose() {
+    let error = Error::phrased(ErrorCode::ModelRequired);
     assert_eq!(error.code, ErrorCode::ModelRequired);
-    assert_eq!(error.message, "model binding required for section Only");
     assert_eq!(error.prose, ErrorCode::ModelRequired.prose());
-    assert_eq!(
-        error.facts.get(&ErrorFact::Section),
-        Some(&Value::from("Only"))
-    );
     assert_eq!(
         failed(&error),
         (ErrorCode::ModelRequired, error.message.clone())

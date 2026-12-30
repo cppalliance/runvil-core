@@ -34,8 +34,8 @@ fn launch() -> Launch {
 
 fn setup() -> Value {
     json!({
-        "version": 1, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
-        "ready": true, "agent": null,
+        "version": 2, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
+        "ready": true,"models":1, "agent": null,
         "config": {
             "journal_version": "test", "has_user": false,
             "resource_override": false, "max_tool_calls_in_flight": 4,
@@ -301,7 +301,7 @@ fn malformed_pairings_fail_before_creating_a_session() {
 }
 
 #[test]
-fn replay_ignores_obsolete_catalogs_and_model_choices() {
+fn replay_rejects_obsolete_catalogs_and_model_choices() {
     let mut saved = setup();
     let id = json!({"server": "test", "name": "one"});
     for (models, selected, roles) in [
@@ -320,7 +320,7 @@ fn replay_ignores_obsolete_catalogs_and_model_choices() {
         saved["models"] = models;
         saved["config"]["selected_model"] = selected;
         saved["config"]["role_models"] = roles;
-        replay::validate_setup(1, Some(&saved), true).unwrap();
+        assert!(replay::validate_setup(1, Some(&saved), true).is_err());
     }
 }
 
@@ -329,7 +329,10 @@ fn a_nonempty_prefix_requires_complete_configuration_and_packs() {
     let mut saved = setup();
     replay::validate_setup(1, Some(&saved), true).unwrap();
     assert!(replay::validate_setup(1, None, true).is_err());
-    for key in ["config", "agent", "packs"] {
+    let mut legacy = saved.clone();
+    legacy["version"] = json!(1);
+    assert!(replay::validate_setup(1, Some(&legacy), true).is_err());
+    for key in ["config", "agent", "packs", "models"] {
         let mut broken = saved.clone();
         broken.as_object_mut().unwrap().remove(key);
         assert!(replay::validate_setup(1, Some(&broken), true).is_err());
@@ -408,10 +411,10 @@ fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
         RunId::from_raw(writer.id())
     };
     let end = journal.prepare_fork(run, ForkPoint::PauseOrEnd).unwrap();
-    assert!(end.selection.stops.is_empty());
+    assert!(end.selection.controls.is_empty());
     assert_eq!(end.selection.manifest.unwrap()["cancel"], saved["cancel"]);
     let fresh = journal.prepare_fork(run, ForkPoint::Record(0)).unwrap();
-    assert!(fresh.selection.stops.is_empty());
+    assert!(fresh.selection.controls.is_empty());
     assert!(fresh.selection.manifest.unwrap().get("cancel").is_none());
     assert_eq!(journal.db.stops(run.get()).unwrap(), [stop]);
 }
@@ -437,12 +440,21 @@ fn a_fork_inherits_ordered_stops_strictly_before_its_cut() {
     };
     let restart = journal.fork(run, ForkPoint::Record(0), None).unwrap();
     let options = restart.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
-    assert!(options.stops.is_empty());
+    assert!(options.controls.is_empty());
     for point in [ForkPoint::Record(1), ForkPoint::PauseOrEnd] {
         let fork = journal.fork(run, point, None).unwrap();
         assert_eq!(fork.replayed_prefix_len(), 1);
         let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
-        assert_eq!(options.stops, [first, second]);
+        assert_eq!(options.controls.len(), 2);
+        for ((point, control), stop) in options.controls.iter().zip([first, second]) {
+            assert_eq!(
+                (point.after, point.check, point.at),
+                (stop.after, stop.check, stop.at)
+            );
+            assert!(
+                matches!(control,runvil_harness::harness::Control::Stop(n) if *n==stop.reached)
+            );
+        }
     }
     assert_eq!(
         journal.db.stops(run.get()).unwrap(),

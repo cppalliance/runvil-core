@@ -9,10 +9,6 @@ use runvil_types::{ErrorCode, ModelRole, ThinkingSupport, ToolDescriptor, ToolOu
 
 use super::support::{Scenario, TempRoot, TestResult, Tool, model, prompt, tool_info};
 
-fn declaring(front: &str) -> String {
-    prompt(front, &[("Only", "return 'done'")])
-}
-
 /// The located refusal notice of `scenario`'s run of `source`, after
 /// checking that its first step failed it as `RequirementsUnmet`,
 /// reporting no event and issuing no effect.
@@ -51,14 +47,11 @@ fn two_runs_writing_the_same_real_file_through_one_handle_both_write_and_the_lat
 }
 
 #[test]
-fn a_role_map_with_models_but_no_default_is_refused_naming_the_default_role() -> TestResult {
+fn first_entry_fills_the_missing_default() -> TestResult {
     let strong = model("strong-model", 200_000, ThinkingSupport::Switchable)?;
     let scenario = Scenario::default().roles([(ModelRole::Strong, strong)]);
-    assert_eq!(
-        refusal(scenario, &declaring(""))?,
-        "the environment cannot satisfy this prompt:\n\
-         - role 'default': requires a model; the caller's role map has no 'default' entry"
-    );
+    let source = prompt("", &[("Only", "return models.current().model_id")]);
+    assert_eq!(scenario.run(&source)?.text()?, "strong-model");
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use futures_util::FutureExt as _;
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{EffectAnswer, EffectId, ModelQueryAnswer, VfsReceipt};
+use runvil_engine::effect::{EffectAnswer, EffectId, VfsReceipt};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::{MemoryBackend, VfsError, VfsOp, VfsOutcome, VfsRef};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
@@ -29,14 +29,12 @@ use serde_json::{Value, json};
 
 use super::{CommitLog, Dispatch, DriveError, RunControl, STALLED, drive};
 use crate::harness::{RunReport, RunSetup};
-use crate::models::LiveModels;
+use crate::models::LiveRouting;
 use crate::packs::{PackSet, RunPacks};
 use crate::performers::Timer;
+use crate::recorder::{Control, ControlPoint};
 use crate::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use crate::{
-    BrokerSource, FindTextPrompt, Harness, Host, HostResources, LiveServices, Replay, RunHistory,
-    RunModels,
-};
+use crate::{FindTextPrompt, Harness, Host, HostResources, LiveServices, Replay, RunHistory};
 
 /// The fixed seed the run and its recorded meta take.
 const SEED: RunSeed = RunSeed::from_bytes([7; 32]);
@@ -99,8 +97,8 @@ impl RunRecorder for SendsOnFirstAppend {
 struct Unused;
 
 impl InferenceBroker for Unused {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        unreachable!("the effect loop never lists models")
+    fn catalog(&self) -> ModelCatalog {
+        ModelCatalog::empty()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -138,7 +136,8 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
         lost_run(),
         log,
         RunPacks::default(),
-        LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
+        LiveRouting::Unavailable(Error::unavailable()),
+        Default::default(),
         &control,
     )
     .await
@@ -174,7 +173,7 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
     let history = Arc::new(History::default());
     let setup = RunSetup::restored(
         Recording::paired(recorder.clone(), history.clone()),
-        BrokerSource::Ready(Arc::new(Unused)),
+        Ok(Arc::new(Unused)),
         Arc::new(Unused),
     );
     let log = CommitLog::begin(&setup, &meta).unwrap();
@@ -188,7 +187,8 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
         lost_run(),
         log,
         RunPacks::default(),
-        LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
+        LiveRouting::Unavailable(Error::unavailable()),
+        Default::default(),
         &control,
     )
     .await
@@ -218,6 +218,8 @@ struct History {
     interactions: Mutex<Vec<String>>,
     recorder: MemoryRecorder,
     ready: bool,
+    controls: Mutex<Vec<(ControlPoint, Control)>>,
+    refuse_control: AtomicBool,
     dispatched: Mutex<Vec<(InferenceRoundId, ModelBinding)>>,
     diverged: bool,
     cancel: CancelHandle,
@@ -260,8 +262,17 @@ impl RunRecorder for History {
         self.recorder.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
-        self.recorder.record_stop(run, stop)
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        control: &Control,
+    ) -> Result<(), Error> {
+        if self.refuse_control.load(Ordering::SeqCst) {
+            return Err(Error::from_text(ErrorCode::Io, "control refused"));
+        }
+        self.controls.lock().unwrap().push((point, control.clone()));
+        self.recorder.record_control(run, point, control)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
@@ -315,13 +326,26 @@ impl RunHistory for History {
         Ok(None)
     }
 
-    fn recorded_packs(&self) -> Result<Option<Value>, Error> {
-        Ok(self
-            .ready
-            .then(|| json!({"tools": [probe_tool().with_pack("probe")]})))
+    fn recorded_inputs(&self) -> Result<Option<(Value, ModelCatalog, ModelSelection)>, Error> {
+        Ok(self.ready.then(|| {
+            (
+                json!({"tools":[probe_tool().with_pack("probe")]}),
+                ModelCatalog::new([descriptor("first"), descriptor("local")]).unwrap(),
+                ModelSelection {
+                    selected_model: Some(model("local")),
+                    ..Default::default()
+                },
+            )
+        }))
     }
 
-    fn prepared(&self, _: RunId, _: Value) -> Result<(), Error> {
+    fn prepared(
+        &self,
+        _: RunId,
+        _: Value,
+        _: &ModelCatalog,
+        _: &ModelSelection,
+    ) -> Result<(), Error> {
         Ok(())
     }
 
@@ -501,7 +525,7 @@ async fn run_probe_lua(
     let updates = history.clone();
     let setup = RunSetup::restored(
         Recording::paired(history.clone(), history.clone()),
-        BrokerSource::Ready(Arc::new(Unused)),
+        Ok(Arc::new(Unused)),
         Arc::new(Unused),
     )
     .tool_approval(move |_, _, _, question| {
@@ -518,7 +542,8 @@ async fn run_probe_lua(
             run,
             log,
             packs,
-            LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
+            LiveRouting::Unavailable(Error::unavailable()),
+            Default::default(),
             &control,
         ),
     )
@@ -728,11 +753,10 @@ fn descriptor(server: &str) -> ModelDescriptor {
 
 #[derive(Default)]
 struct RoundBroker {
-    local_reads: AtomicUsize,
     selections: AtomicUsize,
     listings: AtomicUsize,
     cancel_listing: OnceLock<RunControl>,
-    fail_listing: AtomicBool,
+
     hold_inference: AtomicBool,
     first_polls: Arc<AtomicUsize>,
     calls: Mutex<Vec<ModelId>>,
@@ -747,30 +771,18 @@ impl InferenceBroker for RoundBroker {
         }
     }
 
-    fn local_catalog(&self) -> ModelCatalog {
-        self.local_reads.fetch_add(1, Ordering::SeqCst);
-        ModelCatalog::new([descriptor("first"), descriptor("live")]).unwrap()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.listings.fetch_add(1, Ordering::SeqCst);
-        if self.fail_listing.load(Ordering::SeqCst) {
-            return Box::pin(async { Err(Error::from_text(ErrorCode::Io, "listing failed")) });
+        if let Some(c) = self.cancel_listing.get() {
+            c.cancel();
         }
-        let cancel = self.cancel_listing.get().cloned();
-        Box::pin(async move {
-            if let Some(control) = cancel {
-                control.cancel();
-            } else {
-                tokio::task::yield_now().await;
-            }
-            let mut first = descriptor("first");
-            first.controls.tools = ModelControlSupport::Unsupported;
-            ModelCatalog::new([
-                first,
-                descriptor("live").with_max_output(NonZeroU32::new(128)),
-            ])
-        })
+        let mut first = descriptor("first");
+        first.controls.tools = ModelControlSupport::Unsupported;
+        ModelCatalog::new([
+            first,
+            descriptor("live").with_max_output(NonZeroU32::new(128)),
+        ])
+        .unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -799,52 +811,16 @@ impl InferenceBroker for RoundBroker {
 enum Lookup {
     Return,
     Refuse,
-    Cancel(OnceLock<RunControl>),
-    Hold(tokio::sync::Notify),
 }
 
 struct Resolver {
     history: Arc<History>,
     broker: Arc<RoundBroker>,
-    lookups: AtomicUsize,
+
     lookup: Lookup,
 }
 
-impl LiveServices for Resolver {
-    fn local_models(&self) -> RunModels {
-        let local = descriptor("local");
-        (
-            ModelSelection {
-                selected_model: Some(local.id().clone()),
-                role_models: std::collections::BTreeMap::new(),
-            },
-            ModelCatalog::new([descriptor("first"), local]).unwrap(),
-        )
-    }
-
-    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.lookups.fetch_add(1, Ordering::SeqCst);
-        let accepted = self.history.recorder.records(RunId::from_raw(1));
-        assert!(accepted.len() as u64 >= self.history.prefix);
-        assert!(accepted.iter().any(|row| row.kind == RecordKind::Effect
-            && (row.payload.get("Chat").is_some() || row.payload.get("Render").is_some())));
-        Box::pin(async move {
-            match &self.lookup {
-                Lookup::Return => Ok(self.broker.clone() as Arc<dyn InferenceBroker>),
-                Lookup::Refuse => Err(Error::from_text(ErrorCode::Unavailable, "lookup refused")),
-                Lookup::Cancel(control) => {
-                    control.get().unwrap().cancel();
-                    Ok(self.broker.clone() as Arc<dyn InferenceBroker>)
-                }
-                Lookup::Hold(entered) => {
-                    entered.notify_one();
-                    std::future::pending().await
-                }
-            }
-        })
-    }
-}
-
+impl LiveServices for Resolver {}
 impl Resolver {
     fn new(replay: Replay, lookup: Lookup) -> Arc<Self> {
         let prefix = match &replay {
@@ -864,7 +840,7 @@ impl Resolver {
                 ..History::default()
             }),
             broker: Arc::default(),
-            lookups: AtomicUsize::default(),
+
             lookup,
         })
     }
@@ -872,7 +848,10 @@ impl Resolver {
     fn setup(self: &Arc<Self>) -> RunSetup {
         RunSetup::restored(
             Recording::paired(self.history.clone(), self.history.clone()),
-            BrokerSource::Deferred(self.clone()),
+            match self.lookup {
+                Lookup::Return => Ok(self.broker.clone()),
+                Lookup::Refuse => Err(Error::from_text(ErrorCode::Unavailable, "lookup refused")),
+            },
             Arc::new(Unused),
         )
     }
@@ -885,9 +864,6 @@ impl Resolver {
     }
 
     fn assert_idle(&self) {
-        assert_eq!(self.lookups.load(Ordering::SeqCst), 0);
-        assert_eq!(self.broker.listings.load(Ordering::SeqCst), 0);
-        assert_eq!(self.broker.selections.load(Ordering::SeqCst), 0);
         assert!(self.broker.calls.lock().unwrap().is_empty());
         assert!(self.history.dispatched.lock().unwrap().is_empty());
     }
@@ -934,11 +910,18 @@ fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
         at: StopCheck::Waiting,
         reached: 1,
     };
-    let report = inference(stopped.setup().stops(vec![stop]))
-        .run()
-        .now_or_never()
-        .unwrap()
-        .unwrap();
+    let report = inference(stopped.setup().controls(vec![(
+        ControlPoint {
+            after: stop.after,
+            check: stop.check,
+            at: stop.at,
+        },
+        Control::Stop(stop.reached),
+    )]))
+    .run()
+    .now_or_never()
+    .unwrap()
+    .unwrap();
     assert!(stopped.history.script.lock().unwrap().is_empty());
     assert!(report.result.unwrap_err().is_canceled());
     assert_eq!(stopped.history.recorder.stops(report.run_id), [stop]);
@@ -985,11 +968,18 @@ fn a_refused_stop_mismatch_end_is_attempted_once() {
         at: StopCheck::AfterStep,
         reached: 0,
     };
-    let error = inference(resolver.setup().stops(vec![stop]))
-        .run()
-        .now_or_never()
-        .unwrap()
-        .unwrap_err();
+    let error = inference(resolver.setup().controls(vec![(
+        ControlPoint {
+            after: stop.after,
+            check: stop.check,
+            at: stop.at,
+        },
+        Control::Stop(stop.reached),
+    )]))
+    .run()
+    .now_or_never()
+    .unwrap()
+    .unwrap_err();
     assert!(error.message.contains("terminal write failed"), "{error}");
     assert!(error.message.contains("differs from the stop"), "{error}");
     assert_eq!(resolver.history.ends.load(Ordering::SeqCst), 1);
@@ -1012,13 +1002,9 @@ async fn a_divergent_request_stops_before_resolution() {
 #[tokio::test]
 async fn live_dispatch_resolves_after_commit_and_attributes_the_current_model() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
-    let mut run = std::pin::pin!(resolver.harness().run());
-    assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-    assert!(resolver.broker.calls.lock().unwrap().is_empty());
-    let report = run.await.unwrap();
+    let report = resolver.harness().run().await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
     assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
     let dispatched = resolver.history.dispatched.lock().unwrap();
     assert_eq!(dispatched.len(), 1);
@@ -1040,8 +1026,7 @@ async fn the_poll_completing_setup_also_polls_the_provider_for_a_pending_or_new_
         let mut run = std::pin::pin!(harness.run());
         assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
-        assert_eq!(resolver.broker.first_polls.load(Ordering::SeqCst), 0);
-        assert!(run.as_mut().now_or_never().is_none());
+
         assert_eq!(resolver.history.dispatched.lock().unwrap().len(), 1);
         assert_eq!(resolver.broker.first_polls.load(Ordering::SeqCst), 1);
         // The script is only consulted for the inherited request. New
@@ -1061,127 +1046,36 @@ async fn the_poll_completing_setup_also_polls_the_provider_for_a_pending_or_new_
 }
 
 #[tokio::test]
-async fn broker_and_catalog_setup_failures_end_the_run_outside_pcall_before_dispatch() {
-    for listing in [false, true] {
-        let resolver = Resolver::new(
-            Replay::Live,
-            if listing {
-                Lookup::Return
-            } else {
-                Lookup::Refuse
-            },
-        );
-        resolver
-            .broker
-            .fail_listing
-            .store(listing, Ordering::SeqCst);
+async fn offline_refusal_escapes_pcall_with_and_without_an_archived_catalog() {
+    let reason = Error::from_text(ErrorCode::Unavailable, "lookup refused");
+    let resolver = Resolver::new(Replay::Live, Lookup::Refuse);
+    for setup in [
+        resolver.setup(),
+        RunSetup::offline(
+            Arc::new(MemoryRecorder::new()),
+            reason.clone(),
+            Arc::new(Unused),
+        ),
+    ] {
         let report = with_lua(
-            resolver.setup(),
+            setup,
             "",
-            "pcall(models.infer, 'hello')\nreturn 'continued'",
+            "pcall(function() models.infer('hello') end); return 'caught'",
         )
         .run()
         .await
         .unwrap();
-        let error = report.result.unwrap_err();
-        assert_eq!(
-            error.code,
-            if listing {
-                ErrorCode::Io
-            } else {
-                ErrorCode::Unavailable
-            }
-        );
-        assert!(error.message.contains(if listing {
-            "listing failed"
-        } else {
-            "lookup refused"
-        }));
-        assert_eq!(resolver.history.ends.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            resolver.history.recorder.result(report.run_id),
-            Some(Err(error))
-        );
-        assert_eq!(
-            resolver.history.details.lock().unwrap().last(),
-            Some(&EffectAnswer::Dropped.record())
-        );
-        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            resolver.broker.listings.load(Ordering::SeqCst),
-            usize::from(listing)
-        );
-        assert!(resolver.history.dispatched.lock().unwrap().is_empty());
-        assert!(resolver.broker.calls.lock().unwrap().is_empty());
+        assert_eq!(report.result, Err(reason.clone()));
     }
+    resolver.assert_idle();
 }
-
-#[tokio::test]
-async fn cancellation_in_the_poll_that_returns_the_broker_drops_the_round() {
-    let resolver = Resolver::new(Replay::Live, Lookup::Cancel(OnceLock::new()));
-    let harness = resolver.harness();
-    let Lookup::Cancel(control) = &resolver.lookup else {
-        unreachable!()
-    };
-    control.set(harness.control()).unwrap();
-    let report = harness.run().await.unwrap();
-    assert!(report.result.unwrap_err().is_canceled());
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-    assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 0);
-    assert!(resolver.history.dispatched.lock().unwrap().is_empty());
-    assert!(resolver.broker.calls.lock().unwrap().is_empty());
-    let records = resolver.history.recorder.records(report.run_id);
-    let mut effects = records
-        .iter()
-        .filter(|r| r.kind == RecordKind::Effect && r.payload.get("Chat").is_some());
-    let effect = effects.next().unwrap();
-    let mut answers = records
-        .iter()
-        .filter(|r| r.kind == RecordKind::Answer && r.effect_id == effect.effect_id);
-    let answer = answers.next().unwrap();
-    assert_eq!(answer.payload, EffectAnswer::Dropped.record());
-    assert!(effects.next().is_none() && answers.next().is_none());
-}
-
-#[tokio::test]
-async fn cancellation_drops_the_round_at_commit_or_while_waiting_for_a_broker() {
-    for during_lookup in [false, true] {
-        let resolver = Resolver::new(Replay::Live, Lookup::Hold(tokio::sync::Notify::new()));
-        let harness = resolver.harness();
-        let control = harness.control();
-        let mut run = std::pin::pin!(harness.run());
-        if during_lookup {
-            let Lookup::Hold(entered) = &resolver.lookup else {
-                unreachable!()
-            };
-            tokio::select! {
-                () = entered.notified() => {}
-                result = &mut run => panic!("lookup should still be pending: {result:?}"),
-            }
-            assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-            control.cancel();
-        } else {
-            *resolver.history.cancel_on.lock().unwrap() = Some(("Chat", 1));
-        }
-        assert!(run.await.unwrap().result.unwrap_err().is_canceled());
-        assert_eq!(
-            resolver.history.details.lock().unwrap().last(),
-            Some(&EffectAnswer::Dropped.record())
-        );
-        assert!(resolver.broker.calls.lock().unwrap().is_empty());
-        if !during_lookup {
-            resolver.assert_idle();
-        }
-    }
-}
-
 #[tokio::test]
 async fn a_ready_broker_uses_setup_overrides_even_with_live_hooks() {
     let hooks = Resolver::new(Replay::Live, Lookup::Refuse);
     let broker = Arc::new(RoundBroker::default());
     let setup = RunSetup::restored(
         Recording::paired(hooks.history.clone(), hooks.history.clone()),
-        BrokerSource::Ready(broker.clone()),
+        Ok(broker.clone()),
         Arc::new(Unused),
     )
     .selected_model(model("first"))
@@ -1189,27 +1083,8 @@ async fn a_ready_broker_uses_setup_overrides_even_with_live_hooks() {
     let report = inference(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
     assert_eq!(*broker.calls.lock().unwrap(), [model("first")]);
-    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 1);
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
-    assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
-    assert_eq!(hooks.lookups.load(Ordering::SeqCst), 0);
-}
 
-#[tokio::test]
-async fn deferred_setup_requires_prepared_packs_before_the_first_step() {
-    let resolver = Resolver::new(Replay::Live, Lookup::Return);
-    let setup = RunSetup::restored(
-        Recording::paired(
-            Arc::new(MemoryRecorder::new()),
-            Arc::new(History::default()),
-        ),
-        BrokerSource::Deferred(resolver.clone()),
-        Arc::new(Unused),
-    );
-    let error = inference(setup).run().await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::RecorderFailed);
-    assert!(!error.facts.contains_key(&runvil_types::ErrorFact::Run));
-    resolver.assert_idle();
+    assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1218,7 +1093,7 @@ async fn fresh_rounds_reuse_startup_selection_and_discovery() {
     let history = Arc::new(History::default());
     let setup = RunSetup::restored(
         Recording::paired(history.clone(), history.clone()),
-        BrokerSource::Ready(broker.clone()),
+        Ok(broker.clone()),
         Arc::new(Unused),
     );
     let result = with_lua(setup, "", "models.infer('one')\nreturn models.infer('two')")
@@ -1226,78 +1101,13 @@ async fn fresh_rounds_reuse_startup_selection_and_discovery() {
         .await
         .unwrap();
     assert_eq!(result.result.unwrap(), "live reply");
-    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 0);
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
+
     assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
     assert_eq!(
         *broker.calls.lock().unwrap(),
         [model("live"), model("live")]
     );
     assert_eq!(history.dispatched.lock().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn current_catalog_reads_and_recorded_replies_skip_live_discovery() {
-    let resolver = Resolver::new(
-        Replay::Recorded {
-            at: 6,
-            answer: EffectAnswer::Chat(
-                InferenceResponse::text("yesterday", "saved")
-                    .map(|r| (Box::new(r), Box::new(descriptor("yesterday")))),
-            ),
-        },
-        Lookup::Refuse,
-    );
-    resolver
-        .history
-        .script
-        .lock()
-        .unwrap()
-        .push_front(Dispatch {
-            replay: Replay::Recorded {
-                at: 4,
-                answer: EffectAnswer::Models(ModelQueryAnswer::List(vec![
-                    descriptor("first"),
-                    descriptor("local"),
-                ])),
-            },
-            files: Vec::new(),
-        });
-    let report = with_lua(
-        resolver.setup(),
-        "",
-        "local choices = models.available()\n\
-         assert(#choices == 2 and choices[2].description == 'local')\n\
-         return models.infer('hello')",
-    )
-    .run()
-    .await
-    .unwrap();
-    assert_eq!(report.result.unwrap(), "saved");
-    resolver.assert_idle();
-}
-
-#[tokio::test]
-async fn a_missing_selection_leaves_the_ready_brokers_local_catalog_visible() {
-    let broker = Arc::new(RoundBroker::default());
-    let history = Arc::new(History {
-        ready: true,
-        ..History::default()
-    });
-    let setup = RunSetup::restored(
-        Recording::paired(history.clone(), history.clone()),
-        BrokerSource::Ready(broker.clone()),
-        Arc::new(Unused),
-    )
-    .selected_model(model("missing"));
-    let report = with_lua(setup, "", "assert(models.get('fast').description == 'first')\nreturn models.available()[2].description")
-        .run()
-        .await
-        .unwrap();
-    assert_eq!(report.result.unwrap(), "live");
-    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 1);
-    assert_eq!(broker.listings.load(Ordering::SeqCst), 0);
-    assert!(broker.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1327,7 +1137,7 @@ async fn only_the_unanswered_arm_of_a_parallel_call_is_dispatched() {
         out == "saved/live reply" || out == "live reply/saved",
         "unexpected fanout result: {out}"
     );
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
     assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
     let dispatched = resolver.history.dispatched.lock().unwrap();
     assert_eq!(dispatched.len(), 1);
@@ -1349,8 +1159,7 @@ async fn parallel_roles_share_one_lookup_and_catalog_handles_keep_their_identity
     .await
     .unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-    assert_eq!(resolver.broker.selections.load(Ordering::SeqCst), 1);
+
     assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
     let calls = resolver.broker.calls.lock().unwrap();
     assert_eq!(calls.len(), 3);
@@ -1377,7 +1186,10 @@ async fn an_unavailable_handle_or_incompatible_live_binding_fails_before_dispatc
         ),
         ("", "context:user(string.rep('x', 5000))\nmodels.loop()"),
     ] {
-        let resolver = Resolver::new(Replay::Live, Lookup::Return);
+        let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
+        Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+            .unwrap()
+            .prefix = 4;
         let report = with_lua(resolver.setup(), front, lua).run().await.unwrap();
         assert!(report.result.is_err(), "{lua}");
         assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1, "{lua}");
@@ -1472,12 +1284,15 @@ async fn render_failure_ends_once_outside_pcall_and_withdraws_the_other_render()
         });
         let (harness, probe) = guarded_render(&resolver, guard.clone());
         let result = harness.run().await;
-        assert_eq!(guard.calls.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(
+            guard.calls.load(Ordering::SeqCst),
+            usize::from(case != "lookup"),
+            "{case}"
+        );
         assert_eq!(history.ends.load(Ordering::SeqCst), 1);
         assert!(probe.renders.lock().unwrap().is_empty());
         assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
         if case == "lookup" {
-            assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
             assert!(resolver.broker.calls.lock().unwrap().is_empty());
         } else {
             resolver.assert_idle();
@@ -1553,7 +1368,7 @@ async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
             .unwrap();
         assert_eq!(report.result.is_ok(), supports_tools);
         assert_eq!(*probe.renders.lock().unwrap(), [model(server)]);
-        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
         assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
         assert_eq!(
             resolver.broker.calls.lock().unwrap().len(),
@@ -1580,4 +1395,97 @@ async fn cancellation_in_the_poll_returning_the_catalog_prevents_dispatch() {
     assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
     assert!(resolver.history.dispatched.lock().unwrap().is_empty());
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn equal_position_switches_are_consumed_once_before_a_recorded_answer() {
+    let resolver = Resolver::new(
+        Replay::Recorded {
+            at: 4,
+            answer: EffectAnswer::Chat(
+                InferenceResponse::text("same-name", "recorded")
+                    .map(|response| (Box::new(response), Box::new(descriptor("local")))),
+            ),
+        },
+        Lookup::Refuse,
+    );
+    let point = ControlPoint {
+        after: 4,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let controls = ["first", "live"].map(|server| {
+        (
+            point,
+            Control::Catalog(
+                ModelCatalog::new([descriptor(server)]).unwrap(),
+                ModelSelection::default(),
+            ),
+        )
+    });
+    let report = inference(resolver.setup().controls(controls.into()))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.result.unwrap(), "recorded");
+    resolver.assert_idle();
+    let controls = resolver.history.controls.lock().unwrap();
+    assert_eq!(controls.len(), 2);
+    for ((at, control), server) in controls.iter().zip(["first", "live"]) {
+        assert_eq!(*at, point);
+        let Control::Catalog(catalog, _) = control else {
+            panic!()
+        };
+        assert_eq!(catalog.models()[0].id(), &model(server));
+    }
+}
+
+#[tokio::test]
+async fn failed_switch_or_wrong_phase_never_releases_the_request() {
+    for refuse in [true, false] {
+        let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
+        Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+            .unwrap()
+            .prefix = 4;
+        resolver
+            .history
+            .refuse_control
+            .store(refuse, Ordering::SeqCst);
+        let mut setup = resolver.setup();
+        if !refuse {
+            setup.controls.push((
+                ControlPoint {
+                    after: 4,
+                    check: 1,
+                    at: StopCheck::AfterStep,
+                },
+                Control::Catalog(ModelCatalog::empty(), ModelSelection::default()),
+            ));
+        }
+        assert_eq!(
+            inference(setup).run().await.unwrap_err().code,
+            ErrorCode::RecorderFailed
+        );
+        resolver.assert_idle();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_at_zero_checks_precedes_the_first_step() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let point = ControlPoint {
+        after: 0,
+        check: 0,
+        at: StopCheck::BeforeStep,
+    };
+    let report = inference(resolver.setup().controls(vec![(point, Control::Cancel)]))
+        .run()
+        .await
+        .unwrap();
+    assert!(report.result.unwrap_err().is_canceled());
+    assert!(resolver.history.recorder.records(report.run_id).is_empty());
+    assert!(
+        matches!(resolver.history.controls.lock().unwrap().as_slice(),[(p,Control::Cancel)] if *p==point)
+    );
+    resolver.assert_idle();
 }

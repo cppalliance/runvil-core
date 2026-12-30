@@ -52,7 +52,7 @@ The caller combines the results itself. `item` lets the caller match each result
 
 When an arm fails, `tasks.fanout` cancels the arms still live and raises that arm's own error at the `tasks.fanout` call. An arm that fails with `tool_loop_exhausted` is the exception: its position gets a stub text, `ok` false, and `exhausted` true, and the other arms continue, so that one stuck arm leaves the evidence of its siblings intact. An empty collection raises an error before any spawn, and the error's text states the reason: "tasks.fanout over an empty collection: no work is likely a bug".
 
-### The model-first form runs every arm on one model
+### The model-first form gives every arm the same selection
 
 Temporarily selecting the model while spawning works because each arm copies its selection at spawn. Restoring it before the first wait keeps the caller's next round independent of which arm finishes first.
 
@@ -88,7 +88,7 @@ For a fresh run the Harness draws a seed and reads the clock. Replay restores th
 
 The [Harness](harness-and-host.md) matches requests by task and sequence number. Two tasks can issue the same request and receive different answers. One cutoff applies across tasks. Replay delivers each answer to its own task at the recorded position, even when the second request finished first. If the cutoff includes only one answer, only the unanswered arm needs a live model.
 
-Each task also records and replays its model queries (`models.available`, `models.get`, `models.use`, `models.current` and `models.loop` pre-round lookups) as `Effect::Models` / `EffectAnswer::Models` pairs so catalog changes cannot redirect recorded work. New queries after the cutoff use the current local catalog.
+All tasks read one catalog locally. Replay restores its initial state and applies recorded replacements between steps. Suppose two clerks share `fast` and only the first has a recorded answer. If the role changes at handoff, the first keeps its recorded answer and the second can use a different deployment. Each clerk’s tool calls identify the model that actually answered. An exact catalog selection stays tied to its server and model name.
 
 Because of this rule, replay is a job for the Harness: the Engine is deterministic, so the Harness can match a recorded run exactly. The rule covers Lua's table walks too. The Engine's `pairs` and `next` walk a table in sorted order, and refuse a table with a key that only its memory address could place, where the order of stock Lua's walk depends on a hash seed and on such addresses.
 The length of a table with a gap in its list is outside the rule: `#t` of such a table can differ between two such runs, and so can what `table.insert`, `table.remove`, `table.concat`, `table.unpack`, and `table.sort` do with it ([The prompt language](prompt-language.md)).

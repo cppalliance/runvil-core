@@ -35,10 +35,7 @@ use runvil_vfs::VfsRef;
 /// [`with_packs`](Self::with_packs), [`with_preludes`](Self::with_preludes),
 /// and [`with_models`](Self::with_models).
 /// Passing `RunParams` to [`Run::new`](super::Run::new) consumes it for that
-/// single run: building the run populates all five model roles from the role
-/// map when `default` is present or when
-/// [`with_deferred_models`](Self::with_deferred_models) is set (an empty map
-/// without deferred models leaves the role set empty), attaches each prompt's Pack
+/// single run. Startup resolves model roles, attaches each prompt's Pack
 /// and prelude slices, and the first [`Run::step`](super::Run::step) checks the
 /// inputs against what the prompt and its linked prompts require.
 ///
@@ -63,11 +60,9 @@ pub struct RunParams {
     pub(super) limits: RunLimits,
     /// The filesystem the run's tool calls work in; set by `with_vfs`.
     pub(super) vfs: VfsRef,
-    /// The caller's role map, which fills the run's five roles when `default`
-    /// is present or deferred; set by `with_models`.
-    pub(crate) models: BTreeMap<ModelRole, ModelDescriptor>,
-    /// Whether startup role checks are deferred until live dispatch.
-    pub(super) deferred_models: bool,
+    pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
+    pub(super) catalog: runvil_types::ModelCatalog,
+    pub(super) selection_error: Option<runvil_types::Error>,
     /// The run's tool catalog; set by `with_tools`.
     pub(super) tools: ToolCatalog,
     /// Each roster Pack by name, with its vendor when it can serve and the
@@ -102,7 +97,8 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
-            deferred_models: false,
+            catalog: runvil_types::ModelCatalog::empty(),
+            selection_error: None,
             tools: ToolCatalog::default(),
             packs: None,
             preludes: Vec::new(),
@@ -260,49 +256,37 @@ impl RunParams {
         self
     }
 
-    /// Sets the role map used to populate the five model roles (`default`,
-    /// `strong`, `small`, `fast`, and `creative`) when the run is built.
-    ///
-    /// When `default` is present or when [`Self::with_deferred_models`]
-    /// is set, each role takes its own entry
-    /// from `models` when present and otherwise falls back to `default`, so a
-    /// single `default` entry fills all five roles; every prompt receives all
-    /// five roles whether or not it declares them. A role's declared `thinking`
-    /// requirement enables or disables thinking for rounds that role makes in
-    /// sections of that prompt.
-    ///
-    /// On a fresh run, the first [`Run::step`](super::Run::step) checks each
-    /// declared role's `min_context` and `thinking` requirements across the
-    /// root prompt and its linked prompts against the filling model, failing
-    /// with `ErrorCode::RequirementsUnmet` and naming each shortfall (with
-    /// required and actual values for `min_context` and fixed `thinking`
-    /// capabilities, or the validation error otherwise).
-    ///
-    /// Without [`Self::with_deferred_models`],
-    /// an empty `models` map leaves the role set empty and skips those startup
-    /// checks (model rounds then fail at run time), while a nonempty map
-    /// lacking `default` fails the first step with
-    /// `ErrorCode::RequirementsUnmet`. For replay, combine this with
-    /// [`Self::with_deferred_models`] to allow a partial or empty map while
-    /// keeping role requirements attached for live dispatch.
+    /// Supplies the ordered catalog and role choices. The first step reports
+    /// unknown IDs and unmet requirements across the linked prompts.
     #[must_use]
-    pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
-        self.models = models;
+    pub fn with_models(
+        mut self,
+        catalog: runvil_types::ModelCatalog,
+        selection: runvil_types::ModelSelection,
+    ) -> RunParams {
+        let roles = super::scheduler::models::resolve(&catalog, selection);
+        self.catalog = catalog;
+        (self.models, self.selection_error) = match roles {
+            Ok(models) => (models, None),
+            Err(error) => (BTreeMap::new(), Some(error)),
+        };
         self
     }
 
-    /// Treats the supplied role map as a partial local view and defers role
-    /// binding checks until live dispatch.
-    ///
-    /// Call this for replay. Startup skips `min_context`, `thinking`, and
-    /// missing-`default` refusals while keeping each role's prompt
-    /// requirements attached (including the largest `min_context` across the
-    /// root and linked prompts). The caller must bind and validate every live
-    /// request before sending it.
-    #[must_use]
-    pub fn with_deferred_models(mut self) -> RunParams {
-        self.deferred_models = true;
-        self
+    #[cfg(test)]
+    pub(crate) fn with_roles(self, roles: BTreeMap<ModelRole, ModelDescriptor>) -> Self {
+        let mut entries = Vec::new();
+        let mut selection = runvil_types::ModelSelection::default();
+        for (role, info) in roles {
+            selection.role_models.insert(role, info.id().clone());
+            if !entries
+                .iter()
+                .any(|v: &ModelDescriptor| v.id() == info.id())
+            {
+                entries.push(info);
+            }
+        }
+        self.with_models(runvil_types::ModelCatalog::new(entries).unwrap(), selection)
     }
 }
 

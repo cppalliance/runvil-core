@@ -114,7 +114,7 @@ pub fn perform_locally(
     chat: &mut impl FnMut(&Effect) -> EffectAnswer,
 ) -> EffectAnswer {
     match effect {
-        Effect::Chat { .. } | Effect::Models(_) => chat(effect),
+        Effect::Chat { .. } => chat(effect),
         Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
         Effect::ToolCall { alias, .. } => EffectAnswer::ToolCall(Err(Error::from_text(
             ErrorCode::ToolOther,

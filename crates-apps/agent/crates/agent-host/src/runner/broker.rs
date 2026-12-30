@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_context::{InferenceBroker, OfflineBroker};
-use runvil_harness::harness::RunModels;
 use runvil_host::client::{
     Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Endpoint, RateLimit,
     WebSearchResource,
@@ -223,12 +222,12 @@ pub(super) fn prepare_broker(
     Ok(broker)
 }
 
-/// Leave role and default resolution to the Harness, including partial catalogs.
+#[cfg(test)]
 pub(super) fn local_models(
     defaults: &ModelOptions,
     raw_model: Option<&str>,
     roles: &BTreeMap<String, String>,
-) -> Result<RunModels, Error> {
+) -> Result<(runvil_types::ModelSelection, runvil_types::ModelCatalog), Error> {
     let config = direct_config(defaults, raw_model, roles, Resolution::Local)?;
     config.local_models()
 }
@@ -262,6 +261,7 @@ pub(super) fn parse_role_entries(
 
 #[derive(Clone, Copy)]
 enum Resolution {
+    #[cfg(test)]
     Local,
     Live,
 }
@@ -279,6 +279,7 @@ fn direct_config(
             && !cli_roles.iter().any(|(r, _)| r == role)
     });
     let mut config = match resolution {
+        #[cfg(test)]
         Resolution::Local => {
             // Keep custom names, dialects and deployment roots. Core can
             // describe built-ins without reading environment keys or a vault.
@@ -313,6 +314,7 @@ fn direct_config(
         // A conflicting endpoint or deployment must always fail the run.
         let check = match resolution {
             Resolution::Live => inspect_route(options, &config, slug).map(|_| ()),
+            #[cfg(test)]
             Resolution::Local => check_endpoint_url(options, slug).and_then(|()| {
                 config
                     .clone()
@@ -623,7 +625,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(deferred.local_catalog().models().len(), 2);
+        assert_eq!(deferred.catalog().models().len(), 2);
         for (broker, slug) in [
             (fresh.broker, "OPENAI/team/model"),
             (deferred, "openai/team/model"),

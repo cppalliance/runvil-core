@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use runvil_harness::effect::{
-    Effect, EffectAnswer, ModelQuery, ModelQueryAnswer, PackToolSets, VfsAsker, VfsReceipt,
-};
+use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsAsker, VfsReceipt};
 use runvil_harness::harness::{RecordKind, make_recorder_error};
 use runvil_harness::vfs::{VfsError, VfsOutcome};
 use runvil_types::{
@@ -90,7 +88,6 @@ enum Request<'a> {
     },
     Timer(Duration),
     Vfs(&'static str),
-    Models(&'a ModelQuery),
 }
 
 pub(crate) fn request(effect: &Effect, payload: &Value) -> Result<Value, Error> {
@@ -159,7 +156,6 @@ pub(crate) fn request(effect: &Effect, payload: &Value) -> Result<Value, Error> 
             VfsAsker::Lua { .. } => "lua",
             VfsAsker::Tool { .. } => "tool",
         }),
-        Effect::Models(query) => Request::Models(query),
     };
     serde_json::to_value(detail).map_err(make_recorder_error)
 }
@@ -194,10 +190,6 @@ pub(crate) fn answer(
             // The compact projection stores these whole. Surface any serde
             // failure here before the Engine's infallible projection runs.
             serde_json::to_value(sets).map_err(make_recorder_error)?;
-            return Ok(None);
-        }
-        (EffectAnswer::Models(models), None) => {
-            serde_json::to_value(models).map_err(make_recorder_error)?;
             return Ok(None);
         }
         (EffectAnswer::Timer | EffectAnswer::Dropped | EffectAnswer::Vfs(_), None) => {
@@ -247,9 +239,6 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
         answer::tool(detail()?.as_ref())?
     } else if let Some(raw) = payload.get("Render") {
         render(raw)?
-    } else if let Some(raw) = payload.get("Models") {
-        let models = ModelQueryAnswer::deserialize(raw).map_err(make_recorder_error)?;
-        EffectAnswer::Models(models)
     } else if payload.get("RenderFailed").is_some() {
         let error =
             answer::StoredError::deserialize(detail()?.as_ref()).map_err(make_recorder_error)?;

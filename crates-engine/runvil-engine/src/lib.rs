@@ -63,13 +63,8 @@
 //!   unavailable in the roster also fails the first step even when no prompt
 //!   declares that Pack, and reserved Pack ids (`adhoc`, `dynamic`, and
 //!   `engine`) in either the tool catalog or roster count as gaps.
-//! - Model requirements (`min_context` and `thinking`) are checked on fresh
-//!   runs (without [`RunParams::with_deferred_models`]) when the role map is
-//!   nonempty; such a map must include `default` or the first step fails. An
-//!   empty role map without `with_deferred_models` skips startup model checks
-//!   (rounds then fail at run time). With [`RunParams::with_deferred_models`],
-//!   startup skips those refusals and keeps requirements attached so the
-//!   caller checks current models when binding live work.
+//! - The first step checks model requirements against the supplied catalog.
+//!   Later lookups and rounds use the catalog installed by [`Run::set_models`].
 //! - Startup gaps are reported together under
 //!   [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet).
 //! - The Engine creates each prompt's isolated in-memory store (one at run
@@ -202,9 +197,6 @@ pub mod effect {
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;
     pub use runvil_runtime::IssuedEffect;
-    pub use runvil_runtime::ModelQuery;
-    pub use runvil_runtime::ModelQueryAnswer;
-    pub use runvil_runtime::ModelTarget;
     pub use runvil_runtime::PackToolSets;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;

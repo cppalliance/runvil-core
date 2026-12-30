@@ -1,4 +1,4 @@
-//! Discover models and ask one for a reply.
+//! List configured models and ask one for a reply.
 
 use runvil_types::{BoxFuture, Error, ModelCatalog, ModelSelection, StreamEventSink};
 
@@ -23,17 +23,9 @@ pub trait InferenceBroker: Send + Sync {
         ModelSelection::default()
     }
 
-    /// Lists the models currently known in memory for prompts inspecting
-    /// the catalog during replay. The default is an empty catalog.
-    ///
-    /// Keep credential lookup, discovery and transport setup in live work.
-    /// The Harness calls [`Self::models`] separately when it needs live facts.
-    fn local_catalog(&self) -> ModelCatalog {
-        ModelCatalog::empty()
-    }
-
-    /// Lists the models the broker serves.
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>>;
+    /// Returns the ordered catalog from memory. The Host handles provider
+    /// discovery and credential lookup before configuring the broker.
+    fn catalog(&self) -> ModelCatalog;
 
     /// Tells whether the broker can deliver previews while a reply forms.
     fn supports_streaming(&self) -> bool;
@@ -59,14 +51,14 @@ pub trait InferenceBroker: Send + Sync {
 /// model fails setup with
 /// [`RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet). A direct
 /// inference call returns [`Unavailable`](runvil_types::ErrorCode::Unavailable)
-/// without sending previews. The futures returned by [`Self::models`] and
-/// [`Self::infer`] are ready the first time you poll them.
+/// without sending previews. The future returned by [`Self::infer`] is
+/// ready the first time you poll it.
 #[derive(Debug)]
 pub struct OfflineBroker;
 
 impl InferenceBroker for OfflineBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(async { Ok(ModelCatalog::empty()) })
+    fn catalog(&self) -> ModelCatalog {
+        ModelCatalog::empty()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -99,17 +91,11 @@ mod tests {
     }
 
     #[test]
-    fn the_offline_broker_inherits_the_empty_selection_and_local_catalog() {
+    fn the_offline_broker_has_an_empty_selection_and_catalog() {
         let selection = OfflineBroker.model_selection();
         assert!(selection.selected_model.is_none());
         assert!(selection.role_models.is_empty());
-        assert_eq!(OfflineBroker.local_catalog(), ModelCatalog::empty());
-    }
-
-    #[test]
-    fn the_offline_broker_lists_an_empty_catalog_at_the_first_poll() {
-        let catalog = poll_ready(OfflineBroker.models()).expect("an empty list is not a failure");
-        assert!(catalog.models().is_empty(), "{catalog:?}");
+        assert_eq!(OfflineBroker.catalog(), ModelCatalog::empty());
     }
 
     #[test]

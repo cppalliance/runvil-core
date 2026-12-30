@@ -128,6 +128,7 @@ fn graph_errors_name_the_missing_or_unreachable_source_before_replay() {
             append(&mut writer, &[timer(1)]);
             RunId::from_raw(writer.id())
         };
+        saved["models"] = json!(run.get());
         assert_eq!(journal.manifest(run).unwrap(), Some(saved));
         for error in [
             journal.prompt_sources(run).unwrap_err(),
@@ -212,7 +213,7 @@ fn a_run_without_setup_is_inspectable_and_can_restart_with_an_explicit_program()
     assert!(!restart.replay_ready().unwrap());
     let setup = options(&restart);
     assert_eq!(setup.seed, Some(seed));
-    assert!(setup.stops.is_empty());
+    assert!(setup.controls.is_empty());
     assert!(setup.selected_model.is_none());
     let source = LEAF.replace("prompts: [Entry]", "prompts: []");
     let host = Host::builder(FindTextPrompt::new("new.md", &source)).build();

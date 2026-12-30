@@ -301,17 +301,53 @@ fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
 
     assert_eq!(recorder.stops(RunId::from_raw(99)), Vec::new());
     let unknown = recorder
-        .record_stop(RunId::from_raw(99), first)
+        .record_control(
+            RunId::from_raw(99),
+            ControlPoint {
+                after: first.after,
+                check: first.check,
+                at: first.at,
+            },
+            &Control::Stop(first.reached),
+        )
         .expect_err("run 99 was never begun");
     assert_refused(&unknown, 99, "unknown_run");
 
-    recorder.record_stop(run, first).unwrap();
-    recorder.record_stop(run, second).unwrap();
+    recorder
+        .record_control(
+            run,
+            ControlPoint {
+                after: first.after,
+                check: first.check,
+                at: first.at,
+            },
+            &Control::Stop(first.reached),
+        )
+        .unwrap();
+    recorder
+        .record_control(
+            run,
+            ControlPoint {
+                after: second.after,
+                check: second.check,
+                at: second.at,
+            },
+            &Control::Stop(second.reached),
+        )
+        .unwrap();
     assert_eq!(recorder.stops(run), [first, second]);
 
     recorder.end_run(run, Ok("done".to_owned())).unwrap();
     let ended = recorder
-        .record_stop(run, first)
+        .record_control(
+            run,
+            ControlPoint {
+                after: first.after,
+                check: first.check,
+                at: first.at,
+            },
+            &Control::Stop(first.reached),
+        )
         .expect_err("an ended run accepts no more stops");
     assert_refused(&ended, 1, "run_ended");
     assert_eq!(recorder.stops(run), [first, second]);
@@ -390,3 +426,5 @@ fn stop_check_text_round_trips_and_rejects_unknown_text() {
     assert_eq!(StopCheck::parse("Waiting"), None, "the text is exact");
     assert_eq!(StopCheck::parse("nope"), None);
 }
+
+use harness_runner::recorder::{Control, ControlPoint};

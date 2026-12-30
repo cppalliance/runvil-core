@@ -22,7 +22,7 @@ mod write;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const APPLICATION: i64 = 0x5256_4a4c;
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE streams(
  name TEXT PRIMARY KEY, generation BLOB UNIQUE NOT NULL CHECK(length(generation)=16),

@@ -469,7 +469,7 @@ async fn check_endpoint_requests(
     assert_eq!(client.provider(), "custom");
     let expected = ModelId::new("office", model).expect("id");
     assert_eq!(client.model_id(), &expected);
-    let catalog = client.models().await.expect("configured model");
+    let catalog = client.catalog();
     let configured = catalog.get(&expected).expect("endpoint model");
     let local = client.model_info();
     assert_eq!(local.id(), configured.id());
@@ -1100,14 +1100,14 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
     assert_eq!(*captured_key.lock().expect("lock"), "gem-test-key");
 }
 
-#[tokio::test]
-async fn direct_client_models_returns_matching_model_id() {
+#[test]
+fn direct_client_catalog_returns_matching_model_id() {
     let client = Model::from_slug(
         "anthropic/claude-sonnet-4-5",
         SecretString::new("sk-test").expect("key"),
     )
     .expect("client");
-    let catalog = InferenceBroker::models(&client).await.expect("catalog");
+    let catalog = client.catalog();
     let expected = ModelId::new("anthropic", "claude-sonnet-4-5").expect("id");
     let anthropic_info = catalog.get(&expected).expect("anthropic info");
     assert_eq!(anthropic_info.context(), NonZeroU32::new(200_000));
@@ -1119,9 +1119,7 @@ async fn direct_client_models_returns_matching_model_id() {
         SecretString::new("gem-test").expect("key"),
     )
     .expect("gemini client");
-    let gemini_catalog = InferenceBroker::models(&gemini)
-        .await
-        .expect("gemini catalog");
+    let gemini_catalog = gemini.catalog();
     let gemini_id = ModelId::new("gemini", "gemini-2.5-pro").expect("gemini id");
     let gemini_info = gemini_catalog.get(&gemini_id).expect("gemini info");
     assert_eq!(

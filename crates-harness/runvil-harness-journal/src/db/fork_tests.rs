@@ -72,7 +72,7 @@ fn begin(db: &Db, origin: Origin) -> DbWriter {
         model: None,
     };
     let mut manifest = json!({
-        "version": 1, "entry": "entry.md", "ready": true,
+        "version": 2, "entry": "entry.md", "ready": true,"models":1,
         "sources": {"entry.md": "## Save"}
     });
     if let Origin::Fork(prefix) = &origin {
@@ -125,6 +125,99 @@ fn stop(after: u64, check: u32, reached: u32) -> StopAt {
         at: StopCheck::Waiting,
         reached,
     }
+}
+
+#[test]
+fn equal_position_controls_keep_their_order_and_owner_across_nested_cuts() {
+    use runvil_harness::harness::{Control, ControlPoint};
+    use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection};
+
+    let db = Db::memory();
+    let mut root = begin(&db, Origin::Root);
+    let row = event("0", "sample");
+    root.append(0, &row, None).unwrap();
+    let point = ControlPoint {
+        after: 1,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let ids = ["z", "a"].map(|name| ModelId::new("test", name).unwrap());
+    let catalog = ModelCatalog::new(
+        ids.clone()
+            .map(|id| ModelDescriptor::new(id, "stub", None, None)),
+    )
+    .unwrap();
+    let selection = ModelSelection {
+        selected_model: Some(ids[1].clone()),
+        role_models: [(ModelRole::Fast, ids[0].clone())].into(),
+    };
+    root.switch(point, &catalog, &selection).unwrap();
+    root.stop(stop(1, 1, 0)).unwrap();
+    root.switch(point, &catalog, &ModelSelection::default())
+        .unwrap();
+    root.append(1, &row, None).unwrap();
+    root.end_archive("completed", "done", None, &[], None)
+        .unwrap();
+    assert!(
+        db.select_replay(root.id(), &ForkPoint::Record(1))
+            .unwrap()
+            .controls
+            .is_empty()
+    );
+
+    let mut second = child(&db, root.id(), 2);
+    second.publish_fork(2).unwrap();
+    second
+        .switch(
+            ControlPoint {
+                after: 2,
+                check: 0,
+                ..point
+            },
+            &catalog,
+            &selection,
+        )
+        .unwrap();
+    second.append(2, &row, None).unwrap();
+    second
+        .end_archive("completed", "done", None, &[], None)
+        .unwrap();
+    assert_eq!(
+        db.select_replay(second.id(), &ForkPoint::Record(2))
+            .unwrap()
+            .controls
+            .len(),
+        3
+    );
+    let mut third = child(&db, second.id(), 3);
+    third.publish_fork(3).unwrap();
+    let inherited = db.select_replay(third.id(), &ForkPoint::Record(3)).unwrap();
+    let [
+        (a, Control::Catalog(first, roles)),
+        (b, Control::Stop(0)),
+        (c, Control::Catalog(_, empty)),
+        (d, Control::Catalog(last, final_roles)),
+    ] = inherited.controls.as_slice()
+    else {
+        panic!("unexpected controls: {:?}", inherited.controls);
+    };
+    assert_eq!((*a, *b, *c), (point, point, point));
+    assert_eq!((d.after, d.check), (2, 0));
+    assert_eq!(first.models(), catalog.models());
+    assert_eq!(last.models(), catalog.models());
+    for restored in [roles, final_roles] {
+        assert_eq!(restored.selected_model, selection.selected_model);
+        assert_eq!(restored.role_models, selection.role_models);
+    }
+    assert!(empty.selected_model.is_none());
+    assert!(empty.role_models.is_empty());
+    assert!(
+        db.view(third.id())
+            .unwrap()
+            .attachments("models")
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn rejected(db: &Db, run: i64, cut: usize) -> String {
@@ -329,6 +422,17 @@ fn drop_groups_cross_ancestry_unless_a_stop_separates_them() {
     for separated in [false, true] {
         let mut writer = child(&db, root.id(), 3);
         writer.publish_fork(3).unwrap();
+        writer
+            .switch(
+                runvil_harness::harness::ControlPoint {
+                    after: 3,
+                    check: 0,
+                    at: StopCheck::Waiting,
+                },
+                &runvil_types::ModelCatalog::empty(),
+                &runvil_types::ModelSelection::default(),
+            )
+            .unwrap();
         if separated {
             writer.stop(stop(3, 1, 1)).unwrap();
         }

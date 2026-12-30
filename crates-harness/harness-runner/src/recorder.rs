@@ -25,10 +25,9 @@
 //! it, where a cancel is the error whose code is `canceled`. A run the
 //! Engine runs ends with the result its last step returned. A run that
 //! ends before the Engine runs it ends with an error of its own: the
-//! cancel, when a cancel comes before or during the model lookup, or the
-//! lookup's failure. A run the effect loop loses track of ends with an
+//! startup cancellation or preparation error. A run the effect loop loses track of ends with an
 //! `Internal` error. A resumed run that would end any of these ways with
-//! notes of `RunSetup::stops` left ends with `RecorderFailed` instead,
+//! notes of `RunSetup::controls` left ends with `RecorderFailed` instead,
 //! unless a cancel ends it with the `canceled` error.
 
 use std::fmt;
@@ -76,7 +75,7 @@ pub(crate) fn refused(run: RunId, mut error: Error) -> Error {
 /// Otherwise the Harness calls [`begin_run`](Self::begin_run) once,
 /// then [`append_detailed`](Self::append_detailed) for effects, answers and inbox inputs,
 /// [`append_event`](Self::append_event) or [`append_events`](Self::append_events) for other events, and
-/// [`record_stop`](Self::record_stop) for every stop the loop acts on,
+/// [`record_control`](Self::record_control) for every stop the loop acts on,
 /// then [`end_run`](Self::end_run) once on completion. A recorder refusal
 /// stops further calls. A replay mismatch detected by the driver ends the
 /// recording with the mismatch. Both return `RecorderFailed`, including
@@ -119,15 +118,6 @@ pub trait RunRecorder: Send + Sync {
         }
     }
 
-    /// Persist the first observed cancellation before cleanup, even when
-    /// the Engine emits no further events.
-    ///
-    /// # Errors
-    /// Returns the recorder's refusal of the cancellation point.
-    fn record_cancel(&self, _run: RunId, _point: CancelAt) -> Result<(), Error> {
-        Ok(())
-    }
-
     /// Adds the record of one event to an open run, with the event
     /// itself.
     ///
@@ -167,18 +157,18 @@ pub trait RunRecorder: Send + Sync {
         Ok(())
     }
 
-    /// Notes a stop the effect loop acts on, before the answers of the
-    /// effects it drops. On a resumed run the loop calls it again for each
-    /// stop of `RunSetup::stops` it reaches. The default does nothing. A
-    /// recorder that wraps another passes the call on. The loop lowers the
-    /// stop before this call, so a stop the recorder raises on its own run
-    /// from here is a new one that the loop notes at its next check, and a
-    /// recorder that raises one from every call keeps the loop noting
-    /// stops without ever waiting.
+    /// Accept one control in driver order, including inherited controls.
+    /// Persist catalog and selection together before live dispatch. The driver
+    /// records stops and cancellation before dropping affected requests.
     ///
     /// # Errors
-    /// Returns the recorder's refusal of the stop before any drops.
-    fn record_stop(&self, _run: RunId, _stop: StopAt) -> Result<(), Error> {
+    /// A refusal ends recording before the control takes effect.
+    fn record_control(
+        &self,
+        _run: RunId,
+        _point: ControlPoint,
+        _control: &Control,
+    ) -> Result<(), Error> {
         Ok(())
     }
 
@@ -213,14 +203,24 @@ impl Recording {
     }
 }
 
-/// Position of a cancellation in the combined record stream.
+/// A recorded action at a driver checkpoint.
+#[derive(Debug, Clone)]
+pub enum Control {
+    /// Stop the indicated number of flights.
+    Stop(u32),
+    /// End the run.
+    Cancel,
+    /// Replace the active catalog and selection together.
+    Catalog(runvil_types::ModelCatalog, runvil_types::ModelSelection),
+}
+/// Position in the combined record stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CancelAt {
+pub struct ControlPoint {
     /// Number of accepted records.
     pub after: u64,
     /// Completed stop checks at this position, possibly zero.
-    pub checks_done: u32,
-    /// Where the driver saw cancellation.
+    pub check: u32,
+    /// Driver phase.
     pub at: StopCheck,
 }
 
@@ -587,8 +587,20 @@ impl RunRecorder for MemoryRecorder {
         Ok(())
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
-        open_run(&mut self.lock(), run)?.stops.push(stop);
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        control: &Control,
+    ) -> Result<(), Error> {
+        if let Control::Stop(reached) = control {
+            open_run(&mut self.lock(), run)?.stops.push(StopAt {
+                after: point.after,
+                check: point.check,
+                at: point.at,
+                reached: *reached,
+            });
+        }
         Ok(())
     }
 

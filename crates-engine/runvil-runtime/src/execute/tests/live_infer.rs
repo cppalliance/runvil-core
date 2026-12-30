@@ -65,10 +65,7 @@ fn unread_preamble_prose_stays_inert_and_explicit_infer_requires_a_model() {
         ErrorCode::ModelRequired,
         "expected ModelRequired, got {error}"
     );
-    assert!(
-        error.to_string().contains("model binding required"),
-        "expected ModelRequired, got {error}"
-    );
+    assert_eq!(error.prose, runvil_types::ErrorCode::ModelRequired.prose());
 }
 
 #[test]
@@ -218,10 +215,7 @@ fn canceled_nested_infer_does_not_report_model_turn_failed() {
     assert!(
         matches!(
             trace.effects(),
-            [
-                (EffectRecord::Models(_), AnswerRecord::Models(_)),
-                (EffectRecord::Chat { .. }, AnswerRecord::Dropped)
-            ]
+            [(EffectRecord::Chat { .. }, AnswerRecord::Dropped)]
         ),
         "the cancellation must occur after infer reached the caller: {:?}",
         trace.effects()

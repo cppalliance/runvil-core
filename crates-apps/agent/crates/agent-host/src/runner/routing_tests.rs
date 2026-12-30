@@ -333,7 +333,7 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
                 None,
             )
             .unwrap();
-            assert_eq!(catalog, broker.local_catalog());
+            assert_eq!(catalog, broker.catalog());
             let live = broker.model_selection();
             assert_eq!(roles.role_models, live.role_models);
             assert_eq!(roles.selected_model, live.selected_model);

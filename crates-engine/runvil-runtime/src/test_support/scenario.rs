@@ -127,8 +127,6 @@ enum Chat {
 struct Answers {
     tools: BTreeMap<ToolId, FnTool>,
     chat: Option<Chat>,
-    models: BTreeMap<ModelRole, ModelDescriptor>,
-    catalog: runvil_types::ModelCatalog,
     hold: Option<Matcher>,
     /// Which effect wakes the canceller, and the wake.
     signal: Option<(Matcher, Sender<()>)>,
@@ -185,33 +183,6 @@ impl Answers {
             },
             Effect::Vfs { asker, access, op } => answer_vfs(asker, access, op),
             Effect::Timer { .. } => EffectAnswer::Timer,
-            Effect::Models(query) => EffectAnswer::Models(match query {
-                crate::execute::ModelQuery::List { kind } => {
-                    let entries = self
-                        .catalog
-                        .models()
-                        .iter()
-                        .filter(|info| kind.is_none_or(|expected| info.kind == Some(expected)))
-                        .cloned()
-                        .collect();
-                    crate::execute::ModelQueryAnswer::List(entries)
-                }
-                crate::execute::ModelQuery::Resolve { target, .. } => {
-                    let desc = match target {
-                        crate::execute::ModelTarget::Role(role) => self
-                            .models
-                            .get(role)
-                            .or_else(|| self.models.get(&ModelRole::Default))
-                            .cloned(),
-                        crate::execute::ModelTarget::Id(id) => self
-                            .catalog
-                            .get(id)
-                            .or_else(|| self.models.values().find(|info| info.id() == id))
-                            .cloned(),
-                    };
-                    crate::execute::ModelQueryAnswer::Resolved(desc.map(Box::new))
-                }
-            }),
         }
     }
 }
@@ -543,25 +514,6 @@ impl Scenario {
             }
             None => (None, None),
         };
-        let mut answer_models = ctx.models.clone();
-        if let Some(prefill) = &self.prefill.models {
-            for role in ModelRole::ALL {
-                if let Some(binding) = prefill.binding(role.as_str()) {
-                    answer_models
-                        .entry(role)
-                        .or_insert_with(|| binding.render_info());
-                }
-            }
-        }
-        let mut catalog_entries = Vec::new();
-        for info in answer_models.values() {
-            if !catalog_entries
-                .iter()
-                .any(|existing: &ModelDescriptor| existing.id() == info.id())
-            {
-                catalog_entries.push(info.clone());
-            }
-        }
         let answers = Answers {
             tools: self
                 .tools
@@ -569,9 +521,6 @@ impl Scenario {
                 .map(|tool| (tool.id(), tool))
                 .collect(),
             chat: self.chat,
-            models: answer_models,
-            catalog: runvil_types::ModelCatalog::new(catalog_entries)
-                .unwrap_or_else(|_| runvil_types::ModelCatalog::empty()),
             hold: self.hold,
             signal,
             signalled: Cell::new(false),
@@ -625,16 +574,8 @@ impl Scenario {
     #[track_caller]
     pub(crate) fn into_rig(mut self) -> StepRig {
         let (prompt, ctx) = self.params_of();
-        let mut models = ctx.models.clone();
-        if let Some(prefill) = &self.prefill.models {
-            for role in ModelRole::ALL {
-                if let Some(binding) = prefill.binding(role.as_str()) {
-                    models.entry(role).or_insert_with(|| binding.render_info());
-                }
-            }
-        }
         let run = self.prefill.start(Arc::new(prompt), &self.args, ctx);
-        StepRig::with_models(run, models)
+        StepRig::new(run)
     }
 
     /// Parses the source, with every prompt it links, and builds the run's
@@ -657,9 +598,18 @@ impl Scenario {
             Ok(prompt) => prompt,
             Err(error) => panic!("expected the scenario source to parse, got {error}"),
         };
+        if let Some(prefill) = &self.prefill.models {
+            for role in ModelRole::ALL {
+                if let Some(binding) = prefill.binding(role.as_str()) {
+                    self.roles
+                        .entry(role)
+                        .or_insert_with(|| binding.render_info());
+                }
+            }
+        }
         let mut ctx = RunParams::new(self.seed, TEST_STARTED_AT)
             .with_vfs(self.store.vfs())
-            .with_models(std::mem::take(&mut self.roles))
+            .with_roles(std::mem::take(&mut self.roles))
             .with_cancel(self.cancel.clone());
         if !self.tools.is_empty() || !self.listed.is_empty() {
             let infos = self.tools.iter().map(FnTool::info);

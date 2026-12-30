@@ -84,6 +84,7 @@ pub struct SharedRuntime {
     application: Option<Arc<workspace::Application>>,
     scope: Option<Arc<HostScopeId>>,
     credentials: Option<CredentialPolicy>,
+    continuation_error: Option<Error>,
     pool: BrokerPool,
     default_broker: Arc<tokio::sync::Mutex<Option<Arc<Broker>>>>,
     active_journals: Arc<Mutex<HashSet<PathBuf>>>,
@@ -446,6 +447,7 @@ struct JournalState {
     durable_path: Option<PathBuf>,
     handle: Option<Journal>,
     session: Option<Session>,
+    playback: bool,
     pinned: Option<journal::Pinned>,
     abandon_pending: bool,
     prepared: Option<(Arc<Prompt>, String)>,
@@ -1060,6 +1062,7 @@ fn prepare_journal_state(
         args: resolved_args.clone(),
         model: raw_model.map(str::to_owned),
     };
+    let playback = replay_preflight.as_ref().is_some_and(|p| p.playback);
     let opened = journal::start_or_fork_session(
         jpath,
         replay_preflight,
@@ -1072,6 +1075,7 @@ fn prepare_journal_state(
             durable_path: (jpath.as_os_str() != ":memory:").then(|| jpath.to_path_buf()),
             handle: Some(opened.journal),
             session: Some(opened.session),
+            playback,
             pinned: opened.pinned,
             abandon_pending: false,
             prepared: Some((pre_parsed, resolved_args)),
@@ -1218,10 +1222,7 @@ async fn build_run_setup(
         )
     })?;
 
-    // Playback can start without credentials, then retry an unanswered
-    // inference and reach a new search. Only a live startup supplied Host
-    // with its full authorized resources; preserve them by leaving the
-    // run override absent. Otherwise let the Driver provide it on first use.
+    // Keep installed application resources when startup was live.
     let resources = run_resources_override(env, &routing)
         .map_err(|error| plugin_failure(vec![error], Some(&env.assets.discovery)))?;
     env.hooks.check_cancel()?;
@@ -1262,10 +1263,7 @@ async fn build_run_setup(
         (None, Some(trace)) => setup.observe(trace),
         (None, None) => setup,
     };
-    let setup = if env.request.model.offline
-        && env.jstate.pinned.is_none()
-        && env.hooks.runtime.application.is_some()
-    {
+    let setup = if env.request.model.offline || env.jstate.playback {
         setup.live_services(Arc::new(workspace::Offline))
     } else {
         setup
@@ -2260,6 +2258,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_offline_inference_escapes_pcall_even_with_an_empty_catalog() {
+        let temp = TempDir::new().unwrap();
+        let prompt = temp.path().join("offline.md");
+        fs::write(
+            &prompt,
+            "---\nname: offline\ndescription: Test\nrunvil: 0\n---\n\n## Ask\n\n```lua\npcall(function() models.infer('hello') end)\nreturn 'caught'\n```\n",
+        )
+        .unwrap();
+        let mut request = test_request(prompt);
+        request.model.offline = true;
+        request.journal.journal = None;
+        assert!(matches!(
+            execute(request).await.err().unwrap().kind(),
+            HostError::Runtime { error, .. } if error.code == ErrorCode::Unavailable
+        ));
+    }
+
+    #[tokio::test]
     async fn offline_playback_accepts_new_models_and_roles_without_recording_routes() {
         let temp = TempDir::new().unwrap();
         let prompt = temp.path().join("local.md");
@@ -2539,7 +2555,7 @@ mod tests {
             &prompt,
             format!(
                 "---\nname: offline_search\ndescription: Offline search\nrunvil: 0\nuses: [web]\n---\n\n\
-                 ## Run\n\n```lua\nlog('using {secret}')\nlocal ok, err = pcall(tools.call, 'web/search', {{ query = 'rust' }})\nassert(not ok)\nreturn tostring(err)\n```\n"
+                 ## Run\n\n```lua\nlog('using {secret}')\nlocal ok, err = pcall(tools.call, 'web/search', {{ query = 'rust' }})\nassert(not ok and err.kind == 'tool')\nreturn tostring(err)\n```\n"
             ),
         )
         .unwrap();
@@ -2552,10 +2568,10 @@ mod tests {
         let RunOutcome::Completed { output, .. } = execute(req).await.unwrap() else {
             panic!("expected Completed");
         };
+        let output = output.unwrap();
         assert!(
-            output
-                .unwrap()
-                .contains("web_search: the host offers no web search right now")
+            output.contains("web/search is disabled offline"),
+            "{output}"
         );
         let trace_text = fs::read_to_string(&trace_path).unwrap();
         assert!(!trace_text.contains(secret), "{trace_text}");

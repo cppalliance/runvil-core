@@ -72,7 +72,11 @@ impl Shared {
     }
 
     fn has_prefix(&self) -> bool {
-        self.replayed_prefix_len() != 0 || !self.stops.is_empty()
+        self.replayed_prefix_len() != 0
+            || self
+                .controls
+                .iter()
+                .any(|(_, c)| !matches!(c, runvil_harness::harness::Control::Cancel))
     }
 
     pub(super) fn start_program(
@@ -125,7 +129,7 @@ impl Shared {
         // A fork needs the parent's expected Packs for validation,
         // but becomes ready only after its own Packs pass preparation.
         let mut next = json!({
-            "version": 1,
+            "version": 2,
             "entry": prompt.file(),
             "ready": false,
             "config": config(setup),
@@ -141,13 +145,14 @@ impl Shared {
             }
         }
         if prepared {
+            next["models"] = raw["models"].take();
             next["packs"] = raw["packs"].take();
         }
         *raw = next;
         Ok(())
     }
 
-    fn prepared_manifest(&self) -> Result<Option<MutexGuard<'_, Value>>, Error> {
+    pub(super) fn prepared_manifest(&self) -> Result<Option<MutexGuard<'_, Value>>, Error> {
         let started = self.state().control.is_some();
         if !started && !self.has_prefix() {
             return Ok(None);
@@ -161,11 +166,27 @@ impl Shared {
         Ok(previous_ready(&raw, self.has_prefix())?.then_some(raw))
     }
 
+    #[cfg(test)]
     pub(super) fn saved_packs(&self) -> Result<Option<Value>, Error> {
         Ok(self.prepared_manifest()?.map(|raw| raw["packs"].clone()))
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_program(&self, run: RunId, packs: Value) -> Result<(), Error> {
+        self.prepare_inputs(
+            run,
+            packs,
+            &runvil_types::ModelCatalog::empty(),
+            &runvil_types::ModelSelection::default(),
+        )
+    }
+    pub(super) fn prepare_inputs(
+        &self,
+        run: RunId,
+        packs: Value,
+        catalog: &runvil_types::ModelCatalog,
+        selection: &runvil_types::ModelSelection,
+    ) -> Result<(), Error> {
         let mut raw = self.startup_manifest();
         if self.has_prefix() && raw["packs"] != packs {
             drop(raw);
@@ -177,7 +198,7 @@ impl Shared {
         }
         raw["packs"] = packs;
         raw["ready"] = Value::Bool(true);
-        let result = self.write(run, |writer| writer.set_metadata(&raw));
+        let result = self.write(run, |writer| writer.ready(&mut raw, catalog, selection));
         drop(raw);
         result
             .inspect_err(|_| self.state().failed = true)
@@ -295,7 +316,7 @@ fn incomplete() -> Error {
 }
 
 fn previous_ready(raw: &Value, required: bool) -> Result<bool, Error> {
-    if raw["version"] != 1 {
+    if raw["version"] != 2 {
         return Err(incomplete());
     }
     match raw["ready"].as_bool() {
@@ -804,7 +825,10 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         report.result.unwrap();
         let run = report.run_id;
         let raw = journal.manifest(run).unwrap().unwrap();
-        assert_eq!(raw["version"], 1);
+        assert_eq!(raw["version"], 2);
+        let mut legacy = raw.clone();
+        legacy["version"] = json!(1);
+        assert!(super::previous_ready(&legacy, true).is_err());
         assert_eq!(raw["entry"], "Entry");
         assert_eq!(raw["sources"], json!({"Entry": ENTRY, "leaf": LEAF}));
         assert_eq!(raw["agent"], metadata);

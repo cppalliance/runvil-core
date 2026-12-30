@@ -14,7 +14,6 @@
     reason = "the criterion_group! macro expansion generates an undocumented public entry point; bench targets have no docs contract"
 )]
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -25,7 +24,7 @@ use runvil_runtime::test_support::scripted_chat::{ScriptedChat, ScriptedReply};
 use runvil_runtime::test_support::{drive, perform_locally};
 use runvil_runtime::{Effect, EffectAnswer, Run, RunParams};
 use runvil_types::{
-    Error, ErrorCode, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp,
+    Error, ErrorCode, ModelCatalog, ModelDescriptor, ModelId, ThinkingSupport, Timestamp,
 };
 
 /// The fixed seed every bench run starts from.
@@ -80,9 +79,10 @@ fn parse_loop_prompt() -> Prompt {
 /// effect is performed in process, and every round is answered by `chat`.
 /// A prompt the run's start checks refuse ends with the refusal.
 fn run_once(prompt: &Prompt, chat: &ScriptedChat, context: u32) -> Result<String, Error> {
-    let model = bench_catalog(context).models()[0].clone();
-    let ctx = RunParams::new(SEED, Timestamp::UNIX_EPOCH)
-        .with_models(BTreeMap::from([(ModelRole::Default, model)]));
+    let ctx = RunParams::new(SEED, Timestamp::UNIX_EPOCH).with_models(
+        bench_catalog(context),
+        runvil_types::ModelSelection::default(),
+    );
     let run = Run::new(Arc::new(prompt.clone()), "{}", ctx);
     let (result, _) = drive(run, |_, effect| {
         perform_locally(effect, &mut |round| {

@@ -76,12 +76,7 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     );
     assert_eq!(rig.trace().text(), "done");
 
-    let records: Vec<EffectRecord> = rig
-        .issued()
-        .iter()
-        .filter(|record| !matches!(record, EffectRecord::Models(_)))
-        .cloned()
-        .collect();
+    let records: Vec<EffectRecord> = rig.issued().to_vec();
     assert_eq!(
         records.len(),
         4,

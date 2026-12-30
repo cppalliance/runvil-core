@@ -65,9 +65,9 @@ fn two_models() -> Result<ModelCatalog, Error> {
 }
 
 impl runvil_context::InferenceBroker for CountingBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(two_models()))
+        two_models().unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -295,7 +295,7 @@ async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
         .setup(broker.clone(), Arc::new(FixedTimer))
         .observe(observer.clone());
     let report = Harness::new(host, prompt, setup).run().await.unwrap();
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let original = journal.run_info(parent).unwrap();
     assert_eq!(Some(report.result.unwrap()), original.result);
@@ -685,7 +685,7 @@ return tools.call('echo/say', { v = item })
     .unwrap()
     .unwrap();
     assert_eq!(replay.result.unwrap(), "echo-1:same|echo-2:same|false");
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 2);
     assert_eq!(chats.load(Ordering::SeqCst), 0);
     assert_eq!(guard.0.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -929,9 +929,7 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
     let (broker1, calls1) = CountingBroker::new();
     let shared: Arc<dyn InferenceBroker> = broker1.clone();
     let setup1 = session1.setup(shared.clone(), Arc::new(FixedTimer));
-    assert!(
-        matches!(setup1.broker(), runvil_harness::harness::BrokerSource::Ready(broker) if Arc::ptr_eq(broker, &shared))
-    );
+    assert!(matches!(setup1.broker(), Ok(broker) if Arc::ptr_eq(broker, &shared)));
     let report1 = pipeline(setup1).run().await.unwrap();
     let out1 = report1.result.unwrap();
     assert_eq!(broker1.catalogs.load(Ordering::SeqCst), 1);
@@ -1022,7 +1020,7 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
         json!({"pipe.md": edited_pipeline})
     );
     assert_eq!(child_manifest["packs"], parent_manifest["packs"]);
-    assert!(child_manifest.get("models").is_none());
+    assert!(child_manifest["models"].is_i64());
     let run2_records = journal.records(report2.run_id).unwrap();
     let cut = session2.replayed_prefix_len();
     assert!(cut > 0 && cut < run2_records.len());
@@ -1053,7 +1051,11 @@ fn assert_local_suffix(path: &Path, run: RunId, cut: usize, total: usize) {
         archive
             .notes(start..Position(end.0 + 1))
             .unwrap()
-            .is_empty()
+            .iter()
+            .all(
+                |n| serde_json::from_str::<serde_json::Value>(&n.body).unwrap()["kind"]
+                    == "catalog_switch"
+            )
     );
 }
 
@@ -1166,7 +1168,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
         manifest["sources"],
         json!({"parent.md": entry, "draft.md": draft, "unused.md": unused})
     );
-    assert!(manifest.get("models").is_none());
+    assert!(manifest["models"].is_i64());
     assert!(manifest["config"].get("role_models").is_none());
     let trace = journal.stored_records(id).unwrap();
     let bindings = trace
@@ -1464,7 +1466,7 @@ struct PendingLiveBroker {
 }
 
 impl InferenceBroker for PendingLiveBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", MODEL).unwrap(),
@@ -1472,7 +1474,7 @@ impl InferenceBroker for PendingLiveBroker {
             window,
             ThinkingSupport::Never,
         )]);
-        Box::pin(async move { catalog })
+        catalog.unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -1589,6 +1591,40 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
 }
 
 #[tokio::test]
+async fn failed_catalog_commit_prevents_live_dispatch() {
+    let mut capture = Capture::new();
+    Arc::get_mut(&mut capture).unwrap().fail_switch = true;
+    let journal = capture.journal();
+    let parent = run_pipeline(&journal).await.run_id;
+    let fork = journal
+        .fork(
+            parent,
+            ForkPoint::AfterSection {
+                section: "Step1".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let (broker, calls) = CountingBroker::new();
+    let setup = fork
+        .setup(broker, Arc::new(FixedTimer))
+        .selected_model(ModelId::new("test", OTHER_MODEL).unwrap());
+    let error = pipeline(setup).run().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(error.message.contains("injected switch failure"), "{error}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        capture
+            .recording()
+            .batches
+            .iter()
+            .all(|batch| batch.notes.is_empty())
+    );
+}
+
+#[tokio::test]
 async fn prefix_publication_failure_leaves_the_child_empty_and_skips_live_dispatch() {
     let mut capture = Capture::new();
     Arc::get_mut(&mut capture).unwrap().fail_publish = true;
@@ -1621,7 +1657,7 @@ async fn prefix_publication_failure_leaves_the_child_empty_and_skips_live_dispat
     assert_eq!((child.replayed_records, child.record_count), (0, 0));
     assert!(journal.records(child.id).unwrap().is_empty());
     assert_eq!(journal.stored_records(parent).unwrap(), original);
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -1685,7 +1721,7 @@ async fn fork_divergence_closes_as_failed_and_interrupted_live_work_remains_sele
         "{}",
         err_ending.message
     );
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let ending_id = fork_ending.run_id().unwrap();
     assert_eq!(
@@ -1827,7 +1863,7 @@ impl MetricsBroker {
 }
 
 impl InferenceBroker for MetricsBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", MODEL).unwrap(),
@@ -1835,7 +1871,7 @@ impl InferenceBroker for MetricsBroker {
             window,
             ThinkingSupport::Switchable,
         )]);
-        Box::pin(async move { catalog })
+        catalog.unwrap()
     }
 
     fn supports_streaming(&self) -> bool {

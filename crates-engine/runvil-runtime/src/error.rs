@@ -43,20 +43,6 @@ pub(crate) fn make_stamp_limit_error() -> Error {
     )
 }
 
-/// A `models.infer` or `models.loop` round that found no current model,
-/// because the caller supplied none. `section` is the section whose round
-/// had no binding.
-pub(crate) fn make_model_required_error(section: &str) -> Error {
-    with_fact(
-        make_failure_error(
-            ErrorCode::ModelRequired,
-            format!("model binding required for section {section}"),
-        ),
-        ErrorFact::Section,
-        section,
-    )
-}
-
 /// A `call`, `execute`, `tasks.spawn`, or `tasks.fanout` arm that would
 /// run deeper than `cap`. The dispatch's answer, so an author `pcall`
 /// catches it, and a quota when it ends the run.

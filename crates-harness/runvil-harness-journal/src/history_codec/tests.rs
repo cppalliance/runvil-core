@@ -159,11 +159,13 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
         let mut prior = saved.clone();
         direct[name]["binding"]["alias"] = json!("new/b");
         prior[name]["binding"]["alias"] = json!("old/a");
-        assert!(matches_detail(kind, Some(&direct), Some(&prior)));
+        assert!(!matches_detail(kind, Some(&direct), Some(&prior)));
+        prior[name]["binding"]["alias"] = json!("new/b");
+        assert!(!matches_detail(kind, Some(&direct), Some(&prior)));
         let mut other = replay.record();
         other[name]["alias"] = json!("new/b");
         compact[name]["alias"] = json!("old/a");
-        assert!(matches_payload(kind, &other, &compact));
+        assert!(!matches_payload(kind, &other, &compact));
         assert!(!matches_payload(kind, &replay.record(), &compact));
     }
 }

@@ -61,6 +61,7 @@ pub(crate) struct Capture {
     last: Arc<Mutex<Recording>>,
     pub short_read: AtomicBool,
     pub fail_publish: bool,
+    pub fail_switch: bool,
 }
 
 impl Capture {
@@ -70,6 +71,7 @@ impl Capture {
             last: Arc::default(),
             short_read: AtomicBool::new(false),
             fail_publish: false,
+            fail_switch: false,
         })
     }
 
@@ -147,6 +149,7 @@ impl ForkJournal for Capture {
             writer,
             last: self.last.clone(),
             fail_publish: self.fail_publish,
+            fail_switch: self.fail_switch,
         }))
     }
 
@@ -159,6 +162,7 @@ struct CaptureWriter {
     writer: Box<dyn ArchiveWriter>,
     last: Arc<Mutex<Recording>>,
     fail_publish: bool,
+    fail_switch: bool,
 }
 
 impl RunWriter<ArchiveBatch> for CaptureWriter {
@@ -167,6 +171,16 @@ impl RunWriter<ArchiveBatch> for CaptureWriter {
     }
 
     fn commit(&mut self, batch: &ArchiveBatch) -> Result<Position> {
+        if self.fail_switch
+            && batch
+                .notes
+                .iter()
+                .any(|body| body.contains("catalog_switch"))
+        {
+            assert_eq!(batch.attachments.len(), 1);
+            assert_eq!(batch.attachments[0].group, "models");
+            return Err(Error::Invalid("injected switch failure".into()));
+        }
         let end = self.writer.commit(batch)?;
         self.last.lock().unwrap().batches.push(batch.clone());
         Ok(end)

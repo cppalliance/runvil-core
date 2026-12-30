@@ -1,14 +1,13 @@
-//! Model-observation effects (`Effect::Models`) for Lua `models.*`, `sys.model`,
-//! and pre-dispatch role/catalog resolution.
-
-use std::num::NonZeroU32;
+//! Local lookups against the active ordered catalog.
+use runvil_types::{Error, ErrorCode, ErrorFact, ModelCatalog, ModelId, ModelSelection};
+use std::collections::BTreeMap;
 
 use runvil_lua::{Answer, ModelSelectTarget};
 use runvil_types::{ModelBinding, ModelBindingOptions, ModelDescriptor, ModelRole, ModelWorkload};
 
-use super::{ChainIndex, Continuation, Scheduler};
-use crate::execute::run::{Effect, ModelQuery, ModelTarget};
-use crate::{Result, error};
+use super::{ChainIndex, Phase, Scheduler};
+use crate::Result;
+use crate::execute::run::ModelTarget;
 
 /// Returns the [`ModelRole`] matching `alias`, if `alias` names a role.
 pub(super) fn role_of(alias: &str) -> Option<ModelRole> {
@@ -17,8 +16,6 @@ pub(super) fn role_of(alias: &str) -> Option<ModelRole> {
         .find(|role| role.as_str() == alias)
 }
 
-/// Derives the [`ModelTarget`] an [`Effect::Models`] query asks the caller to
-/// resolve for `binding`.
 pub(super) fn target_of(binding: &ModelBinding) -> ModelTarget {
     match role_of(binding.alias()) {
         Some(role) => ModelTarget::Role(role),
@@ -26,25 +23,65 @@ pub(super) fn target_of(binding: &ModelBinding) -> ModelTarget {
     }
 }
 
-/// Builds a [`ModelQuery::Resolve`] carrying the binding's requested options
-/// and prompt requirements so any prompt edit breaks replay matching at the
-/// observation point.
-pub(super) fn resolve_query(
-    target: ModelTarget,
-    options: Option<ModelBindingOptions>,
-    reset_thinking: bool,
-    required_thinking: Option<bool>,
-    minimum_context: Option<NonZeroU32>,
-) -> ModelQuery {
-    ModelQuery::Resolve {
-        target,
-        options,
-        reset_thinking,
-        required_thinking,
-        minimum_context,
+fn absent(id: &ModelId) -> Error {
+    let name = format!("{}/{}", id.server(), id.name());
+    let code = ErrorCode::RequirementsUnmet;
+    let mut error = Error::new(
+        code,
+        format!("model {name} is absent from the catalog"),
+        code.prose(),
+    );
+    error.facts.insert(ErrorFact::Name, name.into());
+    error.facts.insert(ErrorFact::Reason, "model_absent".into());
+    error
+}
+type Roles = BTreeMap<ModelRole, ModelDescriptor>;
+pub(in crate::execute) fn resolve(
+    catalog: &ModelCatalog,
+    selection: ModelSelection,
+) -> Result<Roles> {
+    let mut roles = Roles::new();
+    for (role, id) in selection.role_models {
+        roles.insert(role, catalog.get(&id).ok_or_else(|| absent(&id))?.clone());
+    }
+    if let std::collections::btree_map::Entry::Vacant(entry) = roles.entry(ModelRole::Default) {
+        let default = match &selection.selected_model {
+            Some(id) => Some(catalog.get(id).ok_or_else(|| absent(id))?),
+            None => catalog.models().first(),
+        };
+        if let Some(default) = default {
+            entry.insert(default.clone());
+        }
+    }
+    Ok(roles)
+}
+#[derive(Default)]
+pub(in crate::execute) struct Snapshot {
+    pub(in crate::execute) catalog: ModelCatalog,
+    pub(in crate::execute) roles: Roles,
+}
+impl Snapshot {
+    pub(super) fn default_for(&self, ctx: &super::ChainState) -> Option<ModelBinding> {
+        let base = ctx.role_base(ModelRole::Default);
+        Some(rebuild_binding(
+            &base,
+            Some(self.descriptor(&base).ok()?.clone()),
+        ))
+    }
+    fn descriptor(&self, base: &ModelBinding) -> Result<&ModelDescriptor> {
+        match target_of(base) {
+            ModelTarget::Role(role) => self
+                .roles
+                .get(&role)
+                .or_else(|| self.roles.get(&ModelRole::Default))
+                .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired)),
+            ModelTarget::Id(id) => self.catalog.get(&id).ok_or_else(|| absent(&id)),
+        }
+    }
+    pub(super) fn bind(&self, base: &ModelBinding) -> Result<ModelBinding> {
+        base.rebind(self.descriptor(base)?.clone())
     }
 }
-
 /// Rebuilds `base` against a newly observed `ModelDescriptor` (or marks it
 /// anonymous/unknown when `info` is `None`), preserving its alias, invocation
 /// settings, and prompt requirements.
@@ -78,23 +115,55 @@ pub(super) fn rebuild_binding(base: &ModelBinding, info: Option<ModelDescriptor>
 }
 
 impl Scheduler {
-    /// Dispatches `models.available([kind])` via [`Effect::Models`].
+    pub(in crate::execute) fn set_models(
+        &mut self,
+        catalog: ModelCatalog,
+        selection: ModelSelection,
+    ) -> Result<()> {
+        if matches!(self.phase, Phase::Ending(_) | Phase::Done) {
+            return Err(Error::from_text(
+                ErrorCode::InvalidValue,
+                "cannot replace models on a finished run",
+            ));
+        }
+        let roles = resolve(&catalog, selection)?;
+        let snapshot = Snapshot { catalog, roles };
+        for chain in self
+            .chains
+            .iter_mut()
+            .filter(|chain| chain.access.is_some())
+        {
+            let base = chain
+                .current_model()?
+                .unwrap_or_else(|| chain.ctx.role_base(ModelRole::Default));
+            let current = rebuild_binding(&base, snapshot.descriptor(&base).ok().cloned());
+            if let Ok(frame) = chain.frame() {
+                frame.vm().set_current_model(current)?;
+            } else {
+                *chain.selection.lock().map_err(|_| {
+                    crate::error::make_internal_error("model selection lock was poisoned")
+                })? = Some(current);
+            }
+            chain.anchor = super::chain::ChatAnchor::default();
+        }
+        self.models = snapshot;
+        Ok(())
+    }
     pub(super) fn dispatch_model_available(
         &mut self,
         id: ChainIndex,
         kind: Option<ModelWorkload>,
     ) -> Result<()> {
-        let effect = Effect::Models(ModelQuery::List { kind });
-        if self
-            .issue(id, effect, Continuation::ModelAvailable)
-            .is_none()
-        {
-            return self.answer_inline(id, Err(error::make_stamp_limit_error()));
-        }
-        Ok(())
+        let list = self
+            .models
+            .catalog
+            .models()
+            .iter()
+            .filter(|info| kind.is_none_or(|k| info.kind == Some(k)))
+            .cloned()
+            .collect();
+        self.answer_inline(id, Ok(Answer::ModelList(list)))
     }
-
-    /// Dispatches `models.get` or `models.use` via [`Effect::Models`].
     pub(super) fn dispatch_model_select(
         &mut self,
         id: ChainIndex,
@@ -107,101 +176,29 @@ impl Scheduler {
             ModelSelectTarget::Role(role) => self.chains[id].ctx.role_base(role),
             ModelSelectTarget::Handle(binding) => *binding,
         };
-        let query = resolve_query(
-            target_of(&base),
-            Some(changes.clone()),
-            reset_thinking,
-            base.required_thinking(),
-            base.minimum_context(),
-        );
-        let continuation = Continuation::ModelSelect {
-            base: Box::new(base),
-            changes,
-            reset_thinking,
-            set_current,
-        };
-        if self
-            .issue(id, Effect::Models(query), continuation)
-            .is_none()
-        {
-            return self.answer_inline(id, Err(error::make_stamp_limit_error()));
-        }
-        Ok(())
+        let answer = (|| {
+            let info = self.models.descriptor(&base)?;
+            let selected =
+                rebuild_binding(&base, Some(info.clone())).configure(changes, reset_thinking)?;
+            let selected = selected.rebind(info.clone())?;
+            if set_current {
+                self.chains[id]
+                    .frame()?
+                    .vm()
+                    .set_current_model(selected.clone())?;
+            }
+            Ok(Answer::ModelHandle(Box::new(selected)))
+        })();
+        self.answer_inline(id, answer)
     }
-
-    /// Dispatches `models.current()` via [`Effect::Models`].
     pub(super) fn dispatch_model_current(&mut self, id: ChainIndex) -> Result<()> {
-        let Some(binding) = self.chains[id].frame()?.vm().current_model()? else {
-            return self.answer_inline(
-                id,
-                Err(error::make_lua_runtime_error(
-                    "the caller supplied no model",
-                )),
-            );
-        };
-        let query = resolve_query(
-            target_of(&binding),
-            Some(binding.invocation().clone()),
-            false,
-            binding.required_thinking(),
-            binding.minimum_context(),
-        );
-        if self
-            .issue(
-                id,
-                Effect::Models(query),
-                Continuation::ModelCurrent(Box::new(binding)),
-            )
-            .is_none()
-        {
-            return self.answer_inline(id, Err(error::make_stamp_limit_error()));
-        }
-        Ok(())
-    }
-
-    /// Completes `models.get` or `models.use` with the observed deployment.
-    pub(super) fn accept_model_select(
-        &mut self,
-        id: ChainIndex,
-        base: &ModelBinding,
-        changes: ModelBindingOptions,
-        reset_thinking: bool,
-        set_current: bool,
-        info: Option<Box<ModelDescriptor>>,
-    ) -> Result<Answer> {
-        let resumed = self.chains[id].ctx.resumed();
-        if info.is_none() && !resumed && role_of(base.alias()).is_some() {
-            return Err(error::make_lua_runtime_error(format!(
-                "the caller supplied no model for the {} role",
-                base.alias()
-            )));
-        }
-        let resolved = rebuild_binding(base, info.map(|boxed| *boxed));
-        let selected = resolved.configure(changes, reset_thinking)?;
-        if set_current {
-            self.chains[id].round_binding = None;
-            self.chains[id]
-                .frame()?
-                .vm()
-                .set_current_model(selected.clone())?;
-        }
-        Ok(Answer::ModelHandle(Box::new(selected)))
-    }
-
-    /// Completes `models.current()` with the observed deployment.
-    pub(super) fn accept_model_current(
-        &self,
-        id: ChainIndex,
-        base: &ModelBinding,
-        info: Option<Box<ModelDescriptor>>,
-    ) -> Result<Answer> {
-        let resumed = self.chains[id].ctx.resumed();
-        if info.is_none() && !resumed && role_of(base.alias()).is_some() {
-            return Err(error::make_lua_runtime_error(
-                "the caller supplied no model",
-            ));
-        }
-        let resolved = rebuild_binding(base, info.map(|boxed| *boxed));
-        Ok(Answer::ModelHandle(Box::new(resolved)))
+        let base = self.chains[id]
+            .current_model()?
+            .unwrap_or_else(|| self.chains[id].ctx.role_base(ModelRole::Default));
+        let answer = self
+            .models
+            .bind(&base)
+            .map(|b| Answer::ModelHandle(Box::new(b)));
+        self.answer_inline(id, answer)
     }
 }

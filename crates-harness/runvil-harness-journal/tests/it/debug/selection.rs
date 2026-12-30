@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
-use runvil_harness::harness::{LiveServices, MemoryRecorder, RecordKind, RunModels};
+use runvil_harness::harness::{MemoryRecorder, RecordKind};
 use runvil_harness::{Harness, RunSetup};
 use runvil_harness_journal::{ForkPoint, Journal, Launch};
 use runvil_types::{
@@ -49,7 +49,6 @@ fn roles(setup: RunSetup) -> Harness {
 }
 
 struct SharedBroker {
-    paused: Option<Arc<tokio::sync::Notify>>,
     yield_first: bool,
     selection: ModelSelection,
     selections: AtomicUsize,
@@ -60,8 +59,8 @@ struct SharedBroker {
 impl SharedBroker {
     fn new(selected: &str, fast: &str) -> Arc<Self> {
         Arc::new(Self {
-            paused: None,
             yield_first: false,
+
             selection: ModelSelection {
                 selected_model: Some(id(selected)),
                 role_models: BTreeMap::from([(ModelRole::Fast, id(fast))]),
@@ -73,49 +72,14 @@ impl SharedBroker {
     }
 }
 
-struct Resolver {
-    broker: Arc<SharedBroker>,
-    local: RunModels,
-    lookups: AtomicUsize,
-    refuse: bool,
-}
-
-impl Resolver {
-    fn new(broker: &Arc<SharedBroker>, refuse: bool) -> Arc<Self> {
-        Arc::new(Self {
-            broker: broker.clone(),
-            local: RunModels::default(),
-            lookups: AtomicUsize::new(0),
-            refuse,
-        })
-    }
-}
-
-impl LiveServices for Resolver {
-    fn local_models(&self) -> RunModels {
-        self.local.clone()
-    }
-
-    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.lookups.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            // Exercise the asynchronous preparation boundary before dispatch.
-            tokio::task::yield_now().await;
-            if self.refuse {
-                return Err(Error::unavailable());
-            }
-            Ok(self.broker.clone() as Arc<dyn InferenceBroker>)
-        })
-    }
-}
-
 impl InferenceBroker for SharedBroker {
     fn model_selection(&self) -> ModelSelection {
         self.selections.fetch_add(1, Ordering::SeqCst);
         self.selection.clone()
     }
 
-    fn local_catalog(&self) -> ModelCatalog {
+    fn catalog(&self) -> ModelCatalog {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
         let models = [
             id(FLASH),
             id(PRO),
@@ -123,15 +87,6 @@ impl InferenceBroker for SharedBroker {
         ];
         ModelCatalog::new(models.map(|model| ModelDescriptor::new(model, "test", None, None)))
             .unwrap()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        if let Some(paused) = &self.paused {
-            paused.notify_one();
-            return Box::pin(std::future::pending());
-        }
-        self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {
@@ -158,15 +113,10 @@ impl InferenceBroker for SharedBroker {
 }
 
 #[tokio::test]
-async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_models() {
+async fn ordinary_and_journaled_setups_share_broker_defaults() {
     let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
-    assert!(
-        journal
-            .start(launch())
-            .setup_deferred(Resolver::new(&broker, false), Arc::new(FixedTimer))
-            .is_err()
-    );
+
     let ordinary = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         broker.clone(),
@@ -182,7 +132,7 @@ async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_mo
         let report = roles(setup).run().await.unwrap();
         assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
     }
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 2);
+
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 2);
     assert_eq!(
         *broker.calls.lock().unwrap(),
@@ -240,7 +190,8 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
 #[tokio::test]
 async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_replay_offline() {
     let journal = Journal::open(Path::new(":memory:")).unwrap();
-    let broker = SharedBroker::new(PRO, FLASH);
+    let mut broker = SharedBroker::new(PRO, FLASH);
+    Arc::get_mut(&mut broker).unwrap().selection.selected_model = None;
     let alternate = ModelId::new("test", "alternate").unwrap();
     for (explicit, selected, expected) in [
         (Some(alternate.clone()), Some(id(PRO)), alternate),
@@ -260,14 +211,10 @@ async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_re
         let fork = journal
             .fork(report.run_id, ForkPoint::PauseOrEnd, None)
             .unwrap();
-        let offline = Resolver::new(&broker, true);
-        let setup = fork
-            .setup_deferred(offline.clone(), Arc::new(FixedTimer))
-            .unwrap();
+        let setup = fork.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
         assert_eq!(roles(setup).run().await.unwrap().result.unwrap(), text);
-        assert_eq!(offline.lookups.load(Ordering::SeqCst), 0);
     }
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 3);
+
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 3);
     assert_eq!(broker.calls.lock().unwrap().len(), 6);
 }
@@ -282,11 +229,11 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     let report = roles(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
     let saved = journal.manifest(report.run_id).unwrap().unwrap();
-    assert!(saved.get("models").is_none());
+    assert!(saved["models"].is_i64());
     assert!(saved["config"].get("selected_model").is_none());
     assert!(saved["config"].get("role_models").is_none());
     let live = SharedBroker::new(FLASH, PRO);
-    let resolver = Resolver::new(&live, false);
+
     let fork = || {
         journal.fork(
             report.run_id,
@@ -299,9 +246,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
         )
     };
     let setup = |session: &runvil_harness_journal::Session| {
-        session
-            .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
-            .unwrap()
+        session.setup(live.clone(), Arc::new(FixedTimer))
     };
     let mismatched = fork().unwrap();
     let error = roles(setup(&mismatched).args(r#"{"changed":true}"#))
@@ -346,25 +291,20 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
         let child = journal.run_info(divergent.run_id().unwrap()).unwrap();
         assert_eq!((child.record_count, child.replayed_records), (0, 0));
     }
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
-    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
+
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 4);
     assert!(live.calls.lock().unwrap().is_empty());
 
     let refused = fork().unwrap();
-    let refusal = Resolver::new(&live, true);
-    let options = refused
-        .setup_deferred(refusal.clone(), Arc::new(FixedTimer))
-        .unwrap();
+    let options = refused.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
     let failed = roles(options).run().await.unwrap();
     let failure = failed.result.unwrap_err();
     assert_eq!(failure.code, ErrorCode::Unavailable);
     let info = journal.run_info(failed.run_id).unwrap();
     assert_eq!(info.status, runvil_harness_journal::RunStatus::Failed);
     assert_eq!(info.result, Some(failure.located_message()));
-    assert_eq!(refusal.lookups.load(Ordering::SeqCst), 1);
-    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
+
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 4);
     assert!(live.calls.lock().unwrap().is_empty());
     // The inherited round stays intact. Setup fails before a live attempt,
     // so the child closes the new request with a drop, not a provider error.
@@ -391,10 +331,9 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     assert_eq!(continued.result.unwrap(), format!("{PRO}:{PRO}"));
     let copy = journal.manifest(continued.run_id).unwrap().unwrap();
     assert_eq!(copy["config"], saved["config"]);
-    assert!(copy.get("models").is_none());
-    assert_eq!(live.selections.load(Ordering::SeqCst), 2);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert!(copy["models"].is_i64());
+
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 5);
     assert_eq!(*live.calls.lock().unwrap(), [id(PRO)]);
 
     let alternate = ModelId::new("test", "alternate").unwrap();
@@ -410,13 +349,12 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     let child = fork().unwrap();
     let explicit = setup(&child).role_models(BTreeMap::from([
         (ModelRole::Fast, alternate.clone()),
-        (ModelRole::Strong, id("missing")),
+        (ModelRole::Strong, id(PRO)),
     ]));
     let continued = roles(explicit).run().await.unwrap();
     assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 3);
-    assert_eq!(live.selections.load(Ordering::SeqCst), 4);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 3);
+
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 7);
     assert_eq!(
         *live.calls.lock().unwrap(),
         [id(PRO), alternate.clone(), alternate]
@@ -424,7 +362,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
     for (replace, expected) in [(false, PRO), (true, FLASH)] {
         let child = fork().unwrap();
-        let mut options = setup(&child).role_model(ModelRole::Strong, id("missing"));
+        let mut options = setup(&child).role_model(ModelRole::Strong, id(PRO));
         if replace {
             options = options.role_models(BTreeMap::new());
         }
@@ -436,17 +374,14 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
         .fork(report.run_id, ForkPoint::Record(0), None)
         .unwrap();
     assert!(!zero.replay_ready().unwrap());
-    assert!(
-        zero.setup_deferred(resolver.clone(), Arc::new(FixedTimer))
-            .is_err()
-    );
+
     let fresh_broker = SharedBroker::new(FLASH, PRO);
     let fresh = roles(zero.setup(fresh_broker.clone(), Arc::new(FixedTimer)))
         .run()
         .await
         .unwrap();
     assert_eq!(fresh.result.unwrap(), format!("{FLASH}:{PRO}"));
-    assert_eq!(fresh_broker.selections.load(Ordering::SeqCst), 1);
+
     assert_eq!(fresh_broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(*fresh_broker.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
 }
@@ -485,25 +420,20 @@ async fn lua_replays_recorded_catalog_and_reads_current_catalog_after_fork() {
             )
             .unwrap();
         let broker = SharedBroker::new(FLASH, PRO);
-        let mut services = Resolver::new(&broker, !available);
-        let alternate = ModelId::new("test", "alternate").unwrap();
-        if available {
-            let info = ModelDescriptor::new(alternate.clone(), "local", None, None);
-            Arc::get_mut(&mut services).unwrap().local.1 = ModelCatalog::new([info]).unwrap();
-        }
-        let setup = child
-            .setup_deferred(services.clone(), Arc::new(FixedTimer))
-            .unwrap();
+        let setup = if available {
+            child.setup(broker.clone(), Arc::new(FixedTimer))
+        } else {
+            child.setup_offline(Error::unavailable(), Arc::new(FixedTimer))
+        };
         let report = program("roles.md", source, setup).run().await.unwrap();
         let count = usize::from(available);
-        assert_eq!(services.lookups.load(Ordering::SeqCst), count);
-        assert_eq!(broker.selections.load(Ordering::SeqCst), count);
+
         assert_eq!(broker.catalogs.load(Ordering::SeqCst), count);
         if available {
-            assert_eq!(report.result.unwrap(), format!("{PRO}:3:1:alternate"));
-            assert_eq!(*broker.calls.lock().unwrap(), [alternate]);
+            assert_eq!(report.result.unwrap(), format!("{PRO}:3:3:{FLASH}"));
+            assert_eq!(*broker.calls.lock().unwrap(), [id(FLASH)]);
         } else {
-            assert_eq!(report.result.unwrap(), format!("{PRO}:3:0"));
+            assert_eq!(report.result.unwrap_err().code, ErrorCode::Unavailable);
             assert!(broker.calls.lock().unwrap().is_empty());
         }
     }
@@ -537,13 +467,9 @@ impl ProfileBroker {
 }
 
 impl InferenceBroker for ProfileBroker {
-    fn local_catalog(&self) -> ModelCatalog {
-        ModelCatalog::new([self.info.clone()]).unwrap()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(self.local_catalog())))
+        ModelCatalog::new([self.info.clone()]).unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -740,22 +666,17 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
             None,
         )
     };
-    let resolver = Resolver::new(&SharedBroker::new(PRO, FLASH), false);
+
     for edited in [
         source.replace("'highest'", "'high'"),
         source.replace("models:\n  default:\n    thinking: true\n", ""),
     ] {
         let child = prefix().unwrap();
-        let setup = child
-            .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
-            .unwrap();
+        let setup = child.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
         let error = program("roles.md", &edited, setup).run().await.unwrap_err();
         assert_eq!(error.code, ErrorCode::RecorderFailed);
         assert!(error.message.contains("replay diverged"), "{error}");
     }
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
-    assert_eq!(resolver.broker.catalogs.load(Ordering::SeqCst), 0);
-    assert!(resolver.broker.calls.lock().unwrap().is_empty());
 
     let changed = ProfileBroker::new(1024);
     let full = journal
@@ -765,13 +686,13 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
     let replayed = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(replayed.result.unwrap(), "high:512");
     assert_eq!(journal.stored_records(replayed.run_id).unwrap(), records);
-    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
     let child = prefix().unwrap();
     let setup = child.setup(changed.clone(), Arc::new(FixedTimer));
     let continued = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(continued.result.unwrap(), "high:512");
-    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 2);
     assert_eq!(changed.dispatched.load(Ordering::SeqCst), 1);
 
     // Leave the second request unanswered. Its thinking requirement must
@@ -823,10 +744,7 @@ async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
         )
         .unwrap();
     let broker = SharedBroker::new(FLASH, PRO);
-    let resolver = Resolver::new(&broker, false);
-    let setup = child
-        .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
-        .unwrap();
+    let setup = child.setup(broker.clone(), Arc::new(FixedTimer));
     let report = timeout(
         Duration::from_secs(5),
         program("roles.md", source, setup).run(),
@@ -835,50 +753,8 @@ async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
     .unwrap()
     .unwrap();
     assert_eq!(report.result.unwrap(), format!("{FLASH}:{FLASH}"));
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
     assert_eq!(*broker.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_prefix() {
-    let journal = Journal::open(Path::new(":memory:")).unwrap();
-    let first = journal.start(launch());
-    assert!(!first.replaying());
-    assert!(first.run_id().is_none());
-    let mut original = SharedBroker::new(PRO, FLASH);
-    let paused = Arc::new(tokio::sync::Notify::new());
-    Arc::get_mut(&mut original).unwrap().paused = Some(paused.clone());
-    let setup = first.setup(original.clone(), Arc::new(FixedTimer));
-    let task = tokio::spawn(roles(setup).run());
-    timeout(Duration::from_secs(5), paused.notified())
-        .await
-        .unwrap();
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(original.catalogs.load(Ordering::SeqCst), 0);
-
-    let parent = journal.run_info(first.run_id().unwrap()).unwrap();
-    assert_eq!(parent.record_count, 0);
-    let fork = journal
-        .fork(parent.id, ForkPoint::PauseOrEnd, None)
-        .unwrap();
-    assert!(!fork.replay_ready().unwrap());
-    let live = SharedBroker::new(FLASH, PRO);
-    assert!(
-        fork.setup_deferred(Resolver::new(&live, false), Arc::new(FixedTimer))
-            .is_err()
-    );
-    let ready = fork.setup(live.clone(), Arc::new(FixedTimer));
-    let report = roles(ready).run().await.unwrap();
-    assert_ne!(report.run_id, parent.id);
-    assert_eq!(journal.run_info(parent.id).unwrap(), parent);
-    assert_eq!(journal.unfinished().unwrap().unwrap().0, parent.id);
-    assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
-    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
-    assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
 }
 
 #[tokio::test]
@@ -907,13 +783,13 @@ async fn a_fork_at_record_zero_excludes_the_stop_and_uses_current_roles() {
         assert!(!fork.replay_ready().unwrap());
         let live = SharedBroker::new(FLASH, PRO);
         let setup = fork.setup(live.clone(), Arc::new(FixedTimer));
-        assert!(setup.stops.is_empty());
+        assert!(setup.controls.is_empty());
         let report = roles(setup).run().await.unwrap();
         assert_ne!(report.run_id, parent);
         assert_eq!(journal.unfinished().unwrap().unwrap().0, parent);
         assert_eq!(journal.run_info(parent).unwrap().record_count, 0);
         assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
-        assert_eq!(live.selections.load(Ordering::SeqCst), 1);
+
         assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
         assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
     }

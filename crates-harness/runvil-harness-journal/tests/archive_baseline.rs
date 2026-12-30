@@ -43,15 +43,14 @@ impl Timer for Clock {
 struct Refusal;
 
 impl InferenceBroker for Refusal {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(async {
-            ModelCatalog::new([ModelDescriptor::new(
-                ModelId::new("test", "stub")?,
-                "stub",
-                None,
-                ThinkingSupport::Never,
-            )])
-        })
+    fn catalog(&self) -> ModelCatalog {
+        ModelCatalog::new([ModelDescriptor::new(
+            ModelId::new("test", "stub").unwrap(),
+            "stub",
+            None,
+            ThinkingSupport::Never,
+        )])
+        .unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -299,7 +298,7 @@ fn assert_rejected(path: &std::path::Path) {
 
 #[test]
 fn incompatible_versions_of_the_current_schema_are_refused_without_writes() {
-    for version in [-1, 0, i32::MAX] {
+    for version in [-1, 0, 2, i32::MAX] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.db");
         drop(Journal::open(&path).unwrap());

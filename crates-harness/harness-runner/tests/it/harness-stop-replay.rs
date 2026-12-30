@@ -58,7 +58,7 @@ async fn a_stop_seen_between_steps_is_noted_there_and_a_run_given_it_drops_the_s
         WRITES_BESIDE_A_ROUND,
         setup(again.clone(), held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = run_beside(harness, |_control| async {})
         .await
@@ -76,7 +76,7 @@ async fn a_stop_seen_between_steps_is_noted_there_and_a_run_given_it_drops_the_s
             held_broker(&Arc::default()),
         )
         .seed(seed)
-        .stops(Vec::from([miscounted])),
+        .controls(crate::support::stop_controls(Vec::from([miscounted]))),
     );
     let refused = run_beside(harness, |_control| async {})
         .await
@@ -135,7 +135,7 @@ async fn a_stop_the_host_raises_right_before_a_notes_check_is_one_stop_with_the_
         WRITES_BESIDE_A_ROUND,
         setup(hooked, held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -172,7 +172,7 @@ async fn a_stop_raised_before_the_run_starts_is_noted_at_its_first_check_and_rep
         WRITES_BESIDE_A_ROUND,
         setup(again.clone(), ScriptedBroker::replying())
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = harness.run().await.expect("the run is reported");
     assert_eq!(
@@ -241,7 +241,7 @@ async fn a_stop_raised_while_the_loop_waits_is_noted_as_one_and_a_run_given_it_r
     let harness = launch(hold_host(&tool), WAITS_ON_THREE, {
         let mut setup = setup(again.clone(), held_broker(&chat))
             .seed(seed)
-            .stops(stops.clone());
+            .controls(crate::support::stop_controls(stops.clone()));
         setup.timer = Arc::new(HeldTimer(Arc::clone(&timer)));
         setup
     });
@@ -290,7 +290,7 @@ async fn a_wait_that_takes_no_file_request_keeps_the_check_its_stop_is_noted_at(
         ASKS_ONCE,
         setup(again.clone(), calls_ask_once())
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = run_beside(harness, |_control| async {})
         .await
@@ -333,7 +333,7 @@ async fn a_stop_raised_as_a_call_asks_for_a_file_is_noted_at_the_wait_and_the_re
         ASKS_ONCE,
         setup(again.clone(), calls_ask_once())
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = run_beside(harness, |_control| async {})
         .await
@@ -408,7 +408,7 @@ async fn a_stop_beside_a_call_that_survives_it_is_noted_and_a_run_given_it_spare
         KEEPS_BESIDE_A_ROUND,
         setup(hooked, held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -493,7 +493,7 @@ async fn a_stop_a_surviving_call_raises_as_it_asks_for_a_file_keeps_its_request_
         KEEPS_BESIDE_A_ROUND,
         setup(again.clone(), held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = run_beside(harness, |_control| async {})
         .await
@@ -521,7 +521,8 @@ async fn a_run_that_misses_or_never_reaches_a_stop_it_was_given_is_refused_where
     let harness = launch(
         bare_host(),
         WRITES_BESIDE_A_ROUND,
-        setup(missed.clone(), held_broker(&Arc::default())).stops(Vec::from([note])),
+        setup(missed.clone(), held_broker(&Arc::default()))
+            .controls(crate::support::stop_controls(Vec::from([note]))),
     );
     let missing = tokio::time::timeout(Duration::from_secs(10), harness.run())
         .await
@@ -536,7 +537,8 @@ async fn a_run_that_misses_or_never_reaches_a_stop_it_was_given_is_refused_where
     let harness = launch(
         bare_host(),
         ENDS,
-        setup(unreached.clone(), held_broker(&Arc::default())).stops(Vec::from([far])),
+        setup(unreached.clone(), held_broker(&Arc::default()))
+            .controls(crate::support::stop_controls(Vec::from([far]))),
     );
     let ending = tokio::time::timeout(Duration::from_secs(10), harness.run())
         .await
@@ -551,7 +553,8 @@ async fn a_run_that_misses_or_never_reaches_a_stop_it_was_given_is_refused_where
     let harness = launch(
         bare_host(),
         WRITES_BESIDE_A_ROUND,
-        setup(passed.clone(), held_broker(&Arc::default())).stops(Vec::from([later])),
+        setup(passed.clone(), held_broker(&Arc::default()))
+            .controls(crate::support::stop_controls(Vec::from([later]))),
     );
     let passing = tokio::time::timeout(Duration::from_secs(10), harness.run())
         .await
@@ -620,7 +623,7 @@ async fn a_resumed_run_that_waits_at_a_notes_record_or_fails_its_model_lookup_is
             Arc::new(MemoryRecorder::new()),
             held_broker(&Arc::default()),
         )
-        .stops(Vec::from([later])),
+        .controls(crate::support::stop_controls(Vec::from([later]))),
     );
     let waiting = tokio::time::timeout(Duration::from_secs(10), harness.run())
         .await
@@ -635,27 +638,13 @@ async fn a_resumed_run_that_waits_at_a_notes_record_or_fails_its_model_lookup_is
         RECEIVES,
         setup(
             failed.clone(),
-            ScriptedBroker::replying().listing(Listing::Fails(ErrorCode::Unavailable)),
+            ScriptedBroker::replying().listing(Listing::PanicsSync),
         )
-        .stops(Vec::from([later])),
+        .controls(crate::support::stop_controls(Vec::from([later]))),
     );
     let lookup = tokio::time::timeout(Duration::from_secs(10), harness.run())
         .await
         .map(|report| report.map(drop).map_err(|error| error.message));
-    let harness = launch(
-        bare_host(),
-        RECEIVES,
-        setup(
-            Arc::new(MemoryRecorder::new()),
-            ScriptedBroker::replying().listing(Listing::Fails(ErrorCode::Canceled)),
-        )
-        .stops(Vec::from([later])),
-    );
-    let canceled_lookup = tokio::time::timeout(Duration::from_secs(10), harness.run())
-        .await
-        .map(|report| report.map(drop).map_err(|error| error.code));
-
-    assert_eq!(canceled_lookup, Ok(Err(ErrorCode::RecorderFailed)));
     assert_eq!(
         (
             waiting,
@@ -670,7 +659,7 @@ async fn a_resumed_run_that_waits_at_a_notes_record_or_fails_its_model_lookup_is
                 Some(json!("stops_differ"))
             ))),
             Ok(Err(format!(
-                "the run could not be recorded: the run differs from the stop it was given at check 5 waiting after record {waits_after}, which reached 0 effects: the run ended: the model catalog could not be fetched: model access is turned off or not configured"
+                "the run could not be recorded: the run differs from the stop it was given at check 5 waiting after record {waits_after}, which reached 0 effects: the run ended: the inference broker panicked while providing its catalog"
             ))),
             ErrorCode::RecorderFailed
         )
@@ -709,7 +698,7 @@ async fn a_resumed_run_that_a_stop_ends_canceled_with_a_note_left_is_refused() {
             held_broker(&Arc::default()),
         )
         .seed(seed)
-        .stops(stops),
+        .controls(crate::support::stop_controls(stops)),
     );
     let refused = run_beside(harness, |_control| async {})
         .await
@@ -773,7 +762,7 @@ async fn a_wait_acts_on_its_note_before_a_message_already_queued_at_that_record(
         RECEIVES,
         setup(hooked, held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -852,7 +841,7 @@ async fn messages_one_wait_took_replay_when_sent_together_at_the_first_ones_reco
         RECEIVES_TWICE,
         setup(hooked, held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -910,7 +899,8 @@ async fn a_resume_canceled_as_it_records_the_step_before_a_notes_wait_ends_cance
         let harness = launch(
             bare_host(),
             INFERS,
-            setup(hooked, held_broker(&Arc::default())).stops(Vec::from([note])),
+            setup(hooked, held_broker(&Arc::default()))
+                .controls(crate::support::stop_controls(Vec::from([note]))),
         );
         slot.set(harness.control()).unwrap();
         let report = harness.run().await.expect("the canceled run is reported");
@@ -935,7 +925,8 @@ async fn a_resumed_run_canceled_before_it_reaches_its_notes_ends_canceled() {
     let harness = launch(
         bare_host(),
         RECEIVES,
-        setup(records.clone(), held_broker(&Arc::default())).stops(Vec::from([far])),
+        setup(records.clone(), held_broker(&Arc::default()))
+            .controls(crate::support::stop_controls(Vec::from([far]))),
     );
     let watched = records.clone();
     let report = run_beside(harness, |control| async move {
@@ -992,7 +983,7 @@ async fn a_stop_raised_while_the_loop_notes_another_is_acted_on_at_the_next_chec
         WRITES_BESIDE_A_ROUND,
         setup(again.clone(), held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     let second = run_beside(harness, |_control| async {})
         .await
@@ -1066,7 +1057,7 @@ async fn a_stop_after_a_step_that_withdrew_a_round_replays_and_drops_the_reissue
         STEERS_CHILD,
         setup(hooked, held_broker(&replayed))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -1161,7 +1152,7 @@ async fn two_stops_at_the_same_record_with_increasing_checks_replay() {
         RECEIVES,
         setup(hooked, held_broker(&Arc::default()))
             .seed(seed)
-            .stops(stops.clone()),
+            .controls(crate::support::stop_controls(stops.clone())),
     );
     slot.set(harness.control()).unwrap();
     let second = run_beside(harness, |_control| async {})
@@ -1384,16 +1375,23 @@ impl RunRecorder for StopsAgainAsItNotes {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        action: &Control,
+    ) -> Result<(), Error> {
         if let Some(control) = self.control.get()
             && !self.again.swap(true, Ordering::SeqCst)
         {
             control.stop_round();
         }
-        self.records.record_stop(run, stop)
+        self.records.record_control(run, point, action)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.records.end_run(run, result)
     }
 }
+
+use harness_runner::recorder::{Control, ControlPoint};

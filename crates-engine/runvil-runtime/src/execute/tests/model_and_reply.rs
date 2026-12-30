@@ -329,12 +329,7 @@ fn model_required_when_infer_has_no_binding() {
         ErrorCode::ModelRequired,
         "expected ModelRequired, got {error}"
     );
-    assert!(
-        error
-            .to_string()
-            .contains("model binding required for section Only"),
-        "error must name the section: {error}"
-    );
+    assert_eq!(error.prose, runvil_types::ErrorCode::ModelRequired.prose());
 }
 
 #[path = "model_and_reply-globals.rs"]

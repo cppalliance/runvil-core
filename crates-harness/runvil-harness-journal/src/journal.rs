@@ -441,11 +441,14 @@ impl Journal {
     ) -> Result<PreparedFork, JournalError> {
         self.db.require_writer()?;
         let ReplayHistory {
+            #[cfg(test)]
+                stops: _,
             row,
             snapshot,
             mut records,
             mut answers,
-            stops,
+            controls,
+            models,
             manifest,
         } = self.db.select_replay(parent.get(), &point)?;
         let seed = row.seed;
@@ -486,7 +489,8 @@ impl Journal {
                 seed,
                 records,
                 answers,
-                stops,
+                controls,
+                models,
                 manifest: Some(manifest),
             },
         })

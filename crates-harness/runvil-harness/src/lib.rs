@@ -20,7 +20,7 @@
 //! prompt its `prompts:` lists reach, which are the prompts a run of it
 //! may execute, and returns it behind an `Arc` that every run of it
 //! shares. For each run the launcher builds a [`RunSetup`] with the
-//! run's recorder, [`harness::BrokerSource`], and [`harness::Timer`], which also
+//! run's recorder, broker and [`harness::Timer`], which also
 //! stamps the run's start as a [`runvil_types::Timestamp`], and with its filesystem,
 //! model selection, [`RunLimits`], tool-call cap, arguments, whether
 //! a user answers it, and the seed and the stops of a run it resumes, and
@@ -79,22 +79,18 @@ pub mod harness {
     //! these in memory. Recording and [`RunHistory::prepared`] run synchronously
     //! on the thread driving the Harness. The Host chooses that thread.
     //! The loop hands the recorder the note of each stop through
-    //! `RunRecorder::record_stop` as a [`StopAt`], whose [`StopCheck`]
+    //! `RunRecorder::record_control` as a [`StopAt`], whose [`StopCheck`]
     //! says where the loop acted, and a Host that resumes a run passes the
-    //! notes back through `RunSetup::stops`.
+    //! notes back through `RunSetup::controls`.
     //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
     //! configured broker across runs. This constructor takes the run's
     //! [`runvil_types::ModelSelection`] from [`runvil_context::InferenceBroker::model_selection`].
     //! [`crate::RunSetup::restored`] takes a [`Recording`] paired with its history
-    //! and a [`BrokerSource`]. Deferred startup requires saved Pack preparation.
+    //! and either a broker or the setup error.
     //! Use [`crate::RunSetup::observe`] to display accepted records and borrowed
     //! events, with [`DiscardRecorder`] when the Host needs only notifications.
-    //! [`CancelAt`] counts completed checks, including zero, separately from stops.
-    //! With [`BrokerSource::Deferred`], the Harness prepares one broker and
-    //! catalog after replay, before dispatching live model work. Runs that
-    //! only replay or use local tools skip discovery. A setup failure ends
-    //! the run before inference and appears in [`crate::RunReport::result`].
+    //! [`ControlPoint`] counts completed checks, including zero for cancellation.
     //! A streaming broker sends [`runvil_types::StreamEvent`] previews to the
     //! [`runvil_types::StreamEventSink`] passed to [`runvil_context::InferenceBroker::infer`].
     //! A Host that sets [`crate::RunSetup::streaming`] receives each displayable
@@ -106,7 +102,6 @@ pub mod harness {
     //! Each live C tool call reads its run's resources when the call
     //! starts and receives the same JSON at every step.
 
-    pub use harness_runner::BrokerSource;
     pub use harness_runner::FindFilePrompt;
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;
@@ -114,9 +109,8 @@ pub mod harness {
     pub use harness_runner::PromptSet;
     pub use harness_runner::Replay;
     pub use harness_runner::RunHistory;
-    pub use harness_runner::RunModels;
+
     pub use harness_runner::performers::Timer;
-    pub use harness_runner::recorder::CancelAt;
     pub use harness_runner::recorder::DiscardRecorder;
     pub use harness_runner::recorder::FileObservation;
     pub use harness_runner::recorder::MemoryRecorder;
@@ -131,6 +125,7 @@ pub mod harness {
     pub use harness_runner::recorder::StopAt;
     pub use harness_runner::recorder::StopCheck;
     pub use harness_runner::recorder::make_recorder_error;
+    pub use harness_runner::recorder::{Control, ControlPoint};
     pub use host_plugins::AttachedPlugins;
     pub use host_plugins::Attachment;
     pub use host_plugins::HostResources;
@@ -163,9 +158,7 @@ pub mod effect {
     pub use runvil_engine::effect::Effect;
     pub use runvil_engine::effect::EffectAnswer;
     pub use runvil_engine::effect::EffectId;
-    pub use runvil_engine::effect::ModelQuery;
-    pub use runvil_engine::effect::ModelQueryAnswer;
-    pub use runvil_engine::effect::ModelTarget;
+
     pub use runvil_engine::effect::PackToolSets;
     pub use runvil_engine::effect::VfsAsker;
     pub use runvil_engine::effect::VfsReceipt;

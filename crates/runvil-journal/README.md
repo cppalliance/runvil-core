@@ -4,7 +4,7 @@ Use `Journal` to admit a run and atomically publish ordered entries, private sta
 
 `start(input)` returns an exclusive writer. `commit(&batch)` returns the number of committed entries. State-only commits keep the same position. A terminal commit seals the run. Drop a writer to release its lease. `snapshot(run)` fixes private input, state, terminal outcome and the readable range together. Drop views before replay, callbacks or external work.
 
-An independent backend can implement just `Journal`, `RunWriter` and `RunView`. See [the external implementation](tests/external.rs). Disable default features to omit SQLite. The default SQLite backend provides `SqliteJournal::open_or_create` for initialization, `open_existing` for recovery, `open_read_only` for trusted archive inspection and `memory` for disposable SQLite storage.
+An independent backend can implement just `Journal`, `RunWriter` and `RunView`. See [the external implementation](tests/external.rs). Disable default features to omit SQLite. The default SQLite backend provides `SqliteJournal::open_or_create` for initialization, `open_existing` for recovery, `open_read_only` for trusted archive inspection and `memory` for disposable SQLite storage. SQLite journals use `user_version` 3. Opening an incompatible journal fails before writing to it.
 
 Use `MemoryJournal::new()` for a temporary journal in pure Rust, including with default features disabled. Clones share runs, streams and archives within the process. Each new journal starts empty. The [shared contract tests](tests/memory.rs) exercise the same operations on both backends.
 

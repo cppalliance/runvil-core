@@ -7,14 +7,18 @@ use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::VfsOp;
 
-use super::{Dispatch, DriveError, Driver, Flight, FlightKind, Replay, RunSetup, Woken};
+use super::{
+    Dispatch, DriveError, Driver, Flight, FlightKind, LiveRouting, Reach, Replay, RunReport,
+    RunSetup, StopCheck, Woken,
+};
+use crate::recorder::Control;
 
 pub(super) struct ReplayDriver {
-    end: u64,
-    turns: BTreeMap<u64, Turn>,
+    pub(super) end: u64,
+    pub(super) turns: BTreeMap<u64, Turn>,
 }
 
-enum Turn {
+pub(super) enum Turn {
     Answer(EffectId, EffectAnswer),
     File(EffectId, VfsOp),
 }
@@ -22,7 +26,7 @@ enum Turn {
 impl ReplayDriver {
     pub(super) fn new(setup: &RunSetup) -> Option<Self> {
         let end = setup.history.as_ref()?.replayed_prefix_len();
-        (end != 0).then(|| Self {
+        Some(Self {
             end,
             turns: BTreeMap::new(),
         })
@@ -49,11 +53,10 @@ impl ReplayDriver {
         } = issued;
         let survives_stop = matches!(
             effect,
-            Effect::Models(_)
-                | Effect::ToolCall {
-                    survives_stop: true,
-                    ..
-                }
+            Effect::ToolCall {
+                survives_stop: true,
+                ..
+            }
         );
         for (at, op) in dispatch.files {
             self.insert(at, Turn::File(id, op))?;
@@ -92,6 +95,9 @@ impl ReplayDriver {
 
 impl Driver<'_> {
     pub(super) fn replay_inbox(&self) -> Vec<String> {
+        if self.log.blocked() {
+            return Vec::new();
+        }
         self.log
             .setup
             .history
@@ -99,32 +105,88 @@ impl Driver<'_> {
             .map_or_else(Vec::new, |h| h.take_inbox())
     }
 
+    pub(super) fn apply_catalogs(&mut self, phase: StopCheck) -> Result<(), DriveError> {
+        let point = self.log.point(phase);
+        while let Some(c @ Control::Catalog(catalog, selection)) = self.log.take_catalog(point) {
+            self.log.catalog(point, c)?;
+            self.run
+                .set_models(catalog.clone(), selection.clone())
+                .map_err(|_| self.invalid_history("invalid archived catalog"))?;
+            self.active = (catalog.clone(), selection.clone());
+        }
+        Ok(())
+    }
+
     /// The recorder publishes the prefix as it accepts its last row. Move
     /// outstanding work in issue order, without repeating the request commit.
-    pub(super) fn handoff(&mut self) -> Result<(), DriveError> {
-        let Some(replay) = &self.replay else {
-            return Ok(());
-        };
-        if self.log.position() < replay.end || self.control.cancel.is_canceled() {
-            return Ok(());
+    pub(super) fn handoff(&mut self, phase: StopCheck) -> Result<Option<RunReport>, DriveError> {
+        if self.control.cancel.is_canceled() {
+            return Ok(None);
         }
-        if !replay.turns.is_empty()
-            || self
-                .flights
-                .slots
-                .values()
-                .any(|slot| !matches!(slot.kind, FlightKind::Pending(_)))
-        {
-            return Err(self.invalid_history("unsettled replay work at the cutoff"));
+        let point = self.log.point(phase);
+        if let Some(replay) = &self.replay {
+            if self.log.position() < replay.end {
+                return Ok(None);
+            }
+            if self.log.remaining() {
+                return Err(self.log.missed());
+            }
+            if !replay.turns.is_empty()
+                || self
+                    .flights
+                    .slots
+                    .values()
+                    .any(|slot| !matches!(slot.kind, FlightKind::Pending(_)))
+            {
+                return Err(self.invalid_history("unsettled replay work at the cutoff"));
+            }
+            if let Some((catalog, selection)) = self.models.snapshot()
+                && (catalog != self.active.0
+                    || selection.selected_model != self.active.1.selected_model
+                    || selection.role_models != self.active.1.role_models)
+            {
+                if let Err(error) = crate::harness::resolve_roles(
+                    selection.selected_model.as_ref(),
+                    &selection.role_models,
+                    &catalog,
+                ) {
+                    return self.refuse(error);
+                }
+                self.log
+                    .catalog(point, &Control::Catalog(catalog.clone(), selection.clone()))?;
+                if let Err(error) = self.run.set_models(catalog, selection) {
+                    return self.refuse(error);
+                }
+            }
+            self.replay = None;
         }
-        self.replay = None;
-        for (id, slot) in std::mem::take(&mut self.flights.slots) {
+        if let LiveRouting::Unavailable(error) = &self.models {
+            let error = error.clone();
+            self.run.set_inference_refusal(Some(error.clone()));
+            if self.flights.slots.values().any(|slot| {
+                matches!(&slot.kind, FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Chat { .. } | Effect::Render { .. }))
+            }) {
+                return self.refuse(error);
+            }
+        }
+        let pending = self
+            .flights
+            .slots
+            .extract_if(.., |_, s| matches!(s.kind, FlightKind::Pending(_)))
+            .collect::<Vec<_>>();
+        for (id, slot) in pending {
             let FlightKind::Pending(effect) = slot.kind else {
                 unreachable!()
             };
-            self.admit_live(id, slot.provenance, *effect);
+            self.perform_live(id, slot.provenance, *effect, true);
         }
-        Ok(())
+        Ok(None)
+    }
+    fn refuse(&mut self, error: runvil_types::Error) -> Result<Option<RunReport>, DriveError> {
+        self.drop_in_flight(Reach::All)?;
+        let mut unread = std::mem::take(&mut self.pending_sends);
+        unread.extend(self.control.sends.end());
+        self.log.finish(unread, Err(error)).map(Some)
     }
 
     pub(super) fn replay_wake(&mut self) -> Result<Woken, DriveError> {
@@ -160,11 +222,7 @@ impl Driver<'_> {
         &mut self,
     ) -> Result<Option<(EffectId, Provenance, EffectAnswer)>, DriveError> {
         let position = self.log.position();
-        if self
-            .log
-            .next_stop()
-            .is_some_and(|stop| stop.after <= position)
-        {
+        if self.log.blocked() {
             return Ok(None);
         }
         let Some(replay) = &mut self.replay else {

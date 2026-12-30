@@ -13,7 +13,6 @@ use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ToolDescriptor};
 use super::fixtures::{echo_tool, scoped_tool};
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
-use crate::test_support::scenario::test_binding;
 
 /// The tail of every offer function's refusal after the render.
 const FIXED: &str = "the section's tool list is fixed at its first models.loop round; make \
@@ -241,34 +240,20 @@ fn a_first_round_refused_over_an_empty_list_renders_nothing() {
 
 #[test]
 fn a_first_round_refused_for_a_missing_model_renders_nothing() {
-    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "context:user('go')
          local ok, err = pcall(models.loop)
          assert(not ok, 'a section with no model is refused')
          tools.offer('tools/echo')
-         models.loop(models.get('strong'))
          return tostring(err)",
     );
-    let mut unset = ModelBindings::default();
-    unset.push(test_binding(
-        "strong",
-        "A general model for tests",
-        "test-model",
-    ));
-    let trace = loop_scenario(source)
-        .models(unset)
-        .offer("echo", echo_tool())
-        .chat(&scripted)
-        .run();
+    let trace = Scenario::new(source).offer("echo", echo_tool()).run();
     assert_eq!(
         trace.text(),
         format!("prompt:11: {}", ErrorCode::ModelRequired.prose()),
         "a missing model keeps its remedy prose"
     );
-    let bodies = scripted.requests();
-    assert_eq!(bodies.len(), 1, "the refused round never left");
-    assert_eq!(bodies[0].tool_names(), ["echo"]);
+    assert!(trace.effects().is_empty());
 }
 
 /// A tool whose parameters are not a JSON object, so the round that

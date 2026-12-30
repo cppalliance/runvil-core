@@ -5,7 +5,6 @@
 //! The facade suite includes this file as a module and runs `greet`, so
 //! the items it reaches are `pub`.
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -13,15 +12,10 @@ use std::sync::Arc;
 use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{
-    Effect, EffectAnswer, IssuedEffect, ModelQuery, ModelQueryAnswer, ModelTarget, VfsAsker,
-    VfsReceipt,
-};
+use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
-use runvil_types::{
-    ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp, ToolId, ToolOutput,
-};
+use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport, Timestamp, ToolId, ToolOutput};
 
 /// Writes a note, asks the default model to reply, and shouts the reply.
 pub const GREETER: &str = concat!(
@@ -68,29 +62,6 @@ pub fn answer(effect: Effect) -> EffectAnswer {
         Effect::Render { offered, .. } => EffectAnswer::Render(offered),
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
         Effect::Timer { .. } => EffectAnswer::Timer,
-        Effect::Models(query) => {
-            let canned = ModelId::new("example", "canned").ok().map(|id| {
-                ModelDescriptor::new(
-                    id,
-                    "Canned greeter model",
-                    NonZeroU32::new(4096),
-                    ThinkingSupport::Never,
-                )
-            });
-            EffectAnswer::Models(match query {
-                ModelQuery::List { kind } => {
-                    let entries = canned
-                        .into_iter()
-                        .filter(|info| kind.is_none_or(|k| info.kind == Some(k)))
-                        .collect();
-                    ModelQueryAnswer::List(entries)
-                }
-                ModelQuery::Resolve {
-                    target: ModelTarget::Role(_) | ModelTarget::Id(_),
-                    ..
-                } => ModelQueryAnswer::Resolved(canned.map(Box::new)),
-            })
-        }
     }
 }
 
@@ -126,9 +97,10 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
         NonZeroU32::new(8_192).ok_or("a context window is never zero")?,
         ThinkingSupport::Never,
     );
-    let ctx = ctx
-        .with_tools(catalog)
-        .with_models(BTreeMap::from([(ModelRole::Default, model)]));
+    let ctx = ctx.with_tools(catalog).with_models(
+        runvil_types::ModelCatalog::new([model])?,
+        runvil_types::ModelSelection::default(),
+    );
 
     // 4. Give the params a cancel flag, keep a clone for anything that may
     //    need to stop the run, and create the run.

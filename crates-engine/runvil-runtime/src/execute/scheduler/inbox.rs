@@ -292,11 +292,10 @@ impl Scheduler {
         list: &MessageList,
         binding: Option<ModelBinding>,
         frozen: Option<Arc<RenderedTools>>,
-        resolved: bool,
     ) -> Result<()> {
         let arrived = self.inboxes.take_all(&self.chains[id].task);
         if arrived.is_empty() {
-            return self.dispatch_chat(id, list, binding, frozen, resolved);
+            return self.dispatch_chat(id, list, binding, frozen);
         }
         self.answer_inline(id, Ok(Answer::Arrivals(arrived)))
     }

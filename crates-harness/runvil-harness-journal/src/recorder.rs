@@ -4,7 +4,8 @@ use std::sync::{Arc, OnceLock, PoisonError};
 
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
-    CancelAt, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
+    Control, ControlPoint, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt,
+    make_recorder_error,
 };
 use runvil_types::Error;
 use serde_json::Value;
@@ -170,7 +171,51 @@ impl RunRecorder for JournalRecorder {
         self.record_entry(run, record, event, value)
     }
 
-    fn record_cancel(&self, run: RunId, point: CancelAt) -> Result<(), Error> {
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.check_run(run)?;
+        match control {
+            Control::Cancel => self.record_cancel(run, point),
+            Control::Stop(reached) => self.record_stop(
+                run,
+                StopAt {
+                    after: point.after,
+                    check: point.check,
+                    at: point.at,
+                    reached: *reached,
+                },
+            ),
+            Control::Catalog(c, s) => {
+                if self
+                    .shared
+                    .catalog_changed(point, c, s)
+                    .map_err(|reason| self.shared.diverged(run, reason))?
+                {
+                    self.shared
+                        .write(run, |w| w.switch(point, c, s))
+                        .map_err(make_recorder_error)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
+        self.check_run(run)?;
+        if let Err(reason) = self.shared.ending(&result) {
+            return Err(self.shared.diverged(run, reason));
+        }
+        self.shared
+            .finalize(run, &result, self.shared.breakpoint_hit())
+    }
+}
+
+impl JournalRecorder {
+    fn record_cancel(&self, run: RunId, point: ControlPoint) -> Result<(), Error> {
         self.check_run(run)?;
         let mut manifest = self
             .shared
@@ -178,14 +223,14 @@ impl RunRecorder for JournalRecorder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         manifest["cancel"] = serde_json::json!({
-            "after":point.after,"checks_done":point.checks_done,"at":point.at.as_str()
+            "after":point.after,"checks_done":point.check,"at":point.at.as_str()
         });
         self.shared
             .write(run, |writer| writer.set_metadata(&manifest))
             .map_err(make_recorder_error)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+    pub(crate) fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
         self.check_run(run)?;
         match self.shared.stopped(stop) {
             Ok(true) => self
@@ -195,15 +240,6 @@ impl RunRecorder for JournalRecorder {
             Ok(false) => self.publish_if_matched(run),
             Err(reason) => Err(self.shared.diverged(run, reason)),
         }
-    }
-
-    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
-        self.check_run(run)?;
-        if let Err(reason) = self.shared.ending(&result) {
-            return Err(self.shared.diverged(run, reason));
-        }
-        self.shared
-            .finalize(run, &result, self.shared.breakpoint_hit())
     }
 }
 

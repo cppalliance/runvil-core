@@ -229,7 +229,7 @@ fn the_notice_lists_missing_then_unavailable_packs_then_reserved_ids_then_model_
     let ctx = params()
         .with_tools(catalog(&["adhoc/grab"]))
         .with_packs([unavailable("kit", "the kit server is down")])
-        .with_models(BTreeMap::from([(
+        .with_roles(BTreeMap::from([(
             ModelRole::Default,
             test_model_with("small", 32_000, ThinkingSupport::Switchable),
         )]));
@@ -260,21 +260,21 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
     )]);
     for (ctx, suffix, why) in [
         (
-            params().with_packs([]).with_models(small.clone()),
+            params().with_packs([]).with_roles(small.clone()),
             Some(" (at prompt:6)"),
             "a Pack line lists before a model line",
         ),
         (
             params()
                 .with_tools(catalog(&["adhoc/grab"]))
-                .with_models(small),
+                .with_roles(small),
             Some(" (at prompt:5)"),
             "the reserved id lists first but is the caller's gap",
         ),
         (
             params()
                 .with_tools(catalog(&["adhoc/grab"]))
-                .with_models(no_default),
+                .with_roles(no_default),
             None,
             "a reserved id and a role map with no default are both the caller's",
         ),

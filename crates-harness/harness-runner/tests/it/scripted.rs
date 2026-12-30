@@ -15,8 +15,8 @@ use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, Share
 use runvil_engine::effect::EffectAnswer;
 use runvil_plugin_sdk::{self as sdk, Pack, ToolInfo, ToolOutput};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, MessageRole, ModelCatalog, ModelDescriptor, ModelId,
-    StreamBlockPosition, StreamDelta, StreamEvent, StreamEventSink, ThinkingSupport, ToolCall,
+    BoxFuture, Error, MessageRole, ModelCatalog, ModelDescriptor, ModelId, StreamBlockPosition,
+    StreamDelta, StreamEvent, StreamEventSink, ThinkingSupport, ToolCall,
 };
 use serde_json::{Value, json};
 
@@ -32,24 +32,26 @@ type ChatScript = dyn Fn(usize, &[SharedItem]) -> BoxFuture<'static, Result<Infe
 pub(crate) enum Listing {
     Lists,
     ListsAfter(&'static str),
-    Fails(ErrorCode),
-    Holds,
+
     PanicsSync,
-    PanicsAsync,
 }
 
 /// Lists the scripted model and plays every round through its script,
 /// keeping the requests in dispatch order and whether each had a callback.
 pub(crate) struct ScriptedBroker {
     listing: Listing,
+    listings: Arc<AtomicUsize>,
     script: Arc<ChatScript>,
     rounds: Kept<InferenceRequest>,
     handed: Kept<bool>,
-    listings: Arc<AtomicUsize>,
+
     pieces: Vec<StreamDelta>,
 }
 
 impl ScriptedBroker {
+    pub(crate) fn listings(&self) -> Arc<AtomicUsize> {
+        self.listings.clone()
+    }
     pub(crate) fn new(
         script: impl Fn(usize, &[SharedItem]) -> BoxFuture<'static, Result<InferenceResponse, Error>>
         + Send
@@ -58,10 +60,11 @@ impl ScriptedBroker {
     ) -> Self {
         Self {
             listing: Listing::Lists,
+            listings: Arc::default(),
             script: Arc::new(script),
             rounds: Kept::default(),
             handed: Kept::default(),
-            listings: Arc::default(),
+
             pieces: Vec::new(),
         }
     }
@@ -94,22 +97,15 @@ impl ScriptedBroker {
     pub(crate) fn handed(&self) -> Kept<bool> {
         Arc::clone(&self.handed)
     }
-
-    pub(crate) fn listings(&self) -> Arc<AtomicUsize> {
-        Arc::clone(&self.listings)
-    }
 }
 
 impl InferenceBroker for ScriptedBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.listings.fetch_add(1, Ordering::SeqCst);
         match self.listing {
-            Listing::Lists => Box::pin(async { Ok(catalog()) }),
-            Listing::ListsAfter(first) => Box::pin(async move { Ok(catalog_after(first)) }),
-            Listing::Fails(code) => Box::pin(async move { Err(Error::phrased(code)) }),
-            Listing::Holds => Box::pin(std::future::pending()),
-            Listing::PanicsSync => panic!("models panicked synchronously"),
-            Listing::PanicsAsync => Box::pin(async { panic!("models panicked while polled") }),
+            Listing::Lists => catalog(),
+            Listing::ListsAfter(first) => catalog_after(first),
+            Listing::PanicsSync => panic!("catalog panicked"),
         }
     }
 

@@ -135,7 +135,7 @@ fn a_one_model_map_gives_all_five_roles_that_model() {
     let model = model_named("only", 32_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
-        test_params().with_models(role_map([(ModelRole::Default, model.clone())])),
+        test_params().with_roles(role_map([(ModelRole::Default, model.clone())])),
     );
     assert_eq!(state.refusal(), None);
     let set = state.model_set();
@@ -156,7 +156,7 @@ fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_def
     let strong = model_named("strong-model", 200_000, ThinkingSupport::Always);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
-        test_params().with_models(role_map([
+        test_params().with_roles(role_map([
             (ModelRole::Default, default.clone()),
             (ModelRole::Strong, strong.clone()),
         ])),
@@ -261,7 +261,7 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
     ));
     let state = state_of(
         &prompt,
-        test_params().with_models(role_map([(
+        test_params().with_roles(role_map([(
             ModelRole::Default,
             current_model(32_000, ThinkingSupport::Never),
         )])),
@@ -302,29 +302,21 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
 }
 
 #[test]
-fn a_non_empty_map_without_a_default_entry_leaves_the_roles_empty_and_refuses_the_run() {
+fn first_catalog_entry_fills_default_when_only_strong_is_selected() {
     let strong = model_named("strong-model", 200_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
-        test_params().with_models(role_map([(ModelRole::Strong, strong.clone())])),
+        test_params().with_roles(role_map([(ModelRole::Strong, strong.clone())])),
     );
-    assert!(
-        state.model_set().bindings().is_empty(),
-        "the model set stays empty when the role map has no default"
-    );
-    let notice = refusal(Scenario::new(DECLARES_NOTHING).role_model(ModelRole::Strong, strong));
-    assert_eq!(
-        notice,
-        "the environment cannot satisfy this prompt:\n\
-         - role 'default': requires a model; the caller's role map has no 'default' entry"
-    );
+    assert_eq!(state.default_binding().unwrap().id(), strong.id());
+    assert!(state.refusal().is_none());
 }
 
 #[test]
 fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_required() {
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
-        test_params().with_models(BTreeMap::new()),
+        test_params().with_roles(BTreeMap::new()),
     );
     assert_eq!(state.refusal(), None);
     assert!(state.model_set().bindings().is_empty());
@@ -332,10 +324,7 @@ fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_require
     let trace = declaring("", "return models.infer('ping')").run();
     let error = trace.error();
     assert_eq!(error.code, ErrorCode::ModelRequired, "{error}");
-    assert!(
-        error.to_string().contains("model binding required"),
-        "{error}"
-    );
+    assert_eq!(error.prose, ErrorCode::ModelRequired.prose());
 
     assert_eq!(
         declaring("", "return 'no model needed'").run().text(),

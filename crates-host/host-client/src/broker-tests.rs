@@ -34,8 +34,8 @@ fn request(
     broker.infer(InferenceRequest::prompt(model, "hi"), None)
 }
 
-#[tokio::test]
-async fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
+#[test]
+fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
     let config = Broker::builder()
         .with_role(ModelRole::Default, "google/gemini-2.5-pro")
         .with_role(ModelRole::Fast, "GEMINI/gemini-2.5-pro");
@@ -62,11 +62,9 @@ async fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker(
         Endpoint::from_provider(provider, Some(SecretString::new("dummy").unwrap())).unwrap();
     let broker = config.with_endpoints(vec![remote]).build().unwrap();
     assert_eq!(broker.model_selection().role_models, selection.role_models);
-    assert_eq!(broker.local_catalog(), catalog);
-    assert_eq!(broker.models().await.unwrap(), catalog);
+    assert_eq!(broker.catalog(), catalog);
     let model = broker.model(&id).unwrap();
-    assert_eq!(model.local_catalog(), catalog);
-    assert_eq!(model.models().await.unwrap(), catalog);
+    assert_eq!(model.catalog(), catalog);
 }
 
 #[test]
@@ -142,7 +140,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
         .with_model_info(info.clone());
     let pool = BrokerPool::default();
     let original = pool.prepare(capped.clone(), None).unwrap();
-    let models = original.models().await.unwrap();
+    let models = original.catalog();
     assert_eq!(capped.local_models().unwrap().1, models);
     let profile = models.get(&id).unwrap();
     assert_eq!(profile.context(), NonZeroU32::new(32_768));
@@ -167,7 +165,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
     let fresh = pool.prepare(smaller, Some(&original)).unwrap();
     assert!(!Arc::ptr_eq(&original, &fresh));
     assert_eq!(
-        fresh.models().await.unwrap().get(&id).unwrap().context(),
+        fresh.catalog().get(&id).unwrap().context(),
         NonZeroU32::new(16_384)
     );
     let error = fresh.infer(frozen, None).await.unwrap_err();
@@ -275,7 +273,7 @@ async fn template_verification_follows_the_selected_model_across_local_aliases()
         .prepare(config.with_model_info(info), Some(&original))
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &broker));
-    let models = broker.models().await.unwrap();
+    let models = broker.catalog();
     assert!(models.get(&id).unwrap().controls.verified_template_switch);
     let other = ModelId::new("unsloth", "team/other").unwrap();
     assert!(
@@ -555,10 +553,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     let keyless_remote =
         Model::from_endpoint(endpoint("remote", "https://example.org/v1", None), "m").unwrap();
     let keyless = Broker::builder().with_model(keyless_remote.clone());
-    assert_eq!(
-        keyless.local_models().unwrap().1,
-        keyless_remote.local_catalog()
-    );
+    assert_eq!(keyless.local_models().unwrap().1, keyless_remote.catalog());
     let err = keyless.build().unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "provider_auth");
 

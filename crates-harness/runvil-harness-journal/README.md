@@ -67,15 +67,15 @@ The journal records the model answer the prompt received: validated output in or
 
 Inspection and replay derive the compact summary from the saved model answer. Execution events keep their own positions in the run.
 
-When `session.replay_ready()?` is true, `session.setup_deferred(services, timer)?` can start replay without opening a broker. Fresh runs and forks at record zero need `Session::setup` with a ready broker for discovery.
+Use `session.setup_offline(reason, timer)` to replay without credentials. Model-free work can continue. Live inference or rendering ends the run with `reason` outside Lua’s `pcall`.
 
-Replay restores each recorded `models.available()` result in task order. New queries after the cutoff read the local snapshot from `LiveServices::local_models` or `InferenceBroker::local_catalog`. Both default to an empty catalog.
+Archive manifest version 2 requires a `models` attachment reference. The initial snapshot stores ordered descriptors and selection with ready metadata. Credentials and transport settings stay with the Host. Forks inherit replacement notes before the cut and resolve each snapshot from its owning run. Invalid manifests or missing snapshots fail replay.
 
-After verification the Harness prepares the current broker and catalog once before dispatching live renders or model rounds. A full replay or a continuation using only local queries and tools skips this lookup. If broker or catalog setup fails, the Harness records drops for outstanding requests and returns the error in `RunReport::result`. Lua cannot catch this setup failure. A request left unanswered at the cutoff keeps its ID but uses the current deployment for its live attempt. The new provider can receive earlier conversation content.
+After verification, the Harness commits a changed live snapshot and its control together before releasing pending work. Offline continuations retain the last snapshot. An unanswered request keeps its ID but can use a new role assignment. The new provider can receive earlier conversation content.
 
 With the default private memory filesystem, replay also rebuilds successful tool writes for later calls. A caller-supplied filesystem stays untouched during replay. New work sees the current contents of that filesystem.
 
-If a Pack depends on private state from skipped calls, use `LiveServices::prepare_tool` to restore it or refuse the affected live call. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. Deferred setup uses the same services for both hooks. `RunSetup::live_services` supplies these hooks independently for a ready broker or overrides them for a deferred one. A matching Plugin version alone cannot recreate private state.
+If a Pack depends on private state from skipped calls, use `LiveServices::prepare_tool` to restore it or refuse the affected live call. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. `RunSetup::live_services` supplies both hooks independently of model routing. A matching Plugin version alone cannot recreate private state.
 
 Breakpoints wait for outstanding tool calls, file operations and stop groups across all tasks. Unsafe explicit cutoffs, including positions in a pause's cancellation tail, report nearby safe positions. A safe cutoff describes the record stream. New work sees the current mounts and services. Review external effects before retrying interrupted work or forking before a mutation.
 

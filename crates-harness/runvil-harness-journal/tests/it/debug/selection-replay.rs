@@ -12,14 +12,14 @@ struct SmallBroker {
 }
 
 impl InferenceBroker for SmallBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         let model = ModelDescriptor::new(
             id(FLASH),
             "small",
             NonZeroU32::new(4096),
             ThinkingSupport::Never,
         );
-        Box::pin(std::future::ready(ModelCatalog::new([model])))
+        ModelCatalog::new([model]).unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -122,7 +122,7 @@ async fn a_missing_local_choice_keeps_other_roles_visible() {
             ]));
         let report = program("roles.md", source, setup).run().await.unwrap();
         assert_eq!(report.result.unwrap(), PRO);
-        assert_eq!(current.catalogs.load(Ordering::SeqCst), 0);
+        assert_eq!(current.catalogs.load(Ordering::SeqCst), 1);
         assert!(current.calls.lock().unwrap().is_empty());
     }
 }
@@ -141,34 +141,37 @@ async fn a_prompt_cannot_catch_a_corrupt_recorded_decision() {
         .setup(Arc::new(SmallBroker::default()), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "answered");
-    let records = journal.stored_records(parent.run_id).unwrap();
-    let seq = records
-        .iter()
-        .enumerate()
-        .find_map(|(seq, row)| {
-            (row.record.kind == RecordKind::Answer && row.record.payload.get("Models").is_some())
-                .then_some(seq)
-        })
-        .unwrap();
-    for bad_payload in [
-        json!({"Models": {"resolved": "not-a-descriptor"}}),
-        json!({"Models": {"unknown_variant": []}}),
-    ] {
+    for missing in [true, false] {
         let mut recording = capture.recording();
-        recording.edit_entry(seq, |row| row["payload"] = bad_payload.clone());
-        let err = recording
-            .restore()
-            .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-            .unwrap_err();
-        assert!(
-            matches!(err, runvil_harness_journal::JournalError::Corrupt(_)),
-            "{bad_payload}: {err:?}"
-        );
+        let batch = recording
+            .batches
+            .iter_mut()
+            .find(|b| b.attachments.iter().any(|f| f.group == "models"))
+            .unwrap();
+        if missing {
+            batch.attachments.retain(|f| f.group != "models");
+        } else {
+            let file = batch
+                .attachments
+                .iter_mut()
+                .find(|f| f.group == "models")
+                .unwrap();
+            let mut raw: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
+            let first = raw["descriptors"][0].clone();
+            raw["descriptors"].as_array_mut().unwrap().push(first);
+            file.bytes = serde_json::to_vec(&raw).unwrap();
+        }
+        assert!(matches!(
+            recording
+                .restore()
+                .fork(parent.run_id, ForkPoint::PauseOrEnd, None),
+            Err(runvil_harness_journal::JournalError::Corrupt(_))
+        ));
     }
 }
 
 #[tokio::test]
-async fn prompt_edit_inserting_models_available_in_replayed_prefix_diverges() {
+async fn prompt_edit_inserting_models_available_in_replayed_prefix_replays() {
     let original = "---\nname: edit\ndescription: Constant section\nrunvil: 0\n---\n\n\
         ## Only\n\n```lua\nreturn 'same'\n```\n";
     let edited = "---\nname: edit\ndescription: Constant section\nrunvil: 0\n---\n\n\
@@ -184,11 +187,12 @@ async fn prompt_edit_inserting_models_available_in_replayed_prefix_diverges() {
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
         .unwrap();
     let setup = child.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
-    let error = program("edit.md", edited, setup).run().await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::RecorderFailed);
-    assert!(error.message.contains("replay diverged"), "{error}");
-    let failed = journal.run_info(child.run_id().unwrap()).unwrap();
-    assert_eq!((failed.record_count, failed.replayed_records), (0, 0));
+    let replay = program("edit.md", edited, setup).run().await.unwrap();
+    assert_eq!(replay.result.unwrap(), "same");
+    assert_eq!(
+        journal.records(parent.run_id).unwrap(),
+        journal.records(replay.run_id).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -227,27 +231,21 @@ async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_
         )
         .unwrap();
     let live_broker = SharedBroker::new(PRO, FLASH);
-    let mut services = Resolver::new(&live_broker, false);
-    let pro_only = ModelDescriptor::new(id(PRO), "pro", None, None);
-    let svc = Arc::get_mut(&mut services).unwrap();
-    svc.local.0.role_models.insert(ModelRole::Default, id(PRO));
-    svc.local.0.role_models.insert(ModelRole::Fast, id(FLASH));
-    svc.local.1 = ModelCatalog::new([pro_only]).unwrap();
     let setup = child
-        .setup_deferred(services, Arc::new(FixedTimer))
-        .unwrap();
+        .setup(live_broker, Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([(ModelRole::Fast, id("missing"))]));
     let report = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(report.result.unwrap(), format!("nil:{PRO}:{FLASH}"));
+    assert_eq!(
+        report.result.unwrap_err().code,
+        ErrorCode::RequirementsUnmet
+    );
 }
 
 struct SingleCatalog(ModelDescriptor);
 
 impl InferenceBroker for SingleCatalog {
-    fn local_catalog(&self) -> ModelCatalog {
+    fn catalog(&self) -> ModelCatalog {
         ModelCatalog::new([self.0.clone()]).unwrap()
-    }
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
     fn supports_streaming(&self) -> bool {
         false
@@ -257,7 +255,7 @@ impl InferenceBroker for SingleCatalog {
         _: InferenceRequest,
         _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
-        unreachable!()
+        Box::pin(std::future::ready(InferenceResponse::text("ok", "ok")))
     }
 }
 
@@ -269,7 +267,7 @@ async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after
         models.use(h)\n\
         var.first = h.context\n```\n\n\
         ## Check\n\n```lua\n\
-        local cur = models.current()\n\
+        models.infer('checkpoint')\nlocal cur = models.current()\n\
         local refreshed = models.get(cur)\n\
         return var.first .. ':' .. cur.context .. ':' .. refreshed.context\n```\n";
     let journal = Journal::open(Path::new(":memory:")).unwrap();
@@ -307,6 +305,38 @@ async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after
     .await
     .unwrap();
     assert_eq!(report.result.unwrap(), "131072:32768:32768");
+    let third = journal
+        .fork(report.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let replay = program(
+        "snap.md",
+        source,
+        third.setup_offline(Error::unavailable(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(replay.result.unwrap(), "131072:32768:32768");
+    for omit in [true, false] {
+        let broken = journal
+            .fork(report.run_id, ForkPoint::PauseOrEnd, None)
+            .unwrap();
+        let mut setup = broken.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
+        assert_eq!(setup.controls.len(), 1);
+        if omit {
+            setup.controls.clear();
+        } else {
+            setup.controls[0].0.check += 1;
+        }
+        let error = program("snap.md", source, setup).run().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(
+            journal
+                .records(broken.run_id().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -419,10 +449,10 @@ struct ReplacementBroker {
 }
 
 impl InferenceBroker for ReplacementBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         let model =
             ModelDescriptor::new(id(PRO), "replacement", None, None).with_provider("provider-b");
-        Box::pin(std::future::ready(ModelCatalog::new([model])))
+        ModelCatalog::new([model]).unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -584,6 +614,6 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
             "{value}: {error}"
         );
     }
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 4);
     assert!(broker.calls.lock().unwrap().is_empty());
 }

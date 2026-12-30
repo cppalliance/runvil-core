@@ -72,11 +72,7 @@ fn echo_rounds(lua: &str, replies: Vec<EffectAnswer>) -> (Scenario, SentLog) {
 /// `after` must name a round recorded earlier in the log.
 #[track_caller]
 fn assert_rebuilds(trace: &Trace, sent: &[Sent]) {
-    let non_models: Vec<_> = trace
-        .effects()
-        .iter()
-        .filter(|(effect, _)| !matches!(effect, EffectRecord::Models(_)))
-        .collect();
+    let non_models: Vec<_> = trace.effects().iter().collect();
     let (render, rest) = non_models.split_first().expect("the run issues effects");
     assert!(
         matches!(render.0, EffectRecord::Render { .. }),

@@ -146,12 +146,7 @@ fn models_infer_without_a_caller_model_errors() {
     let source = PromptSource::new().section("Only", "return models.infer('ping')");
     let trace = Scenario::new(source.build()).run();
     let error = trace.error();
-    assert!(
-        error
-            .to_string()
-            .contains("model binding required for section Only"),
-        "the error must name the section: {error}"
-    );
+    assert_eq!(error.prose, runvil_types::ErrorCode::ModelRequired.prose());
 }
 
 #[test]

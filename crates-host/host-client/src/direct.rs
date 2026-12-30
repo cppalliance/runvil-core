@@ -1729,12 +1729,8 @@ impl InferenceBroker for Model {
         clippy::expect_used,
         reason = "catalog construction rejects only duplicate model IDs"
     )]
-    fn local_catalog(&self) -> ModelCatalog {
+    fn catalog(&self) -> ModelCatalog {
         ModelCatalog::new([self.model_info().clone()]).expect("a single model has a unique ID")
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {

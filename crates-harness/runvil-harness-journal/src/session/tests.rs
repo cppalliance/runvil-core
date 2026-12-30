@@ -63,7 +63,20 @@ fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
             })
             .collect(),
         records,
-        stops,
+        models: None,
+        controls: stops
+            .into_iter()
+            .map(|s| {
+                (
+                    runvil_harness::harness::ControlPoint {
+                        after: s.after,
+                        at: s.at,
+                        check: s.check,
+                    },
+                    runvil_harness::harness::Control::Stop(s.reached),
+                )
+            })
+            .collect(),
     });
     Session::new(Db::memory(), launch(), selection)
 }
@@ -149,7 +162,7 @@ fn record(kind: RecordKind, task_seq: u32, id: u64, payload: Value) -> Record {
 fn cancellation_survives_without_a_following_record_and_reads_legacy_zero_checks() {
     let saved = json!({"cancel":{"after":0,"checks_done":0,"at":"waiting"}});
     let point = super::inputs(&[], &saved).unwrap().cancel.unwrap();
-    assert_eq!(point.checks_done, 0);
+    assert_eq!(point.check, 0);
     let old = Stored {
         record: record(RecordKind::Answer, 1, 1, json!("Dropped")),
         answer: Some(json!({"cancel":{"after":0,"check":0,"at":"waiting"}})),
@@ -655,7 +668,7 @@ impl RecordObserver for EndCounter {
 struct ReplyBroker;
 
 impl InferenceBroker for ReplyBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", "stub-model").unwrap(),
@@ -663,7 +676,7 @@ impl InferenceBroker for ReplyBroker {
             window,
             ThinkingSupport::Never,
         )]);
-        Box::pin(async move { catalog })
+        catalog.unwrap()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -684,8 +697,8 @@ struct PendingChatBroker {
 }
 
 impl InferenceBroker for PendingChatBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        ReplyBroker.models()
+    fn catalog(&self) -> ModelCatalog {
+        ReplyBroker.catalog()
     }
 
     fn supports_streaming(&self) -> bool {

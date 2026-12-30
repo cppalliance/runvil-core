@@ -83,7 +83,8 @@ struct SharedState {
     /// The run's `started_at` rendered as RFC 3339, stamped into every
     /// section's `sys.when`.
     when: Arc<str>,
-    resumed: bool,
+    minimum: BTreeMap<ModelRole, NonZeroU32>,
+
     /// Test-only: installs the raw `tools.call_as_model` shim in every
     /// section VM, so a fixture section can yield one model-issued
     /// `tool_call` at the scheduler's dispatch arm without going through a
@@ -231,12 +232,17 @@ impl ChainState {
     /// Builds the run's shared state and the root chain's state for one
     /// run of `prompt` over `params`, which it consumes.
     #[must_use]
+    #[cfg(test)]
     pub(super) fn root(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Self {
-        let resumed = params.deferred_models;
-        let mut requirements = Requirements {
-            resumed,
-            ..Requirements::default()
-        };
+        Self::prepare(prompt, args, params).0
+    }
+
+    pub(super) fn prepare(
+        prompt: Arc<Prompt>,
+        args: &str,
+        params: RunParams,
+    ) -> (Self, super::scheduler::models::Snapshot) {
+        let mut requirements = Requirements::default();
         // Rebinding a role must still satisfy every linked prompt's window.
         for source in std::iter::once(&prompt).chain(prompt.linked()) {
             for role in ModelRole::ALL {
@@ -265,8 +271,15 @@ impl ChainState {
             let state = PromptState::build(Arc::clone(linked), true, &params, &mut requirements);
             prompts.insert(linked.file().to_owned(), Arc::new(state));
         }
+        let minimum = requirements.minimum.clone();
         let (args, refusal) = match runvil_prompt::detail::accept_args(&own.prompt, args) {
-            Ok(args) => (Arc::new(args), requirements.refusal(&params)),
+            Ok(args) => (
+                Arc::new(args),
+                params
+                    .selection_error
+                    .clone()
+                    .or_else(|| requirements.refusal(&params)),
+            ),
             Err(error) => (empty_args(), Some(error)),
         };
         let cancel = params.cancel.child();
@@ -277,29 +290,37 @@ impl ChainState {
             TaskId::from(ChainId::root()),
             params.report_debug,
         ));
-        Self {
-            shared: Arc::new(SharedState {
-                prompts,
-                nonce: GuardNonce::from_seed(&params.seed),
-                lua_random: LuaRandom::from_seed(&params.seed),
-                vfs: params.vfs,
-                limits: params.limits,
-                events,
-                cancel,
-                refusal,
-                when: Arc::from(params.started_at.to_rfc3339()),
-                resumed,
-                #[cfg(test)]
-                raw_shims: false,
-            }),
-            prompt: own,
-            store: Some(ChainStore::new(ChainId::root())),
-            reporting: ReportingHandles {
-                emitter,
-                turns: Arc::new(AtomicU32::new(0)),
+        let initial = super::scheduler::models::Snapshot {
+            catalog: params.catalog,
+            roles: params.models,
+        };
+        (
+            Self {
+                shared: Arc::new(SharedState {
+                    prompts,
+                    nonce: GuardNonce::from_seed(&params.seed),
+                    lua_random: LuaRandom::from_seed(&params.seed),
+                    vfs: params.vfs,
+                    limits: params.limits,
+                    events,
+                    cancel,
+                    refusal,
+                    when: Arc::from(params.started_at.to_rfc3339()),
+                    minimum,
+
+                    #[cfg(test)]
+                    raw_shims: false,
+                }),
+                prompt: own,
+                store: Some(ChainStore::new(ChainId::root())),
+                reporting: ReportingHandles {
+                    emitter,
+                    turns: Arc::new(AtomicU32::new(0)),
+                },
+                args,
             },
-            args,
-        }
+            initial,
+        )
     }
 
     /// The run-wide state, for a test hook that writes it.
@@ -480,6 +501,7 @@ impl ChainState {
     /// The binding of the `default` role in the model set of the prompt
     /// this chain runs: the model a chain that starts that prompt starts
     /// on. It is `None` when the caller supplied no model.
+    #[cfg(test)]
     pub(super) fn default_binding(&self) -> Option<&ModelBinding> {
         self.prompt.model_set.binding(ModelRole::Default.as_str())
     }
@@ -490,11 +512,6 @@ impl ChainState {
         &self.prompt.model_set
     }
 
-    /// Whether startup role checks were deferred for replay/continuation.
-    pub(super) fn resumed(&self) -> bool {
-        self.shared.resumed
-    }
-
     /// The prompt's base binding for `role` (carrying its declared thinking
     /// and minimum-context requirements even when startup had no models).
     pub(super) fn role_base(&self, role: ModelRole) -> ModelBinding {
@@ -503,7 +520,7 @@ impl ChainState {
         }
         let declared = self.prompt.prompt.frontmatter().role_requirements(role);
         let thinking = declared.and_then(RoleRequirements::thinking);
-        let minimum = declared.and_then(RoleRequirements::min_context);
+        let minimum = self.shared.minimum.get(&role).copied();
         ModelBinding::anonymous(role, thinking).with_minimum_context(minimum)
     }
 
@@ -622,7 +639,7 @@ impl fmt::Debug for SharedState {
             .field("cancel", &self.cancel)
             .field("refusal", &self.refusal)
             .field("when", &self.when)
-            .field("resumed", &self.resumed)
+            .field("minimum", &self.minimum)
             .finish()
     }
 }
@@ -645,7 +662,6 @@ impl fmt::Debug for PromptState {
 /// visited in location order. Only the first declaration sets the location.
 #[derive(Default)]
 struct Requirements {
-    resumed: bool,
     minimum: BTreeMap<ModelRole, NonZeroU32>,
     first: Option<(Arc<Prompt>, &'static str)>,
     reported: BTreeSet<PackId>,
@@ -695,7 +711,7 @@ impl Requirements {
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
         let default = params.models.get(&ModelRole::Default);
-        if default.is_none() && !self.resumed {
+        if default.is_none() {
             return set;
         }
         for role in ModelRole::ALL {
@@ -717,10 +733,6 @@ impl Requirements {
                 info.context(),
             )
             .with_catalog_info(info.clone());
-            if self.resumed {
-                set.push(binding.with_minimum_context(required_window));
-                continue;
-            }
             let mut gap = |reason: fmt::Arguments<'_>| {
                 self.first
                     .get_or_insert_with(|| (Arc::clone(prompt), "models"));
@@ -793,10 +805,7 @@ impl Requirements {
                 );
             }
         }
-        let unbound = !self.resumed
-            && !params.models.is_empty()
-            && !params.models.contains_key(&ModelRole::Default);
-        if self.first.is_none() && self.unavailable.is_empty() && reserved.is_empty() && !unbound {
+        if self.first.is_none() && self.unavailable.is_empty() && reserved.is_empty() {
             return None;
         }
         let mut notice = String::from("the environment cannot satisfy this prompt:");
@@ -809,11 +818,6 @@ impl Requirements {
                  which the Engine reserves"
             );
         }
-        if unbound {
-            notice.push_str(
-                "\n- role 'default': requires a model; the caller's role map has no 'default' entry",
-            );
-        }
         notice.push_str(&self.models);
         let mut error = Error::from_text(ErrorCode::RequirementsUnmet, notice);
         if !self.reported.is_empty() {
@@ -823,7 +827,7 @@ impl Requirements {
                 "packs_unavailable"
             };
             error.facts.insert(ErrorFact::Reason, reason.into());
-        } else if unbound || !self.models.is_empty() {
+        } else if !self.models.is_empty() {
             error
                 .facts
                 .insert(ErrorFact::Reason, "model_requirements".into());

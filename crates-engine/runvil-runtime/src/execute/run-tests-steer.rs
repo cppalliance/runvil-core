@@ -320,6 +320,12 @@ fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_requ
         "the first round renders its offers before it goes out: {effect:?}"
     );
     let _ = run.deliver("mid-render".to_owned());
+    let replacement = crate::test_support::scenario::test_model("after-steering");
+    run.set_models(
+        runvil_types::ModelCatalog::new([replacement.clone()]).unwrap(),
+        runvil_types::ModelSelection::default(),
+    )
+    .unwrap();
     let waiting = run.step_past_renders();
     assert!(
         waiting.effects.is_empty() && waiting.withdrawn.is_empty(),
@@ -330,6 +336,7 @@ fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_requ
     run.resume(render, pass_through(&effect));
     let next = run.step_past_renders();
     let (round, effect) = next.only_round();
+    assert!(matches!(effect, Effect::Chat { binding, .. } if binding.id() == replacement.id()));
     assert_eq!(
         last_sent(effect),
         format!("hi\n\n{}", arrived(MAIN_LINE, "mid-render"))

@@ -9,8 +9,8 @@ use runvil_types::Error;
 use super::{DriveError, RunControl, differs, differs_error, place};
 use crate::harness::{RunReport, RunSetup};
 use crate::recorder::{
-    CancelAt, FileObservation, Record, RecordDetail, RecordKind, RunId, RunMeta, StopAt, StopCheck,
-    make_recorder_error, refused,
+    Control, ControlPoint, FileObservation, Record, RecordDetail, RecordKind, RunId, RunMeta,
+    StopAt, StopCheck, make_recorder_error, refused,
 };
 
 pub(crate) struct CommitLog<'a> {
@@ -19,7 +19,7 @@ pub(crate) struct CommitLog<'a> {
     appended: u64,
     checks: u32,
     cancel_seen: bool,
-    stops: &'a [StopAt],
+    controls: &'a [(ControlPoint, Control)],
 }
 
 enum Evidence<'a> {
@@ -37,7 +37,7 @@ impl<'a> CommitLog<'a> {
             appended: 0,
             checks: 0,
             cancel_seen: false,
-            stops: &setup.stops,
+            controls: &setup.controls,
         })
     }
 
@@ -53,6 +53,7 @@ impl<'a> CommitLog<'a> {
         // A cut can be inside this step. Preserve individual comparisons
         // for the whole step and notify observers at the original positions.
         if events.len() < 2
+            || !self.controls.is_empty()
             || self.setup.observer.is_some()
             || self
                 .setup
@@ -129,6 +130,9 @@ impl<'a> CommitLog<'a> {
     }
 
     fn append(&mut self, record: &Record, evidence: Evidence<'_>) -> Result<(), DriveError> {
+        if self.blocked() && !self.cancel_seen && self.next_stop().is_none() {
+            return Err(self.missed());
+        }
         let recorder = &self.setup.recorder;
         let event = match evidence {
             Evidence::Event(event) => {
@@ -176,11 +180,19 @@ impl<'a> CommitLog<'a> {
     }
 
     pub(super) fn next_stop(&self) -> Option<StopAt> {
-        self.stops.first().copied()
+        let (point, Control::Stop(reached)) = self.controls.first()? else {
+            return None;
+        };
+        Some(StopAt {
+            after: point.after,
+            check: point.check,
+            at: point.at,
+            reached: *reached,
+        })
     }
 
     pub(super) fn replayed(&mut self, here: StopAt) -> Result<Option<StopAt>, DriveError> {
-        let Some((&next, remaining)) = self.stops.split_first() else {
+        let Some(next) = self.next_stop() else {
             return Ok(None);
         };
         if (next.after, next.check) > (here.after, here.check) {
@@ -189,31 +201,77 @@ impl<'a> CommitLog<'a> {
         if (next.after, next.check, next.at) != (here.after, here.check, here.at) {
             return Err(differs(next, &place(here)));
         }
-        self.stops = remaining;
+        self.controls = &self.controls[1..];
         Ok(Some(next))
     }
 
     pub(super) fn stop(&self, stop: StopAt) -> Result<(), DriveError> {
         self.setup
             .recorder
-            .record_stop(self.run_id, stop)
+            .record_control(
+                self.run_id,
+                ControlPoint {
+                    after: stop.after,
+                    check: stop.check,
+                    at: stop.at,
+                },
+                &Control::Stop(stop.reached),
+            )
             .map_err(|e| self.refusal(e))?;
         self.setup.notify(|o| o.on_stop(self.run_id, stop));
         Ok(())
     }
 
-    pub(crate) fn cancel_point(&self, at: StopCheck) -> CancelAt {
-        CancelAt {
+    pub(super) fn blocked(&self) -> bool {
+        self.controls
+            .first()
+            .is_some_and(|(p, _)| p.after <= self.appended)
+    }
+    pub(super) fn missed(&self) -> DriveError {
+        DriveError::Diverged(refused(
+            self.run_id,
+            make_recorder_error("unreached or wrong-phase control"),
+        ))
+    }
+    pub(super) fn remaining(&self) -> bool {
+        !self.controls.is_empty()
+    }
+    pub(crate) fn take_cancel(&mut self, p: ControlPoint) -> bool {
+        if matches!(self.controls.first(),Some((next,Control::Cancel)) if *next==p) {
+            self.controls = &self.controls[1..];
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn take_catalog(&mut self, p: ControlPoint) -> Option<&'a Control> {
+        let (next, c @ Control::Catalog(..)) = self.controls.first()? else {
+            return None;
+        };
+        if *next != p {
+            return None;
+        }
+        self.controls = &self.controls[1..];
+        Some(c)
+    }
+    pub(super) fn catalog(&self, p: ControlPoint, c: &Control) -> Result<(), DriveError> {
+        self.setup
+            .recorder
+            .record_control(self.run_id, p, c)
+            .map_err(|e| self.refusal(e))
+    }
+    pub(crate) fn point(&self, at: StopCheck) -> ControlPoint {
+        ControlPoint {
             after: self.appended,
-            checks_done: self.checks,
+            check: self.checks,
             at,
         }
     }
 
-    pub(crate) fn record_cancel(&mut self, point: CancelAt) -> Result<(), DriveError> {
+    pub(crate) fn record_cancel(&mut self, point: ControlPoint) -> Result<(), DriveError> {
         self.setup
             .recorder
-            .record_cancel(self.run_id, point)
+            .record_control(self.run_id, point, &Control::Cancel)
             .map_err(|e| self.refusal(e))?;
         self.cancel_seen = true;
         Ok(())
@@ -230,12 +288,8 @@ impl<'a> CommitLog<'a> {
             return Ok(true);
         }
         let canceled = control.cancel.is_canceled();
-        let point = self.cancel_point(at);
-        let replay = self
-            .setup
-            .history
-            .as_ref()
-            .is_some_and(|h| h.cancel_at(point, canceled));
+        let point = self.point(at);
+        let replay = self.take_cancel(point);
         if canceled || replay {
             control.cancel();
             self.record_cancel(point)?;
@@ -256,6 +310,9 @@ impl<'a> CommitLog<'a> {
                 Some(error) => refusal.with_cause(error),
                 None => refusal,
             }));
+        }
+        if !canceled && self.remaining() {
+            return Err(self.missed());
         }
         Ok(())
     }

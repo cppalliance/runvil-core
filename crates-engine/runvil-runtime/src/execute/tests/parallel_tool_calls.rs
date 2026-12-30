@@ -58,21 +58,6 @@ fn step_past_renders(run: &mut Run) -> (Vec<(EffectId, Effect)>, Vec<EffectId>) 
             if matches!(effect, Effect::Render { .. }) {
                 run.resume(id, pass_through(&effect));
                 rendered = true;
-            } else if let Effect::Models(query) = &effect {
-                let info = super::models_loop::loop_models()
-                    .binding("default")
-                    .expect("default")
-                    .render_info();
-                let answer = match query {
-                    crate::execute::ModelQuery::List { .. } => {
-                        crate::execute::ModelQueryAnswer::List(vec![info])
-                    }
-                    crate::execute::ModelQuery::Resolve { .. } => {
-                        crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(info)))
-                    }
-                };
-                run.resume(id, EffectAnswer::Models(answer));
-                rendered = true;
             } else {
                 effects.push((id, effect));
             }
@@ -83,39 +68,8 @@ fn step_past_renders(run: &mut Run) -> (Vec<(EffectId, Effect)>, Vec<EffectId>) 
     }
 }
 
-/// Steps `run` past any `Effect::Models` queries, returning the step's
-/// remaining effects and events.
 fn pending_run(run: &mut Run) -> (Vec<(EffectId, Effect)>, Vec<Event>) {
-    let mut all_events = Vec::new();
-    let mut all_effects = Vec::new();
-    loop {
-        let (effects, events) = pending(run.step());
-        all_events.extend(events);
-        let mut answered = false;
-        for (id, effect) in effects {
-            if let Effect::Models(query) = &effect {
-                let info = super::models_loop::loop_models()
-                    .binding("default")
-                    .expect("default")
-                    .render_info();
-                let answer = match query {
-                    crate::execute::ModelQuery::List { .. } => {
-                        crate::execute::ModelQueryAnswer::List(vec![info])
-                    }
-                    crate::execute::ModelQuery::Resolve { .. } => {
-                        crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(info)))
-                    }
-                };
-                run.resume(id, EffectAnswer::Models(answer));
-                answered = true;
-            } else {
-                all_effects.push((id, effect));
-            }
-        }
-        if !answered {
-            return (all_effects, all_events);
-        }
-    }
+    pending(run.step())
 }
 
 /// A round requesting every `(id, name, arguments)` call, in order.

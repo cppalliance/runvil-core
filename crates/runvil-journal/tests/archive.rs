@@ -413,9 +413,13 @@ fn inspection_and_incompatible_opens_preserve_the_original_file() -> Test {
     for (name, sql) in [
         ("foreign", "CREATE TABLE foreign_data(id INTEGER)"),
         ("version", "PRAGMA user_version=99"),
+        ("previous", "PRAGMA user_version=2"),
         ("application", "PRAGMA application_id=12"),
     ] {
         let foreign = dir.path().join(name);
+        if name == "previous" {
+            drop(SqliteJournal::open_or_create(&foreign)?);
+        }
         rusqlite::Connection::open(&foreign)?.execute_batch(sql)?;
         let original = fs::read(&foreign).expect("read foreign file");
         assert!(matches!(

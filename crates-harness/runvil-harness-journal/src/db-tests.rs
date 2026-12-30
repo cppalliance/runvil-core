@@ -50,7 +50,7 @@ impl Drop for TempDir {
 
 fn manifest() -> Value {
     json!({
-        "version": 1, "entry": "entry.md", "ready": false,
+        "version": 2, "entry": "entry.md", "ready": false,
         "sources": {
             "entry.md": "\u{feff}---\r\nname: main\n---\r\nbody \t \n",
             "lib/child.md": "ÃŸ\r\n\n",
@@ -287,7 +287,7 @@ fn invalid_graph_rejects_admission_and_setup_preserves_original_sources() {
     let db = Db::memory();
     let mut initial = manifest();
     for (field, bad) in [
-        ("version", json!(2)),
+        ("version", json!(1)),
         ("ready", json!("true")),
         ("entry", json!("missing.md")),
         ("sources", json!({"entry.md":1})),
@@ -312,6 +312,7 @@ fn invalid_graph_rejects_admission_and_setup_preserves_original_sources() {
         view.attachments("sources").unwrap()
     };
     assert_eq!(sources.len(), 3);
+    initial["models"] = json!(1);
     initial["ready"] = json!(true);
     initial["packs"] = json!({"plugins": [], "roster": [], "preludes": [], "tools": []});
     let mut fields = initial.clone();
@@ -331,6 +332,7 @@ fn invalid_graph_rejects_admission_and_setup_preserves_original_sources() {
     drop(writer);
     replacement["actual_cutoff"] = json!(0);
     let child = start(&db, &replacement, fork(&db, run, 0)).unwrap().id();
+    replacement["models"] = json!(child);
     assert_eq!(db.manifest(child).unwrap().unwrap(), replacement);
     assert_eq!(db.manifest(run).unwrap().unwrap(), initial);
     assert_eq!(db.list_runs().unwrap().len(), 2);
@@ -628,6 +630,7 @@ fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     setup["sources"] = json!({
         "entry.md": "---\nname: entry\ndescription: Append\nrunvil: 0\n---\n\n## Run\n\n```lua\nstore.write('private', 'saved')\nreturn 'ok'\n```\n"
     });
+    setup["models"] = json!(1);
     setup["ready"] = json!(true);
     setup["agent"] = Value::Null;
     setup["config"] = json!({

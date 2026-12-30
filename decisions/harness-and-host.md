@@ -68,7 +68,7 @@ The Host supplies linked prompts rather than making the parser depend on a files
 
 `RunSetup::new(recorder, broker, timer)` starts a ready run. A session pairs its own recorder and history through `session.setup(broker, timer)` and supplies arguments, seed and stop notes. Custom integrations pass `Recording::paired(recorder, history)` to `RunSetup::restored(recording, source, timer)`. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
 
-When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A fresh run or a fork at record zero needs a ready broker for discovery. Replay fails if recorded work or stops lack their setup.
+Use `session.setup_offline(reason, timer)` for offline execution or full playback without credentials. Agent resolves credentials eagerly for live work. A setup failure stops fresh live startup. For a continuation, Agent passes the error to offline setup so prefix breakpoints and tool-only work can still succeed. Tool permissions and search resources remain independent of model routing.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -88,7 +88,7 @@ The Host chooses where the files of a run's tool calls are stored, because the E
 
 `let report = harness.run().await?;` checks the version of a raw graph before starting history, opening a recording or consulting services. A version error returns directly so an invalid graph cannot interrupt an existing recording. The call propagates `RecorderFailed` if the recorder or history refuses the run, including a replay mismatch. Otherwise the Host receives a `RunReport` with `run_id`, `result` and `unread`.
 
-`let text = report.result?;` extracts the final text or propagates the error that ended the run. Recording starts before live model discovery, so a failed catalog lookup can itself be a recorded result. A replayed model failure reaches the prompt just like a live failure. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause.
+`let text = report.result?;` extracts the final text or propagates the error that ended the run. A replayed model failure reaches the prompt just like a live failure. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause.
 
 ### The Harness draws each run's seed from the operating system
 
@@ -108,7 +108,7 @@ The Harness waits for readiness before stepping. Only the Pack knows how long it
 
 The Harness records the typed request before dispatch and the answer before resuming the Engine. The journal checks the task, sequence number, request kind and contents. The Engine assigns effect IDs in issue order, so requests and answers must match the recorded IDs even when identical calls finish out of order. A live answer can then refer directly to a request in the parent.
 
-Model observations (`models.available`, `models.get`, `models.use`, `models.current` and `models.loop` pre-round resolution) are recorded as `Effect::Models` requests and `EffectAnswer::Models` answers in each task's order. For a model request the journal checks the role when present, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
+Catalog reads are local, so unused reads leave replay unchanged. For a model request the journal checks the requested role or exact server and model ID, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
 
 During replay the Harness holds outstanding requests as data, keyed by effect ID. It consumes recorded answers and nested file requests at their absolute positions. Recorded inbox batches enter at their release points. New Host messages wait for live execution. Cancellation can interrupt replay. If the next action cannot occur, the driver reports the mismatch at that position.
 
@@ -140,19 +140,19 @@ A `Step::Pending` with an empty effect list, while every earlier effect is answe
 
 When the main chain, the run's root task, waits on its inbox of sent messages, `Step::Pending` sets `waiting_for_input`, and the loop waits for a `RunControl::send` or a cancel. The same applies to a run whose `has_user` is `false`, since a Host may still call `RunControl::send` from code.
 
-### Fresh runs discover models before startup, and replay restores catalog observations
+### Archive the catalog before the first step
 
-The Harness inherits the broker's roles. `RunSetup::role_model` edits one binding. `RunSetup::role_models` replaces all roles, including earlier edits, so an empty map explicitly clears them. The same edits apply to local replay choices and deferred live choices.
+The Harness inherits the broker's roles. `RunSetup::role_model` edits one binding. `RunSetup::role_models` replaces all roles, including earlier edits, so an empty map explicitly clears them.
 
-For ordinary startup the Harness awaits `models()` until the broker answers or the Host cancels. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives the role map for startup validation and queries runtime model information through `Effect::Models`.
+For fresh runs and zero-record forks the Harness reads `InferenceBroker::catalog()` synchronously and archives the ordered descriptors and selection with ready metadata. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`.
 
-With prepared history the Harness takes a local snapshot from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. An explicitly assigned role absent from the local catalog resolves to `None` rather than substituting `default`. Recorded `Effect::Models` answers replay verbatim so a catalog change cannot redirect a recorded branch. New queries after the cutoff use the local snapshot.
+Replay starts from archived inputs. Stops, cancellation and catalog replacements share an ordered control stream. Each checkpoint identifies the accepted record count, checks since that record and phase. Order breaks ties even when steps emit zero records. A cut excludes notes at the cut. Only stops split drop groups. The adapter resolves snapshot attachments through the ancestor that owns them. Historical replacements update the Engine without releasing work.
 
-### Prepare the broker and catalog before model dispatch
+### Bind live requests at dispatch
 
-Fresh runs use the broker and catalog prepared at startup. After verified replay the Harness waits until a live render or round needs a model. It takes the supplied broker or awaits `LiveServices::resolve_broker()`, then lists models once. Live renders and rounds share the resulting selection and catalog. A full replay or a continuation using only local queries and tools skips this preparation.
+A step can cross the cut. Publish the verified prefix and commit the remaining records once with their original IDs. Hold pending work until the next safe checkpoint. Verify all inherited answers and controls before live polling or dispatch. If the live catalog or selection differs, validate it and commit the replacement and snapshot together before applying it. A failed verification or commit stops dispatch. Offline work retains the last snapshot. Completed playback ends without replacement.
 
-Pending requests remain subject to steering while preparation runs. A stop or message can interrupt the wait. A later request can continue the same lookup. The Harness checks cancellation again after preparation. If broker or catalog setup fails, it records drops for outstanding requests and ends the run with the error in `RunReport::result` before inference. This failure occurs outside Lua, so `pcall` cannot catch it.
+A recorded answer always wins. Keep the issued binding in history and record actual dispatch separately. Recheck unanswered requests synchronously before dispatch. When routing is unavailable, live chat or render work ends the run with the supplied error outside `pcall`. The Harness drops outstanding work and records `Dropped` answers.
 
 Each live request binds just the role it needs. If `fast` now selects a different model, that model answers the next `fast` request, including one left unanswered at the cutoff. A catalog handle keeps the exact ID Lua selected from the list it saw. The Harness checks the role's requirements and requested options against the current deployment. A loop request must fit its current input allowance as issued. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
 
@@ -194,7 +194,7 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 ## Recording is part of execution
 
-Pair the recorder and history for one execution. Startup and deferred readiness checks precede opening the recording. A refusal has a run ID only after the recorder accepts the start. `RunRecorder` calls and `RunHistory::prepared` complete synchronously. The Harness counts accepted records and control checks for both replay and live work.
+Pair the recorder and history for one execution. Startup checks precede opening the recording. A refusal has a run ID only after the recorder accepts the start. `RunRecorder` calls and `RunHistory::prepared` complete synchronously. The Harness counts accepted records and control checks for both replay and live work.
 
 Each request, answer or Host inbox input arrives with its borrowed evidence in `append_detailed`, so overlapping runs and out-of-order answers cannot exchange details. Wrappers must forward that evidence. A nested file position counts all records from zero. A copied receipt uses that position to retain the original observation without reading the file again.
 
@@ -218,7 +218,7 @@ Events report progress rather than steering Engine execution. The Harness can st
 
 ### `RunMeta` identifies the logical start
 
-`begin_run` receives `seed` and `started_at` and returns a `RunId` for later records. Each journaled fork has its own wall times and the parent's logical start. The journal saves the actual parsed sources when the row opens and marks setup ready after Pack preparation, before the first Engine step. Replay restores limits and user access. The current setup determines model selection, role assignments and the catalog.
+`begin_run` receives `seed` and `started_at` and returns a `RunId` for later records. Each journaled fork has its own wall times and the parent's logical start. The journal saves the actual parsed sources when the row opens and marks setup ready after Pack preparation, before the first Engine step. Replay restores limits and user access. The archive supplies the initial catalog and selection, including role assignments.
 
 ### Recorded JSON reads back as the identical value
 

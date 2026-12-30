@@ -106,4 +106,4 @@ runvil replay 1 digest.md --until-after Summarize
 
 The revised `Format` section can reuse the saved summaries offline. If you add a model call there, it uses the current assignment for its role. Check the new provider before continuing: a new request can send it earlier conversation content. Inspect the answer for the provider, requested model and any name the service reported.
 
-Replay checks the recorded choices and requests. Changing a worker's prompt or requested effort can stop replay before `Format`. `models.available()` returns its recorded list during replay. A new query after the cutoff sees today's local list, which can be empty. Forking at record zero runs every action again, including writes.
+Changing a worker’s prompt or requested effort can stop replay before `Format`. Adding an unused `models.available()` lookup is safe: it reads the saved catalog locally. Offline, that list stays available even when you cannot send a new request. For a live review, call `models.current()` to check the current assignment instead of trusting a handle saved in `Summarize`. Forking at record zero runs every action again, including writes.

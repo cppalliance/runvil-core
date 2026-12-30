@@ -386,9 +386,6 @@ pub(super) struct Chain {
     pub(super) concurrency: NonZeroUsize,
     /// The provider's token counts for the chain's `chat` rounds.
     pub(super) anchor: ChatAnchor,
-    /// The resolved binding for the current in-progress `models.loop` round
-    /// (retained across inbox-steering and compaction retries of that round).
-    pub(super) round_binding: Option<ModelBinding>,
 }
 
 impl fmt::Debug for Chain {
@@ -732,7 +729,6 @@ impl Chain {
             call_depth: CallDepth::ROOT,
             concurrency,
             anchor: ChatAnchor::default(),
-            round_binding: None,
         }
     }
 }
@@ -938,7 +934,6 @@ impl Scheduler {
             call_depth,
             concurrency,
             anchor: ChatAnchor::default(),
-            round_binding: None,
         })
     }
 
@@ -956,7 +951,7 @@ impl Scheduler {
         let id = self.start_chain(
             ChainId::root(),
             self.ctx.clone(),
-            self.ctx.default_binding().cloned(),
+            self.models.default_for(&self.ctx),
             Arc::new(access),
             SectionPos::top(SectionIndex::FIRST),
             ChainKind::Root,

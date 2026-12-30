@@ -47,13 +47,6 @@ fn except_model(current: &Value, saved: &Value) -> bool {
     fields(current, saved, &["model"], |_, a, b| a == b)
 }
 
-fn selection(key: &str, current: &Value, saved: &Value) -> bool {
-    // Lua gives a catalog handle a server/name label. Its deployment can
-    // change, but switching to or between named roles changes the request.
-    let catalog = |alias: &Value| alias.as_str().is_some_and(|name| name.contains('/'));
-    current == saved || (key == "alias" && catalog(current) && catalog(saved))
-}
-
 fn tool_call(current: &Value, saved: &Value, omit: &[&str]) -> bool {
     fields(current, saved, omit, |key, a, b| match key {
         "origin" => except_model(a, b),
@@ -64,8 +57,7 @@ fn tool_call(current: &Value, saved: &Value, omit: &[&str]) -> bool {
 pub(crate) fn matches_payload(kind: RecordKind, current: &Value, saved: &Value) -> bool {
     match kind {
         RecordKind::Effect => fields(current, saved, &[], |key, a, b| match key {
-            "Chat" => fields(a, b, &["effective"], selection),
-            "Render" => fields(a, b, &[], selection),
+            "Chat" => fields(a, b, &["effective"], |_, x, y| x == y),
             "ToolCall" => tool_call(a, b, &[]),
             _ => a == b,
         }),
@@ -100,7 +92,12 @@ fn bound_request(current: &Value, saved: &Value) -> bool {
         "render_info",
     ];
     fields(current, saved, &[], |key, a, b| match key {
-        "binding" => fields(a, b, DEPLOYMENT, selection),
+        "binding" => {
+            let role = runvil_types::ModelRole::ALL
+                .into_iter()
+                .any(|role| a.get("alias").and_then(Value::as_str) == Some(role.as_str()));
+            (role || a.get("id") == b.get("id")) && fields(a, b, DEPLOYMENT, |_, x, y| x == y)
+        }
         _ => a == b,
     })
 }

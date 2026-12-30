@@ -272,27 +272,6 @@ fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carr
             let value = args["value"].as_str().unwrap_or_default();
             EffectAnswer::ToolCall(Ok(ToolOutput::trusted(format!("echoed: {value}"))))
         }
-        Effect::Models(query) => {
-            let models = loop_models();
-            EffectAnswer::Models(match query {
-                crate::execute::ModelQuery::List { .. } => {
-                    crate::execute::ModelQueryAnswer::List(vec![
-                        models.binding("default").unwrap().render_info(),
-                        models.binding("strong").unwrap().render_info(),
-                    ])
-                }
-                crate::execute::ModelQuery::Resolve { target, .. } => {
-                    let info = match target {
-                        crate::execute::ModelTarget::Role(role) => models
-                            .binding(role.as_str())
-                            .or_else(|| models.binding("default"))
-                            .map(runvil_types::ModelBinding::render_info),
-                        crate::execute::ModelTarget::Id(_) => None,
-                    };
-                    crate::execute::ModelQueryAnswer::Resolved(info.map(Box::new))
-                }
-            })
-        }
         other => panic!("unexpected effect: {other:?}"),
     });
     assert_eq!(text_of(result), "echoed: script");
@@ -309,4 +288,74 @@ fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carr
         seen_models,
         vec![Some(default_info), Some(strong_info), None]
     );
+}
+
+#[test]
+fn two_clerks_keep_actual_dispatch_across_a_role_switch() {
+    use crate::test_support::scenario::test_model;
+    use runvil_types::{ModelCatalog, ModelSelection};
+    let source = prompt(
+        "",
+        &[
+            (
+                "Main",
+                "return table.concat(tasks.fanout(models.get('fast'), '../Clerk', {'a','b'}), ',')",
+            ),
+            (
+                "Clerk",
+                "tools.offer('tools/echo'); context:user(item); models.loop(); return sys.model",
+            ),
+        ],
+    );
+    let mut run = Scenario::new(source)
+        .current_model(test_model("old"))
+        .offer("echo", echo_tool())
+        .limits(super::scheduler::ceiling(1))
+        .into_rig();
+    let mut turns = 0;
+    let mut tools = Vec::new();
+    loop {
+        let effects = match run.step() {
+            Step::Pending { effects, .. } => effects,
+            Step::Done { result, .. } => {
+                assert_eq!(result.unwrap(), "new,new");
+                break;
+            }
+        };
+        assert!(!effects.is_empty());
+        for issued in effects {
+            let answer = match issued.effect {
+                Effect::Render { offered, .. } => EffectAnswer::Render(offered),
+                Effect::Chat { binding, .. } => {
+                    assert_eq!(binding.id().name(), if turns == 0 { "old" } else { "new" });
+                    if turns == 0 {
+                        run.set_models(
+                            ModelCatalog::new([test_model("new")]).unwrap(),
+                            ModelSelection::default(),
+                        )
+                        .unwrap();
+                    }
+                    let reply = if turns % 2 == 0 {
+                        calls(&[("id", "echo", r#"{"value":"hi"}"#)])
+                    } else {
+                        text("done")
+                    };
+                    turns += 1;
+                    EffectAnswer::Chat(
+                        reply
+                            .answer()
+                            .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
+                    )
+                }
+                Effect::ToolCall { model, .. } => {
+                    tools.push(model.unwrap().id().name().to_owned());
+                    EffectAnswer::ToolCall(Ok(ToolOutput::trusted("done")))
+                }
+                other => panic!("unexpected effect {other:?}"),
+            };
+            run.resume(issued.id, answer);
+        }
+    }
+    assert_eq!(tools, ["old", "new"]);
+    assert_eq!(turns, 4);
 }

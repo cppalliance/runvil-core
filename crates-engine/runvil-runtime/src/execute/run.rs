@@ -47,7 +47,6 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,9 +55,8 @@ use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
 use runvil_prompt::Prompt;
 use runvil_types::{
-    Error, InferenceRound, InferenceRoundId, ModelBinding, ModelBindingOptions, ModelDescriptor,
-    ModelId, ModelRole, ModelWorkload, PackId, SamplingTemperature, ToolCall, ToolCallOrigin,
-    ToolDescriptor, ToolId, ToolOutput,
+    Error, InferenceRound, InferenceRoundId, ModelBinding, ModelDescriptor, ModelId, ModelRole,
+    PackId, SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutput,
 };
 use runvil_vfs::{Access, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
@@ -193,7 +191,8 @@ impl Run {
     /// arguments, Packs, and model roles) happens on the first [`Run::step`].
     #[must_use]
     pub fn new(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Run {
-        Self::from_state(ChainState::root(prompt, args, params))
+        let (state, models) = ChainState::prepare(prompt, args, params);
+        Self::from_state(state, models)
     }
 
     /// [`Run::new`], with `edit` applied to the assembled state before the
@@ -205,14 +204,15 @@ impl Run {
         params: RunParams,
         edit: impl FnOnce(ChainState) -> ChainState,
     ) -> Run {
-        Self::from_state(edit(ChainState::root(prompt, args, params)))
+        let (state, models) = ChainState::prepare(prompt, args, params);
+        Self::from_state(edit(state), models)
     }
 
     /// Builds the run over its assembled state.
     #[must_use]
-    fn from_state(state: ChainState) -> Run {
+    fn from_state(state: ChainState, models: super::scheduler::models::Snapshot) -> Run {
         Run {
-            scheduler: Box::new(Scheduler::new(state)),
+            scheduler: Box::new(Scheduler::new(state, models)),
         }
     }
 
@@ -234,6 +234,22 @@ impl Run {
     /// `unread` list.
     pub fn step(&mut self) -> Step {
         self.scheduler.step()
+    }
+    /// Replaces the active catalog between steps, preserving issued effects.
+    /// # Errors
+    /// Rejects missing selections and finished runs before changing the catalog.
+    pub fn set_models(
+        &mut self,
+        catalog: runvil_types::ModelCatalog,
+        selection: runvil_types::ModelSelection,
+    ) -> Result<(), Error> {
+        self.scheduler.set_models(catalog, selection)
+    }
+
+    /// Sets a terminal error for inference attempted against an empty catalog.
+    /// Pass `None` for ordinary catchable errors, including historical playback.
+    pub fn set_inference_refusal(&mut self, reason: Option<Error>) {
+        self.scheduler.inference_refusal = reason;
     }
 
     /// Delivers the answer for one issued effect so its waiting chain can
@@ -608,67 +624,13 @@ pub enum Effect {
         /// How long to wait before answering with [`EffectAnswer::Timer`].
         duration: Duration,
     },
-    /// One model-catalog or role-resolution observation. Answer with
-    /// [`EffectAnswer::Models`], or [`EffectAnswer::Dropped`] if withdrawn or
-    /// canceled.
-    Models(ModelQuery),
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires a shared reference"
-)]
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-/// Which model entry an [`Effect::Models`] query asks the caller to resolve.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelTarget {
+pub(super) enum ModelTarget {
     /// A named prompt role (`default`, `strong`, `small`, `fast`, or `creative`).
     Role(ModelRole),
     /// An exact catalog model identifier.
     Id(ModelId),
-}
-
-/// One model-catalog observation the Engine requests from the caller.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelQuery {
-    /// List available catalog deployments, optionally filtered by workload kind.
-    List {
-        /// Optional workload filter supplied by `models.available([kind])`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        kind: Option<ModelWorkload>,
-    },
-    /// Resolve one role or exact catalog identifier to its current deployment.
-    Resolve {
-        /// Role or exact model identifier to look up.
-        target: ModelTarget,
-        /// Requested option overrides or invocation settings tied to this lookup.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        options: Option<ModelBindingOptions>,
-        /// Whether `thinking = "default"` resets the reasoning group.
-        #[serde(default, skip_serializing_if = "is_false")]
-        reset_thinking: bool,
-        /// Role thinking requirement declared by the prompt, when present.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        required_thinking: Option<bool>,
-        /// Minimum context window required for the role, when present.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        minimum_context: Option<NonZeroU32>,
-    },
-}
-
-/// Answer to an [`Effect::Models`] observation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelQueryAnswer {
-    /// Catalog deployments matching [`ModelQuery::List`].
-    List(Vec<ModelDescriptor>),
-    /// Current deployment matching [`ModelQuery::Resolve`], or `None` when absent.
-    Resolved(Option<Box<ModelDescriptor>>),
 }
 
 /// One value's serde wire form. Every type recorded here serializes
@@ -808,7 +770,6 @@ impl Effect {
                     "seconds": duration.as_secs_f64(),
                 }
             }),
-            Effect::Models(query) => json!({ "Models": wire_value(query) }),
         }
     }
 
@@ -891,7 +852,6 @@ impl Effect {
             Effect::Timer { duration } => EffectRecord::Timer {
                 seconds: duration.as_secs_f64(),
             },
-            Effect::Models(query) => EffectRecord::Models(query.clone()),
         }
     }
 }
@@ -929,8 +889,6 @@ pub enum EffectAnswer {
     VfsReceipt(std::result::Result<VfsReceipt, VfsError>),
     /// Signals that an [`Effect::Timer`] duration elapsed.
     Timer,
-    /// Answer to an [`Effect::Models`] observation.
-    Models(ModelQueryAnswer),
     /// Signals that the caller skipped, aborted, or gave up on the effect.
     ///
     /// Always use this for ids listed in `withdrawn` of `Step::Pending`. When
@@ -1019,7 +977,6 @@ impl EffectAnswer {
                 }
             }),
             EffectAnswer::Timer => Value::from("Timer"),
-            EffectAnswer::Models(answer) => json!({ "Models": wire_value(answer) }),
             EffectAnswer::Dropped => Value::from("Dropped"),
         }
     }
@@ -1050,7 +1007,6 @@ impl EffectAnswer {
                 Err(error) => Err(FailureRecord::new(error.tag(), error.to_string())),
             }),
             EffectAnswer::Timer => AnswerRecord::Timer,
-            EffectAnswer::Models(answer) => AnswerRecord::Models(answer.clone()),
             EffectAnswer::Dropped => AnswerRecord::Dropped,
         }
     }
@@ -1133,7 +1089,6 @@ impl EffectRecord {
                     "seconds": seconds,
                 }
             }),
-            EffectRecord::Models(query) => json!({ "Models": wire_value(query) }),
         }
     }
 }
@@ -1179,7 +1134,6 @@ impl AnswerRecord {
             }
             AnswerRecord::VfsReceipt(Err(err)) => json!({ "VfsReceipt": { "Err": err_val(err) } }),
             AnswerRecord::Timer => Value::from("Timer"),
-            AnswerRecord::Models(answer) => json!({ "Models": wire_value(answer) }),
             AnswerRecord::Dropped => Value::from("Dropped"),
         }
     }

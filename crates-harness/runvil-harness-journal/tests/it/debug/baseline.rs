@@ -50,12 +50,8 @@ impl RecordObserver for Probe {
 impl InferenceBroker for Probe {
     // Compare both requests including their locally resolved options. Replay
     // reads the local view while fresh startup lists the same deployments.
-    fn local_catalog(&self) -> ModelCatalog {
+    fn catalog(&self) -> ModelCatalog {
         two_models().unwrap()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(std::future::ready(two_models()))
     }
 
     fn supports_streaming(&self) -> bool {

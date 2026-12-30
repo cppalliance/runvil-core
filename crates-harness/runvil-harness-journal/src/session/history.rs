@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 
 use runvil_harness::effect::{EffectAnswer, EffectId};
 use runvil_harness::harness::{
-    CancelAt, FileObservation, Record, RecordDetail, RecordKind, Replay, RunHistory, RunId,
+    FileObservation, Record, RecordDetail, RecordKind, Replay, RunHistory, RunId,
     make_recorder_error,
 };
 use runvil_harness::ids::Provenance;
@@ -36,14 +36,35 @@ impl RunHistory for Shared {
         self.start_program(control, prompt, setup)
     }
 
-    fn recorded_packs(&self) -> Result<Option<serde_json::Value>, Error> {
-        self.saved_packs()
+    fn recorded_inputs(
+        &self,
+    ) -> Result<
+        Option<(
+            Value,
+            runvil_types::ModelCatalog,
+            runvil_types::ModelSelection,
+        )>,
+        Error,
+    > {
+        self.prepared_manifest()?
+            .map(|raw| {
+                let (catalog, selection) = self
+                    .models
+                    .clone()
+                    .ok_or_else(|| make_recorder_error("missing model snapshot"))?;
+                Ok((raw["packs"].clone(), catalog, selection))
+            })
+            .transpose()
     }
-
-    fn prepared(&self, run: RunId, packs: Value) -> Result<(), Error> {
-        self.prepare_program(run, packs)
+    fn prepared(
+        &self,
+        run: RunId,
+        packs: Value,
+        catalog: &runvil_types::ModelCatalog,
+        selection: &runvil_types::ModelSelection,
+    ) -> Result<(), Error> {
+        self.prepare_inputs(run, packs, catalog, selection)
     }
-
     fn dispatched(&self, id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
         self.state().rounds.dispatched(id.get(), round, binding);
     }
@@ -104,10 +125,6 @@ impl RunHistory for Shared {
 
     fn take_inbox(&self) -> Vec<String> {
         Shared::take_inbox(self)
-    }
-
-    fn cancel_at(&self, point: CancelAt, canceled: bool) -> bool {
-        canceled || self.cancel == Some(point)
     }
 
     fn unread(&self, texts: &[String]) {

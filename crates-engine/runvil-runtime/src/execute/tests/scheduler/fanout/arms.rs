@@ -48,12 +48,7 @@ fn model_required_when_arm_infer_has_no_binding() {
         error.code == ErrorCode::ModelRequired,
         "expected ModelRequired, got {error}"
     );
-    assert!(
-        error
-            .to_string()
-            .contains("model binding required for section Worker"),
-        "error must name the worker section: {error}"
-    );
+    assert_eq!(error.prose, runvil_types::ErrorCode::ModelRequired.prose());
 }
 
 #[test]

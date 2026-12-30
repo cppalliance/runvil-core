@@ -20,7 +20,7 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use super::chain::Chain;
-use super::models::{rebuild_binding, resolve_query, role_of, target_of};
+use super::models::rebuild_binding;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
@@ -207,24 +207,13 @@ fn overflow_result(reason: OverflowReason, turn: u32, binding: Option<ModelBindi
 }
 
 impl Chain {
-    fn validate_model(&self, binding: &ModelBinding, has_tools: bool) -> Result<()> {
-        if !self.ctx.resumed() && binding.deployment().is_none() {
-            return Err(error::make_model_required_error(self.section_name()));
-        }
-        // The caller checks deferred roles when resolving live requests.
-        if binding.deployment().is_some() {
-            binding.effective_options(has_tools)?;
-        }
-        Ok(())
-    }
-
     fn admit_chat(
         &self,
         binding: &ModelBinding,
         conversation: &Projection,
         tools: &[Arc<ToolDescriptor>],
     ) -> Result<ContextAdmission> {
-        self.validate_model(binding, chat_has_tools(conversation, tools))?;
+        binding.effective_options(chat_has_tools(conversation, tools))?;
         let info = binding.render_info();
         let budget = TokenBudget::new(&info, binding.invocation().max_tokens);
         let anchor = self.anchor.measured(binding.id());
@@ -266,13 +255,11 @@ impl Scheduler {
             let binding = if let Some(binding) = binding {
                 binding
             } else {
-                chain
-                    .frame()?
-                    .vm()
-                    .current_model()?
-                    .ok_or_else(|| error::make_model_required_error(chain.section_name()))?
+                chain.frame()?.vm().current_model()?.ok_or_else(|| {
+                    runvil_types::Error::phrased(runvil_types::ErrorCode::ModelRequired)
+                })?
             };
-            chain.validate_model(&binding, false)?;
+            let binding = self.models.bind(&binding)?;
             let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(InferenceRoundOrigin::Infer);
@@ -309,33 +296,12 @@ impl Scheduler {
         list: &MessageList,
         binding: Option<ModelBinding>,
         frozen: Option<Arc<RenderedTools>>,
-        resolved: bool,
     ) -> Result<()> {
-        match self.prepare_chat(id, list, binding, frozen, resolved) {
+        match self.prepare_chat(id, list, binding, frozen) {
             Ok(None) => Ok(()),
             Ok(Some(answer)) => self.answer_inline(id, Ok(answer)),
             Err(error) => self.answer_inline(id, Err(error)),
         }
-    }
-
-    /// Completes pre-chat model resolution and continues into `dispatch_round`.
-    pub(super) fn finish_chat_resolve(
-        &mut self,
-        id: ChainIndex,
-        list: &MessageList,
-        base: &ModelBinding,
-        info: Option<Box<ModelDescriptor>>,
-    ) -> Result<()> {
-        let chain = &self.chains[id];
-        if info.is_none() && !chain.ctx.resumed() && role_of(base.alias()).is_some() {
-            return self.answer_inline(
-                id,
-                Err(error::make_model_required_error(chain.section_name())),
-            );
-        }
-        let binding = rebuild_binding(base, info.map(|boxed| *boxed));
-        self.chains[id].round_binding = Some(binding.clone());
-        self.dispatch_round(id, list, Some(binding), None, true)
     }
 
     /// The fallible half of chat dispatch. Returns `Ok(None)` when an
@@ -347,7 +313,6 @@ impl Scheduler {
         list: &MessageList,
         binding: Option<ModelBinding>,
         frozen: Option<Arc<RenderedTools>>,
-        resolved: bool,
     ) -> Result<Option<Answer>> {
         if list.is_empty() {
             return Err(error::make_lua_runtime_error("messages must not be empty"));
@@ -359,40 +324,15 @@ impl Scheduler {
                 .frame()?
                 .vm()
                 .current_model()?
-                .ok_or_else(|| error::make_model_required_error(self.chains[id].section_name()))?
+                .ok_or_else(|| {
+                    runvil_types::Error::phrased(runvil_types::ErrorCode::ModelRequired)
+                })?
         };
-        let cached = if resolved {
-            None
-        } else {
-            self.chains[id].round_binding.clone().filter(|cached| {
-                cached.alias() == requested.alias() && cached.invocation() == requested.invocation()
-            })
-        };
-        let already_resolved = resolved || cached.is_some();
         let chain = &self.chains[id];
         let section = chain.section_name();
         let frame = chain.frame()?;
         let vm = frame.vm();
-        let binding = cached.unwrap_or(requested);
-        if !already_resolved {
-            let query = resolve_query(
-                target_of(&binding),
-                Some(binding.invocation().clone()),
-                false,
-                binding.required_thinking(),
-                binding.minimum_context(),
-            );
-            self.issue(
-                id,
-                Effect::Models(query),
-                Continuation::ChatResolve {
-                    list: list.clone(),
-                    binding: Box::new(binding),
-                },
-            )
-            .ok_or_else(error::make_stamp_limit_error)?;
-            return Ok(None);
-        }
+        let binding = self.models.bind(&requested)?;
         let handles = frame.reporting_handles();
         let emitter = handles.emitter.as_ref();
         let rendered = if let Some(rendered) = frozen.or_else(|| list.rendered_tools()) {
@@ -402,9 +342,6 @@ impl Scheduler {
             let offers = SectionOffers::read(vm)?;
             let offered = offered_packs(&offers);
             if !offered.is_empty() {
-                // A Pack may change the offered tools at render time. Check
-                // the binding now and the actual Static Set after rendering.
-                chain.validate_model(&binding, false)?;
                 let effect = Effect::Render {
                     entry: frame.entry_id().to_owned(),
                     binding: binding.clone(),
@@ -429,6 +366,7 @@ impl Scheduler {
                 return Err(failure);
             }
         };
+        runvil_context::validate_history(&conversation)?;
         let admission = chain.admit_chat(&binding, &conversation, &tools)?;
         if admission != ContextAdmission::Fit {
             if admission == ContextAdmission::Hard {
@@ -547,12 +485,6 @@ impl Scheduler {
                     }
                 };
                 self.chains[id].anchor.settle(None, None);
-                if !matches!(
-                    failure,
-                    Ok(ref chat) if matches!(chat.outcome, ChatOutcome::Overflow(_))
-                ) {
-                    self.chains[id].round_binding = None;
-                }
                 return Ok(failure.map(Answer::Chat));
             }
         };
@@ -639,7 +571,6 @@ impl Scheduler {
                         !frozen.dynamic_set().is_empty(),
                     );
                     self.chains[id].anchor.settle(None, None);
-                    self.chains[id].round_binding = None;
                     return Ok(Err(error));
                 }
             }
@@ -648,7 +579,6 @@ impl Scheduler {
         self.chains[id]
             .anchor
             .settle(Some(completion.output()), completion.usage());
-        self.chains[id].round_binding = None;
         Ok(Ok(Answer::Chat(Box::new(ChatResult {
             finish_reason: Some(completion.stop_reason().as_str().to_owned()),
             outcome: ChatOutcome::Reply(completion),

@@ -10,15 +10,15 @@ The optional `models:` key expresses requirements. The owner's reason: thinking 
 
 ### A recorded choice and a current catalog answer different questions
 
-For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `Model` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) reads `broker.catalog()` synchronously to obtain the catalog. A `Model` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
 
 The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`.
 
-For replay, `models.available`, `models.get`, `models.use`, `models.current` and `models.loop` pre-round resolution enter the Engine through recorded `Effect::Models` / `EffectAnswer::Models` pairs. A recorded section sees the exact catalog and deployment descriptors it originally saw even when today's local catalog changed or emptied. Each handle holds a snapshot of the descriptor returned by its lookup; reading properties on a handle is a pure local read, and calling `models.current()` or `models.get(handle)` after a cutoff queries current local information. New queries after the cutoff inspect the current local catalog (empty when unavailable), returning `None` for an explicitly assigned role missing from the local catalog instead of substituting `default`. A catalog handle keeps the exact deployment Lua picked from the list it saw for live work. A role instead follows the current assignment when the Harness binds a live render or round.
+Replay starts with the archived catalog and selection. Only a recorded replacement changes them during playback. Sections, chains and fanout share the snapshot. A held handle keeps its original metadata and rendered prose keeps its text. Fresh reads through `models.current()`, `models.get(handle)` and the live `sys.model` reflect the active snapshot.
 
-Option validation, prompt role requirements, context admission and compaction budgets run deterministically inside the Engine over the returned `ModelDescriptor`. Because `Effect::Models` carries the target, requested options and role requirements, adding, removing or changing a query inside the recorded prefix fails replay matching immediately - even when Lua catches a refusal with `pcall`.
+Model queries are local. Adding an unused lookup leaves replay unchanged. If a lookup changes a branch, replay checks the resulting requests. A role follows its assignment, while a catalog handle targets the full server and model ID. Removing that ID fails the round with `model_absent` instead of redirecting it.
 
-After the prefix and its stops match, the Harness [prepares live models](harness-and-host.md#prepare-the-broker-and-catalog-before-model-dispatch) only if a render or round needs one. It resolves relative choices such as `highest` against the prepared deployment, including for an unanswered request at the cutoff. Broker or catalog setup failure ends the run in `RunReport::result` before dispatch, outside Lua. An inference failure answers the individual round. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+After verifying the prefix and its controls, the Harness [binds unanswered work](harness-and-host.md#bind-live-requests-at-dispatch). It resolves relative choices such as `highest` against the active deployment, including for an unanswered request at the cutoff. A live model request without a broker ends the run in `RunReport::result` before dispatch, outside Lua. An inference failure answers the individual round. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## Selection belongs to a chain
 
@@ -108,9 +108,9 @@ The estimate includes reasoning and private replay data. Cached input still coun
 
 Context occupancy, rate accounting and journal totals answer different questions. Cached input can reduce the rate charge while still occupying the window. The journal counts each completed call once, subtracting cached input within that call. Adding successive prompt counts would count a shared prefix repeatedly and overstate the space needed for the next round.
 
-### Replay derives admission and compaction budgets from recorded model observations
+### Replay derives admission and compaction budgets from the active snapshot
 
-Before each loop round, the Engine resolves the round's deployment through `Effect::Models` and computes admission and compaction budgets deterministically from that returned `ModelDescriptor` and the conversation records. Replaying the saved `EffectAnswer::Models` reproduces the exact same precheck and compaction choices without storing a separate side-channel decision log.
+Before each loop round the Engine uses the active descriptor and conversation records to compute the input allowance. A replacement can change limits even under the same ID. An existing compaction plan keeps its input and budget. The next round checks the new limits.
 
 The Engine runs the same compactor with the saved input allowance. It can reproduce pruning alone or build the same summary prompt and splice in the saved summary reply, even when today's window would fit the whole conversation. A new round in the same loop uses current limits and ignores usage from replayed replies. A loop request already issued at the cutoff must fit the current deployment as issued. If it exceeds the known allowance, the Harness returns `context_exhausted` before sending it.
 

@@ -221,14 +221,6 @@ impl Phase {
         Phase::start(journal, source, Script::new(&[], &[]), VfsRef::default())
     }
 
-    pub(crate) fn slow(path: &Path, source: &'static str, listing: Duration) -> Phase {
-        let script = Script {
-            listing,
-            ..Script::new(&[], &[MODEL])
-        };
-        Phase::over(path, source, script, VfsRef::default())
-    }
-
     pub(crate) fn uninterrupted(source: &'static str, replies: &[Reply]) -> Phase {
         let script = Arc::new(Script::new(replies, &[MODEL]));
         let reads = Arc::new(AtomicUsize::new(0));
@@ -398,7 +390,12 @@ impl Phase {
         };
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
-        let setup = session.setup(script.clone(), Arc::new(script.clock(now)));
+        let timer = Arc::new(script.clock(now));
+        let setup = if script.catalog.is_none() {
+            session.setup_offline(Error::unavailable(), timer)
+        } else {
+            session.setup(script.clone(), timer)
+        };
         let tee = Arc::new(Tee::new(&script.noted));
         let setup = setup.has_user(true).observe(tee.clone()).vfs(files);
         let host = desk(source, &reads, &script);
@@ -554,7 +551,7 @@ static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 struct Script {
     catalog: Option<ModelCatalog>,
-    listing: Duration,
+
     catalogs: AtomicUsize,
     renders: AtomicUsize,
     sleeps: Arc<AtomicUsize>,
@@ -584,7 +581,7 @@ impl Script {
         });
         Script {
             catalog,
-            listing: Duration::ZERO,
+
             catalogs: AtomicUsize::new(0),
             renders: AtomicUsize::new(0),
             sleeps: Arc::new(AtomicUsize::new(0)),
@@ -608,18 +605,9 @@ impl Script {
 }
 
 impl InferenceBroker for Script {
-    fn local_catalog(&self) -> ModelCatalog {
-        self.catalog.clone().unwrap_or_default()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+    fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        let catalog = self.catalog.clone();
-        let listing = self.listing;
-        Box::pin(async move {
-            sleep(listing).await;
-            catalog.ok_or_else(Error::unavailable)
-        })
+        self.catalog.clone().unwrap_or_default()
     }
 
     fn supports_streaming(&self) -> bool {

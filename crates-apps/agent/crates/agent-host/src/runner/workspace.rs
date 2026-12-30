@@ -402,6 +402,9 @@ impl SharedRuntime {
         if options.offline {
             return Ok(options);
         }
+        if let Some(error) = &self.continuation_error {
+            return Err(error.clone());
+        }
         if let Some(app) = self.application.as_deref().filter(|app| app.live) {
             let mut snapshot = app.model.clone();
             snapshot.offline = false;
@@ -480,7 +483,8 @@ impl SharedRuntime {
     ///
     /// # Errors
     /// Rejects a second start, offline model options with live or continuation
-    /// startup, and errors from the credential store or Plugin installation.
+    /// startup, and Plugin installation errors. Continuations retain credential
+    /// errors for live inference; live startup reports them immediately.
     pub async fn start(
         mut self,
         plugins: PluginOptions,
@@ -507,7 +511,19 @@ impl SharedRuntime {
             }
         } else {
             model.search_rps = broker::resolve_search_rps(model.search_rps)?;
-            self.resolve_options(model, Redactor::default()).await?
+            match self
+                .resolve_options(model.clone(), Redactor::default())
+                .await
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) if startup == Startup::Continuation => {
+                    // Install independent tools even if the model store failed.
+                    self.continuation_error = Some(error);
+                    model.capture_brave_env(broker::non_empty_env);
+                    model
+                }
+                Err(error) => return Err(error),
+            }
         };
         let credentials = self.credentials.clone();
         let app = tokio::task::spawn_blocking(move || {
@@ -989,7 +1005,11 @@ impl runvil_harness::harness::LiveServices for Offline {
     fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             if tool.pack().to_string() == "mcp" || tool.to_string() == "web/search" {
-                return Err(Error::unavailable());
+                return Err(Error::new(
+                    runvil_types::ErrorCode::Unavailable,
+                    format!("{tool} is disabled offline"),
+                    format!("{tool} is disabled offline. Run online to use this tool."),
+                ));
             }
             Ok(())
         })

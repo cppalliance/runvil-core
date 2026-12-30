@@ -58,7 +58,7 @@ fn a_linked_prompts_unmet_model_role_refuses_the_run_naming_the_prompt() {
     let review = "models: { strong: { min_context: 200000, thinking: true } }\n";
     let prompt = linking("", &[("review.md", review)]);
     assert_eq!(
-        refusal(prompt, params().with_models(small(ThinkingSupport::Never))),
+        refusal(prompt, params().with_roles(small(ThinkingSupport::Never))),
         Some(
             "the environment cannot satisfy this prompt:\n\
              - review.md: role 'strong': requires a context of at least 200000 tokens; \
@@ -74,7 +74,7 @@ fn a_linked_prompts_unmet_model_role_refuses_the_run_naming_the_prompt() {
 fn a_run_whose_params_meet_every_prompt_it_links_starts() {
     let ctx = params()
         .with_packs([usable("web"), usable("kit")])
-        .with_models(small(ThinkingSupport::Switchable));
+        .with_roles(small(ThinkingSupport::Switchable));
     let prompt = linking(
         "uses: [web]\n",
         &[(
@@ -93,7 +93,7 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
             unavailable("kit", "the kit server is down"),
             unavailable("shared", "shared is off"),
         ])
-        .with_models(small(ThinkingSupport::Always));
+        .with_roles(small(ThinkingSupport::Always));
     // `a.md` is listed last and its gaps come before those of `b.md`.
     // `shared` and `kit` are each declared twice and listed once, for the
     // first prompt that declares them.
@@ -126,7 +126,7 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
 
 #[test]
 fn the_refusal_is_placed_in_the_first_prompt_that_caused_a_gap() {
-    let models = || params().with_models(small(ThinkingSupport::Switchable));
+    let models = || params().with_roles(small(ThinkingSupport::Switchable));
     let cases = [
         (
             linking(NEEDS_CONTEXT, &[("review.md", "uses: [web]\n")]),
@@ -183,21 +183,20 @@ fn the_refusal_is_placed_in_the_first_prompt_that_caused_a_gap() {
 }
 
 #[test]
-fn a_role_map_with_no_default_lists_once_whatever_roles_the_prompts_declare() {
+fn implicit_default_still_checks_each_prompt() {
     let no_default = BTreeMap::from([(
         ModelRole::Strong,
         test_model_with("big", 100_000, ThinkingSupport::Switchable),
     )]);
     let prompt = linking(NEEDS_CONTEXT, &[("review.md", NEEDS_CONTEXT)]);
+    let message = refusal(prompt, params().with_roles(no_default)).unwrap();
     assert_eq!(
-        refusal(prompt, params().with_models(no_default)),
-        Some(
-            "the environment cannot satisfy this prompt:\n\
-             - role 'default': requires a model; the caller's role map has no 'default' entry"
-                .to_owned()
-        ),
-        "no role is filled, so no prompt's role requirement is checked"
+        message
+            .matches("requires a context of at least 200000")
+            .count(),
+        2
     );
+    assert!(message.contains("review.md"));
 }
 
 #[test]

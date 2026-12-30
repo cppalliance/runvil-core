@@ -286,8 +286,8 @@ pub(crate) const TIMED_MAIN: &str = "local t = tasks.spawn('../Child')\n\
 pub(crate) struct Unused;
 
 impl InferenceBroker for Unused {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        OfflineBroker.models()
+    fn catalog(&self) -> ModelCatalog {
+        OfflineBroker.catalog()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -465,9 +465,14 @@ impl RunRecorder for FailingRecorder {
         self.inner.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        action: &Control,
+    ) -> Result<(), Error> {
         self.count()?;
-        self.inner.record_stop(run, stop)
+        self.inner.record_control(run, point, action)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
@@ -500,8 +505,13 @@ impl RunRecorder for HookedRecorder {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
-        self.records.record_stop(run, stop)
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        action: &Control,
+    ) -> Result<(), Error> {
+        self.records.record_control(run, point, action)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
@@ -586,3 +596,21 @@ impl Pack for GatedTool {
         })
     }
 }
+
+pub(crate) fn stop_controls(stops: Vec<StopAt>) -> Vec<(ControlPoint, Control)> {
+    stops
+        .into_iter()
+        .map(|s| {
+            (
+                ControlPoint {
+                    after: s.after,
+                    check: s.check,
+                    at: s.at,
+                },
+                Control::Stop(s.reached),
+            )
+        })
+        .collect()
+}
+
+use harness_runner::recorder::{Control, ControlPoint};

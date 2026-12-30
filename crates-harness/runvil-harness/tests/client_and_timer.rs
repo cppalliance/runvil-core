@@ -13,7 +13,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use runvil_context::{InferenceBroker, OfflineBroker};
 use runvil_harness::harness::{
-    BrokerSource, FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, Timer,
+    FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, Timer,
 };
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_host::client::{BaseUrl, Endpoint, Model, WebSearchResource, provider_by_name};
@@ -126,7 +126,7 @@ async fn configured_direct_client_serves_two_hosts() {
             Arc::new(tokio::time::sleep),
         )
         .selected_model(model.clone());
-        let BrokerSource::Ready(broker) = setup.broker() else {
+        let Ok(broker) = setup.broker() else {
             panic!("a fresh run uses its configured broker");
         };
         assert!(Arc::ptr_eq(broker, &client));
@@ -192,7 +192,7 @@ async fn direct_client_lists_the_endpoint_model_with_its_provider_and_limits() {
     let id = client.model_id().clone();
     assert_eq!(id.server(), "work");
     assert!(client.supports_streaming());
-    let catalog = client.models().await.expect("catalog");
+    let catalog = client.catalog();
     let info = catalog.get(&id).expect("configured model");
     assert_eq!(info.provider(), Some("gemini"));
     assert_eq!(info.context(), Some(context));

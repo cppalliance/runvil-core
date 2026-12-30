@@ -242,7 +242,7 @@ async fn divergent_source_edits_publish_no_prefix_and_start_no_performers() {
     drop(history);
     assert_eq!(
         (outcome.catalogs, outcome.renders, outcome.reads),
-        (0, 0, 0)
+        (1, 0, 0)
     );
     assert_eq!(outcome.requests.len(), 0);
     assert_eq!(journal(&path), recorded);
@@ -317,7 +317,7 @@ async fn fork_tolerates_changed_deployment_labels_but_rejects_changed_requested_
     let error = report.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(error.message.contains("replay diverged"), "{error}");
-    assert_eq!((outcome.catalogs, outcome.requests.len()), (0, 0));
+    assert_eq!((outcome.catalogs, outcome.requests.len()), (1, 0));
     assert_eq!(history.unfinished().unwrap().unwrap().0, run);
 }
 
@@ -801,7 +801,7 @@ async fn replay_over_changed_files(path: &Path, files: runvil_harness::vfs::VfsR
             outcome.renders,
             outcome.reads
         ),
-        (0, 0, 0, 0)
+        (1, 0, 0, 0)
     );
     assert_eq!(outcome.records, recorded);
     assert_eq!(journal(path), recorded);
@@ -849,7 +849,7 @@ async fn a_forged_file_drop_conflicting_with_its_recorded_outcome_is_refused() {
     probe.assert_operations(&[]);
     assert_eq!(
         (outcome.catalogs, outcome.requests.len(), outcome.reads),
-        (0, 0, 0)
+        (1, 0, 0)
     );
     assert_eq!(interrupted_records(&history), recorded);
 }
@@ -2000,14 +2000,14 @@ async fn an_impossible_next_record_diverges_without_waiting_for_a_timer() {
     );
     assert_eq!(
         (outcome.catalogs, outcome.requests.len(), outcome.reads),
-        (0, 0, 0)
+        (1, 0, 0)
     );
     let child = journal.runs().unwrap().pop().unwrap();
     assert_eq!((child.record_count, child.replayed_records), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]
-async fn fork_replays_the_recorded_answers_without_waiting_for_a_slow_catalog() {
+async fn fork_replays_the_recorded_answers_offline() {
     let path = journal_path("slow_listing");
     let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]);
     phase
@@ -2015,7 +2015,7 @@ async fn fork_replays_the_recorded_answers_without_waiting_for_a_slow_catalog() 
         .await;
     phase.cut().await;
 
-    let phase = Phase::slow(&path, DESK, Duration::from_secs(31));
+    let phase = Phase::unlisted(Journal::open(&path).unwrap(), DESK);
 
     assert!(phase.caught_up().await);
     let replay = phase.cut().await;

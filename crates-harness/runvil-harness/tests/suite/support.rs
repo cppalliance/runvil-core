@@ -115,9 +115,8 @@ impl SuiteBroker {
 }
 
 impl InferenceBroker for SuiteBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let catalog = self.catalog.clone();
-        Box::pin(async move { Ok(catalog) })
+    fn catalog(&self) -> ModelCatalog {
+        self.catalog.clone()
     }
 
     fn supports_streaming(&self) -> bool {

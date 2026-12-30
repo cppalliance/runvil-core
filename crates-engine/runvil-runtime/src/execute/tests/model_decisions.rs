@@ -1,164 +1,136 @@
-//! Model observations (`models.available`, `models.get`, `models.use`,
-//! `models.current`, `sys.model`, and pre-dispatch checks) enter the Engine
-//! strictly through `Effect::Models` and `EffectAnswer::Models`.
-
-use std::collections::BTreeMap;
-
-use runvil_prompt::test_support::{PromptSource, one_section};
-use runvil_types::{ModelDescriptor, ModelRole, ThinkingSupport, ToolCall};
-
-use super::fixtures::echo_tool;
+//! Catalog reads are local and handles are immutable.
 use super::*;
-use crate::execute::{ModelQuery, ModelQueryAnswer, ModelTarget};
-use crate::test_support::drive;
-use crate::test_support::scenario::{pass_through, test_model, test_model_with};
-
-fn small() -> ModelDescriptor {
-    test_model_with("yesterday", 4096, ThinkingSupport::Never)
-}
+use crate::test_support::scenario::{chat_answer, test_model, test_model_with};
+use runvil_prompt::test_support::{PromptSource, one_section};
+use runvil_types::{ErrorCode, ModelCatalog, ModelSelection, ThinkingSupport, ToolOutput};
 
 #[test]
-fn models_available_and_selection_flow_through_models_effect() {
+fn replacement_preserves_handles_and_rejects_removed_ids() {
     let source = one_section(
-        "local list = models.available()\n\
-         local picked = models.use('fast', { temperature = 0.25 })\n\
-         local cur = models.current()\n\
-         return #list .. ':' .. list[1].model_id .. ':' .. picked.model_id .. ':' .. cur.temperature",
+        r#"
+local held=models.available()[1]
+local role=models.use("fast",{temperature=0.25})
+models.infer("pause")
+assert(not pcall(function() models.use(held) end))
+assert(models.current().temperature==0.25)
+return held.model_id..":"..role.model_id..":"..models.current().model_id..":"..models.available()[1].model_id
+"#,
     );
-    let fast = test_model("fast-model");
-    let listed = test_model("listed-model");
-    let run = Scenario::new(source)
-        .params(RunParams::with_deferred_models)
-        .into_run();
-    let mut queries = Vec::new();
-    let (result, _) = drive(run, |_, effect| match effect {
-        Effect::Models(query) => {
-            queries.push(query.clone());
-            EffectAnswer::Models(match query {
-                ModelQuery::List { .. } => ModelQueryAnswer::List(vec![listed.clone()]),
-                ModelQuery::Resolve { .. } => {
-                    ModelQueryAnswer::Resolved(Some(Box::new(fast.clone())))
-                }
-            })
-        }
-        other => panic!("unexpected effect {other:?}"),
-    });
-    assert_eq!(result.unwrap(), "1:listed-model:fast-model:0.25");
-    assert_eq!(queries.len(), 3);
-    assert!(matches!(queries[0], ModelQuery::List { kind: None }));
-    assert!(matches!(
-        queries[1],
-        ModelQuery::Resolve {
-            target: ModelTarget::Role(ModelRole::Fast),
-            ..
-        }
-    ));
-    assert!(matches!(
-        queries[2],
-        ModelQuery::Resolve {
-            target: ModelTarget::Role(ModelRole::Fast),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn caught_refusals_keep_the_previous_selection_and_render_precedes_chat() {
-    let prompt = "---\nname: roles\ndescription: test\nrunvil: 0\n\
-         models:\n  default:\n    thinking: true\n---\n\n\
-         ## Run\n\n```lua\n\
-         local ok, err = pcall(models.use, 'default', { thinking = false })\n\
-         assert(not ok and err.reason == 'requirement_conflict')\n\
-         tools.offer('tools/echo')\n\
-         context:user('hello')\n\
-         return models.loop()\n```\n";
-    let default = test_model("capable");
-    let default_param = default.clone();
-    let run = Scenario::new(prompt)
-        .params(move |p| p.with_models(BTreeMap::from([(ModelRole::Default, default_param)])))
-        .tool(echo_tool())
-        .into_run();
-    let mut seen = Vec::new();
-    let (result, _) = drive(run, |_, effect| match effect {
-        Effect::Models(query) => {
-            seen.push("Models");
-            EffectAnswer::Models(match query {
-                ModelQuery::List { .. } => ModelQueryAnswer::List(vec![default.clone()]),
-                ModelQuery::Resolve { .. } => {
-                    ModelQueryAnswer::Resolved(Some(Box::new(default.clone())))
-                }
-            })
-        }
-        Effect::Render { .. } => {
-            seen.push("Render");
-            pass_through(effect)
-        }
-        Effect::Chat { binding, .. } => {
-            seen.push("Chat");
-            assert_eq!(binding.required_thinking(), Some(true));
-            EffectAnswer::Chat(Ok((
-                Box::new(runvil_context::InferenceResponse::text("capable", "done").unwrap()),
-                Box::new(default.clone()),
-            )))
-        }
-        other => panic!("unexpected effect {other:?}"),
-    });
-    assert_eq!(result.unwrap(), "done");
-    assert_eq!(seen, ["Models", "Models", "Render", "Chat"]);
-}
-
-#[test]
-fn deferred_chat_answer_supplies_dispatch_model_for_subsequent_tool_call() {
-    let prompt = PromptSource::new()
-        .section(
-            "Run",
-            "tools.offer('tools/echo')\n\
-             context:user('call echo')\n\
-             return models.loop()",
-        )
-        .build();
-    let served = small();
-    let run = Scenario::new(prompt)
-        .params(RunParams::with_deferred_models)
-        .tool(echo_tool())
-        .into_run();
-    let mut round = 0_u32;
-    let mut tool_model = None;
-    let (result, _) = drive(run, |_, effect| match effect {
-        Effect::Models(ModelQuery::List { .. }) => {
-            EffectAnswer::Models(ModelQueryAnswer::List(vec![]))
-        }
-        Effect::Models(ModelQuery::Resolve { .. }) => {
-            EffectAnswer::Models(ModelQueryAnswer::Resolved(None))
-        }
-        Effect::Render { .. } => pass_through(effect),
-        Effect::Chat { .. } => {
-            round += 1;
-            if round == 1 {
-                let call = ToolCall::from_parts("call-1", "tools_echo", json!({ "value": "hi" }))
-                    .expect("valid tool call");
-                let reply =
-                    runvil_context::InferenceResponse::tool_calls(served.id().name(), vec![call])
-                        .unwrap();
-                EffectAnswer::Chat(Ok((Box::new(reply), Box::new(served.clone()))))
-            } else {
-                EffectAnswer::Chat(Ok((
-                    Box::new(
-                        runvil_context::InferenceResponse::text(served.id().name(), "ok").unwrap(),
-                    ),
-                    Box::new(served.clone()),
-                )))
-            }
-        }
-        Effect::ToolCall { model, .. } => {
-            tool_model = model.clone();
-            EffectAnswer::ToolCall(Ok(runvil_types::ToolOutput::trusted("hi")))
-        }
-        other => panic!("unexpected effect {other:?}"),
-    });
-    assert_eq!(result.unwrap(), "ok");
+    let mut run = Scenario::new(source)
+        .current_model(test_model("old"))
+        .into_rig();
+    let (effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    assert!(matches!(effects[0].effect, Effect::Chat { .. }));
+    let catalog = ModelCatalog::new([test_model("new")]).unwrap();
+    run.set_models(catalog.clone(), ModelSelection::default())
+        .unwrap();
+    let invalid = ModelSelection {
+        selected_model: Some(test_model("missing").id().clone()),
+        ..Default::default()
+    };
     assert_eq!(
-        tool_model.as_ref().map(ModelDescriptor::id),
-        Some(served.id())
+        run.set_models(catalog.clone(), invalid).unwrap_err().code,
+        ErrorCode::RequirementsUnmet
+    );
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    let Step::Done { result, .. } = run.step() else {
+        panic!()
+    };
+    assert_eq!(result.unwrap(), "old:old:new:new");
+    assert_eq!(
+        run.set_models(catalog, ModelSelection::default())
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidValue
+    );
+}
+
+#[test]
+fn empty_offline_inference_ends_outside_pcall() {
+    let mut run = Scenario::new(one_section(
+        "pcall(function() models.infer('ask') end); return 'caught'",
+    ))
+    .into_run();
+    run.set_inference_refusal(Some(runvil_types::Error::unavailable()));
+    let Step::Done { result, .. } = run.step() else {
+        panic!()
+    };
+    assert_eq!(
+        result.unwrap_err().code,
+        runvil_types::Error::unavailable().code
+    );
+}
+
+#[test]
+fn installed_sys_changes_without_rewriting_prose() {
+    let source = PromptSource::new().prose(
+        "Only",
+        "
+        ```lua
+        tools.call('tools/echo', { value = 'x' })
+        ```
+
+        {{sys.model}}
+
+        ```lua
+        local rendered = prose
+        models.infer('pause')
+        return rendered .. ':' .. sys.model
+        ```",
+    );
+    let mut run = Scenario::new(source.front("uses: [tools]").build())
+        .current_model(test_model("old"))
+        .tool(super::fixtures::echo_tool())
+        .into_rig();
+    let (effects, _, _) = run.pending();
+    run.resume(
+        effects[0].id,
+        EffectAnswer::ToolCall(Ok(ToolOutput::trusted("x"))),
+    );
+    let (effects, _, _) = run.pending();
+    run.set_models(
+        ModelCatalog::new([test_model("new")]).unwrap(),
+        ModelSelection::default(),
+    )
+    .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    assert_eq!(run.finished().unwrap(), "old:new");
+}
+
+#[test]
+fn compaction_retry_rechecks_changed_limits_under_the_same_id() {
+    let source = one_section(
+        "context:user(string.rep('x', 100000))
+        context:assistant('a1')
+        context:user('q2')
+        context:assistant('a2')
+        context:user('q3')
+        return models.loop()",
+    );
+    let model = |window| test_model_with("same", window, ThinkingSupport::Never);
+    let mut run = Scenario::new(source).current_model(model(4096)).into_rig();
+    let (effects, _, _) = run.pending();
+    let Effect::Chat {
+        binding, messages, ..
+    } = &effects[0].effect
+    else {
+        panic!()
+    };
+    run.set_models(
+        ModelCatalog::new([model(8)]).unwrap(),
+        ModelSelection::default(),
+    )
+    .unwrap();
+    assert_eq!(binding.context(), NonZeroU32::new(4096));
+    assert!(
+        messages[0]
+            .content()
+            .starts_with("Summarize this conversation:")
+    );
+    run.resume(effects[0].id, chat_answer(&text("summary")));
+    assert_eq!(
+        run.finished().unwrap_err().code,
+        ErrorCode::ContextExhausted
     );
 }

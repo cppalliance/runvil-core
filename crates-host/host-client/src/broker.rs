@@ -620,12 +620,8 @@ impl InferenceBroker for Broker {
         self.selection.clone()
     }
 
-    fn local_catalog(&self) -> ModelCatalog {
+    fn catalog(&self) -> ModelCatalog {
         self.catalog.clone()
-    }
-
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {

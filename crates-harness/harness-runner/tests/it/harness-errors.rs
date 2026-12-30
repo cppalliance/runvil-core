@@ -8,11 +8,11 @@ use std::task::Poll;
 use harness_runner::recorder::{MemoryRecorder, RunId};
 use harness_runner::{Harness, RunReport, RunSetup};
 use runvil_context::{InferenceResponse, OfflineBroker};
-use runvil_types::{Error, ErrorCode, ErrorFact, StreamDelta, phrase};
+use runvil_types::{Error, ErrorCode, ErrorFact, StreamDelta};
 
 use super::{
     PendingTimer, answers_to, bare_host, hooked_end_recorder, launch, lua_prompt, plain_harness,
-    run_beside, setup, until,
+    setup,
 };
 use crate::scripted::{Listing, ScriptedBroker};
 use crate::support::FailingRecorder;
@@ -45,28 +45,17 @@ fn assert_ended_before_it_started(recorder: &FailingRecorder, report: &RunReport
         recorder.inner().records(report.run_id).is_empty(),
         "the run ended before it started"
     );
-    assert_eq!(recorder.calls(), 2, "the run's begin and its end");
+    let canceled = report.result.as_ref().is_err_and(Error::is_canceled);
+    assert_eq!(
+        recorder.calls(),
+        2 + usize::from(canceled),
+        "begin, optional cancellation control, and end"
+    );
 }
 
 #[tokio::test]
-async fn pre_start_failures_and_cancels_record_only_begin_and_end() {
+async fn startup_failure_and_cancellation_finish_without_effects() {
     let plain = lua_prompt("return 'plain'");
-
-    // 1. Model catalog transport failure
-    let recorder = Arc::new(FailingRecorder::never_failing());
-    let code = ErrorCode::Transport;
-    let broker = ScriptedBroker::replying().listing(Listing::Fails(code));
-    let report = harness_over(&recorder, broker, &plain)
-        .run()
-        .await
-        .expect("a failed listing is the run's result");
-    let error = report.result.as_ref().expect_err("the lookup failed");
-    assert_eq!(error.code, code);
-    assert_eq!(
-        error.located_message(),
-        format!("the model catalog could not be fetched: {}", phrase(code))
-    );
-    assert_ended_before_it_started(&recorder, &report);
 
     // 2. Selected model absent from catalog
     let recorder = Arc::new(FailingRecorder::never_failing());
@@ -80,27 +69,8 @@ async fn pre_start_failures_and_cancels_record_only_begin_and_end() {
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
         error.located_message(),
-        "the selected model `test/absent` is absent from the fetched catalog"
+        "model test/absent is absent from the catalog"
     );
-    assert_ended_before_it_started(&recorder, &report);
-
-    // 3. Cancel while broker holds model list
-    let recorder = Arc::new(FailingRecorder::never_failing());
-    let broker = ScriptedBroker::replying().listing(Listing::Holds);
-    let listings = broker.listings();
-    let report = run_beside(
-        harness_over(&recorder, broker, &plain),
-        |control| async move {
-            until("the run asks for the model list", || {
-                listings.load(Ordering::SeqCst) == 1
-            })
-            .await;
-            control.cancel();
-        },
-    )
-    .await
-    .expect("a cancel during the model lookup is the run's result");
-    assert_eq!(report.result, Err(Error::canceled()));
     assert_ended_before_it_started(&recorder, &report);
 
     // 4. Cancel before `run()` starts
@@ -239,9 +209,10 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
     assert_eq!(report.result, Ok("false:model_required".to_owned()));
     assert!(answers_to(&recorder.records(report.run_id), "Chat").is_empty());
 
-    // Panicking `broker.models()` closes the begun run and returns unread messages
+    // Panicking `broker.catalog()` closes the begun run and returns unread messages
     let plain = lua_prompt("return 'plain'");
-    for listing in [Listing::PanicsSync, Listing::PanicsAsync] {
+    {
+        let listing = Listing::PanicsSync;
         let recorder = Arc::new(MemoryRecorder::new());
         let setup = RunSetup::new(
             recorder.clone(),
@@ -255,7 +226,7 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
         let report = harness
             .run()
             .await
-            .expect("a panicking broker::models is reported, not unwound");
+            .expect("a panicking broker::catalog is reported, not unwound");
         assert_eq!(
             report.result.as_ref().map_err(|error| error.code),
             Err(ErrorCode::Internal)

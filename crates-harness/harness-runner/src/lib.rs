@@ -77,7 +77,7 @@
 //! - The loop never reads an event to decide anything; control comes
 //!   from the run's own word (`Step` and the effects it withdraws), the
 //!   cancel flag, the Host's stop, the messages the Host sends, and the
-//!   stops of [`RunSetup::stops`].
+//!   stops of [`RunSetup::controls`].
 //! - A [`PluginSet`] binds each accepted Pack to its owning load. The Harness
 //!   adds the built-in Packs `runvil/subagents` and `runvil/user`.
 //!   The set refuses a duplicate FQN, a
@@ -117,11 +117,9 @@ pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{
-    BrokerSource, FileSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink,
-};
+pub use harness::{FileSource, Harness, HostSink, RunReport, RunSetup, ToolReviewer, ToolSink};
 pub use help::{HelpPages, HelpScope, help, help_with_pages};
-pub use history::{LiveServices, Replay, RunHistory, RunModels};
+pub use history::{LiveServices, Replay, RunHistory};
 pub use host::{Host, HostBuilder, SharedHostBuilder};
 pub use host_plugins::{
     AttachedPlugins, HostResources, PackCatalog, Plugin, PluginInfo, PluginReport, PluginRun,

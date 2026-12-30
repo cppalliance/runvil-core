@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use runvil_context::InferenceBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
-    BrokerSource, CancelAt, LiveServices, Record, RecordKind, Recording, RunId, RunMeta, StopAt,
-    StopCheck, Timer, make_recorder_error,
+    Control, ControlPoint, Record, RecordKind, Recording, RunId, RunMeta, StopAt, StopCheck, Timer,
 };
 use runvil_harness::{RunControl, RunSeed, RunSetup};
 use runvil_journal::{Origin, Prefix};
@@ -70,38 +69,27 @@ impl Session {
     /// [`Launch::model`] is a display label.
     #[must_use]
     pub fn setup(&self, broker: Arc<dyn InferenceBroker>, timer: Arc<dyn Timer>) -> RunSetup {
-        self.configure(BrokerSource::Ready(broker), timer)
+        self.configure(Ok(broker), timer)
     }
 
-    /// Use when [`Self::replay_ready`] returns true. Resolve the current
-    /// broker only when a new request needs a model.
-    /// The same services prepare live tools and renders.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] if setup was interrupted or the session needs fresh
-    /// discovery. In that case use [`Self::setup`] with a ready broker.
-    pub fn setup_deferred(
+    /// Replay archived inputs and refuse live inference with the supplied error.
+    #[must_use]
+    pub fn setup_offline(&self, reason: Error, timer: Arc<dyn Timer>) -> RunSetup {
+        self.configure(Err(reason), timer)
+    }
+
+    fn configure(
         &self,
-        services: Arc<dyn LiveServices>,
+        broker: Result<Arc<dyn InferenceBroker>, Error>,
         timer: Arc<dyn Timer>,
-    ) -> Result<RunSetup, Error> {
-        if !self.replay_ready()? {
-            return Err(make_recorder_error(
-                "deferred setup requires completed startup; use setup with a ready broker for model discovery",
-            ));
-        }
-        Ok(self.configure(BrokerSource::Deferred(services), timer))
-    }
-
-    fn configure(&self, broker: BrokerSource, timer: Arc<dyn Timer>) -> RunSetup {
+    ) -> RunSetup {
         let pair = Recording::paired(
             Arc::new(JournalRecorder::new(self.shared.clone())),
             self.shared.clone(),
         );
         let mut setup = RunSetup::restored(pair, broker, timer)
             .args(self.shared.launch.args.clone())
-            .stops(self.shared.stops.clone());
+            .controls(self.shared.controls.to_vec());
         setup.seed = self.shared.seed;
         if let Some(observer) = self.shared.state().observer.clone() {
             setup = setup.observe(Arc::new(SessionObserver(observer)));
@@ -152,14 +140,16 @@ impl Session {
     }
 
     pub(crate) fn new(db: Db, launch: Launch, selection: Option<Selection>) -> Self {
-        let (prefix, started_at, seed, old, typed, stops, manifest) = match selection {
+        let (prefix, started_at, seed, old, typed, mut controls, models, manifest) = match selection
+        {
             Some(selection) => (
                 Some(selection.prefix),
                 Some(selection.started_at),
                 Some(selection.seed),
                 selection.records,
                 selection.answers,
-                selection.stops,
+                selection.controls,
+                selection.models,
                 selection.manifest.unwrap_or_default(),
             ),
             None => (
@@ -169,6 +159,7 @@ impl Session {
                 Vec::new(),
                 HashMap::new(),
                 Vec::new(),
+                None,
                 Value::Null,
             ),
         };
@@ -203,6 +194,11 @@ impl Session {
             Ok(inputs) => (inputs, None),
             Err(reason) => (Inputs::default(), Some(reason)),
         };
+        let stops = crate::db::models::stops(&controls);
+        if let Some(point) = inputs.cancel {
+            controls.push((point, Control::Cancel));
+        }
+        let controls: Arc<[(ControlPoint, Control)]> = controls.into();
         let stopped = stopped_answers(&old, &stops, inputs.cancel);
         let total = old.len();
         let published = prefix.is_none();
@@ -218,8 +214,8 @@ impl Session {
                 seed,
                 prefix,
                 replayed_prefix_len: total,
-                stops: stops.clone(),
-                cancel: inputs.cancel,
+                controls: controls.clone(),
+                models,
                 state: Mutex::new(State {
                     run: None,
                     published,
@@ -236,7 +232,8 @@ impl Session {
                     outstanding: HashMap::new(),
                     safe: SafePause::default(),
                     deferred: None,
-                    stops: stops.into_iter(),
+                    controls,
+                    consumed: 0,
                     stopped,
                     releases: inputs.releases,
                     sent: 0,
@@ -270,7 +267,8 @@ pub(crate) struct Selection {
     pub(crate) seed: RunSeed,
     pub(crate) records: Vec<Stored>,
     pub(crate) answers: history_codec::Answers,
-    pub(crate) stops: Vec<StopAt>,
+    pub(crate) controls: crate::db::models::Controls,
+    pub(crate) models: Option<crate::db::models::Models>,
 }
 
 pub(crate) struct Shared {
@@ -284,8 +282,8 @@ pub(crate) struct Shared {
     seed: Option<RunSeed>,
     prefix: Option<Prefix>,
     replayed_prefix_len: usize,
-    stops: Vec<StopAt>,
-    cancel: Option<CancelAt>,
+    controls: Arc<[(ControlPoint, Control)]>,
+    models: Option<crate::db::models::Models>,
     state: Mutex<State>,
 }
 
@@ -364,7 +362,7 @@ impl Shared {
             if let Some(reason) = &state.divergence {
                 return Err(JournalError::Corrupt(reason.clone()));
             }
-            if state.control.is_none() && (!state.old.is_empty() || state.next_stop().is_some()) {
+            if state.control.is_none() && (!state.old.is_empty() || state.pending().is_some()) {
                 return Err(JournalError::Unbound);
             }
         }
@@ -428,7 +426,7 @@ impl Shared {
         if state.failed
             || state.divergence.is_some()
             || state
-                .next_stop()
+                .pending()
                 .is_some_and(|s| s.after <= state.cursor as u64)
         {
             return Vec::new();
@@ -515,14 +513,19 @@ impl Shared {
         }
         state.rounds.observe(record, &mut detail);
         if let Some(stop) = state
-            .next_stop()
+            .pending()
             .filter(|stop| u64::try_from(state.cursor).is_ok_and(|cursor| stop.after <= cursor))
         {
             let divergence = format!(
-                "replay diverged at record {} of run {}: the run produced {} before its stop at check {} {} after record {}",
+                "replay diverged at record {} of run {}: the run produced {} before its {} at check {} {} after record {}",
                 state.cursor,
                 state.run.unwrap_or_default(),
                 render(record),
+                if state.next_stop().is_some() {
+                    "stop"
+                } else {
+                    "catalog switch"
+                },
                 stop.check,
                 stop.at.as_str(),
                 stop.after
@@ -595,14 +598,41 @@ impl Shared {
         Observed::Replayed
     }
 
+    pub(crate) fn catalog_changed(
+        &self,
+        point: ControlPoint,
+        catalog: &runvil_types::ModelCatalog,
+        selection: &runvil_types::ModelSelection,
+    ) -> Result<bool, String> {
+        let mut state = self.state();
+        if state.published {
+            return Ok(true);
+        }
+        if let Some((expected, Control::Catalog(saved, roles))) = state.controls.get(state.consumed)
+            && *expected == point
+            && point.after == state.cursor as u64
+            && saved.models() == catalog.models()
+            && roles.role_models == selection.role_models
+            && roles.selected_model == selection.selected_model
+        {
+            state.consumed += 1;
+            return Ok(false);
+        }
+        state.failed = true;
+        Err(format!(
+            "replay diverged at record {}: unexpected catalog replacement",
+            state.cursor
+        ))
+    }
+
     pub(crate) fn stopped(&self, stop: StopAt) -> Result<bool, String> {
         let mut state = self.state();
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
-        if state.next_stop() == Some(&stop) && state.cursor as u64 == stop.after {
+        if state.next_stop() == Some(stop) && state.cursor as u64 == stop.after {
             state.safe.stop(stop);
-            let _ = state.stops.next();
+            state.consumed += 1;
             return Ok(false);
         }
         if state.published {
@@ -657,7 +687,8 @@ struct State {
     outstanding: HashMap<u64, usize>,
     safe: SafePause,
     deferred: Option<BreakpointHit>,
-    stops: std::vec::IntoIter<StopAt>,
+    controls: Arc<[(ControlPoint, Control)]>,
+    consumed: usize,
     stopped: HashSet<usize>,
     releases: Vec<(usize, usize)>,
     sent: usize,
@@ -676,7 +707,7 @@ impl State {
         !self.failed
             && self.divergence.is_none()
             && self.cursor == self.old.len()
-            && self.next_stop().is_none()
+            && self.pending().is_none()
             && self.stopped.is_empty()
     }
 
@@ -720,8 +751,21 @@ impl State {
         history_codec::matches_payload(current.kind, &current.payload, &saved.payload)
     }
 
-    fn next_stop(&self) -> Option<&StopAt> {
-        self.stops.as_slice().first()
+    fn pending(&self) -> Option<ControlPoint> {
+        self.controls
+            .get(self.consumed)
+            .and_then(|(point, c)| (!matches!(c, Control::Cancel)).then_some(*point))
+    }
+    fn next_stop(&self) -> Option<StopAt> {
+        let (point, Control::Stop(reached)) = self.controls.get(self.consumed)? else {
+            return None;
+        };
+        Some(StopAt {
+            after: point.after,
+            check: point.check,
+            at: point.at,
+            reached: *reached,
+        })
     }
 }
 
@@ -734,7 +778,11 @@ fn dropped(stored: &Stored) -> bool {
 }
 
 // The driver applies these drops at their control boundary. Scan each group once.
-fn stopped_answers(old: &[Stored], stops: &[StopAt], cancel: Option<CancelAt>) -> HashSet<usize> {
+fn stopped_answers(
+    old: &[Stored],
+    stops: &[StopAt],
+    cancel: Option<ControlPoint>,
+) -> HashSet<usize> {
     let mut stopped = HashSet::new();
     if stops.is_empty() && cancel.is_none() {
         return stopped;
@@ -762,7 +810,7 @@ fn key(record: &Record) -> Key {
 #[derive(Default)]
 struct Inputs {
     releases: Vec<(usize, usize)>,
-    cancel: Option<CancelAt>,
+    cancel: Option<ControlPoint>,
 }
 
 /// Only the driver can mark an external message. Lua also produces
@@ -810,9 +858,9 @@ fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
             {
                 return Err(invalid());
             }
-            inputs.cancel = Some(CancelAt {
+            inputs.cancel = Some(ControlPoint {
                 after,
-                checks_done: cancel["check"]
+                check: cancel["check"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(invalid)?,
@@ -825,9 +873,9 @@ fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
     }
     if let Some(saved) = manifest.get("cancel") {
         let invalid = || "invalid cancellation position".to_owned();
-        let point = CancelAt {
+        let point = ControlPoint {
             after: saved["after"].as_u64().ok_or_else(invalid)?,
-            checks_done: saved["checks_done"]
+            check: saved["checks_done"]
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(invalid)?,

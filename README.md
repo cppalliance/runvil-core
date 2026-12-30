@@ -82,7 +82,7 @@ let text = report.result?;
 
 `run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the run ended, including model setup failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_context::OfflineBroker)`.
 
-To continue an interrupted prompt, fork the recording into a child. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` lets the Harness verify the prefix offline and prepare the broker only if live work needs a model. See [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+To continue an interrupted prompt, fork the recording into a child. Use `session.setup(broker, timer)` for live work or `session.setup_offline(reason, timer)` for playback without credentials. Replay restores the archived catalog and its recorded replacements. See [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 All installed Plugins follow [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), pinned here as `runvil-plugin-sys`. Because `runvil-plugin-sys` sets `links`, a Host or Plugin crate that also names `runvil-plugin-sdk` pins that same commit.
 

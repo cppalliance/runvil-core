@@ -145,7 +145,7 @@ async fn only_a_validated_fork_with_its_stop_can_be_replayed_again() {
     let original = journal.manifest(parent).unwrap().unwrap();
     let skipped = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
     let mut missing_stop = setup(&skipped);
-    let expected_stops = std::mem::take(&mut missing_stop.stops);
+    let expected_stops = std::mem::take(&mut missing_stop.controls);
     assert_eq!(expected_stops.len(), 1);
     let error = harness(missing_stop).run().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
@@ -180,7 +180,7 @@ async fn only_a_validated_fork_with_its_stop_can_be_replayed_again() {
     let next = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)
         .unwrap();
-    assert_eq!(setup(&next).stops, expected_stops);
+    assert_eq!(setup(&next).controls[0].0, expected_stops[0].0);
 }
 
 struct Finished {

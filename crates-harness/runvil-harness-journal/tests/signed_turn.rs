@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use axum::routing::post;
 use axum::{Json, Router};
-use runvil_context::InferenceBroker;
+
 use runvil_harness::event::Event;
-use runvil_harness::harness::{FindTextPrompt, LiveServices, MemoryRecorder, Record, RunId};
+use runvil_harness::harness::{FindTextPrompt, MemoryRecorder, Record, RunId};
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_harness_journal::{
     ForkPoint, Journal, Launch, RecordObserver, RunStatus, StopCondition,
 };
 use runvil_host::client::{Dialect, Model};
-use runvil_types::{BoxFuture, Error, ModelId, SecretString, StreamDelta};
+use runvil_types::{Error, SecretString, StreamDelta};
 use serde_json::{Value, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
@@ -221,12 +221,12 @@ async fn direct_preserves_the_signed_exchange() {
     }
 }
 
-struct Deferred {
+struct Trace {
     root: String,
     steps: Mutex<Vec<&'static str>>,
 }
 
-impl RecordObserver for Deferred {
+impl RecordObserver for Trace {
     fn on_record(&self, _: RunId, _: u64, record: &Record, event: Option<&Event>, replayed: bool) {
         if record.payload.pointer("/Chat/Ok").is_some() {
             self.steps.lock().unwrap().push(if replayed {
@@ -241,17 +241,6 @@ impl RecordObserver for Deferred {
     }
 }
 
-impl LiveServices for Deferred {
-    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.steps.lock().unwrap().push("resolve");
-        Box::pin(async move {
-            let client = direct(&self.root);
-            assert_eq!(client.model_id(), &ModelId::new("anthropic", MODEL)?);
-            Ok(Arc::new(client) as Arc<dyn InferenceBroker>)
-        })
-    }
-}
-
 #[tokio::test]
 async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_round() {
     static FOLDERS: AtomicUsize = AtomicUsize::new(0);
@@ -263,7 +252,7 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
     std::fs::create_dir(&folder).unwrap();
     let path = folder.join("journal.db");
     let native = Arc::new(Anthropic::default());
-    let services = Arc::new(Deferred {
+    let services = Arc::new(Trace {
         root: native.start().await,
         steps: Mutex::default(),
     });
@@ -298,18 +287,17 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
         assert!(fork.replay_ready().unwrap());
         fork.set_observer(services.clone());
-        let setup = fork
-            .setup_deferred(services.clone(), Arc::new(tokio::time::sleep))
-            .unwrap();
+        let setup = fork.setup(
+            Arc::new(direct(&services.root)),
+            Arc::new(tokio::time::sleep),
+        );
         let child = finish(setup, true, &["Version 1.2.3."]).await;
         let usage = journal.usage_report(child, None, None).unwrap();
         assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
 
         let replay = journal.fork(child, ForkPoint::PauseOrEnd, None).unwrap();
         replay.set_observer(services.clone());
-        let setup = replay
-            .setup_deferred(services.clone(), Arc::new(tokio::time::sleep))
-            .unwrap();
+        let setup = replay.setup_offline(Error::unavailable(), Arc::new(tokio::time::sleep));
         let copy = finish(setup, true, &[]).await;
         let usage = journal.usage_report(copy, None, None).unwrap();
         assert_eq!((usage.replayed_calls, usage.live_calls), (2, 0));
@@ -325,7 +313,6 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
             "live answer",
             "replayed answer",
             "read",
-            "resolve",
             "live answer",
             "replayed answer",
             "read",

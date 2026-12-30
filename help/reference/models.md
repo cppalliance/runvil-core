@@ -78,11 +78,11 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 
 ## Replay a choice
 
-`models.available()`, `models.get()`, `models.use()` and `models.current()` record model observations as effects. Each returned handle holds a snapshot of the deployment returned by that lookup, so reading its properties is a local read. To observe updated capabilities after a replay cutoff, call `models.current()` or `models.get(handle)`.
+`models.available()`, `models.get()`, `models.use()` and `models.current()` read the active catalog locally. A handle keeps the metadata it had when you obtained it. After a switch, read `models.current()` or `models.get(handle)` for current capabilities. The live `sys.model` reflects the change. Already rendered prose keeps its text.
 
-If `fast` changes models, replay still returns the saved replies and observations offline. If `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay receives the same recorded deployment, raises the same error and keeps the previous selection even if today's model accepts `high`. Adding, removing or changing a model query or its requested options inside the recorded prefix stops replay before live work.
+Replay starts with the saved catalog and applies each saved change at the same point. For example, if `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay checks the same capabilities even if today’s model accepts `high`. An unused lookup does not change replay.
 
-New queries after the run's cutoff read the local catalog without contacting a provider. For example, a recorded `models.available()` list of two models still has two entries during offline replay, even if a new query after the cutoff returns an empty list. An explicitly assigned role whose descriptor is absent locally reads `model_id` as `nil` instead of substituting `default`.
+An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes an exact catalog entry, using that handle fails with `model_absent`.
 
 After the recorded work and stops match, the next live `fast` request uses today's assignment, even for a request left unanswered at the cutoff. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending. See `manual/errors` for the distinction between model setup and inference errors.
 

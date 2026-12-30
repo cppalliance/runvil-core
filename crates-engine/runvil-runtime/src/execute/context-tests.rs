@@ -243,7 +243,7 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
     let ctx = state_over(
         &prompt,
         RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
-            .with_models(BTreeMap::from([(ModelRole::Default, test_model("m"))]))
+            .with_roles(BTreeMap::from([(ModelRole::Default, test_model("m"))]))
             .with_preludes(preludes),
     );
     let review = ctx
@@ -423,7 +423,7 @@ fn a_filled_role_binds_with_the_catalog_info_its_render_receives() {
     let info =
         test_model_with("catalog-model", 65_536, ThinkingSupport::Switchable).with_provider("acme");
     let ctx = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
-        .with_models(BTreeMap::from([(ModelRole::Default, info.clone())]));
+        .with_roles(BTreeMap::from([(ModelRole::Default, info.clone())]));
     let state = state_over(&prompt, ctx);
     let set = state.model_set();
     let binding = set.binding("default").expect("the filled role binds");

@@ -35,7 +35,7 @@ impl Recording {
             before.changes.entries = prefix;
             self.batches.insert(index, before);
         }
-        let mut note = json!({"at": at, "reached": 0});
+        let mut note = json!({"kind":"stop","at": at, "reached": 0});
         note["check"] = check;
         self.batches.insert(
             index + usize::from(offset > 0),

@@ -596,7 +596,7 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
     let (recorder, slot) = hooked_recorder(&records, move |record, control| {
         if record.kind == RecordKind::Answer
             && record.task_id == "0.0"
-            && record.payload.get("Models").is_some()
+            && record.payload.get("Chat").is_some()
         {
             mg_hook.notify_one();
         }
