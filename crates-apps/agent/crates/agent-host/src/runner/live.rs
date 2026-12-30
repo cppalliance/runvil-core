@@ -1,7 +1,5 @@
 //! Per-run live services. Only the Driver decides if a request is live.
 
-mod continuation;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -14,7 +12,6 @@ use runvil_host::client::WebSearchResource;
 use runvil_types::{BoxFuture, Error, ErrorFact, ToolId, with_fact};
 use tokio::sync::OnceCell;
 
-use self::continuation::Continuation;
 use super::broker::{self, BrokerResolution};
 use super::metadata::conflict;
 use super::{ExecEnv, ModelOptions, Redactor, RunCancel, SharedRuntime};
@@ -72,14 +69,12 @@ impl Routing {
         let runtime = &env.hooks.runtime;
         let search_rps = runtime.search_rate(env.request.model.search_rps)?;
         if env.jstate.pinned.is_some() {
-            let continuation = Continuation::for_run(env)?;
             let services = Arc::new(Services::new(
                 runtime.clone(),
                 env.request.model.clone(),
                 env.assets.raw_model.clone(),
                 env.redactor.clone(),
                 search_rps,
-                continuation,
             ));
             return Ok(Self::Deferred { services });
         }
@@ -158,7 +153,6 @@ pub(super) struct Services {
     search_rps: Option<f64>,
     credentials: OnceCell<Result<ModelOptions, Error>>,
     search: OnceCell<Result<WebSearchResource, Error>>,
-    continuation: Continuation,
 }
 
 impl Services {
@@ -168,7 +162,6 @@ impl Services {
         raw_model: Option<String>,
         redactor: Redactor,
         search_rps: Option<f64>,
-        continuation: Continuation,
     ) -> Self {
         Self {
             runtime,
@@ -178,7 +171,6 @@ impl Services {
             search_rps,
             credentials: OnceCell::new(),
             search: OnceCell::new(),
-            continuation,
         }
     }
 
@@ -238,10 +230,6 @@ impl LiveServices for Services {
         .unwrap_or_default()
     }
 
-    fn prepare_render(&self, packs: &[runvil_types::PackId]) -> Result<(), Error> {
-        self.continuation.check(packs)
-    }
-
     fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         Box::pin(async move {
             if self.options.offline {
@@ -261,7 +249,6 @@ impl LiveServices for Services {
 
     fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            self.continuation.check(&[tool.pack()])?;
             if self.options.offline && tool.pack().to_string() == "mcp" {
                 return Err(Error::unavailable());
             }
@@ -624,7 +611,6 @@ mod tests {
             runtime.default_model(&options),
             Redactor::default(),
             None,
-            Continuation::default(),
         );
         let first = ModelId::new("local-test", "one").unwrap();
         let second = ModelId::new("local-test", "two").unwrap();
@@ -690,7 +676,6 @@ mod tests {
             runtime.default_model(&options),
             redactor.clone(),
             None,
-            Continuation::default(),
         );
         assert!(services.local_models().1.models().is_empty());
         assert!(!services.credentials.initialized());
@@ -725,7 +710,6 @@ mod tests {
             Some("openai/current".into()),
             Redactor::default(),
             None,
-            Continuation::default(),
         );
         let (roles, _) = services.local_models();
         assert_eq!(roles.selected_model.unwrap().name(), "current");
@@ -788,7 +772,6 @@ mod tests {
             None,
             redactor.clone(),
             Some(3.0),
-            Continuation::default(),
         );
         let local = ToolId::parse("std/read").unwrap();
         let web = ToolId::parse("web/search").unwrap();
@@ -873,7 +856,6 @@ mod tests {
             None,
             redactor.clone(),
             Some(2.0),
-            Continuation::default(),
         );
         let resolved = services.resolve_broker().await.unwrap();
         assert_eq!(

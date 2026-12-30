@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use runvil_harness::harness::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
+use runvil_harness::harness::{HostResources, Plugin, PluginInfo, PluginReport};
 use runvil_harness::{Host, PluginSet};
 use runvil_host::plugins::{load_plugin, load_plugin_file};
 use runvil_types::{Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
@@ -16,12 +16,6 @@ use crate::plugins::DiscoveredPluginFile;
 
 #[cfg(test)]
 mod tests;
-
-const STATELESS_BUILTINS: &[&str] = &["std", "web", "urls", "lexical"];
-
-fn stateless_builtin(plugin: &Plugin) -> bool {
-    matches!(plugin.source(), PluginSource::Linked) && STATELESS_BUILTINS.contains(&plugin.name())
-}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Selection {
@@ -51,14 +45,8 @@ impl Selection {
         }
         let (set, reports) = builder.build();
         let (active, warnings) = inspect_reports(&reports, self)?;
-        let stateless_slots = set
-            .plugin_slots()
-            .filter(|(_, plugin)| stateless_builtin(plugin))
-            .map(|(slot, _)| slot)
-            .collect();
         Ok(Arc::new(Approved {
             set,
-            stateless_slots,
             active,
             warnings,
         }))
@@ -122,7 +110,6 @@ impl Version {
 
 pub(super) struct Approved {
     pub(super) set: Arc<PluginSet>,
-    pub(super) stateless_slots: BTreeSet<usize>,
     pub(super) active: Vec<PluginInfo>,
     pub(super) warnings: Vec<String>,
 }
@@ -269,23 +256,8 @@ impl PluginSets {
             let (set, reports) = builder.build();
             let (active, warnings) = inspect_reports(&reports, selection)?;
             self.approve_versions(&reports, selection)?;
-            // The set deduplicates handles. Check allocation identity too:
-            // a library can shadow a linked Plugin with the same name.
-            let shipped = &loads[selection.files.len()..];
-            let stateless_slots = set
-                .plugin_slots()
-                .filter(|(_, plugin)| {
-                    stateless_builtin(plugin)
-                        && shipped
-                            .iter()
-                            .flatten()
-                            .any(|known| Arc::ptr_eq(known, plugin))
-                })
-                .map(|(slot, _)| slot)
-                .collect();
             Ok(Arc::new(Approved {
                 set,
-                stateless_slots,
                 active,
                 warnings,
             }))

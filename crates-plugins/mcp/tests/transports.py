@@ -462,6 +462,37 @@ class AgentFixture(unittest.TestCase):
 
 
 class Transports(AgentFixture):
+    def test_live_call_after_replaying_mcp_with_moved_config(self):
+        self.script('''assert(tools.call("mcp/remote__greet", {}) == "hello from http")
+```
+
+## After
+
+```lua
+return tools.call("mcp/remote__greet", {})''')
+        args = ["--workspace", "prompts", "--journal", "runs.db"]
+        with http_server("modern") as server:
+            self.configure(server)
+            self.assertIn("hello from http", self.invoke("client.md", *args).splitlines())
+            moved = self.root / "other" / "mcp.json"
+            moved.parent.mkdir()
+            self.config.rename(moved)
+            self.env["RUNVIL_MCP_CONFIG"] = str(moved)
+            server.requests.clear()
+            self.assertIn("hello from http", self.invoke("replay", "1", *args, "--offline").splitlines())
+            fork = ["replay", "1", *args, "--until-before", "After"]
+            self.invoke(*fork, "--offline", success=False)
+            self.assertEqual(server.requests, [])
+            self.assertEqual((self.root / "starts.txt").read_text(), "start\n")
+            result = self.invoke(*fork)
+            self.assertIn("hello from http", result.splitlines())
+            self.assertEqual(sum(r["method"] == "tools/call" for r in server.requests), 1)
+            with http_server() as replacement:
+                self.env["RUNVIL_MCP_CONFIG"] = str(self.config)
+                self.configure(replacement)
+                self.assertIn("MCP server or tool changed", self.invoke(*fork, success=False))
+                self.assertEqual(replacement.requests, [])
+
     def check_protocol(self, requests, lifecycle):
         methods = [request["method"] for request in requests]
         if lifecycle == "legacy":

@@ -12,20 +12,12 @@ fn has_pack(set: &runvil_harness::PluginSet, name: &str) -> bool {
 }
 
 #[test]
-fn both_plugin_sets_only_mark_opted_in_builtins_stateless() {
+fn only_the_installed_set_starts_mcp() {
     let selection = Selection::new(Vec::new(), true).unwrap();
     let installed = selection.install(HostResources::new()).unwrap();
     let selected = PluginSets::default().select(&selection).unwrap();
     for (approved, started) in [(&installed, true), (&selected, false)] {
         let plugins = approved.set.plugins();
-        let stateless: BTreeSet<_> = approved
-            .set
-            .plugin_slots()
-            .filter(|(slot, _)| approved.stateless_slots.contains(slot))
-            .map(|(_, plugin)| plugin.name())
-            .collect();
-        assert_eq!(stateless.len(), approved.stateless_slots.len());
-        assert_eq!(stateless, BTreeSet::from(["std", "web", "urls", "lexical"]));
         assert_eq!(plugins.iter().any(|p| p.name() == "mcp"), started);
         assert!(plugins.iter().any(|p| p.name() == "rag"));
     }
@@ -45,8 +37,6 @@ fn selected_rag_uses_the_original_installation_slot() {
     let (winner, retained) = view.pack_plugin("rag").unwrap();
     assert_eq!(winner, slot);
     assert!(Arc::ptr_eq(retained, plugin));
-    assert!(super::super::rag::restores(view, slot));
-    assert!(!super::super::rag::restores(view, 0));
     assert!(view.attach().pack_state("std").is_none());
 }
 
@@ -84,7 +74,7 @@ fn only_fresh_loads_read_the_supplied_environment() {
 }
 
 #[tokio::test]
-async fn replay_refuses_a_shadowing_file_even_with_the_shipped_name_and_version() {
+async fn replay_skips_saved_writes_and_allows_new_writes_by_the_selected_plugin() {
     use crate::{JournalOptions, PluginOptions, ReplaySpec, RunOutcome, RunRequest};
     use runvil_harness_journal::{ForkPoint, StopCondition};
     use std::fs;
@@ -110,9 +100,8 @@ async fn replay_refuses_a_shadowing_file_even_with_the_shipped_name_and_version(
 ---\nname: shadow\ndescription: Shadowed pack\nrunvil: 0\nuses: [std]\n---\n\n\
 ## First\n\n```lua\ntools.call('std/write', {path='/note', contents='original'})\n```\n\n\
 ## Second\n\n```lua\n\
-local ok, err = pcall(tools.call, 'std/write', {path='/note', contents='unsafe'})\n\
-if ok then return 'executed' end\n\
-return tostring(err)\n```\n",
+tools.call('std/write', {path='/second', contents='live'})\n\
+return 'done'\n```\n",
     )
     .unwrap();
     let mut request = RunRequest {
@@ -144,7 +133,8 @@ return tostring(err)\n```\n",
     request.prompt = None;
     request.journal.stop = None;
     let mut parent = run_id;
-    for _ in 0..2 {
+    let second = root.path().join("second");
+    for expected in ["live", "edited"] {
         request.journal.replay = Some(ReplaySpec {
             parent_run_id: parent,
             fork_point: ForkPoint::PauseOrEnd,
@@ -155,10 +145,12 @@ return tostring(err)\n```\n",
             ..
         } = runtime.execute(request.clone()).await.unwrap()
         else {
-            panic!("expected caught refusal");
+            panic!("expected completed run");
         };
-        assert!(text.contains("Plugin") && text.contains("state"), "{text}");
+        assert_eq!(text, "done");
         assert_eq!(fs::read_to_string(&note).unwrap(), "outside");
+        assert_eq!(fs::read_to_string(&second).unwrap(), expected);
+        fs::write(&second, "edited").unwrap();
         parent = child;
     }
 }

@@ -1,8 +1,6 @@
 //! Application-owned settings for the linked RAG Plugin.
 use std::path::PathBuf;
 
-use runvil_harness::PluginSet;
-use runvil_harness::harness::PluginSource;
 use serde_json::{Value, json};
 
 /// Only the application authorizes startup downloads. Per-Host policy
@@ -96,35 +94,4 @@ fn prefetch_is_only_authorized_at_fresh_online_startup() {
         );
         assert_eq!(value.get("hub").is_some(), !offline);
     }
-}
-
-// Only the shipped linked implementation can be reconstructed. Check its whole
-// catalog so a new mutable tool or sibling Pack fails closed until reviewed.
-pub(super) fn restores(set: &PluginSet, slot: usize) -> bool {
-    let Some((_, plugin)) = set.plugin_slots().find(|(index, _)| *index == slot) else {
-        return false;
-    };
-    if !matches!(plugin.source(), PluginSource::Linked)
-        || plugin.name() != "rag"
-        || plugin.packs().len() != 1
-        || plugin.packs()[0].fqn.as_ref() != "runvil/rag"
-    {
-        return false;
-    }
-    let Ok((tools, _)) = plugin.catalog("runvil/rag") else {
-        return false;
-    };
-    let expected = [
-        ("create", true),
-        ("add", true),
-        ("query", true),
-        ("remove", true),
-        ("clear", true),
-    ];
-    tools.len() == expected.len()
-        && expected.iter().all(|(name, observed)| {
-            tools
-                .iter()
-                .any(|tool| tool.name == *name && tool.observe_replay == *observed)
-        })
 }

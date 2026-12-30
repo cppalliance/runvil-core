@@ -57,13 +57,6 @@ fn classify_special_reason(
         .unwrap_or("");
 
     match reason {
-        "replay_plugin_state" => Some((
-            ExitKind::Runtime,
-            String::from("journal.plugin_state"),
-            String::from(
-                "This Plugin needs its private run state. Inspect the saved result or start a separate run after checking for prior side effects.",
-            ),
-        )),
         "prompt_file" => Some(classify_file_io(error.code, path, true)),
         "prompt_path" => Some((
             ExitKind::UsageOrCheck,
