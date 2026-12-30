@@ -1627,11 +1627,8 @@ enum FlightState {
     Other(AbortHandle),
     /// A tool call in flight, counting toward the concurrency cap.
     RunningTool { abort: AbortHandle, desk: ToolDesk },
-    /// A tool call waiting for a concurrency slot, holding its desk and unpolled future.
-    WaitingTool {
-        desk: ToolDesk,
-        answer: BoxFuture<'static, EffectAnswer>,
-    },
+    /// The unpolled call and desk are in `ToolSlots::waiting` until admission.
+    WaitingTool,
 }
 
 /// One effect tracked in [`Flights`], either running or waiting for a tool-call slot.
@@ -1658,8 +1655,8 @@ impl Wake for WakeFlag {
     }
 }
 
-/// The effects in flight and their futures, and the tool calls waiting
-/// for a slot, unified in one `BTreeMap<EffectId, Flight>`.
+/// Track every effect in `slots` for ordered cancellation. Only calls
+/// waiting for admission also appear in `tools.waiting`.
 ///
 /// Every future in flight sits in one `FuturesUnordered` as an `Abortable`
 /// future under `catch_unwind`. An aborted future leaves `slots` at
@@ -1669,10 +1666,17 @@ impl Wake for WakeFlag {
 struct Flights {
     futures: FuturesUnordered<BoxFuture<'static, Landing>>,
     slots: BTreeMap<EffectId, Flight>,
-    /// The most tool calls in flight at once.
-    cap: NonZeroUsize,
+    tools: ToolSlots,
     probe_flag: Arc<WakeFlag>,
     probe_waker: Waker,
+}
+
+/// Keep the admission order independent of the number of unrelated effects.
+/// A withdrawal can remove any waiting call before a slot opens.
+struct ToolSlots {
+    cap: NonZeroUsize,
+    running: usize,
+    waiting: BTreeMap<EffectId, (ToolDesk, BoxFuture<'static, EffectAnswer>)>,
 }
 
 /// Puts `answer`, the performer future of effect `id`, in flight inside
@@ -1697,34 +1701,22 @@ fn launch_future(
     abort
 }
 
-/// Starts waiting tool calls in `slots`, lowest `EffectId` first, while
-/// fewer than `cap` tool calls are running.
-fn fill_slots(
-    futures: &FuturesUnordered<BoxFuture<'static, Landing>>,
-    slots: &mut BTreeMap<EffectId, Flight>,
-    cap: NonZeroUsize,
-) {
-    let mut running = slots
-        .values()
-        .filter(|f| matches!(f.state, FlightState::RunningTool { .. }))
-        .count();
-    if running >= cap.get() {
-        return;
-    }
-    for (&id, flight) in slots {
-        if running >= cap.get() {
-            break;
-        }
-        if matches!(flight.state, FlightState::WaitingTool { .. }) {
-            let FlightState::WaitingTool { desk, answer } = std::mem::replace(
-                &mut flight.state,
-                FlightState::Other(AbortHandle::new_pair().0),
-            ) else {
-                unreachable!()
+impl ToolSlots {
+    fn fill_slots(
+        &mut self,
+        futures: &FuturesUnordered<BoxFuture<'static, Landing>>,
+        slots: &mut BTreeMap<EffectId, Flight>,
+    ) {
+        while self.running < self.cap.get() {
+            let Some((id, (desk, answer))) = self.waiting.pop_first() else {
+                break;
+            };
+            let Some(flight) = slots.get_mut(&id) else {
+                unreachable!("a queued call leaves the queue when its flight is withdrawn")
             };
             let abort = launch_future(futures, id, &flight.provenance, answer);
             flight.state = FlightState::RunningTool { abort, desk };
-            running += 1;
+            self.running += 1;
         }
     }
 }
@@ -1739,7 +1731,7 @@ fn panicked_answer(state: &FlightState) -> EffectAnswer {
             EffectAnswer::ToolCall(Err(Error::from_text(ErrorCode::Internal, TOOL_PANICKED)))
         }
         // Pack render and timer panics are drops. Waiting tools are never polled.
-        FlightState::Other(_) | FlightState::WaitingTool { .. } => EffectAnswer::Dropped,
+        FlightState::Other(_) | FlightState::WaitingTool => EffectAnswer::Dropped,
     }
 }
 
@@ -1748,7 +1740,7 @@ fn panicked_answer(state: &FlightState) -> EffectAnswer {
 fn poll_landed_inner(
     futures: &mut FuturesUnordered<BoxFuture<'static, Landing>>,
     slots: &mut BTreeMap<EffectId, Flight>,
-    cap: NonZeroUsize,
+    tools: &mut ToolSlots,
     cx: &mut Context<'_>,
 ) -> Poll<(EffectId, Provenance, EffectAnswer)> {
     loop {
@@ -1759,7 +1751,8 @@ fn poll_landed_inner(
             continue;
         };
         if matches!(flight.state, FlightState::RunningTool { .. }) {
-            fill_slots(futures, slots, cap);
+            tools.running -= 1;
+            tools.fill_slots(futures, slots);
         }
         let answer = match landed {
             Ok(Ok(answer)) => answer,
@@ -1793,7 +1786,11 @@ impl Flights {
         Self {
             futures: FuturesUnordered::new(),
             slots: BTreeMap::new(),
-            cap,
+            tools: ToolSlots {
+                cap,
+                running: 0,
+                waiting: BTreeMap::new(),
+            },
             probe_flag,
             probe_waker,
         }
@@ -1814,6 +1811,8 @@ impl Flights {
     fn clear(&mut self) {
         self.futures.clear();
         self.slots.clear();
+        self.tools.waiting.clear();
+        self.tools.running = 0;
     }
 
     /// Puts `answer`, the future of chat, render, or timer effect `id`, in
@@ -1865,15 +1864,23 @@ impl Flights {
         desk: ToolDesk,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
+        let state = if self.tools.running < self.tools.cap.get() {
+            debug_assert!(self.tools.waiting.is_empty());
+            self.tools.running += 1;
+            let abort = launch_future(&self.futures, id, &provenance, answer);
+            FlightState::RunningTool { abort, desk }
+        } else {
+            self.tools.waiting.insert(id, (desk, answer));
+            FlightState::WaitingTool
+        };
         self.slots.insert(
             id,
             Flight {
                 provenance,
                 survives_stop,
-                state: FlightState::WaitingTool { desk, answer },
+                state,
             },
         );
-        fill_slots(&self.futures, &mut self.slots, self.cap);
     }
 
     /// The desk of tool call `call`, while the call is in flight. A call
@@ -1898,7 +1905,7 @@ impl Flights {
     /// Polls for the next effect whose future landed, with its provenance
     /// and answer.
     fn poll_landed(&mut self, cx: &mut Context<'_>) -> Poll<(EffectId, Provenance, EffectAnswer)> {
-        poll_landed_inner(&mut self.futures, &mut self.slots, self.cap, cx)
+        poll_landed_inner(&mut self.futures, &mut self.slots, &mut self.tools, cx)
     }
 
     /// The next effect that has already landed, without waiting. Polling
@@ -1909,7 +1916,7 @@ impl Flights {
         let Self {
             futures,
             slots,
-            cap,
+            tools,
             probe_flag,
             probe_waker,
         } = self;
@@ -1917,7 +1924,7 @@ impl Flights {
         let mut cx = Context::from_waker(probe_waker);
         for _ in 0..max_passes {
             probe_flag.0.store(false, Ordering::Relaxed);
-            match poll_landed_inner(futures, slots, *cap, &mut cx) {
+            match poll_landed_inner(futures, slots, tools, &mut cx) {
                 Poll::Ready(landed) => return Some(landed),
                 Poll::Pending => {
                     if !probe_flag.0.swap(false, Ordering::Acquire) {
@@ -1945,7 +1952,7 @@ impl Flights {
     /// slots it freed, so it never starts a call the same reach takes.
     fn abort(&mut self, reach: Reach<'_>) -> Vec<(EffectId, Provenance)> {
         let aborted = self.extract(reach);
-        fill_slots(&self.futures, &mut self.slots, self.cap);
+        self.tools.fill_slots(&self.futures, &mut self.slots);
         aborted
     }
 
@@ -1960,10 +1967,14 @@ impl Flights {
             .extract_if(.., |id, flight| reach.takes(*id, flight.survives_stop))
             .map(|(id, flight)| {
                 match flight.state {
-                    FlightState::Round(abort)
-                    | FlightState::Other(abort)
-                    | FlightState::RunningTool { abort, .. } => abort.abort(),
-                    FlightState::WaitingTool { .. } => {}
+                    FlightState::Round(abort) | FlightState::Other(abort) => abort.abort(),
+                    FlightState::RunningTool { abort, .. } => {
+                        self.tools.running -= 1;
+                        abort.abort();
+                    }
+                    FlightState::WaitingTool => {
+                        self.tools.waiting.remove(&id);
+                    }
                 }
                 (id, flight.provenance)
             })

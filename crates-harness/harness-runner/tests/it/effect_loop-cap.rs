@@ -279,6 +279,33 @@ async fn the_cap_holds_extra_calls_until_one_lands() {
 }
 
 #[tokio::test]
+async fn a_wide_batch_drains_in_issue_order_and_reuses_the_last_slot() {
+    let rig = Rig::with_cap(1);
+    let expected: Vec<_> = (0..256).map(|i| format!("call-{i}")).collect();
+    let names = expected.clone();
+    let broker = answering(move |last| {
+        let answer = if last == "go" {
+            parks(&names.iter().map(String::as_str).collect::<Vec<_>>())
+        } else {
+            reply("done")
+        };
+        Box::pin(async move { answer })
+    });
+    let tool = &rig.tool;
+    let result = rig
+        .drive(&looping("Only", "go", "done"), broker, |_| async {
+            until("the last call is queued", || rig.recorded("call-255")).await;
+            until("the first call starts", || !tool.started().is_empty()).await;
+            assert_eq!(tool.started(), ["call-0"]);
+            tool.open(expected.len());
+        })
+        .await;
+    assert_eq!(result, Ok("done".to_owned()));
+    assert_eq!(tool.started(), expected);
+    assert_eq!(tool.torn_down(), 0);
+}
+
+#[tokio::test]
 async fn waiting_calls_start_oldest_first() {
     let rig = Rig::with_cap(1);
     let tool = Arc::clone(&rig.tool);
