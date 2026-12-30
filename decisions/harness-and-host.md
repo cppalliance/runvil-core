@@ -68,11 +68,13 @@ The Host supplies linked prompts rather than making the parser depend on a files
 
 `RunSetup::new(recorder, broker, timer)` starts a ready run. A session pairs its own recorder and history through `session.setup(broker, timer)` and supplies arguments, seed and stop notes. Custom integrations pass `Recording::paired(recorder, history)` to `RunSetup::restored(recording, source, timer)`. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
 
-When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A resume can be ready even if the only action was a stop before the first record. A fresh run, a fork at record zero or a resume interrupted before preparation needs a ready broker for discovery. Missing setup for recorded work or stops, or an incomplete prefix copy, fails replay.
+When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A resume can be ready even if the only action was a stop before the first record. A fresh run, a fork at record zero or a resume interrupted before preparation needs a ready broker for discovery. Replay fails if recorded work or stops lack their setup.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
 `Journal::resume` replays the original program and appends to its unfinished row. `Journal::fork` records a child and leaves the parent intact. For a fork, parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. At the cutoff, the source of answers changes. A Lua edit that leaves the observed prefix unchanged can therefore affect later work. A zero-record fork runs entirely live and can choose new models.
+
+Each fork shares immutable records and stops before its cutoff and appends only new ones. The cutoff fixes the inherited range even if the parent resumes. Within one snapshot the journal walks the parent chain once, then reads the selected ranges oldest first. This gives callers one ordered history with absolute positions and keeps traversal linear in history size and ancestor depth.
 
 ### The Host chooses progress and approval independently
 
@@ -104,13 +106,13 @@ The Harness waits for readiness before stepping. Only the Pack knows how long it
 
 ### Replay checks the prefix before live dispatch
 
-The Harness records the typed request before dispatch and the answer before resuming the Engine. A journal matches the task and its sequence number, request kind and contents, and maps the recorded effect id to the current one. Identical calls can finish out of order. Each receives its own answer at the recorded position, including failures and `Dropped`.
+The Harness records the typed request before dispatch and the answer before resuming the Engine. The journal checks the task, sequence number, request kind and contents. The Engine assigns effect IDs in issue order, so requests and answers must match the recorded IDs even when identical calls finish out of order. A live answer can then refer directly to a request in the parent.
 
 Model observations (`models.available`, `models.get`, `models.use`, `models.current` and `models.loop` pre-round resolution) are recorded as `Effect::Models` requests and `EffectAnswer::Models` answers in each task's order. For a model request the journal checks the role when present, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
 
 Recorded model rounds, Pack renders, tool calls and timers skip their performers. For a tool that requested files, the Harness reports the recorded requests through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. Lua store operations run again so later Lua sees their effects.
 
-The first mismatch stops replay. A resume stays open and a started fork fails. Only after the selected records and applicable stops match can the Harness dispatch new work, including a model request left unanswered at the cutoff.
+The first mismatch stops replay. A resume stays open and a started fork fails. Once all selected records and applicable stops match, a fork commits the inherited count in one transaction, even on a full replay. Live work waits for that commit. An interruption before it leaves a nonempty prefix unverified, so the Host can inspect or abandon the child but cannot resume or fork it.
 
 ### `Harness::run` is one future that polls every effect
 
@@ -196,7 +198,7 @@ The loop writes a step's events before it starts the step's effects, each effect
 
 The journal saves the binding, options and actual tool definitions alongside each `Chat` request's message delta. A successful model answer keeps the ordered output the prompt received. Inspection and replay derive the compact answer from that output and check it against the original summary's checksum. This keeps one copy of the reply text in the answer even if the Host displayed a preview twice. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
 
-For a dispatched model call, the answer's `attribution` gives the configured `provider` (or server ID), `requested_model`, optional `reported_model` and status `answered`, `failed` or `dropped`. A request alone identifies neither a dispatch nor a reply. A fork preserves the attribution of copied answers. If it copies only the request, the new answer identifies the actual attempt, which can use a different provider.
+For a dispatched model call, the answer's `attribution` gives the configured `provider` (or server ID), `requested_model`, optional `reported_model` and status `answered`, `failed` or `dropped`. A request alone identifies neither a dispatch nor a reply. Inherited answers retain their attribution. If the fork inherits only the request, the new answer identifies the actual attempt, which can use a different provider.
 
 The loop records a withdrawn effect because each `Chat` record names an earlier round by id, in its `after` field. With every effect recorded, the `Chat` records of one message list, in record order, are exactly its sends, and every `after` names a recorded round.
 
@@ -216,7 +218,7 @@ Replay compares the new run's observable history with the saved payloads. With t
 
 The terminal transaction saves status, result or reason and output files together. A pause uses the clean cutoff. File journals then attempt a truncating WAL checkpoint while the writer still owns the journal. A reader can keep the log busy past the bounded wait. The Host can retry `Journal::checkpoint` after that reader finishes, without rerunning the prompt. A main-file copy requires a successful checkpoint and idle writers through the copy.
 
-Read-only inspection leaves older schemas in place. Execution requires the saved setup and typed details for the chosen prefix, because consulting current services to fill a gap could repeat an action.
+Inspection and execution both require an exact journal format version match. Opening an incompatible file fails before any writes. Execution requires the saved setup and typed details for the chosen prefix, because consulting current services to fill a gap could repeat an action.
 
 ## Steering is distinct from cancellation
 
@@ -252,7 +254,7 @@ A message leaves tool calls running. To cut a long tool call short, the Host sto
 
 `RunRecorder::record_stop` receives the record count, the position and kind of the stop check, and how many effects the stop reached. The loop waits for the note before dropping work. A stop during a file operation takes effect after that operation and its answer. The note matters even when the stop reached nothing, because an answer delivered too soon can change which work a later stop reaches.
 
-`Session::setup` restores these notes through `RunSetup::stops`. History replays inbox messages in order and holds later answers until the appropriate stop. `session.replayed().await` returns `true` once all recorded entries and stops match and `false` on divergence. An empty prefix with no stops settles even before startup. A fully recorded run can settle without reaching live work. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
+`Session::setup` restores these notes through `RunSetup::stops`. A fork inherits stops strictly before the cutoff. Resume includes every committed stop, even at the end. History replays inbox messages in order and holds later answers until the appropriate stop. `session.replayed().await` returns `true` after replay succeeds, including the commit for a nonempty fork, and `false` on divergence. An empty prefix with no stops settles even before startup. A fully recorded run can settle without reaching live work. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
 
 ### A journal breakpoint ends the run at a safe prefix
 

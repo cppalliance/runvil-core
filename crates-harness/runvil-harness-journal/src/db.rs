@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use runvil_harness::RunSeed;
 use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OpenFlags, Row, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -19,6 +19,9 @@ use crate::journal::Launch;
 use crate::{answer, history_codec};
 
 mod archive;
+mod history;
+use history::History;
+pub(crate) use history::ReplayHistory;
 
 pub(crate) struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -30,7 +33,6 @@ pub(crate) struct Db {
 enum DbTarget {
     Memory,
     ReadOnly {
-        wall_start: bool,
         _standalone: Option<Arc<std::fs::File>>,
     },
     File(String),
@@ -88,14 +90,9 @@ impl Db {
                 target: self.target.clone(),
                 conn: Arc::clone(&self.conn),
             }),
-            DbTarget::File(name) => {
-                let conn = open_file_connection(name, false)?;
-                journal_storage::configure_writer(&conn)?;
-                Ok(Db {
-                    target: DbTarget::File(name.clone()),
-                    conn: Arc::new(Mutex::new(conn)),
-                })
-            }
+            DbTarget::File(name) => Self::open_existing(Path::new(name))?.ok_or_else(|| {
+                JournalError::Corrupt("journal schema missing on writer connection".to_owned())
+            }),
         }
     }
 
@@ -212,45 +209,26 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) fn stops(&mut self, run: i64) -> Result<Vec<StopAt>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_STOPS)?;
-        let mut rows = stmt.query(params![run])?;
-        let mut stops = Vec::new();
-        while let Some(row) = rows.next()? {
-            let place = row
-                .get::<_, String>(2)
-                .map_err(|error| corrupt_stop("place", &error))?;
-            let at = StopCheck::parse(&place).ok_or_else(|| {
-                JournalError::Corrupt(format!(
-                    "expected a stop's check, before_step, after_step, or waiting, found {place:?}"
-                ))
-            })?;
-            let position = row
-                .get::<_, i64>(0)
-                .map_err(|error| corrupt_stop("position", &error))?;
-            let check = narrow(
-                row.get::<_, i64>(1)
-                    .map_err(|error| corrupt_stop("ordinal", &error))?,
-                "check",
-            )?;
-            if position < 0 || check == 0 {
-                return Err(JournalError::Corrupt(format!(
-                    "expected a stop after record 0 or later at check 1 or later, found record {position} and check {check}"
-                )));
-            }
-            stops.push(StopAt {
-                after: unsigned(position),
-                check,
-                at,
-                reached: narrow(
-                    row.get::<_, i64>(3)
-                        .map_err(|error| corrupt_stop("dropped", &error))?,
-                    "dropped count",
-                )?,
-            });
+    #[cfg(test)]
+    pub(crate) fn stops(&self, run: i64) -> Result<Vec<StopAt>, JournalError> {
+        Ok(self.replay_history(run)?.stops)
+    }
+
+    pub(crate) fn publish_fork(&self, run: i64, count: u64) -> Result<(), JournalError> {
+        // The parent link alone identifies a fork attempt. Only this commit
+        // makes the entire validated prefix visible to other connections.
+        let updated = self.lock_conn().execute(
+            "UPDATE runs SET replayed_records = ?2
+             WHERE run_id = ?1 AND ended_at IS NULL AND parent_run_id IS NOT NULL
+             AND replayed_records = 0 AND ?2 > 0
+             AND ?2 = (SELECT json_extract(metadata, '$.actual_cutoff')
+                       FROM run_manifests WHERE run_id = ?1)",
+            params![run, signed(count)],
+        )?;
+        if updated != 1 {
+            return Err(JournalError::Changed(run));
         }
-        Ok(stops)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -300,49 +278,18 @@ impl Db {
         let mut rows = stmt.query([])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            out.push(run_info_row(row, self.has_wall_start())?);
+            out.push(run_info_row(row)?);
         }
         Ok(out)
     }
 
     pub(crate) fn run_info(&mut self, run: i64) -> Result<RunInfo, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_ONE_RUN_INFO)?;
-        let mut rows = stmt.query(params![run])?;
-        match rows.next()? {
-            Some(row) => run_info_row(row, self.has_wall_start()),
-            None => Err(JournalError::UnknownRun(run)),
-        }
+        run_info(&self.lock_conn(), run)
     }
 
-    fn has_wall_start(&self) -> bool {
-        !matches!(
-            self.target,
-            DbTarget::ReadOnly {
-                wall_start: false,
-                ..
-            }
-        )
-    }
-
-    pub(crate) fn records(&mut self, run: i64) -> Result<Vec<Stored>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_RECORDS)?;
-        let mut rows = stmt.query(params![run])?;
-        let mut records = Vec::new();
-        while let Some(row) = rows.next()? {
-            let mut record = record_row(row, records.len())?;
-            let answer = row
-                .get::<_, Option<String>>(5)?
-                .map(|text| serde_json::from_str::<Value>(&text))
-                .transpose()?;
-            if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
-                record.payload =
-                    checked_chat_payload(&record.payload, answer.as_ref(), records.len())?;
-            }
-            records.push(Stored { record, answer });
-        }
-        Ok(records)
+    #[cfg(test)]
+    pub(crate) fn records(&self, run: i64) -> Result<Vec<Stored>, JournalError> {
+        Ok(self.read_report(run, None, false, false)?.records)
     }
 
     pub(crate) fn first_event(
@@ -351,15 +298,7 @@ impl Db {
         task_id: &str,
         kind: &str,
     ) -> Result<Option<Value>, JournalError> {
-        let conn = self.lock_conn();
-        let text: Option<String> = conn
-            .query_row(SELECT_FIRST_EVENT, params![run, task_id, kind], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        text.map(|raw| serde_json::from_str::<Value>(&raw))
-            .transpose()
-            .map_err(JournalError::from)
+        self.find_event(run, task_id, kind, |event| Some(event.clone()))
     }
 
     pub(crate) fn find_event<T>(
@@ -367,19 +306,55 @@ impl Db {
         run: i64,
         task_id: &str,
         kind: &str,
-        mut pick: impl FnMut(&Value) -> Option<T>,
+        pick: impl FnMut(&Value) -> Option<T>,
     ) -> Result<Option<T>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_EVENTS)?;
-        let mut rows = stmt.query(params![run, task_id, kind])?;
-        while let Some(row) = rows.next()? {
-            let payload = serde_json::from_str::<Value>(&row.get::<_, String>(0)?)?;
-            if let Some(found) = pick(&payload) {
-                return Ok(Some(found));
-            }
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction()?;
+        match History::new(&tx, run, None) {
+            Err(JournalError::UnknownRun(id)) if id == run => Ok(None),
+            other => other?.find_event(task_id, kind, pick),
         }
-        Ok(None)
     }
+}
+
+fn run_info(conn: &Connection, run: i64) -> Result<RunInfo, JournalError> {
+    let mut stmt = conn.prepare_cached(SELECT_ONE_RUN_INFO)?;
+    let mut rows = stmt.query([run])?;
+    run_info_row(rows.next()?.ok_or(JournalError::UnknownRun(run))?)
+}
+
+fn stop_row(row: &Row<'_>) -> Result<StopAt, JournalError> {
+    let place = row
+        .get::<_, String>(2)
+        .map_err(|error| corrupt_stop("place", &error))?;
+    let at = StopCheck::parse(&place).ok_or_else(|| {
+        JournalError::Corrupt(format!(
+            "expected a stop's check, before_step, after_step, or waiting, found {place:?}"
+        ))
+    })?;
+    let position = row
+        .get::<_, i64>(0)
+        .map_err(|error| corrupt_stop("position", &error))?;
+    let check = narrow(
+        row.get::<_, i64>(1)
+            .map_err(|error| corrupt_stop("ordinal", &error))?,
+        "check",
+    )?;
+    if position < 0 || check == 0 {
+        return Err(JournalError::Corrupt(format!(
+            "expected a stop after record 0 or later at check 1 or later, found record {position} and check {check}"
+        )));
+    }
+    Ok(StopAt {
+        after: unsigned(position),
+        check,
+        at,
+        reached: narrow(
+            row.get::<_, i64>(3)
+                .map_err(|error| corrupt_stop("dropped", &error))?,
+            "dropped count",
+        )?,
+    })
 }
 
 impl fmt::Debug for Db {
@@ -408,7 +383,7 @@ fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>
     // On Windows the reader's sharing mode already excludes writable opens.
     #[cfg(not(windows))]
     let _opening = archive::guard_writer_open(name, memory)?;
-    let present = validate_schema(&conn)?;
+    let present = validate_schema(&conn.transaction()?)?;
     if !present && !create_schema {
         return Ok(None);
     }
@@ -419,32 +394,16 @@ fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>
     }
     if !present {
         let tx = journal_storage::write(&mut conn)?;
+        // Another opener may have initialized the file while we waited.
         if !validate_schema(&tx)? {
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(archive::SCHEMA)?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.pragma_update(None, "user_version", USER_VERSION)?;
         }
         tx.commit()?;
     }
-    ensure_wall_start(&mut conn)?;
-    archive::ensure_schema(&mut conn)?;
     Ok(Some(conn))
-}
-
-const HAS_WALL_START: &str =
-    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'wall_started_at')";
-
-/// Older journals only recorded the logical start. Keep those values for
-/// replay and fall back to them for inspection of pre-existing rows.
-fn ensure_wall_start(conn: &mut Connection) -> Result<(), JournalError> {
-    if !conn.query_row(HAS_WALL_START, [], |row| row.get::<_, bool>(0))? {
-        let tx = journal_storage::write(conn)?;
-        // Another opener may have added it while we waited for the write lock.
-        if !tx.query_row(HAS_WALL_START, [], |row| row.get::<_, bool>(0))? {
-            tx.execute_batch("ALTER TABLE runs ADD COLUMN wall_started_at INTEGER")?;
-        }
-        tx.commit()?;
-    }
-    Ok(())
 }
 
 fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalError> {
@@ -467,15 +426,18 @@ fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalE
     Ok(conn)
 }
 
+const APPLICATION_ID: i32 = 0x5256_484A;
+const USER_VERSION: i32 = 1;
+
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS runs (
+CREATE TABLE runs (
     run_id           INTEGER PRIMARY KEY,
     prompt           TEXT    NOT NULL,
     args             TEXT    NOT NULL,
     model            TEXT,
     seed             TEXT    NOT NULL,
     started_at       INTEGER NOT NULL,
-    wall_started_at  INTEGER,
+    wall_started_at  INTEGER NOT NULL,
     ended_at         INTEGER,
     status           TEXT    CHECK (status IN ('completed', 'failed', 'canceled', 'paused')),
     result           TEXT,
@@ -484,7 +446,7 @@ CREATE TABLE IF NOT EXISTS runs (
     paused_at_seq    INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS records (
+CREATE TABLE records (
     run_id    INTEGER NOT NULL REFERENCES runs (run_id),
     seq       INTEGER NOT NULL,
     task_id   TEXT    NOT NULL,
@@ -496,7 +458,7 @@ CREATE TABLE IF NOT EXISTS records (
     PRIMARY KEY (run_id, seq)
 );
 
-CREATE TABLE IF NOT EXISTS stops (
+CREATE TABLE stops (
     run_id   INTEGER NOT NULL REFERENCES runs (run_id),
     position INTEGER NOT NULL,
     ordinal  INTEGER NOT NULL,
@@ -506,47 +468,70 @@ CREATE TABLE IF NOT EXISTS stops (
 );
 ";
 
-// A legacy archive can lack wall time or all four archive tables. Check
-// the complete shape before WAL configuration or any migration writes.
-fn validate_schema(conn: &Connection) -> Result<bool, JournalError> {
-    let invalid = || JournalError::Corrupt("expected a complete prompt journal schema".into());
-    if conn.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? != 0 {
-        return Err(invalid());
-    }
-    let tables: u16 = conn.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
-        [],
-        |r| r.get(0),
-    )?;
-    if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'view')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Err(invalid());
-    }
-    if tables == 0 {
+// Check the header and schema in one snapshot before enabling WAL. Only an
+// empty, unmarked database is eligible for initialization.
+fn validate_schema(tx: &Transaction<'_>) -> Result<bool, JournalError> {
+    let app: i32 = tx.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if app == 0
+        && version == 0
+        && tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
         return Ok(false);
     }
-    if !matches!(tables, 3 | 7) {
-        return Err(invalid());
+    if app != APPLICATION_ID || version != USER_VERSION {
+        return Err(JournalError::Corrupt(format!(
+            "expected Harness journal application_id {APPLICATION_ID:#010X}, user_version {USER_VERSION}; found application_id {app:#010X}, user_version {version}"
+        )));
     }
-    let mut columns = conn.prepare(
-        "SELECT name FROM pragma_table_xinfo(?1) WHERE name != 'wall_started_at' OR ?1 != 'runs'",
-    )?;
-    for (table, expected) in [
-        ("runs", "run_id prompt args model seed started_at ended_at status result parent_run_id replayed_records paused_at_seq"),
-        ("records", "run_id seq task_id task_seq kind effect_id payload answer"),
+    let required = [
+        (
+            "runs",
+            "run_id prompt args model seed started_at wall_started_at ended_at status result parent_run_id replayed_records paused_at_seq",
+        ),
+        (
+            "records",
+            "run_id seq task_id task_seq kind effect_id payload answer",
+        ),
         ("stops", "run_id position ordinal place dropped"),
         ("run_manifests", "run_id metadata source_count"),
         ("run_sources", "run_id name source"),
-        ("run_snapshots", "run_id unread failure vfs_unavailable file_count record_count stop_count"),
+        (
+            "run_snapshots",
+            "run_id unread failure vfs_unavailable file_count record_count stop_count",
+        ),
         ("run_outputs", "run_id chain path contents"),
-    ].into_iter().take(usize::from(tables)) {
-        let found = columns.query_map([table], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-        if found.len() != expected.split_whitespace().count() ||
-            expected.split_whitespace().any(|name| !found.iter().any(|field| field == name)) {
-            return Err(invalid());
+    ];
+    let (tables, views): (i64, i64) = tx.query_row(
+        "SELECT count(*) FILTER (WHERE type = 'table'), count(*) FILTER (WHERE type = 'view') \
+         FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if usize::try_from(tables) != Ok(required.len()) || views != 0 {
+        return Err(JournalError::Corrupt(format!(
+            "expected {} journal tables and 0 views, found {tables} tables and {views} views",
+            required.len()
+        )));
+    }
+    let mut columns = tx.prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")?;
+    for (table, expected) in required {
+        let found = columns
+            .query_map([table], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if found.len() != expected.split_whitespace().count()
+            || expected
+                .split_whitespace()
+                .any(|name| !found.iter().any(|field| field == name))
+        {
+            return Err(JournalError::Corrupt(format!(
+                "expected {table} columns {expected}, found {}",
+                found.join(" ")
+            )));
         }
     }
     Ok(true)
@@ -558,9 +543,6 @@ const INSERT_STOP: &str = "INSERT INTO stops \
     (run_id, position, ordinal, place, dropped) \
     SELECT ?1, ?2, ?3, ?4, ?5 \
     WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
-
-const SELECT_STOPS: &str = "SELECT position, ordinal, place, dropped \
-    FROM stops WHERE run_id = ?1 ORDER BY position, ordinal";
 
 const INSERT_RUN: &str = "INSERT INTO runs \
     (prompt, args, model, seed, started_at, parent_run_id, replayed_records, wall_started_at) \
@@ -583,30 +565,23 @@ const SELECT_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
     FROM runs WHERE run_id = ?1";
 
-// Older journals lack wall_started_at. Select each row as stored and look
-// columns up by name so a migration's column order never affects inspection.
-const SELECT_ALL_RUNS_INFO: &str = "SELECT r.*, \
-    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) AS record_count \
-    FROM runs r ORDER BY r.run_id";
+// The first local row starts at the inherited length. A running child
+// with no local rows can therefore already have a complete history.
+macro_rules! run_info_sql {
+    ($clause:literal) => {
+        concat!(
+            "SELECT r.*, coalesce(s.record_count,
+                 (SELECT max(seq) + 1 FROM records WHERE run_id = r.run_id),
+                 r.replayed_records) AS record_count
+                 FROM runs r LEFT JOIN run_snapshots s ON s.run_id = r.run_id ",
+            $clause
+        )
+    };
+}
+const SELECT_ALL_RUNS_INFO: &str = run_info_sql!("ORDER BY r.run_id");
+const SELECT_ONE_RUN_INFO: &str = run_info_sql!("WHERE r.run_id = ?1");
 
-const SELECT_ONE_RUN_INFO: &str = "SELECT r.*, \
-    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) AS record_count \
-    FROM runs r WHERE r.run_id = ?1";
-
-const SELECT_RECORDS: &str = "SELECT \
-    task_id, task_seq, kind, effect_id, payload, answer, seq \
-    FROM records WHERE run_id = ?1 ORDER BY seq";
-
-const SELECT_FIRST_EVENT: &str = "SELECT payload FROM records \
-    WHERE run_id = ?1 AND task_id = ?2 AND kind = 'event' \
-    AND json_extract(payload, '$.kind') = ?3 \
-    ORDER BY seq LIMIT 1";
-
-const SELECT_EVENTS: &str = "SELECT payload FROM records \
-    WHERE run_id = ?1 AND task_id = ?2 AND kind = 'event' \
-    AND json_extract(payload, '$.kind') = ?3 \
-    ORDER BY seq";
-
+#[cfg(test)]
 fn history_counts(conn: &Connection, run: i64) -> Result<(i64, i64), JournalError> {
     Ok(conn.query_row(
         "SELECT (SELECT count(*) FROM records WHERE run_id = ?1), \
@@ -688,17 +663,12 @@ fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
     })
 }
 
-fn run_info_row(row: &Row<'_>, has_wall_start: bool) -> Result<RunInfo, JournalError> {
+fn run_info_row(row: &Row<'_>) -> Result<RunInfo, JournalError> {
     let record_count = row.get::<_, i64>("record_count")?;
     let record_count = usize::try_from(record_count).map_err(|_| {
         JournalError::Corrupt(format!("expected record count, found {record_count}"))
     })?;
     let status_text = row.get::<_, Option<String>>("status")?;
-    let wall_start: Option<i64> = if has_wall_start {
-        row.get("wall_started_at")?
-    } else {
-        None
-    };
     Ok(RunInfo {
         id: runvil_harness::harness::RunId::from_raw(row.get("run_id")?),
         launch: Launch {
@@ -706,7 +676,7 @@ fn run_info_row(row: &Row<'_>, has_wall_start: bool) -> Result<RunInfo, JournalE
             args: row.get("args")?,
             model: row.get("model")?,
         },
-        started_at: Timestamp::from_unix_millis(wall_start.unwrap_or(row.get("started_at")?)),
+        started_at: Timestamp::from_unix_millis(row.get("wall_started_at")?),
         ended_at: row
             .get::<_, Option<i64>>("ended_at")?
             .map(Timestamp::from_unix_millis),

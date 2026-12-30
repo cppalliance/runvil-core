@@ -20,7 +20,7 @@ use runvil_harness::{RunControl, RunSeed, RunSetup};
 use runvil_types::{Error, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, watch};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, oneshot, watch};
 use tokio::task::unconstrained;
 use tokio::time::{Instant, Sleep, sleep};
 
@@ -156,14 +156,14 @@ impl Session {
         self.shared.state().run.map(RunId::from_raw)
     }
 
-    /// Reports whether replay of recorded entries and stops is still in progress.
+    /// Reports whether replay is still comparing history or committing its result.
     #[must_use]
     pub fn replaying(&self) -> bool {
-        !self.shared.progress.borrow().settled()
+        self.shared.completion.borrow().is_none()
     }
 
-    /// Returns `true` once all recorded entries and stops have been replayed,
-    /// or `false` on divergence. An empty prefix with no stops settles
+    /// Returns `true` once all recorded entries and stops match and the
+    /// journal commits the replay, or `false` if replay fails. An empty prefix with no stops settles
     /// immediately, even before the Harness starts. A fully recorded run
     /// can also settle without performing any live work.
     pub async fn replayed(&self) -> bool {
@@ -220,25 +220,9 @@ impl Session {
             Ok(inputs) => (inputs, None),
             Err(reason) => (Inputs::default(), Some(reason)),
         };
-        let mut stopped = HashSet::<usize>::new();
-        for stop in &stops {
-            let Ok(at) = usize::try_from(stop.after) else {
-                continue;
-            };
-            let end = at
-                .saturating_add(usize::try_from(stop.reached).unwrap_or(usize::MAX))
-                .min(old.len());
-            stopped.extend((at..end).take_while(|turn| dropped(&old[*turn])));
-        }
-        if let Some(cancel) = inputs.cancel {
-            // Cancellation, like a stop, must abort these flights itself.
-            // A ready Dropped future could otherwise land one step early.
-            stopped.extend(old.iter().enumerate().filter_map(|(index, row)| {
-                (dropped(row) && u64::try_from(index).is_ok_and(|i| i >= cancel.after))
-                    .then_some(index)
-            }));
-        }
+        let stopped = stopped_answers(&old, &stops, inputs.cancel);
         let total = old.len();
+        let (completion, _) = watch::channel((total == 0 && stops.is_empty()).then_some(true));
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
             total,
@@ -263,6 +247,7 @@ impl Session {
                 stops: stops.clone(),
                 cancel: inputs.cancel,
                 progress,
+                completion,
                 state: Mutex::new(State {
                     run,
                     begun: false,
@@ -276,10 +261,11 @@ impl Session {
 
                     rounds: rounds::Rounds::default(),
 
-                    effect_ids: HashMap::new(),
+                    outstanding: HashMap::new(),
                     safe: SafePause::default(),
                     deferred: None,
-                    stops,
+                    stops: stops.into_iter(),
+                    waiters: HashMap::new(),
                     stopped,
                     releases: inputs.releases,
                     sent: 0,
@@ -302,6 +288,7 @@ impl fmt::Debug for Session {
             .debug_struct("Session")
             .field("launch", &self.shared.launch)
             .field("progress", &*self.shared.progress.borrow())
+            .field("completion", &*self.shared.completion.borrow())
             .finish_non_exhaustive()
     }
 }
@@ -401,23 +388,19 @@ pub(crate) struct Shared {
     replayed_prefix_len: u64,
     stops: Vec<StopAt>,
     cancel: Option<CancelAt>,
+    // Only the stall timer watches every step. Live work waits for the
+    // recorder's commit, even after the last comparison has succeeded.
     progress: watch::Sender<Progress>,
+    completion: watch::Sender<Option<bool>>,
     state: Mutex<State>,
 }
 
 pub(crate) type Key = (String, u32);
 
 pub(crate) enum Observed {
-    Replayed {
-        seq: u64,
-        payload: Value,
-        stored_answer: Option<Value>,
-    },
+    Replayed,
     Diverged(String),
-    Live {
-        seq: u64,
-        answer: Option<Value>,
-    },
+    Live { seq: u64, answer: Option<Value> },
 }
 
 impl Shared {
@@ -544,8 +527,7 @@ impl Shared {
     }
 
     pub(crate) async fn refuse(self: &Arc<Self>) {
-        self.progress
-            .send_modify(|progress| progress.diverged = true);
+        self.fail_replay(&mut self.state());
         // An early refusal can precede ownership. Only wait if this
         // recorder actually opened a child that needs to be closed.
         if self.release_or_defer_close() {
@@ -554,12 +536,17 @@ impl Shared {
     }
 
     pub(crate) fn leave(self: &Arc<Self>) {
+        if self.completion.borrow().is_none() {
+            self.fail_replay(&mut self.state());
+        }
         self.release_or_defer_close();
-        self.progress.send_if_modified(|progress| {
-            let unsettled = !progress.settled();
-            progress.diverged |= unsettled;
-            unsettled
-        });
+    }
+
+    fn fail_replay(&self, state: &mut State) {
+        self.progress
+            .send_modify(|progress| progress.diverged = true);
+        self.completion.send_replace(Some(false));
+        state.waiters.clear();
     }
 
     fn pending_aborted_fork(&self) -> Option<(i64, String, bool)> {
@@ -602,7 +589,7 @@ impl Shared {
             let mut state = self.state();
             state.run = Some(run.get());
             state.deliver();
-            state.cursor < state.old.len() || !state.stops.is_empty()
+            state.cursor < state.old.len() || state.next_stop().is_some()
         };
         if replaying {
             let runtime = Handle::try_current().map_err(|_| NO_RUNTIME)?;
@@ -625,20 +612,19 @@ impl Shared {
     }
 
     pub(crate) fn ending(&self, result: &Result<String, Error>) -> Result<(), String> {
-        let state = self.state();
+        let mut state = self.state();
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
-        if state.cursor == state.old.len() && state.stops.is_empty() {
+        if self.prefix_complete() {
             return Ok(());
         }
-        self.progress
-            .send_modify(|progress| progress.diverged = true);
+        self.fail_replay(&mut state);
         let ended = match result {
             Ok(_) => "a result".to_owned(),
             Err(error) => format!("the error: {}", error.located_message()),
         };
-        let pending = state.stops.first().map_or_else(String::new, |stop| {
+        let pending = state.next_stop().map_or_else(String::new, |stop| {
             format!(
                 ", before its stop at check {} {} after record {}",
                 stop.check,
@@ -665,9 +651,7 @@ impl Shared {
         }
         state.rounds.observe(record, &mut detail);
         if let Some(stop) = state
-            .stops
-            .first()
-            .copied()
+            .next_stop()
             .filter(|stop| u64::try_from(state.cursor).is_ok_and(|cursor| stop.after <= cursor))
         {
             let divergence = format!(
@@ -680,8 +664,7 @@ impl Shared {
                 stop.after
             );
             state.divergence = Some(divergence.clone());
-            self.progress
-                .send_modify(|progress| progress.diverged = true);
+            self.fail_replay(&mut state);
             return Observed::Diverged(divergence);
         }
         if state.cursor == state.old.len() {
@@ -717,54 +700,55 @@ impl Shared {
                 state.run.unwrap_or_default()
             );
             state.divergence = Some(divergence.clone());
-            self.progress
-                .send_modify(|progress| progress.diverged = true);
+            self.fail_replay(&mut state);
             return Observed::Diverged(divergence);
         }
-        // Use the parent's evidence for the copied prefix, not today's
-        // selection. Nested file receipts refer to a run-local effect id.
-        let payload = if record.payload.pointer("/Vfs/call").is_some() {
-            record.payload.clone()
-        } else {
-            kept.record.payload.clone()
-        };
-        let stored_answer = kept.answer.clone();
-        if let (Some(current), Some(saved)) = (record.effect_id, kept.record.effect_id) {
+        let cursor = state.cursor;
+        if let Some(id) = record.effect_id {
             match record.kind {
                 RecordKind::Effect => {
-                    state.effect_ids.insert(current, saved);
+                    state.outstanding.insert(id, cursor);
                 }
                 RecordKind::Answer => {
-                    state.effect_ids.remove(&current);
+                    state.outstanding.remove(&id);
                 }
                 RecordKind::Event => {}
             }
         }
         // Replay updates the safety boundary but cannot trigger a breakpoint.
         state.safe.observe(record);
-        let seq = u64::try_from(state.cursor).unwrap_or(u64::MAX);
         state.cursor += 1;
+        self.advance(&mut state);
+        Observed::Replayed
+    }
+
+    fn advance(&self, state: &mut State) {
         state.deliver();
-        self.progress
-            .send_modify(|progress| progress.cursor = state.cursor);
-        Observed::Replayed {
-            seq,
-            payload,
-            stored_answer,
+        self.progress.send_modify(|progress| {
+            progress.cursor = state.cursor;
+            progress.stops = state.stops.len();
+        });
+        if state.eligible(state.cursor)
+            && let Some(waiters) = state.waiters.remove(&state.cursor)
+        {
+            for waiter in waiters {
+                let _ = waiter.send(());
+            }
         }
     }
 
-    pub(crate) async fn turn(&self, turn: usize) {
-        let later = self
-            .stops
-            .iter()
-            .filter(|stop| usize::try_from(stop.after).map_or(true, |after| after > turn))
-            .count();
-        let mut progress = self.progress.subscribe();
-        let _ = unconstrained(progress.wait_for(|progress| {
-            progress.diverged || (progress.cursor >= turn && progress.stops <= later)
-        }))
-        .await;
+    async fn turn(&self, turn: usize) {
+        let ready = {
+            let mut state = self.state();
+            // Check and subscribe under the same lock as advance and failure.
+            if self.diverged() || state.eligible(turn) {
+                return;
+            }
+            let (send, ready) = oneshot::channel();
+            state.waiters.entry(turn).or_default().push(send);
+            ready
+        };
+        let _ = unconstrained(ready).await;
     }
 
     pub(crate) fn stopped(&self, stop: StopAt) -> Result<bool, String> {
@@ -772,15 +756,13 @@ impl Shared {
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
-        if state.stops.first() == Some(&stop) {
+        if state.next_stop() == Some(&stop) {
             state.safe.stop(stop);
-            state.stops.remove(0);
-            state.deliver();
-            let stops = state.stops.len();
-            self.progress.send_modify(|progress| progress.stops = stops);
+            let _ = state.stops.next();
+            self.advance(&mut state);
             return Ok(false);
         }
-        if state.cursor == state.old.len() && state.stops.is_empty() {
+        if self.prefix_complete() {
             state.safe.stop(stop);
             return Ok(true);
         }
@@ -792,7 +774,7 @@ impl Shared {
             stop.at.as_str(),
             stop.after
         );
-        let divergence = match state.stops.first() {
+        let divergence = match state.next_stop() {
             Some(kept)
                 if (kept.after, kept.check, kept.at) == (stop.after, stop.check, stop.at) =>
             {
@@ -807,8 +789,7 @@ impl Shared {
             ),
         };
         state.divergence = Some(divergence.clone());
-        self.progress
-            .send_modify(|progress| progress.diverged = true);
+        self.fail_replay(&mut state);
         Err(divergence)
     }
 
@@ -816,18 +797,16 @@ impl Shared {
         self.progress.borrow().diverged
     }
 
-    /// The serial recorder cannot wait for a stop it must itself append.
     pub(crate) fn prefix_complete(&self) -> bool {
-        let progress = self.progress.borrow();
-        progress.settled() && !progress.diverged
+        *self.completion.borrow() == Some(true)
     }
 
     pub(crate) async fn replayed(&self) -> bool {
-        let mut progress = self.progress.subscribe();
-        progress
-            .wait_for(|progress| progress.settled())
+        let mut completion = self.completion.subscribe();
+        completion
+            .wait_for(Option::is_some)
             .await
-            .is_ok_and(|progress| !progress.diverged)
+            .is_ok_and(|result| *result == Some(true))
     }
 
     fn stall(&self) {
@@ -843,7 +822,7 @@ impl Shared {
                     state.cursor,
                     state.old.len()
                 )
-            } else if let Some(stop) = state.stops.first() {
+            } else if let Some(stop) = state.next_stop() {
                 format!(
                     "replay stalled after the journal's {} records of run {run}, before its stop at check {} {} after record {}",
                     state.old.len(),
@@ -858,10 +837,9 @@ impl Shared {
                 "{stalled}: it made no progress for {} s",
                 REPLAY_STALL.as_secs()
             ));
+            self.fail_replay(&mut state);
             state.control.clone()
         };
-        self.progress
-            .send_modify(|progress| progress.diverged = true);
         if let Some(control) = control {
             control.cancel();
         }
@@ -997,8 +975,12 @@ struct Progress {
 }
 
 impl Progress {
+    fn matched(self) -> bool {
+        !self.diverged && self.cursor == self.total && self.stops == 0
+    }
+
     fn settled(self) -> bool {
-        self.diverged || (self.cursor >= self.total && self.stops == 0)
+        self.diverged || self.matched()
     }
 }
 
@@ -1014,10 +996,12 @@ struct State {
 
     rounds: rounds::Rounds,
 
-    effect_ids: HashMap<u64, u64>,
+    /// Index in `old` of each unanswered request, keyed by its Engine ID.
+    outstanding: HashMap<u64, usize>,
     safe: SafePause,
     deferred: Option<BreakpointHit>,
-    stops: Vec<StopAt>,
+    stops: std::vec::IntoIter<StopAt>,
+    waiters: HashMap<usize, Vec<oneshot::Sender<()>>>,
     stopped: HashSet<usize>,
     releases: Vec<(usize, usize)>,
     sent: usize,
@@ -1033,49 +1017,61 @@ struct State {
 
 impl State {
     fn matches_record(&self, current: &Record, saved: &Record) -> bool {
+        // A live answer can complete a request stored in the parent run. Both must use the same effect ID.
         if current.kind != saved.kind
+            || current.effect_id != saved.effect_id
             || current.task_id != saved.task_id
             || current.task_seq != saved.task_seq
         {
             return false;
         }
-        match (current.kind, current.effect_id, saved.effect_id) {
-            (RecordKind::Event, None, None) => {}
-            (RecordKind::Effect, Some(id), Some(old)) => {
-                if self.effect_ids.contains_key(&id) || self.effect_ids.values().any(|&v| v == old)
-                {
+        match (current.kind, current.effect_id) {
+            (RecordKind::Event, None) => {}
+            (RecordKind::Effect, Some(id)) => {
+                if self.outstanding.contains_key(&id) {
                     return false;
                 }
-                // Only the parent's id is run-local. Compare the entire
-                // operation, even when the two sets of ids overlap.
                 if let Some(call) = current.payload.pointer("/Vfs/call") {
-                    let Some(&parent) = call.as_u64().and_then(|id| self.effect_ids.get(&id))
-                    else {
+                    let Some(&at) = call.as_u64().and_then(|id| self.outstanding.get(&id)) else {
                         return false;
                     };
-                    if call.as_u64() != Some(parent) {
-                        let mut payload = current.payload.clone();
-                        payload["Vfs"]["call"] = Value::from(parent);
-                        return payload == saved.payload;
+                    let parent = &self.old[at].record;
+                    if parent.task_id != current.task_id || parent.payload.get("ToolCall").is_none()
+                    {
+                        return false;
                     }
                 }
             }
-            (RecordKind::Answer, Some(id), Some(old)) if self.effect_ids.get(&id) == Some(&old) => {
+            (RecordKind::Answer, Some(id)) => {
+                let Some(&at) = self.outstanding.get(&id) else {
+                    return false;
+                };
+                let request = &self.old[at].record;
+                if request.task_id != current.task_id || request.task_seq != current.task_seq {
+                    return false;
+                }
             }
             _ => return false,
         }
         history_codec::matches_payload(current.kind, &current.payload, &saved.payload)
     }
 
+    fn next_stop(&self) -> Option<&StopAt> {
+        self.stops.as_slice().first()
+    }
+
+    fn eligible(&self, turn: usize) -> bool {
+        self.cursor >= turn
+            && self
+                .next_stop()
+                .is_none_or(|stop| usize::try_from(stop.after).map_or(true, |after| after > turn))
+    }
+
     fn deliver(&mut self) {
         let Some(control) = &self.control else {
             return;
         };
-        if self
-            .stops
-            .first()
-            .is_some_and(|stop| usize::try_from(stop.after).is_ok_and(|after| after <= self.cursor))
-        {
+        if !self.eligible(self.cursor) {
             return;
         }
         while let Some(&(at, release)) = self.releases.get(self.sent)
@@ -1136,6 +1132,29 @@ async fn watch_replay(
 
 fn dropped(stored: &Stored) -> bool {
     stored.record.kind == RecordKind::Answer && stored.record.payload == DROPPED
+}
+
+// A control must abort these flights itself. A ready Dropped future could
+// otherwise land one step early. Scan each group once even for tied stops.
+fn stopped_answers(old: &[Stored], stops: &[StopAt], cancel: Option<CancelAt>) -> HashSet<usize> {
+    let mut stopped = HashSet::new();
+    if stops.is_empty() && cancel.is_none() {
+        return stopped;
+    }
+    let mut stops = stops.iter().peekable();
+    let mut end = 0;
+    for (index, row) in old.iter().enumerate() {
+        let pos = u64::try_from(index).unwrap_or(u64::MAX);
+        while let Some(stop) = stops.next_if(|stop| stop.after <= pos) {
+            end = end.max(stop.after.saturating_add(u64::from(stop.reached)));
+        }
+        if !dropped(row) {
+            end = 0;
+        } else if pos < end || cancel.is_some_and(|point| pos >= point.after) {
+            stopped.insert(index);
+        }
+    }
+    stopped
 }
 
 fn key(record: &Record) -> Key {
@@ -1241,8 +1260,11 @@ fn render(record: &Record) -> String {
         Some((end, _)) => format!("{}...", &payload[..end]),
         None => payload,
     };
+    let id = record
+        .effect_id
+        .map_or_else(String::new, |id| format!(" id {id}"));
     format!(
-        "{} {}:{} {shown}",
+        "{} {}:{}{id} {shown}",
         record.kind.as_str(),
         record.task_id,
         record.task_seq
@@ -1267,7 +1289,7 @@ mod tests {
     use std::process;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::task::{Context, Waker};
+    use std::task::{Context, Wake, Waker};
     use std::time::Duration;
 
     use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
@@ -1322,6 +1344,74 @@ mod tests {
         )
     }
 
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn each_waiter_wakes_once_after_the_last_stop_at_its_turn() {
+        let event = Record {
+            task_id: "0".into(),
+            task_seq: 1,
+            kind: RecordKind::Event,
+            effect_id: None,
+            payload: json!({"kind":"section_started","section":"Work"}),
+        };
+        for (rows, copies, checks) in [(32, 1, 2), (64, 1, 2), (32, 2, 2), (32, 1, 4)] {
+            let stops = (0..rows)
+                .flat_map(|turn| {
+                    (1..=checks).map(move |check| StopAt {
+                        after: u64::try_from(turn).unwrap(),
+                        check,
+                        at: StopCheck::BeforeStep,
+                        reached: 0,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let row = Stored {
+                record: event.clone(),
+                answer: None,
+            };
+            let session = replay_session(vec![row; rows], stops.clone());
+            let shared = &session.shared;
+            let notifications = Arc::new(Wakes::default());
+            let waker = Waker::from(Arc::clone(&notifications));
+            let mut cx = Context::from_waker(&waker);
+            let mut turns = (0..rows * copies)
+                .map(|n| shared.wait(Some(n / copies)))
+                .collect::<Vec<_>>();
+            let mut live = (0..rows).map(|_| shared.wait(None)).collect::<Vec<_>>();
+            for waiter in turns.iter_mut().chain(&mut live) {
+                assert!(waiter.as_mut().poll(&mut cx).is_pending());
+            }
+            for stop in stops {
+                let turn = usize::try_from(stop.after).unwrap();
+                assert_eq!(shared.stopped(stop), Ok(false));
+                let ready = turn + usize::from(stop.check == checks);
+                assert_eq!(notifications.0.load(Ordering::Relaxed), ready * copies);
+                if stop.check == checks {
+                    for waiter in &mut turns[turn * copies..ready * copies] {
+                        assert!(waiter.as_mut().poll(&mut cx).is_ready());
+                    }
+                    assert!(matches!(shared.observe(&event, None), Observed::Replayed));
+                }
+            }
+            assert!(shared.state().waiters.is_empty());
+            assert_eq!(notifications.0.load(Ordering::Relaxed), rows * copies);
+            // Even the final match must not start a live action before commit.
+            shared.leave();
+            assert_eq!(notifications.0.load(Ordering::Relaxed), rows * (copies + 1));
+            for waiter in &mut live {
+                assert!(waiter.as_mut().poll(&mut cx).is_pending());
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_zero_record_replay_with_a_stop_stalls_once_armed() {
         let stop = StopAt {
@@ -1333,9 +1423,24 @@ mod tests {
         let session = replay_session(vec![], vec![stop]);
         session.shared.state().control = Some(test_control());
         session.shared.begin(RunId::from_raw(1)).unwrap();
+        let notifications = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&notifications));
+        let mut turn = session.shared.wait(Some(0));
+        assert!(
+            turn.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
         session.shared.arm_stall();
         sleep(Duration::from_secs(31)).await;
 
+        assert_eq!(notifications.0.load(Ordering::Relaxed), 1);
+        assert!(
+            turn.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(!session.replayed().await);
         assert_eq!(
             (
                 session.shared.diverged(),
@@ -1474,13 +1579,13 @@ mod tests {
 
         let session = replay_session(rows.clone(), vec![]);
         let mut answers = Vec::new();
-        for (seq, id, expected) in [(1, 2, 3), (2, 1, 2)] {
+        for (seq, id, expected) in [(1, 1, 3), (2, 2, 2)] {
             let current = record(RecordKind::Effect, seq, id, call.record());
             assert!(matches!(
                 session
                     .shared
                     .observe(&current, Some(history_codec::request(&call).unwrap())),
-                Observed::Replayed { .. }
+                Observed::Replayed
             ));
             let key = Provenance::new(ChainId::root().into(), seq);
             let (Replay::Recorded { at, answer }, files) = session.shared.replay(&key).unwrap()
@@ -1494,16 +1599,78 @@ mod tests {
         }
         for (seq, id, at, answer) in answers.into_iter().rev() {
             let current = record(RecordKind::Answer, seq, id, answer.record());
-            let Observed::Replayed { stored_answer, .. } = session
+            let Observed::Replayed = session
                 .shared
                 .observe(&current, history_codec::answer(&answer, None).unwrap())
             else {
                 panic!("expected a replayed answer");
             };
-            assert_eq!(stored_answer, rows[at].answer);
+            assert_eq!(session.shared.state().cursor, at + 1);
         }
-        assert!(!session.replaying());
-        assert!(session.shared.state().effect_ids.is_empty());
+        assert!(session.replaying());
+        assert!(session.shared.progress.borrow().settled());
+        assert!(session.shared.state().outstanding.is_empty());
+    }
+
+    fn assert_replay_diverges(saved: &[Record], current: &[Record], at: usize) {
+        let rows = saved
+            .iter()
+            .cloned()
+            .map(|record| Stored {
+                record,
+                answer: None,
+            })
+            .collect();
+        let session = replay_session(rows, vec![]);
+        for record in &current[..at] {
+            assert!(matches!(
+                session.shared.observe(record, None),
+                Observed::Replayed
+            ));
+        }
+        assert!(matches!(
+            session.shared.observe(&current[at], None),
+            Observed::Diverged(_)
+        ));
+        assert_eq!(session.shared.state().cursor, at);
+    }
+
+    #[test]
+    fn swapping_identical_calls_or_their_answers_diverges_at_the_first_changed_id() {
+        let records = [
+            record(RecordKind::Effect, 1, 1, json!({"ToolCall": {}})),
+            record(RecordKind::Effect, 2, 2, json!({"ToolCall": {}})),
+            record(RecordKind::Answer, 2, 2, json!("Dropped")),
+            record(RecordKind::Answer, 1, 1, json!("Dropped")),
+        ];
+        for first in [0, 2] {
+            let mut saved = records.clone();
+            saved[first].effect_id = records[first + 1].effect_id;
+            saved[first + 1].effect_id = records[first].effect_id;
+            assert_replay_diverges(&saved, &records, first);
+        }
+    }
+
+    #[test]
+    fn matching_ids_still_require_an_outstanding_request_with_the_right_provenance() {
+        let request = record(RecordKind::Effect, 1, 7, json!({"ToolCall": {}}));
+        let mut other_task = record(RecordKind::Answer, 1, 7, json!("Dropped"));
+        other_task.task_id = "0.1".to_owned();
+        for invalid in [
+            record(RecordKind::Effect, 2, 7, read(7, "/note")),
+            record(RecordKind::Effect, 2, 8, read(9, "/note")),
+            record(RecordKind::Answer, 1, 8, json!("Dropped")),
+            record(RecordKind::Answer, 2, 7, json!("Dropped")),
+            other_task,
+        ] {
+            let records = [request.clone(), invalid];
+            assert_replay_diverges(&records, &records, 1);
+        }
+        let non_tool = [
+            record(RecordKind::Effect, 1, 7, json!({"Timer": {}})),
+            record(RecordKind::Effect, 2, 8, read(7, "/note")),
+        ];
+        assert_replay_diverges(&non_tool, &non_tool, 1);
     }
 
     #[tokio::test]
@@ -1536,7 +1703,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_files_map_only_the_parent_and_preserve_the_saved_receipt() {
+    fn nested_files_keep_the_parent_call_id_and_their_own_receipt_id() {
         let receipt = EffectAnswer::VfsReceipt(Ok(VfsReceipt::Bytes(2)));
         let result = Ok(VfsOutcome::Text("hi".to_owned()));
         let detail = history_codec::answer(&receipt, Some(&result)).unwrap();
@@ -1554,37 +1721,33 @@ mod tests {
                 answer: detail.clone(),
             },
         ];
-        for (parent, path, child, bytes) in [
-            (7, "/note", 2, 2),
-            (1, "/other", 2, 2),
-            (1, "/note", 8, 2),
-            (1, "/note", 2, 3),
-            (1, "/note", 2, 2),
+        for (parent, path, file_id, answer_id, bytes) in [
+            (1, "/note", 8, 8, 2),
+            (7, "/other", 8, 8, 2),
+            (7, "/note", 2, 8, 2),
+            (7, "/note", 8, 7, 2),
+            (7, "/note", 8, 8, 3),
+            (7, "/note", 8, 8, 2),
         ] {
             let session = replay_session(rows.clone(), vec![]);
             let shared = &session.shared;
-            let call = record(RecordKind::Effect, 1, 1, json!({"ToolCall": {}}));
-            assert!(matches!(
-                shared.observe(&call, None),
-                Observed::Replayed { .. }
-            ));
-            let file = record(RecordKind::Effect, 2, 2, read(parent, path));
+            let call = record(RecordKind::Effect, 1, 7, json!({"ToolCall": {}}));
+            assert!(matches!(shared.observe(&call, None), Observed::Replayed));
+            let file = record(RecordKind::Effect, 2, file_id, read(parent, path));
             let observed = shared.observe(&file, None);
-            if parent != 1 || path != "/note" {
+            if parent != 7 || path != "/note" || file_id != 8 {
                 assert!(matches!(observed, Observed::Diverged(_)));
                 continue;
             }
-            assert!(matches!(observed, Observed::Replayed { .. }));
+            assert!(matches!(observed, Observed::Replayed));
 
             let compact = json!({"VfsReceipt": {"Ok": {"Bytes": bytes}}});
-            let answer = record(RecordKind::Answer, 2, child, compact);
+            let answer = record(RecordKind::Answer, 2, answer_id, compact);
             let observed = shared.observe(&answer, detail.clone());
-            if child != 2 || bytes != 2 {
+            if answer_id != 8 || bytes != 2 {
                 assert!(matches!(observed, Observed::Diverged(_)));
             } else {
-                assert!(
-                    matches!(observed, Observed::Replayed { stored_answer, .. } if stored_answer == detail)
-                );
+                assert!(matches!(observed, Observed::Replayed));
             }
         }
     }
@@ -1608,10 +1771,7 @@ mod tests {
             task_id: None,
         });
         let shared = &session.shared;
-        assert!(matches!(
-            shared.observe(&event, None),
-            Observed::Replayed { .. }
-        ));
+        assert!(matches!(shared.observe(&event, None), Observed::Replayed));
         assert!(session.breakpoint_hit().is_none());
         let next = Record {
             task_seq: 2,
@@ -1752,6 +1912,92 @@ mod tests {
         drop(stale);
         drop(reopened);
         drop(session);
+        drop(journal);
+        remove_temp_journal(&path);
+    }
+
+    #[tokio::test]
+    async fn failed_publication_closes_the_child_without_releasing_live_work() {
+        let path = temp_journal_path("publish_failure");
+        let journal = Journal::open(&path).await.unwrap();
+        let parent = run_one_step(
+            &journal,
+            &Launch {
+                prompt: "one.md".into(),
+                args: "{}".into(),
+                model: None,
+            },
+        )
+        .await;
+        let child = journal
+            .fork(parent, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let observer = Arc::new(EndCounter::default());
+        child.set_observer(observer.clone());
+        let mut live = child.shared.wait(None);
+        let notifications = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&notifications));
+        assert!(
+            live.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_publication BEFORE UPDATE OF replayed_records ON runs
+             WHEN NEW.replayed_records > 0
+             BEGIN SELECT RAISE(ABORT, 'publication refused'); END;",
+            )
+            .unwrap();
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
+        let prompt = host.parse("one.md").unwrap();
+        let run = |session: &Session| {
+            Harness::new(
+                Arc::clone(&host),
+                Arc::clone(&prompt),
+                session.setup(Arc::new(ReplyBroker), Arc::new(StubTimer)),
+            )
+        };
+        let error = run(&child).run().await.unwrap_err();
+        assert!(
+            error.message.contains("could not publish replay"),
+            "{}",
+            error.message
+        );
+        assert!(!child.replayed().await);
+        assert_eq!(notifications.0.load(Ordering::Relaxed), 1);
+        assert!(
+            live.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(live);
+        assert_eq!(observer.ended.load(Ordering::SeqCst), 1);
+        let info = journal.run_info(child.run_id().unwrap()).await.unwrap();
+        assert_eq!(info.status, RunStatus::Failed);
+        assert_eq!(info.parent_run_id, Some(parent));
+        assert_eq!(info.replayed_records, 0);
+        assert_eq!(info.record_count, 0);
+        assert!(
+            journal
+                .fork(info.id, ForkPoint::Record(0), None)
+                .await
+                .is_err()
+        );
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TRIGGER refuse_publication")
+            .unwrap();
+        let retry = journal
+            .fork(parent, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        assert_eq!(run(&retry).run().await.unwrap().result.unwrap(), "ok");
+        assert!(retry.replayed().await);
+        drop(retry);
+        drop(child);
         drop(journal);
         remove_temp_journal(&path);
     }

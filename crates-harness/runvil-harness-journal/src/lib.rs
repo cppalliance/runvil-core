@@ -14,8 +14,9 @@ mod vfs;
 pub use debug::{BreakpointHit, RecordObserver, StopCondition};
 pub use error::JournalError;
 pub use inspect::{
-    CallUsage, MaterializedFiles, RunInfo, RunStatus, RunUsageReport, SectionSpan, SectionUsage,
-    StoredRecord, TokenTotals, materialize_records, section_timeline, summarize_usage,
+    CallUsage, MaterializedFiles, RecordingOptions, RunInfo, RunRecording, RunStatus,
+    RunUsageReport, SectionSpan, SectionUsage, StoredRecord, TokenTotals, materialize_records,
+    section_timeline, summarize_usage,
 };
 pub use journal::{ForkPoint, Journal, Launch, PreparedFork};
 pub use session::Session;

@@ -96,19 +96,19 @@ async fn only_a_validated_fork_with_its_stop_can_be_replayed_again() {
     let error = harness(missing_stop).run().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     let failed = skipped.run_id().unwrap();
-    assert_eq!(
-        journal.run_info(failed).await.unwrap().status,
-        RunStatus::Failed
-    );
+    let info = journal.run_info(failed).await.unwrap();
+    assert_eq!(info.status, RunStatus::Failed);
+    assert_eq!(info.parent_run_id, Some(parent));
+    assert_eq!(info.replayed_records, 0);
+    assert_eq!(info.record_count, 0);
+    assert!(!skipped.replayed().await);
     let saved = journal.manifest(failed).await.unwrap().unwrap();
-    assert_eq!(saved["copy_pending"], true);
+    assert_eq!(saved["actual_cutoff"], skipped.replayed_prefix_len());
+    assert_eq!(saved["ready"], true);
     assert_eq!(saved["failure"]["code"], ErrorCode::RecorderFailed.tag());
-    assert!(
-        journal
-            .fork(failed, ForkPoint::PauseOrEnd, None)
-            .await
-            .is_err()
-    );
+    for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(0)] {
+        assert!(journal.fork(failed, point, None).await.is_err());
+    }
 
     let fork = journal
         .fork(parent, ForkPoint::PauseOrEnd, None)
@@ -116,8 +116,15 @@ async fn only_a_validated_fork_with_its_stop_can_be_replayed_again() {
         .unwrap();
     let child = harness(setup(&fork)).run().await.unwrap();
     assert_eq!(child.result.unwrap(), "ok");
+    assert!(fork.replayed().await);
     let saved = journal.manifest(child.run_id).await.unwrap().unwrap();
-    assert_eq!(saved["copy_pending"], false);
+    let info = journal.run_info(child.run_id).await.unwrap();
+    assert_eq!(info.parent_run_id, Some(parent));
+    assert_eq!(
+        usize::try_from(info.replayed_records),
+        Ok(info.record_count)
+    );
+    assert_eq!(saved["actual_cutoff"], info.replayed_records);
     assert_eq!(journal.manifest(parent).await.unwrap().unwrap(), original);
     let next = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)

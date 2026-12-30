@@ -279,6 +279,16 @@ struct RecordingObserver {
     ended: AtomicUsize,
 }
 
+impl RecordingObserver {
+    fn assert_replay_boundary(&self, cut: usize, total: usize) {
+        let seen = self.seen.lock().unwrap();
+        assert_eq!(seen.len(), total);
+        for (i, (seq, _, replayed, _)) in seen.iter().enumerate() {
+            assert_eq!((*seq, *replayed), (u64::try_from(i).unwrap(), i < cut));
+        }
+    }
+}
+
 impl RecordObserver for RecordingObserver {
     fn on_run_start(&self, _run: RunId, _meta: &RunMeta) {
         self.started.fetch_add(1, Ordering::SeqCst);
@@ -956,17 +966,7 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     assert_eq!(calls2.load(Ordering::SeqCst), 1);
     assert_eq!(out2, "reply-1:s1|reply-2:s2:reply-1:s1|reply-1:EDITED-s3");
 
-    // Observer saw replayed prefix records followed by live records.
-    {
-        let seen = observer2.seen.lock().unwrap();
-        let cut = session2.replayed_prefix_len();
-        assert!(cut > 0 && cut < seen.len());
-        for (i, (seq, _, replayed, _)) in seen.iter().enumerate() {
-            assert_eq!((*seq, *replayed), (u64::try_from(i).unwrap(), i < cut));
-        }
-    }
-
-    // Run 1 stays immutable; Run 2 holds the full self-contained trace.
+    // Run 1 stays immutable; Run 2 exposes the shared prefix and its own suffix.
     assert_eq!(journal.records(report1.run_id).await.unwrap(), run1_records);
     assert_eq!(
         journal.manifest(report1.run_id).await.unwrap().unwrap(),
@@ -981,15 +981,103 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     assert!(child_manifest.get("models").is_none());
     let run2_records = journal.records(report2.run_id).await.unwrap();
     let cut = session2.replayed_prefix_len();
+    assert!(cut > 0 && cut < run2_records.len());
+    observer2.assert_replay_boundary(cut, run2_records.len());
     assert_eq!(run2_records[..cut], run1_records[..cut]);
     assert_eq!(child_manifest["actual_cutoff"], cut);
     let run2_info = journal.run_info(report2.run_id).await.unwrap();
     assert_eq!(run2_info.parent_run_id, Some(report1.run_id));
     assert_eq!(run2_info.replayed_records, u64::try_from(cut).unwrap());
-    replay_complete(&journal, report2.run_id).await;
+    let full = replay_complete(&journal, report2.run_id).await;
+    assert_local_suffix(&path, full, run2_records.len(), run2_records.len());
 
     drop(session1);
     drop(session2);
+    drop(journal);
+    remove(&path);
+}
+
+fn assert_local_suffix(path: &Path, run: RunId, cut: usize, total: usize) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let local: (i64, Option<i64>, i64) = db
+        .query_row(
+            "SELECT count(*), min(seq), (SELECT count(*) FROM stops WHERE run_id = ?1)
+             FROM records WHERE run_id = ?1",
+            [run.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let (cut, total) = (i64::try_from(cut).unwrap(), i64::try_from(total).unwrap());
+    assert_eq!(local, (total - cut, (cut < total).then_some(cut), 0));
+}
+
+#[tokio::test]
+async fn nested_forks_share_only_the_selected_prefix_and_store_absolute_suffixes() {
+    let path = journal_path("nested_cuts");
+    let journal = Journal::open(&path).await.unwrap();
+    let root = run_pipeline(&journal).await;
+    root.result.unwrap();
+
+    // Each answer ends a single outstanding call, before the next store write.
+    let usage = journal.usage_report(root.run_id, None, None).await.unwrap();
+    let split = usage.calls[1].seq + 1;
+    let fork = journal
+        .fork(root.run_id, ForkPoint::Record(split), None)
+        .await
+        .unwrap();
+    let setup = fork.setup(CountingBroker::new().0, Arc::new(FixedTimer));
+    let parent = pipeline(setup).run().await.unwrap();
+    let parent_result = parent.result.unwrap();
+    assert_eq!(parent_result, "reply-1:s3:reply-2:s2:reply-1:s1");
+    let id = parent.run_id;
+    let records = journal.stored_records(id).await.unwrap();
+    let usage = journal.usage_report(id, None, None).await.unwrap();
+    let earlier = usage.calls[0].seq + 1;
+    let later = usage.calls[2].seq + 1;
+    assert!(0 < earlier && earlier < split && split < later && later < records.len());
+
+    for (cut, inherited, expected) in [
+        (0, 0, "m-3:s3:m-2:s2:m-1:s1"),
+        (earlier, 1, "m-2:s3:m-1:s2:reply-1:s1"),
+        (split, 2, "m-1:s3:reply-2:s2:reply-1:s1"),
+        (later, 3, parent_result.as_str()),
+    ] {
+        let session = journal
+            .fork(id, ForkPoint::Record(cut), None)
+            .await
+            .unwrap();
+        let observer = Arc::new(RecordingObserver::default());
+        let (broker, calls) = MetricsBroker::new();
+        let setup = session
+            .setup(broker, Arc::new(FixedTimer))
+            .observe(observer.clone());
+        let report = pipeline(setup).run().await.unwrap();
+        assert_eq!(report.result.unwrap(), expected);
+        let child = report.run_id;
+        let info = journal.run_info(child).await.unwrap();
+        assert_eq!(info.parent_run_id, Some(id));
+        assert_eq!(info.replayed_records, u64::try_from(cut).unwrap());
+        assert!(journal.runs().await.unwrap().contains(&info));
+        let rows = journal.stored_records(child).await.unwrap();
+        assert_eq!(rows[..cut], records[..cut]);
+        assert_eq!(info.record_count, rows.len());
+        observer.assert_replay_boundary(cut, rows.len());
+        assert_local_suffix(&path, child, cut, rows.len());
+
+        let usage = journal.usage_report(child, None, None).await.unwrap();
+        assert_eq!(usage.replayed_calls, inherited);
+        assert_eq!(usage.live_calls, 3 - inherited);
+        let live = u64::try_from(calls.load(Ordering::SeqCst)).unwrap();
+        assert_eq!(live, usage.live_calls);
+        let files = journal.materialize(child, None).await.unwrap();
+        assert_eq!(files.stores["0"]["s3.md"], expected.as_bytes());
+        if cut == later {
+            assert_eq!(files.stores["0"]["s1.md"], b"reply-1:s1");
+            assert_eq!(files.stores["0"]["s2.md"], b"reply-2:s2:reply-1:s1");
+        }
+        assert_eq!(journal.outputs(child).await.unwrap(), Some(files));
+    }
+    drop(fork);
     drop(journal);
     remove(&path);
 }

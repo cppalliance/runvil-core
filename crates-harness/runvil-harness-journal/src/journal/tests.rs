@@ -34,7 +34,7 @@ fn launch() -> Launch {
 fn setup() -> Value {
     json!({
         "version": 1, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
-        "ready": true, "copy_pending": false, "agent": null,
+        "ready": true, "agent": null,
         "config": {
             "journal_version": "test", "has_user": false,
             "resource_override": false, "max_tool_calls_in_flight": 4,
@@ -348,8 +348,84 @@ fn a_nonempty_prefix_requires_complete_configuration_and_packs() {
     saved["ready"] = json!(false);
     assert!(replay::validate_setup(1, Some(&saved), true).is_err());
     replay::validate_setup(1, Some(&saved), false).unwrap();
-    saved["copy_pending"] = json!(true);
-    assert!(replay::validate_setup(1, Some(&saved), false).is_err());
+}
+
+#[tokio::test]
+async fn an_interrupted_comparison_cannot_become_a_fresh_run() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let child = {
+        let mut db = journal.writer.lock().await;
+        let parent = begin(&mut db);
+        let mut manifest = setup();
+        manifest["actual_cutoff"] = json!(2);
+        RunId::from_raw(
+            db.begin_archive(
+                &launch(),
+                RunSeed::from_bytes([1; 32]),
+                Timestamp::UNIX_EPOCH,
+                Some(parent),
+                0,
+                &manifest,
+            )
+            .unwrap(),
+        )
+    };
+    assert!(journal.records(child).await.unwrap().is_empty());
+    assert!(journal.resume(child).await.is_err());
+    assert!(
+        journal
+            .fork(child, ForkPoint::Record(0), None)
+            .await
+            .is_err()
+    );
+    journal.abandon(child, "interrupted").await.unwrap();
+    assert!(
+        journal
+            .fork(child, ForkPoint::PauseOrEnd, None)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let stop = StopAt {
+        after: 0,
+        check: 1,
+        at: StopCheck::BeforeStep,
+        reached: 0,
+    };
+    let mut saved = setup();
+    saved["cancel"] = json!({
+        "after":stop.after,"checks_done":stop.check,"at":stop.at.as_str()
+    });
+    let run = {
+        let mut db = journal.writer.lock().await;
+        let id = begin(&mut db);
+        db.stop(id, stop).unwrap();
+        db.set_manifest(id, &saved).unwrap();
+        RunId::from_raw(id)
+    };
+    let end = journal
+        .prepare_fork(run, ForkPoint::PauseOrEnd)
+        .await
+        .unwrap();
+    assert!(end.resumed.stops.is_empty());
+    assert_eq!(end.resumed.manifest.unwrap()["cancel"], saved["cancel"]);
+    let fresh = journal
+        .prepare_fork(run, ForkPoint::Record(0))
+        .await
+        .unwrap();
+    assert!(fresh.resumed.stops.is_empty());
+    assert!(fresh.resumed.manifest.unwrap().get("cancel").is_none());
+    let resume = journal.resume(run).await.unwrap();
+    assert_eq!(
+        resume
+            .setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
+            .stops,
+        [stop]
+    );
 }
 
 #[tokio::test]

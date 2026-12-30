@@ -11,7 +11,7 @@ use crate::db::{RunRow, Stored};
 use crate::debug::SafePause;
 use crate::error::JournalError;
 use crate::history_codec;
-use crate::inspect::RunStatus;
+use crate::inspect::{RunInfo, RunStatus};
 
 /// Use the Engine's own traversal, including its handling of aliases, cycles
 /// and unused links. A Host would also check installed Packs, which would
@@ -57,18 +57,28 @@ pub(super) fn source_graph(run: i64, saved: &Value) -> Result<Prompt, JournalErr
     Ok(prompt)
 }
 
+/// Check the run we are about to read, even if the caller asks for a fresh
+/// cut at zero. A failed comparison must never look like a successful empty fork.
+pub(super) fn validate_inheritance(
+    info: &RunInfo,
+    manifest: Option<&Value>,
+) -> Result<(), JournalError> {
+    if info.parent_run_id.is_some()
+        && manifest.and_then(|saved| saved["actual_cutoff"].as_u64()) != Some(info.replayed_records)
+    {
+        return Err(JournalError::Corrupt(format!(
+            "run {} has an incomplete fork; inspect it or fork the parent instead",
+            info.id.get()
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_setup(
     run: i64,
     manifest: Option<&Value>,
     replaying: bool,
 ) -> Result<(), JournalError> {
-    // Db::manifest checks the version, source rows and the two state flags.
-    // A crash before even the first copied record is not a fresh session.
-    if manifest.is_some_and(|saved| saved["copy_pending"] == true) {
-        return Err(JournalError::Corrupt(format!(
-            "run {run} has an incomplete fork copy"
-        )));
-    }
     if !replaying {
         return Ok(());
     }

@@ -283,6 +283,7 @@ impl EffectTable {
         effect: Effect,
         resume: Continuation,
     ) -> EffectId {
+        // Replay depends on numbering effects in issue order, before asynchronous work can finish out of order.
         let id = EffectId(self.next_effect);
         self.next_effect += 1;
         self.issued.push(IssuedEffect {

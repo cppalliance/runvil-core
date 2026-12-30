@@ -36,6 +36,8 @@ For lost replies generate and save a private random UUID **before** submission, 
 
 Use the returned IDs and paths. The daemon requires an explicit journal for `runs`, `inspect`, `replay` and `export`. Local commands default to `RUNVIL_JOURNAL`, then `.runvil/journal.db` when recording is required. An ordinary run records only when configured or requested. A `:memory:` journal lasts one execution.
 
+The journal format version must match exactly, even for inspection. Runvil leaves incompatible files unchanged. Choose a new journal path to start fresh.
+
 ```sh
 runvil hello.md --input Ada --offline --journal runs.db --stop-after Prepare
 runvil runs --journal runs.db
@@ -48,7 +50,11 @@ runvil replay 1 --journal runs.db --prompt hello.md --until-after Prepare --offl
 
 Use `run.paused_at_seq` as `--at N` to exclude cleanup. At 16 you see records 0 through 15. For failures, use `facts.run_id` and `facts.journal` from JSON diagnostics. `run.result` precedes any output write failure.
 
-Replay forks a child in a writable journal. Omit `--prompt` to reuse archived sources and input. Supply it even for in-place edits. Lua restarts and checks the recorded prefix. Mismatches stop replay. The default cutoff is the parent's clean pause or end. `--until-record 0` repeats **all** work, including writes. Local shortcuts `runvil continue 1`, `runvil step 1` and `runvil step 1 --effect` continue, step a section or step an effect. Repeat custom journal paths and follow each child ID. See `runvil doc replay` for named stops and task filters.
+Replay forks a child in a writable journal. Omit `--prompt` to reuse archived sources and input. Supply it even for in-place edits. Lua restarts and checks the recorded prefix. Mismatches stop replay. The default cutoff is the parent's clean pause or end. `--until-record 0` repeats **all** work, including writes.
+
+The child shares the verified records and stops before the cutoff. Inspection and usage include that history. At `--until-record 16`, the first new record is 16. If replay stops before it verifies the full prefix, retry from the parent.
+
+Local shortcuts `runvil continue 1`, `runvil step 1` and `runvil step 1 --effect` continue, step a section or step an effect. Repeat custom journal paths and follow each child ID. See `runvil doc replay` for named stops and task filters.
 
 Use `run`, `replay` or `continue` for `--stop-before`, `--stop-after`, `--step`, `--step-section` and `--step-effect`. The `step` command takes `--effect` to switch from section to effect stepping and accepts `--task` to select a task.
 
@@ -163,8 +169,8 @@ When a daemon replays a compatible recording it uses its installed Plugins and r
 Use `runvil doc inspect` for all selectors. Combine them, for example `runvil_inspect({"journal":"runs.db","run_id":1,"manifest":true,"rounds":true,"tail":3})`. For a live or retained job, use `get-job` instead.
 
 - `--manifest` shows saved setup, workspace permissions and prepared Plugins. `--sources` previews prompts; `--source NAME` selects from `source_index`.
-- `--rounds --json` pairs each request with `attribution` when an answer is in view. It shows the configured provider, requested model, status and the model name reported by the service when available. These labels help explain a result. The provider may change the implementation behind a name. A copied request can have a different provider on its answer if the cutoff came between them.
-- `--rounds --json` shows tools and `request.binding`. `--details --json` pairs payloads with typed details. Model answers contain the ordered output the prompt received, including tool calls and the data needed to continue the conversation. Live previews and network debugging copies stay outside the journal. In recordings with reasoning controls, `payload.Chat` stores requested `effort` and `thinking_budget` alongside resolved `effective` settings. Compare `detail.Chat.binding.requested_options` with resolved `options` and the role constraint `required_thinking`. Older journals may omit these fields.
+- `--rounds --json` pairs each request with `attribution` when an answer is in view. It shows the configured provider, requested model, status and the model name reported by the service when available. These labels help explain a result. The provider may change the implementation behind a name. If the cutoff falls between a request and its answer, the child's answer identifies the provider that handled it.
+- `--rounds --json` shows tools and `request.binding`. `--details --json` pairs payloads with typed details. Model answers contain the ordered output the prompt received, including tool calls and the data needed to continue the conversation. Live previews and network debugging copies stay outside the journal. In recordings with reasoning controls, `payload.Chat` stores requested `effort` and `thinking_budget` alongside resolved `effective` settings. Compare `detail.Chat.binding.requested_options` with resolved `options` and the role constraint `required_thinking`.
 - For either view use `--from-seq N` (inclusive) and `--limit N` or `--tail N` (default 50, maximum 200). `--max-bytes N` bounds previews per field or payload (default 32768).
 - `--usage`, `--top N`, `--diff RUN_ID`: section totals, costly calls and same-journal comparisons. `--events`, `--effects`: events and compact requests/answers. Filter with `--task ID` or `--at N` (exclusive).
 - `--store`, `--vfs` show known files at finish or pause. Use `read_store` or `read_vfs` for one file instead. `--at` rebuilds confirmed changes. Appending to unknown content can populate `manifest.vfs_unavailable`.

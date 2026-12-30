@@ -13,10 +13,11 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 
-use crate::db::{Db, Stored, utf8};
+use crate::db::{Db, ReplayHistory, Stored, utf8};
 use crate::error::JournalError;
 use crate::inspect::{
-    MaterializedFiles, RunInfo, RunStatus, RunUsageReport, StoredRecord, summarize_usage,
+    MaterializedFiles, RecordingOptions, RunInfo, RunRecording, RunStatus, RunUsageReport,
+    StoredRecord,
 };
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
 
@@ -152,7 +153,7 @@ impl Journal {
         .await
     }
 
-    /// Opens an existing journal at `path` for writing, upgrading older schemas.
+    /// Opens an existing journal at `path` for writing. Its format must match.
     /// Use [`Journal::open_read_only`] for inspection.
     ///
     /// # Errors
@@ -279,8 +280,7 @@ impl Journal {
         self.reader().await.run_info(run.get())
     }
 
-    /// Reads a run's archived setup and exact prompt sources. Older runs
-    /// without an archive return `None`.
+    /// Reads a run's archived setup and exact prompt sources, if captured.
     ///
     /// # Errors
     ///
@@ -296,7 +296,7 @@ impl Journal {
     ///
     /// Checks the entire `prompts:` graph without running Lua or loading
     /// Plugins. Use [`Self::manifest`] to inspect the raw text without parsing.
-    /// Runs predating source capture return `None`.
+    /// Returns `None` if the run has no archived setup.
     ///
     /// # Errors
     ///
@@ -319,7 +319,7 @@ impl Journal {
     }
 
     /// Reads files saved at finalization, using the clean cutoff for a pause.
-    /// Returns `None` for an unfinished run or a legacy run without a snapshot.
+    /// Returns `None` when the run has not saved a final snapshot.
     ///
     /// # Errors
     ///
@@ -340,23 +340,41 @@ impl Journal {
         run: RunId,
         up_to_seq: Option<usize>,
     ) -> Result<MaterializedFiles, JournalError> {
-        let records = self.records(run).await?;
-        MaterializedFiles::from_records(&records, up_to_seq)
+        let options = RecordingOptions {
+            end: up_to_seq,
+            ..RecordingOptions::default()
+        };
+        self.recording(run, options).await?.materialize()
     }
 
-    /// Returns all records stored for `run`.
+    /// Reads run metadata, a prefix of the logical history and the requested
+    /// archives together. The read transaction ends before this returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] for an unknown run or unreadable data.
+    pub async fn recording(
+        &self,
+        run: RunId,
+        options: RecordingOptions,
+    ) -> Result<RunRecording, JournalError> {
+        self.reader()
+            .await
+            .read_report(run.get(), options.end, options.manifest, options.outputs)
+    }
+
+    /// Returns all records visible in `run`, including its inherited prefix.
     ///
     /// # Errors
     ///
     /// Returns [`JournalError`] if `run` is unknown or reading records fails.
     pub async fn records(&self, run: RunId) -> Result<Vec<Record>, JournalError> {
-        let mut db = self.reader().await;
-        db.run(run.get())?;
-        Ok(db
-            .records(run.get())?
+        Ok(self
+            .stored_records(run)
+            .await?
             .into_iter()
             .map(|stored| stored.record)
-            .collect::<Vec<_>>())
+            .collect())
     }
 
     /// Returns records with their details, including ordered model output and
@@ -366,9 +384,10 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if `run` is unknown or reading records fails.
     pub async fn stored_records(&self, run: RunId) -> Result<Vec<StoredRecord>, JournalError> {
-        let mut db = self.reader().await;
-        db.run(run.get())?;
-        db.records(run.get())
+        Ok(self
+            .recording(run, RecordingOptions::default())
+            .await?
+            .records)
     }
 
     /// Computes a token, tool-call, and latency usage summary for `run`, optionally
@@ -383,12 +402,14 @@ impl Journal {
         up_to_seq: Option<usize>,
         task_filter: Option<&str>,
     ) -> Result<RunUsageReport, JournalError> {
-        let mut db = self.reader().await;
-        let info = db.run_info(run.get())?;
-        let records = db.records(run.get())?;
-        drop(db);
-        Ok(summarize_usage(&records, up_to_seq, task_filter)
-            .with_replayed_records(info.replayed_records))
+        let options = RecordingOptions {
+            end: up_to_seq,
+            ..RecordingOptions::default()
+        };
+        Ok(self
+            .recording(run, options)
+            .await?
+            .usage_report(task_filter))
     }
 
     /// Returns the payload of the first matching event for `run`, `task_id`, and `kind`.
@@ -513,16 +534,14 @@ impl Journal {
             return Err(JournalError::RunEnded(row.id));
         }
         let seed = row.seed()?;
-        let records = db.records(row.id)?;
-        let stops = db.stops(row.id)?;
-        let manifest = db.manifest(row.id)?;
-        let snapshot = Snapshot::new(
-            db.run_info(row.id)?,
-            &row,
-            &records,
-            &stops,
-            manifest.as_ref(),
-        )?;
+        let ReplayHistory {
+            info,
+            records,
+            stops,
+            manifest,
+        } = db.replay_history(row.id)?;
+        replay::validate_inheritance(&info, manifest.as_ref())?;
+        let snapshot = Snapshot::new(info, &row, &records, &stops, manifest.as_ref())?;
         drop(db);
         replay::validate_setup(
             row.id,
@@ -552,9 +571,9 @@ impl Journal {
     /// then switches to live execution under a fresh run id.
     ///
     /// Unlike [`Journal::resume`], `fork` works on completed, paused, failed,
-    /// canceled, or unfinished runs and leaves `parent` untouched. Every
-    /// replayed record in the prefix is persisted onto the new child run so the
-    /// child run is self-contained for inspection and further forks.
+    /// canceled, or unfinished runs and leaves `parent` untouched. A child
+    /// shares the validated prefix and stores only its own new records.
+    /// A child interrupted during comparison cannot serve as a parent.
     ///
     /// # Errors
     ///
@@ -587,11 +606,14 @@ impl Journal {
         let mut db = self.db.lock().await;
         let row = db.run(parent.get())?;
         let seed = row.seed()?;
-        let info = db.run_info(row.id)?;
+        let ReplayHistory {
+            info,
+            mut records,
+            stops,
+            manifest,
+        } = db.replay_history(row.id)?;
+        replay::validate_inheritance(&info, manifest.as_ref())?;
         let status = info.status;
-        let mut records = db.records(row.id)?;
-        let stops = db.stops(row.id)?;
-        let manifest = db.manifest(row.id)?;
         drop(db);
 
         let prefix_len = resolve_fork_point(row.id, &records, status, row.paused_at_seq, &point)?;

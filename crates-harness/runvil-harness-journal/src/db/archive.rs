@@ -13,27 +13,24 @@ use rusqlite::{
 };
 use serde_json::{Map, Value};
 
-use super::{
-    BUSY_TIMEOUT, Db, DbTarget, HAS_WALL_START, UPDATE_RUN_ENDED, history_counts, now_ms,
-    record_row, utf8, validate_schema,
-};
+use super::{BUSY_TIMEOUT, Db, DbTarget, History, UPDATE_RUN_ENDED, now_ms, utf8, validate_schema};
 use crate::error::JournalError;
 use crate::inspect::{MaterializedFiles, Materializer};
 use crate::journal::Launch;
 
 pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS run_manifests (
+CREATE TABLE run_manifests (
     run_id INTEGER PRIMARY KEY REFERENCES runs (run_id),
     metadata TEXT NOT NULL,
     source_count INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS run_sources (
+CREATE TABLE run_sources (
     run_id INTEGER NOT NULL REFERENCES run_manifests (run_id),
     name TEXT NOT NULL,
     source TEXT NOT NULL,
     PRIMARY KEY (run_id, name)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS run_snapshots (
+CREATE TABLE run_snapshots (
     run_id INTEGER PRIMARY KEY REFERENCES runs (run_id),
     unread TEXT NOT NULL,
     failure TEXT,
@@ -42,7 +39,7 @@ CREATE TABLE IF NOT EXISTS run_snapshots (
     record_count INTEGER NOT NULL,
     stop_count INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS run_outputs (
+CREATE TABLE run_outputs (
     run_id INTEGER NOT NULL REFERENCES run_snapshots (run_id),
     chain TEXT NOT NULL,
     path TEXT NOT NULL,
@@ -50,31 +47,6 @@ CREATE TABLE IF NOT EXISTS run_outputs (
     PRIMARY KEY (run_id, chain, path)
 ) WITHOUT ROWID;
 ";
-
-fn has_schema(conn: &Connection) -> Result<bool, JournalError> {
-    let tables: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN \
-         ('run_manifests', 'run_sources', 'run_snapshots', 'run_outputs')",
-        [],
-        |row| row.get(0),
-    )?;
-    match tables {
-        0 => Ok(false),
-        4 => Ok(true),
-        _ => Err(JournalError::Corrupt(
-            "incomplete archive schema".to_owned(),
-        )),
-    }
-}
-
-pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), JournalError> {
-    if !has_schema(conn)? {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.commit()?;
-    }
-    Ok(())
-}
 
 impl Db {
     pub(crate) fn open_read_only(path: &Path) -> Result<Option<Db>, JournalError> {
@@ -102,7 +74,7 @@ impl Db {
         // Immutable SQLite connections skip locking and ignore WAL frames.
         // Only use one under a lifetime guard, and recheck the sidecars after
         // acquiring it: a writer could have opened since the first check.
-        let (conn, standalone) = if live_wal(name)? {
+        let (mut conn, standalone) = if live_wal(name)? {
             (Connection::open_with_flags(name, flags)?, None)
         } else {
             let guard = guard_standalone(name)?;
@@ -117,13 +89,11 @@ impl Db {
         };
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")?;
-        if !validate_schema(&conn)? {
+        if !validate_schema(&conn.transaction()?)? {
             return Ok(None);
         }
-        let wall_start = conn.query_row(HAS_WALL_START, [], |row| row.get(0))?;
         Ok(Some(Db {
             target: DbTarget::ReadOnly {
-                wall_start,
                 _standalone: standalone,
             },
             conn: Arc::new(Mutex::new(conn)),
@@ -168,10 +138,11 @@ impl Db {
     pub(crate) fn manifest(&self, run: i64) -> Result<Option<Value>, JournalError> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
-        let finished = ended(&tx, run)?;
-        if !has_schema(&tx)? {
-            return Ok(None);
-        }
+        Self::read_manifest(&tx, run)
+    }
+
+    pub(super) fn read_manifest(tx: &Connection, run: i64) -> Result<Option<Value>, JournalError> {
+        let finished = ended(tx, run)?;
         let Some((metadata, count)) = tx
             .query_row(
                 "SELECT metadata, source_count FROM run_manifests WHERE run_id = ?1",
@@ -200,9 +171,9 @@ impl Db {
         fields.insert("sources".to_owned(), Value::Object(sources));
         validate_manifest(&fields)?;
         if finished {
-            let (unread, failure, unavailable, expected_records, expected_stops) = tx
+            let (unread, failure, unavailable) = tx
                 .query_row(
-                    "SELECT unread, failure, vfs_unavailable, record_count, stop_count \
+                    "SELECT unread, failure, vfs_unavailable \
                      FROM run_snapshots WHERE run_id = ?1",
                     [run],
                     |row| {
@@ -210,21 +181,11 @@ impl Db {
                             row.get::<_, String>(0)?,
                             row.get::<_, Option<String>>(1)?,
                             row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)?,
-                            row.get::<_, i64>(4)?,
                         ))
                     },
                 )
                 .optional()?
                 .ok_or_else(|| missing_snapshot(run))?;
-            // Removing whole effect/answer pairs can leave a gap-free, balanced
-            // prefix. Reject that prefix before it can select live execution.
-            let (records, stops) = history_counts(&tx, run)?;
-            if (records, stops) != (expected_records, expected_stops) {
-                return Err(JournalError::Corrupt(format!(
-                    "run {run} history differs from its snapshot: expected records={expected_records}, stops={expected_stops}; found records={records}, stops={stops}"
-                )));
-            }
             fields.insert(
                 "unread".to_owned(),
                 Value::from(serde_json::from_str::<Vec<String>>(&unread)?),
@@ -265,30 +226,10 @@ impl Db {
             return Err(JournalError::RunEnded(run));
         }
         let mut materializer = Materializer::default();
-        {
-            // Stream compact records. Large request/answer details are irrelevant
-            // to store reconstruction and need not be loaded at shutdown.
-            let mut stmt = tx.prepare(
-                "SELECT task_id, task_seq, kind, effect_id, payload, NULL, seq \
-                 FROM records WHERE run_id = ?1 ORDER BY seq LIMIT ?2",
-            )?;
-            let mut rows = stmt.query(params![run, cutoff.unwrap_or(-1)])?;
-            let mut index = 0;
-            while let Some(row) = rows.next()? {
-                materializer.push(&record_row(row, index)?)?;
-                index += 1;
-            }
-            if paused_at_seq.is_some_and(|cut| index != cut) {
-                return Err(JournalError::Corrupt(format!(
-                    "pause beyond the end of run {run}"
-                )));
-            }
-        }
+        let (records, stops) =
+            History::new(&tx, run, None)?.materialize(&mut materializer, paused_at_seq)?;
         let (files, unavailable) = materializer.finish()?;
         let count = files.vfs.len() + files.stores.values().map(BTreeMap::len).sum::<usize>();
-        // The clean pause cutoff limits only the exported files. The snapshot
-        // accounts for the whole committed history, including the stop tail.
-        let (records, stops) = history_counts(&tx, run)?;
         tx.execute(
             "INSERT INTO run_snapshots \
              (run_id, unread, failure, vfs_unavailable, file_count, record_count, stop_count) \
@@ -299,7 +240,7 @@ impl Db {
                 failure.map(serde_json::to_string).transpose()?,
                 serde_json::to_string(&unavailable)?,
                 sql_size(count)?,
-                records,
+                sql_size(records)?,
                 stops,
             ],
         )?;
@@ -327,7 +268,14 @@ impl Db {
     pub(crate) fn outputs(&self, run: i64) -> Result<Option<MaterializedFiles>, JournalError> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
-        if !ended(&tx, run)? || !has_schema(&tx)? {
+        Self::read_outputs(&tx, run)
+    }
+
+    pub(super) fn read_outputs(
+        tx: &Connection,
+        run: i64,
+    ) -> Result<Option<MaterializedFiles>, JournalError> {
+        if !ended(tx, run)? {
             return Ok(None);
         }
         let Some(expected) = tx
@@ -549,7 +497,6 @@ fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>,
         .ok_or_else(invalid)?;
     if fields.get("version").and_then(Value::as_u64) != Some(1)
         || !fields.get("ready").is_some_and(Value::is_boolean)
-        || !fields.get("copy_pending").is_some_and(Value::is_boolean)
         || !sources.contains_key(entry)
         || !sources.values().all(Value::is_string)
     {
@@ -574,8 +521,8 @@ fn write_manifest(conn: &Connection, run: i64, manifest: &Value) -> Result<(), J
         params![run, metadata, sql_size(sources.len())?],
     )?;
     if inserted == 0 {
-        // Setup and copy completion only change metadata. Preserve the exact
-        // graph captured with the launch, including unused links.
+        // Setup only changes metadata. Preserve the exact graph captured with
+        // the launch, including unused links.
         let mut stmt = conn.prepare("SELECT name, source FROM run_sources WHERE run_id = ?1")?;
         let mut rows = stmt.query([run])?;
         let mut count = 0;

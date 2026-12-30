@@ -12,7 +12,9 @@ For RAG, successful mutations rebuild a run-local index. Saved queries remain au
 
 ## Inspect a run
 
-`Journal::open_read_only(path).await?` opens an existing journal without migrating it. Inspection needs neither the original files nor a running Host, Plugins or credentials. Older journals expose the data they recorded. Missing or corrupt data required for replay stops execution.
+`Journal::open_read_only(path).await?` opens an existing journal for inspection without the original files, a running Host, Plugins or credentials. All opens require an exact format version match. The journal rejects incompatible files without changing them.
+
+For a report on a running fork, use `journal.recording(id, RecordingOptions::default()).await?`. The run summary and records come from the same database snapshot. Set `end` to limit the records, or request `manifest` and `outputs` in the same read. Use the returned recording's `usage_report` to distinguish inherited answers from new ones.
 
 - `runs` and `run_info` identify the parent, replay count, wall times, status, result or reason, and clean pause position.
 - `manifest` includes the entry name, exact sources by finder name, setup readiness, limits, prepared Packs and a fork's requested and actual cutoffs. A failed startup can have sources but an incomplete setup. `Launch.model` is a display label.
@@ -27,16 +29,20 @@ Protect the database, its side files and exports as user data. Agent configurati
 
 ## Choose a session
 
-`Journal::open` creates or opens a writable journal. `open_existing` opens one for writing and can migrate its schema. Use `:memory:` for a temporary journal.
+`Journal::open` creates or opens a writable journal. `open_existing` requires an existing journal. Use `:memory:` for a temporary journal.
 
 - `unfinished_runs().await?` lists every open row, including parents of finished forks. `unfinished()` selects a sole candidate and refuses ambiguity. Before `start(launch)`, resume or abandon each open row by ID. For automatic cleanup `abandon_if_only` rechecks the selection under the writer lease.
 - `resume(id).await?` replays an unfinished row and appends to that same ID. It requires the original prompt graph. A persisted pause is an ended row.
-- `fork(id, point, launch_override).await?` leaves the parent intact and records a child with its own sources and validated prefix. `ForkPoint::PauseOrEnd` uses the clean pause or all records. `Record(n)` selects the first `n` records. Section cutoffs select a start or finish by name, optional task and one-based occurrence.
+- `fork(id, point, launch_override).await?` leaves the parent intact and records a child with its own sources, settings, result and output snapshot. `ForkPoint::PauseOrEnd` uses the clean pause or all records. `Record(n)` selects the first `n` records. Section cutoffs select a start or finish by name, optional task and one-based occurrence.
 - `Record(0)` reuses the parent's seed and logical start but takes every action live. Earlier writes and other side effects can happen again.
+
+A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. A full replay adds zero records. Positions stay absolute across nested forks, even if an ancestor later appends more work.
 
 When setup depends on archived inputs, select `let fork = journal.prepare_fork(id, point).await?;` first. Read `fork.parent()`, `fork.sources()` and `fork.metadata()` from that selection, then call `fork.session(launch_override)`. Both fork and resume recheck the full recording before writing. A changed parent requires a new selection. `session.affected_pack_groups()?` groups winning Packs by Plugin for calls and renders answered within the prefix. Resolve those Packs against the current installation when deciding whether private state can be restored.
 
-For the original graph, `journal.prompt_sources(id).await?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work. Divergence leaves a resume open and fails a started fork. An interrupted prefix copy cannot be used as a shorter recording.
+For the original graph, `journal.prompt_sources(id).await?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work. Divergence leaves a resume open and fails a started fork.
+
+The journal commits the inherited count once the entire prefix and its stops match, before live work. If an interrupted child has a positive target cutoff but `replayed_records` is zero, inspect or abandon it and retry from the parent. Once the count commits, you can resume the unfinished child.
 
 ## Run through the Harness
 

@@ -65,8 +65,7 @@ pub struct RunInfo {
     pub id: RunId,
     /// Launch parameters (prompt, args, model label).
     pub launch: Launch,
-    /// Wall-clock start of this execution. Older journals fall back to
-    /// the logical start shared with the parent during replay.
+    /// Wall-clock start of this execution, distinct from the parent's replay clock.
     pub started_at: Timestamp,
     /// Run completion timestamp, if ended.
     pub ended_at: Option<Timestamp>,
@@ -76,12 +75,59 @@ pub struct RunInfo {
     pub result: Option<String>,
     /// Parent run id if this run was created via [`crate::Journal::fork`].
     pub parent_run_id: Option<RunId>,
-    /// Number of records replayed from the parent prefix.
+    /// Inherited record count. Stays zero until the entire prefix matches.
     pub replayed_records: u64,
     /// Clean prefix cutoff recorded when a breakpoint paused this run.
     pub paused_at_seq: Option<u64>,
-    /// Total number of records stored for this run.
+    /// Total number of records visible in this run, including inherited records.
     pub record_count: usize,
+}
+
+/// Selects the history prefix and archives for [`crate::Journal::recording`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecordingOptions {
+    /// Exclusive record position, clipped to the run length. `None` reads all records.
+    pub end: Option<usize>,
+    /// Include the run's manifest and prompt sources.
+    pub manifest: bool,
+    /// Include the saved final files, independent of the record cutoff.
+    pub outputs: bool,
+}
+
+/// Owned run data read from one journal snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecording {
+    /// Metadata for the full run, even when reading a prefix.
+    pub info: RunInfo,
+    /// Selected records in logical order, starting at position zero.
+    pub records: Vec<StoredRecord>,
+    /// Archived setup and sources, if requested and available.
+    pub manifest: Option<Value>,
+    /// Saved final files, if requested and available. Pauses use the clean cutoff.
+    pub outputs: Option<MaterializedFiles>,
+}
+
+impl RunRecording {
+    /// Summarizes the selected records using this snapshot's replay boundary.
+    #[must_use]
+    pub fn usage_report(&self, task_filter: Option<&str>) -> RunUsageReport {
+        summarize_usage(&self.records, None, task_filter)
+            .with_replayed_records(self.info.replayed_records)
+    }
+
+    /// Reconstructs files from the selected records, including any pause cleanup.
+    ///
+    /// # Errors
+    /// Returns an error for inconsistent file history.
+    pub fn materialize(&self) -> Result<MaterializedFiles, JournalError> {
+        MaterializedFiles::reconstruct(self.records.iter().map(|row| &row.record))
+    }
+
+    /// Builds the section timeline without copying record payloads.
+    #[must_use]
+    pub fn section_timeline(&self) -> Vec<SectionSpan> {
+        timeline(self.records.iter().map(|row| &row.record))
+    }
 }
 
 /// Summary of one section execution inside a recorded run.
@@ -335,8 +381,12 @@ impl MaterializedFiles {
         records: &[Record],
         up_to_seq: Option<usize>,
     ) -> Result<Self, JournalError> {
+        Self::reconstruct(records.iter().take(up_to_seq.unwrap_or(records.len())))
+    }
+
+    fn reconstruct<'a>(records: impl Iterator<Item = &'a Record>) -> Result<Self, JournalError> {
         let mut builder = Materializer::default();
-        for record in records.iter().take(up_to_seq.unwrap_or(records.len())) {
+        for record in records {
             builder.push(record)?;
         }
         Ok(builder.finish()?.0)
@@ -394,10 +444,14 @@ pub fn materialize_records(records: &[Record], up_to_seq: Option<usize>) -> Mate
 /// Computes an ordered section timeline across all tasks in `records`.
 #[must_use]
 pub fn section_timeline(records: &[Record]) -> Vec<SectionSpan> {
+    timeline(records.iter())
+}
+
+fn timeline<'a>(records: impl Iterator<Item = &'a Record>) -> Vec<SectionSpan> {
     let mut spans = Vec::<SectionSpan>::new();
     let mut active = HashMap::<String, Vec<usize>>::new();
 
-    for (seq, record) in records.iter().enumerate() {
+    for (seq, record) in records.enumerate() {
         match record.kind {
             RecordKind::Event => {
                 let kind = record.payload.get("kind").and_then(Value::as_str);

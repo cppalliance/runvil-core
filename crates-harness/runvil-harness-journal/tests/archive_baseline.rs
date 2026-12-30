@@ -64,6 +64,8 @@ async fn archived_pause_success_and_model_refusal_replay_offline() {
     let child = journal.run_info(RunId::from_raw(2)).await.unwrap();
     assert_eq!(child.parent_run_id, Some(paused));
     assert_eq!(child.replayed_records, 10);
+    assert_eq!(child.record_count, 17);
+    assert_eq!(journal.records(child.id).await.unwrap().len(), 17);
     assert_eq!(
         journal.run_info(paused).await.unwrap().paused_at_seq,
         Some(10)
@@ -123,31 +125,75 @@ async fn interrupted_prefix_resumes_in_place() {
 }
 
 #[tokio::test]
-async fn legacy_inspection_preserves_bytes_and_replay_refuses_missing_setup() {
-    let path = fixture("legacy", include_str!("archive-legacy.sql"));
-    let before = fs::read(&path).unwrap();
-    let reader = Journal::open_read_only(&path).await.unwrap().unwrap();
-    let id = RunId::from_raw(2);
-    assert_eq!(
-        reader.run_info(id).await.unwrap().result.as_deref(),
-        Some("done")
-    );
-    assert_eq!(reader.records(id).await.unwrap().len(), 17);
-    assert!(reader.prompt_sources(id).await.unwrap().is_none());
-    assert!(reader.outputs(id).await.unwrap().is_none());
-    drop(reader);
-    assert_eq!(fs::read(&path).unwrap(), before);
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let restart = journal.fork(id, ForkPoint::Record(0), None).await.unwrap();
-    assert!(!restart.replay_ready().unwrap());
-    drop(restart);
-    assert!(matches!(
-        journal.fork(id, ForkPoint::PauseOrEnd, None).await,
-        Err(JournalError::Corrupt(_))
-    ));
-    assert_eq!(journal.runs().await.unwrap().len(), 3);
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+async fn reopening_a_fork_requires_its_cutoff_commit_and_keeps_the_boundary_on_resume() {
+    for published in [0, 10] {
+        let path = fixture(
+            "publication",
+            &format!(
+                "DELETE FROM run_outputs WHERE run_id=2;
+             DELETE FROM run_snapshots WHERE run_id=2;
+             DELETE FROM records WHERE run_id=2;
+             UPDATE runs SET ended_at=NULL, status=NULL, result=NULL,
+                 replayed_records={published} WHERE run_id=2;"
+            ),
+        );
+        let journal = Journal::open_existing(&path).await.unwrap().unwrap();
+        let child = RunId::from_raw(2);
+        assert_eq!(journal.unfinished().await.unwrap().unwrap().0, child);
+        assert_eq!(journal.records(child).await.unwrap().len(), published);
+        if published == 0 {
+            assert!(journal.resume(child).await.is_err());
+            assert!(
+                journal
+                    .fork(child, ForkPoint::Record(0), None)
+                    .await
+                    .is_err()
+            );
+            journal.abandon(child, "interrupted").await.unwrap();
+        } else {
+            let session = journal.resume(child).await.unwrap();
+            let report = replay(&journal, child, session).await;
+            assert_eq!(report.result.unwrap(), "done");
+            let info = journal.run_info(child).await.unwrap();
+            assert_eq!(info.replayed_records, 10);
+            assert_eq!(info.record_count, 17);
+            let bounds: (i64, i64) = Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT min(seq), count(*) FROM records WHERE run_id=2",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(bounds, (10, 7));
+        }
+        drop(journal);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn incompatible_versions_report_expected_and_found_without_writes() {
+    for version in [-1, 0, 2] {
+        let path = fixture("version", &format!("PRAGMA user_version = {version}"));
+        let before = fs::read(&path).unwrap();
+        for error in [
+            Journal::open_read_only(&path).await.unwrap_err(),
+            Journal::open_existing(&path).await.unwrap_err(),
+            Journal::open(&path).await.unwrap_err(),
+        ] {
+            let JournalError::Corrupt(message) = error else {
+                panic!("expected a format error, got {error}");
+            };
+            assert!(message.contains("user_version 1"), "{message}");
+            assert!(
+                message.contains(&format!("user_version {version}")),
+                "{message}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -256,8 +302,12 @@ async fn same_length_record_edit_invalidates_resume_and_fork_before_begin() {
 }
 
 #[tokio::test]
-async fn opening_never_repairs_partial_or_foreign_archives() {
+async fn opening_rejects_legacy_partial_and_foreign_archives_without_writes() {
     for change in [
+        include_str!("archive-legacy.sql"),
+        "PRAGMA application_id=0; PRAGMA user_version=0",
+        "PRAGMA application_id=0",
+        "ALTER TABLE runs DROP COLUMN wall_started_at",
         "DROP TABLE records",
         "ALTER TABLE stops DROP COLUMN dropped",
         "DROP TABLE run_outputs",

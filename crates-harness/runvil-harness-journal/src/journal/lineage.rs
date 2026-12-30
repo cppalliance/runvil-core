@@ -67,14 +67,9 @@ impl Snapshot {
         if resume && row.ended {
             return Err(JournalError::RunEnded(id));
         }
-        if self.info != db.run_info(id)?
-            || self.history
-                != stamp(
-                    &row,
-                    &db.records(id)?,
-                    &db.stops(id)?,
-                    db.manifest(id)?.as_ref(),
-                )?
+        let saved = db.replay_history(id)?;
+        if self.info != saved.info
+            || self.history != stamp(&row, &saved.records, &saved.stops, saved.manifest.as_ref())?
         {
             return Err(JournalError::Changed(id));
         }

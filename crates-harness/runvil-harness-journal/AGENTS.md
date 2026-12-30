@@ -1,3 +1,3 @@
 # runvil-harness-journal
 
-Stores per-run Harness journals and drives replay and fork sessions over SQLite. It owns no prompt parsing or live effect execution and delegates those to the Harness. Inspection reports, token usage totals, and materialized files are derived from recorded entries alongside debugger stop conditions.
+Stores Harness history and drives replay over SQLite. The Harness handles prompt parsing and live execution. Append to immutable history, update only metadata, and share earlier records across forks so replay stays linear in history size and ancestor depth. For selective retention, copy to a new database or discard the whole file.

@@ -39,29 +39,64 @@ fn inspection_times_a_fork_separately_from_its_replay_clock() {
 struct TempDir(PathBuf);
 
 #[test]
-fn existing_rows_keep_their_logical_start_when_wall_time_is_added() {
-    let dir = TempDir::new("wall_start");
+fn only_creation_initializes_an_empty_unmarked_schema() {
+    let dir = TempDir::new("format");
     let path = dir.db_path();
-    let logical = Timestamp::from_unix_millis(1_000);
-    let launch = super::Launch {
-        prompt: "old.md".to_owned(),
-        args: "{}".to_owned(),
-        model: None,
-    };
-    let seed = super::RunSeed::from_bytes([0; 32]);
-    let parent = {
-        let mut db = Db::open(&path).unwrap();
-        let id = db.begin(&launch, seed, logical, None, 0).unwrap();
-        db.lock_conn()
-            .execute_batch("ALTER TABLE runs DROP COLUMN wall_started_at")
-            .unwrap();
-        id
-    };
-    let mut db = Db::open_existing(&path).unwrap().unwrap();
-    assert_eq!(db.run_info(parent).unwrap().started_at, logical);
-    let child = db.begin(&launch, seed, logical, Some(parent), 1).unwrap();
-    assert_ne!(db.run_info(child).unwrap().started_at, logical);
-    assert_eq!(db.run(child).unwrap().started_at, logical);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("VACUUM")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(!before.is_empty());
+    assert!(Db::open_read_only(&path).unwrap().is_none());
+    assert!(Db::open_existing(&path).unwrap().is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    drop(Db::open(&path).unwrap());
+    let reader = Db::open_read_only(&path).unwrap().unwrap();
+    let conn = reader.lock_conn();
+    let app: i32 = conn
+        .query_row("PRAGMA application_id", [], |r| r.get(0))
+        .unwrap();
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((app, version), (0x5256_484A, 1));
+}
+
+#[test]
+fn marked_or_nonempty_databases_are_never_initialized() {
+    for sql in [
+        "PRAGMA application_id = 0x5256484A",
+        "PRAGMA user_version = 1",
+        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 1",
+        "CREATE VIEW other AS SELECT 1",
+    ] {
+        let dir = TempDir::new("marked");
+        let path = dir.db_path();
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(Db::open_read_only(&path).is_err(), "{sql}");
+        assert!(Db::open_existing(&path).is_err(), "{sql}");
+        assert!(Db::open(&path).is_err(), "{sql}");
+        assert_eq!(fs::read(&path).unwrap(), before, "{sql}");
+    }
+}
+
+#[test]
+fn secondary_writer_rechecks_the_file_format() {
+    let dir = TempDir::new("secondary");
+    let db = Db::open(&dir.db_path()).unwrap();
+    for sql in [
+        "PRAGMA application_id = 0",
+        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 2",
+        "PRAGMA user_version = 1; ALTER TABLE runs DROP COLUMN wall_started_at",
+    ] {
+        db.lock_conn().execute_batch(sql).unwrap();
+        assert!(
+            matches!(db.connect(), Err(JournalError::Corrupt(_))),
+            "{sql}"
+        );
+    }
 }
 
 impl TempDir {
@@ -129,7 +164,7 @@ fn file_connections_use_wal_mode_and_full_synchronous() {
 
 fn manifest() -> Value {
     json!({
-        "version": 1, "entry": "entry.md", "ready": false, "copy_pending": false,
+        "version": 1, "entry": "entry.md", "ready": false,
         "sources": {
             "entry.md": "\u{feff}---\r\nname: main\n---\r\nbody \t \n",
             "lib/child.md": "ÃŸ\r\n\n",
@@ -150,7 +185,7 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
         RunSeed::from_bytes([7; 32]),
         Timestamp::from_unix_millis(123),
         parent,
-        if parent.is_some() { 2 } else { 0 },
+        0,
         archive,
     )
 }
@@ -243,7 +278,6 @@ fn launch_and_indexed_graph_commit_together_and_setup_preserves_sources() {
     for (field, bad) in [
         ("version", json!(2)),
         ("ready", json!("true")),
-        ("copy_pending", Value::Null),
         ("entry", json!("missing.md")),
         ("sources", json!({"entry.md":1})),
     ] {
@@ -299,9 +333,9 @@ fn launch_and_indexed_graph_commit_together_and_setup_preserves_sources() {
 }
 
 #[test]
-fn read_only_handles_missing_empty_partial_invalid_and_legacy_without_migration() {
+fn read_only_handles_missing_empty_invalid_and_current_files_without_writes() {
     let dir = TempDir::new("readonly");
-    let path = dir.0.join("old #1 %20.db");
+    let path = dir.0.join("journal #1 %20.db");
     assert!(Db::open_read_only(&path).unwrap().is_none());
     assert!(!path.exists());
     assert!(Db::open_read_only(Path::new(":memory:")).unwrap().is_none());
@@ -311,27 +345,14 @@ fn read_only_handles_missing_empty_partial_invalid_and_legacy_without_migration(
     let bad = dir.0.join("invalid.db");
     fs::write(&bad, b"invalid sqlite").unwrap();
     assert!(Db::open_read_only(&bad).is_err());
-    let partial = dir.0.join("partial.db");
-    Connection::open(&partial)
-        .unwrap()
-        .execute_batch("CREATE TABLE runs (run_id INTEGER PRIMARY KEY)")
-        .unwrap();
-    let before = fs::read(&partial).unwrap();
-    assert!(Db::open_read_only(&partial).is_err());
-    assert_eq!(fs::read(&partial).unwrap(), before);
     {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&super::SCHEMA.replace("wall_started_at  INTEGER,", ""))
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO runs (prompt, args, seed, started_at, ended_at, status, result)
-             VALUES ('old.md','{}','old',123,456,'completed','ok');
-             INSERT INTO records (run_id, seq, task_id, task_seq, kind, payload)
-             VALUES (1,0,'0',0,'event','{}');",
-        )
-        .unwrap();
+        let mut db = Db::open(&path).unwrap();
+        let run = start(&mut db, &manifest(), None).unwrap();
+        write(&mut db, run, "0", "note", "saved");
+        db.end(run, "completed", "ok", None).unwrap();
     }
     let before = fs::read(&path).unwrap();
+    let files = fs::read_dir(&dir.0).unwrap().count();
     {
         let mut db = Db::open_read_only(&path).unwrap().unwrap();
         assert!(db.lock_conn().is_readonly(MAIN_DB).unwrap());
@@ -342,11 +363,13 @@ fn read_only_handles_missing_empty_partial_invalid_and_legacy_without_migration(
                 .is_readonly(MAIN_DB)
                 .unwrap()
         );
-        assert_eq!(db.run_info(1).unwrap().started_at.unix_millis(), 123);
-        assert_eq!(db.list_runs().unwrap()[0].record_count, 1);
-        assert_eq!(db.records(1).unwrap()[0].record.payload, json!({}));
-        assert!(db.manifest(1).unwrap().is_none());
-        assert!(db.outputs(1).unwrap().is_none());
+        assert_eq!(db.list_runs().unwrap()[0].record_count, 2);
+        assert_eq!(db.records(1).unwrap().len(), 2);
+        assert_eq!(db.manifest(1).unwrap().unwrap()["entry"], "entry.md");
+        assert_eq!(
+            db.outputs(1).unwrap().unwrap().stores["0"]["note"],
+            b"saved"
+        );
         assert!(matches!(db.manifest(99), Err(JournalError::UnknownRun(99))));
         assert!(matches!(db.outputs(99), Err(JournalError::UnknownRun(99))));
         assert!(
@@ -356,12 +379,7 @@ fn read_only_handles_missing_empty_partial_invalid_and_legacy_without_migration(
         );
     }
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
-    let mut writer = Db::open_existing(&path).unwrap().unwrap();
-    assert_eq!(writer.run_info(1).unwrap().started_at.unix_millis(), 123);
-    assert!(writer.manifest(1).unwrap().is_none());
-    assert!(writer.outputs(1).unwrap().is_none());
-    assert_eq!(start(&mut writer, &manifest(), Some(1)).unwrap(), 2);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), files);
 }
 
 #[test]
@@ -457,10 +475,8 @@ fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() 
         .execute("DELETE FROM stops WHERE run_id = ?1", [run])
         .unwrap();
     assert!(matches!(
-        db.manifest(run),
-        Err(JournalError::Corrupt(message))
-            if message.contains("expected records=14, stops=1")
-                && message.contains("found records=14, stops=0")
+        db.replay_history(run),
+        Err(JournalError::Corrupt(message)) if message.contains("expected 1 stops, found 0")
     ));
 }
 
@@ -538,12 +554,12 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
                 [run, i64::try_from(keep).unwrap()],
             )
             .unwrap();
-        assert_eq!(db.records(run).unwrap().len(), keep);
+        assert_eq!(db.count(run).unwrap().0, keep);
         for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(0)] {
             let error = journal.fork(parent, point, None).await.unwrap_err();
             assert!(
                 matches!(error, JournalError::Corrupt(ref message)
-                if message.contains("expected records=6") && message.contains(&format!("found records={keep}"))),
+                if message.contains(&format!("expected 6 records, found {keep}"))),
                 "{error:?}"
             );
         }
@@ -554,7 +570,7 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     fs::copy(&path, &copy).unwrap();
     let reader = Db::open_read_only(&copy).unwrap().unwrap();
     assert!(matches!(
-        reader.manifest(run),
+        reader.replay_history(run),
         Err(JournalError::Corrupt(_))
     ));
     assert_eq!(
@@ -730,30 +746,28 @@ fn corrupt_or_missing_archive_data_is_distinct_from_a_legacy_row() {
 }
 
 #[test]
-fn interrupted_fork_copy_retains_its_own_graph_and_pending_marker() {
-    let dir = TempDir::new("incomplete_copy");
+fn interrupted_fork_retains_its_own_graph_but_exposes_no_unmatched_rows() {
+    let dir = TempDir::new("interrupted_fork");
     let path = dir.db_path();
     let mut copy = manifest();
-    copy["copy_pending"] = json!(true);
+    copy["actual_cutoff"] = json!(2);
     copy["sources"]["entry.md"] = json!("fork");
-    copy["requested_cutoff"] = json!(5);
+    copy["requested_cutoff"] = json!({"kind":"record","count":2});
     let child = {
         let mut db = Db::open(&path).unwrap();
         let run = start(&mut db, &manifest(), None).unwrap();
         write(&mut db, run, "0", "from_parent", "saved");
         db.end(run, "completed", "parent", None).unwrap();
-        let child = start(&mut db, &copy, Some(run)).unwrap();
-        let stored = db.records(run).unwrap().remove(0);
-        db.append(child, 0, &stored.record, stored.answer.as_ref())
-            .unwrap();
-        child
+        start(&mut db, &copy, Some(run)).unwrap()
     };
     let mut db = Db::open_existing(&path).unwrap().unwrap();
     assert_eq!(db.manifest(child).unwrap().unwrap(), copy);
-    assert_eq!(db.count(child).unwrap(), (1, 0));
+    assert_eq!(db.count(child).unwrap(), (0, 0));
+    assert!(db.records(child).unwrap().is_empty());
     assert!(db.outputs(child).unwrap().is_none());
     db.end(child, "failed", "interrupted", None).unwrap();
-    assert_eq!(db.manifest(child).unwrap().unwrap()["copy_pending"], true);
+    assert_eq!(db.manifest(child).unwrap().unwrap()["actual_cutoff"], 2);
+    assert!(db.publish_fork(child, 2).is_err());
     assert!(db.outputs(child).unwrap().unwrap().stores.is_empty());
     assert_eq!(
         db.outputs(1).unwrap().unwrap().stores["0"]["from_parent"],
@@ -789,6 +803,126 @@ fn verify_copy(path: &Path, child: i64, stop: StopAt) {
         b"bytes"
     );
     assert!(db.lock_conn().is_readonly(MAIN_DB).unwrap());
+}
+
+#[test]
+fn publication_between_report_queries_cannot_bill_inherited_work_as_live() {
+    let dir = TempDir::new("publish_snapshot");
+    let path = dir.db_path();
+    let mut db = Db::open(&path).unwrap();
+    let parent = start(&mut db, &manifest(), None).unwrap();
+    write(&mut db, parent, "0", "file", "saved");
+    let mut fork = manifest();
+    fork["actual_cutoff"] = json!(2);
+    let child = start(&mut db, &fork, Some(parent)).unwrap();
+    let reader = db.connect().unwrap();
+    {
+        let mut conn = reader.lock_conn();
+        let tx = conn.transaction().unwrap();
+        let info = super::run_info(&tx, child).unwrap();
+        assert_eq!(info.replayed_records, 0);
+        assert!(db.publish_fork(child, 1).is_err());
+        db.publish_fork(child, 2).unwrap();
+        assert!(db.publish_fork(child, 2).is_err());
+        let before = Db::report_in(&tx, info, None, true, true).unwrap();
+        assert!(before.records.is_empty());
+        assert_eq!(before.manifest.unwrap()["actual_cutoff"], 2);
+        assert!(before.outputs.is_none());
+    }
+    write(&mut db, parent, "0", "later", "parent only");
+    drop(reader);
+    drop(db);
+    let mut db = Db::open_existing(&path).unwrap().unwrap();
+    let after = db.read_report(child, None, true, true).unwrap();
+    assert_eq!(after.info.replayed_records, 2);
+    assert_eq!(after.records.len(), 2);
+    assert_eq!(after.materialize().unwrap().stores["0"].len(), 1);
+    assert_eq!(db.records(parent).unwrap().len(), 4);
+    assert_eq!(db.count(child).unwrap(), (0, 0));
+}
+
+#[test]
+fn finalization_requires_the_published_range_even_with_an_empty_suffix() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    assert_eq!(db.first_event(42, "0", "sample").unwrap(), None);
+    let root = start(&mut db, &manifest(), None).unwrap();
+    write(&mut db, root, "0", "file", "saved");
+    let mut fork = manifest();
+    fork["actual_cutoff"] = json!(2);
+    let child = start(&mut db, &fork, Some(root)).unwrap();
+    db.publish_fork(child, 2).unwrap();
+    db.lock_conn()
+        .execute("DELETE FROM records WHERE run_id = ?1", [root])
+        .unwrap();
+    assert!(matches!(
+        db.end(child, "completed", "", None),
+        Err(JournalError::Corrupt(_))
+    ));
+    assert_eq!(db.run_info(child).unwrap().status, RunStatus::Running);
+}
+
+#[test]
+fn history_visits_each_ancestor_and_selected_row_once() {
+    use super::history::{VISITS, Visits};
+    for (depth, rows, bytes, stops) in [
+        (16, 32, 128, 4),
+        (32, 32, 128, 4),
+        (16, 64, 128, 4),
+        (16, 32, 256, 4),
+        (16, 32, 128, 8),
+    ] {
+        let mut db = Db::open(Path::new(":memory:")).unwrap();
+        let root = start(&mut db, &manifest(), None).unwrap();
+        let event = Record {
+            task_id: "0".into(),
+            task_seq: 0,
+            kind: RecordKind::Event,
+            effect_id: None,
+            payload: json!({"kind":"sample","data":"x".repeat(bytes)}),
+        };
+        for seq in 0..rows {
+            db.append(root, u64::try_from(seq).unwrap(), &event, None)
+                .unwrap();
+        }
+        for pos in 0..stops {
+            db.stop(
+                root,
+                StopAt {
+                    after: u64::try_from(pos).unwrap(),
+                    check: 1,
+                    at: StopCheck::Waiting,
+                    reached: 0,
+                },
+            )
+            .unwrap();
+        }
+        let mut fork = manifest();
+        fork["actual_cutoff"] = json!(rows);
+        let mut parent = root;
+        for _ in 1..depth {
+            parent = start(&mut db, &fork, Some(parent)).unwrap();
+            db.publish_fork(parent, u64::try_from(rows).unwrap())
+                .unwrap();
+        }
+        VISITS.take();
+        let history = db.replay_history(parent).unwrap();
+        assert_eq!(history.records.len(), rows);
+        assert_eq!(history.stops.len(), stops);
+        assert_eq!(
+            VISITS.take(),
+            Visits {
+                ancestors: depth,
+                records: rows,
+                stops,
+                bytes: rows * event.payload.to_string().len(),
+            }
+        );
+        assert_eq!(db.count(parent).unwrap(), (0, 0));
+        assert_eq!(
+            db.first_event(parent, "0", "sample").unwrap(),
+            Some(event.payload)
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -879,8 +1013,11 @@ fn wal_reader_pins_committed_snapshot_backup_works_then_truncate_retries() {
     let mut reader = Db::open_read_only(&path).unwrap().unwrap();
     reader.lock_conn().execute_batch("BEGIN").unwrap();
     assert_eq!(reader.list_runs().unwrap().len(), 1);
-    let child = start(&mut writer, &manifest(), Some(parent)).unwrap();
-    write(&mut writer, child, "0", "saved", "bytes");
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(2);
+    let child = start(&mut writer, &saved, Some(parent)).unwrap();
+    writer.publish_fork(child, 2).unwrap();
+    assert_eq!(writer.count(child).unwrap(), (0, 0));
     let stop = StopAt {
         after: 2,
         check: 1,

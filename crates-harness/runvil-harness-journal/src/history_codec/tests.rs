@@ -17,7 +17,10 @@ use runvil_types::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{answer, matches_detail, matches_payload, request, restore, semantic_detail};
+use super::{
+    ChatMessages, ChatTools, answer, matches_detail, matches_payload, request,
+    request_with_history, restore, semantic_detail,
+};
 use crate::inspect::StoredRecord;
 
 fn stored(result: &EffectAnswer, file: Option<&Result<VfsOutcome, VfsError>>) -> StoredRecord {
@@ -264,6 +267,78 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
     assert!(kept["Chat"]["binding"]["options"].is_null());
     let error = chat(vec![], vec![], Some((InferenceRoundId::new(1), keep))).unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
+}
+
+#[test]
+fn growing_chat_visits_only_appended_and_replaced_messages() {
+    for count in [64, 128] {
+        let mut history = ChatTools::default();
+        let mut messages = Vec::new();
+        let mut previous = None;
+        let mut id = 0;
+        for _ in 0..count {
+            let keep = messages.len();
+            for text in ["append", "replace"] {
+                messages.truncate(keep);
+                messages.push(SharedItem::user(text));
+                let round = InferenceRoundId::new(id);
+                assert!(!history.has_exchange(ChatMessages {
+                    round,
+                    after: previous.map(|prior| (prior, keep)),
+                    messages: &messages,
+                }));
+                previous = Some(round);
+                id += 1;
+            }
+        }
+        assert_eq!(history.visits, 2 * count);
+    }
+}
+
+#[test]
+fn chat_options_follow_retained_exchanges_and_current_offers() {
+    let mut info = model();
+    info.controls.tools = ModelControlSupport::Unsupported;
+    let binding = binding().with_catalog_info(info);
+    let mut history = ChatTools::default();
+    let mut check = |id, after, messages: &[SharedItem], tools| {
+        let effect = Effect::Chat {
+            binding: binding.clone(),
+            messages: messages.to_vec().into(),
+            after,
+            tools,
+            round: InferenceRound::new(InferenceRoundId::new(id), InferenceRoundOrigin::Chat),
+            frozen_tools: None,
+        };
+        let detail = request_with_history(&effect, |chat| history.has_exchange(chat)).unwrap();
+        assert_eq!(
+            detail["Chat"]["binding"]["options"],
+            effect.record()["Chat"]["effective"]
+        );
+    };
+    let mut messages = vec![SharedItem::user("start")];
+    check(0, None, &messages, vec![Arc::new(tool())]);
+    check(1, Some((InferenceRoundId::new(0), 1)), &messages, vec![]);
+    let reply = signed_turn();
+    messages.extend(
+        reply
+            .exchange(vec![ToolReply::error(reply.pending_calls()[0], "missing")])
+            .unwrap(),
+    );
+    let keep = u64::try_from(messages.len()).unwrap();
+    check(
+        2,
+        Some((InferenceRoundId::new(1), 1)),
+        &messages,
+        vec![Arc::new(tool())],
+    );
+    check(3, None, &[SharedItem::user("other chat")], vec![]);
+    check(4, Some((InferenceRoundId::new(2), keep)), &messages, vec![]);
+    messages.truncate(1);
+    check(5, Some((InferenceRoundId::new(4), 1)), &messages, vec![]);
+    messages.push(SharedItem::user("new tail"));
+    check(6, Some((InferenceRoundId::new(5), 1)), &messages, vec![]);
+    assert_eq!(history.visits, 4);
 }
 
 fn signed_turn() -> InferenceResponse {

@@ -1,4 +1,6 @@
-/* Captured at 90a35dfc with fixed seed and normalized wall times. */
+/* Fixed seed and normalized wall times. Run 2 inherits records 0 through 9. */
+PRAGMA application_id = 0x5256484A;
+PRAGMA user_version = 1;
 CREATE TABLE runs (
     run_id           INTEGER PRIMARY KEY,
     prompt           TEXT    NOT NULL,
@@ -6,7 +8,7 @@ CREATE TABLE runs (
     model            TEXT,
     seed             TEXT    NOT NULL,
     started_at       INTEGER NOT NULL,
-    wall_started_at  INTEGER,
+    wall_started_at  INTEGER NOT NULL,
     ended_at         INTEGER,
     status           TEXT    CHECK (status IN ('completed', 'failed', 'canceled', 'paused')),
     result           TEXT,
@@ -62,9 +64,9 @@ CREATE TABLE run_manifests (
     metadata TEXT NOT NULL,
     source_count INTEGER NOT NULL
 );
-INSERT INTO "run_manifests" VALUES(1,'{"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"copy_pending":false,"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"version":1}',1);
-INSERT INTO "run_manifests" VALUES(2,'{"actual_cutoff":10,"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"copy_pending":false,"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"requested_cutoff":{"kind":"pause_or_end"},"version":1}',1);
-INSERT INTO "run_manifests" VALUES(3,'{"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"copy_pending":false,"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"version":1}',1);
+INSERT INTO "run_manifests" VALUES(1,'{"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"version":1}',1);
+INSERT INTO "run_manifests" VALUES(2,'{"actual_cutoff":10,"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"requested_cutoff":{"kind":"pause_or_end"},"version":1}',1);
+INSERT INTO "run_manifests" VALUES(3,'{"agent":null,"config":{"has_user":false,"journal_version":"0.3.0","limits":{"lua_memory_bytes":67108864,"max_concurrency":8,"max_idle_tasks":8,"max_tool_iterations":24,"tool_iterations_ceiling":1000},"max_tool_calls_in_flight":10,"resource_override":false,"vfs":"memory"},"entry":"entry.md","packs":{"metadata":{},"plugins":[],"preludes":[],"roster":[{"available":true,"fqn":"runvil/subagents","id":"subagents","kind":"builtin","plugin_slot":null,"reason":null},{"available":false,"fqn":"runvil/user","id":"user","kind":"builtin","plugin_slot":null,"reason":"no_user"}],"tools":[]},"ready":true,"version":1}',1);
 CREATE TABLE run_sources (
     run_id INTEGER NOT NULL REFERENCES run_manifests (run_id),
     name TEXT NOT NULL,
@@ -95,6 +97,6 @@ CREATE TABLE run_outputs (
 INSERT INTO "run_outputs" VALUES(1,'0','note.md',X'6D656D6F');
 INSERT INTO "run_outputs" VALUES(2,'0','note.md',X'6D656D6F');
 INSERT INTO "run_outputs" VALUES(3,'0','note.md',X'6D656D6F');
-INSERT INTO records SELECT 2,seq,task_id,task_seq,kind,effect_id,payload,answer FROM records WHERE run_id=1;
+INSERT INTO records SELECT 2,seq,task_id,task_seq,kind,effect_id,payload,answer FROM records WHERE run_id=1 AND seq>=10;
 INSERT INTO records SELECT 3,seq,task_id,task_seq,kind,effect_id,payload,answer FROM records WHERE run_id=1 AND seq<12;
 INSERT INTO run_sources SELECT 2,name,source FROM run_sources WHERE run_id=1;

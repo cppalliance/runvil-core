@@ -66,20 +66,8 @@ impl JournalRecorder {
     ) -> Result<(), Error> {
         self.check_run(run)?;
         match self.shared.observe(&record, detail) {
-            Observed::Replayed {
-                seq,
-                payload,
-                stored_answer,
-            } => {
-                let record = Record { payload, ..record };
-                if self.shared.is_fork() {
-                    let mut db = self.shared.db.lock().await;
-                    db.append(run.get(), seq, &record, stored_answer.as_ref())
-                        .map_err(make_recorder_error)?;
-                    if seq.checked_add(1) == Some(self.shared.replayed_prefix_len()) {
-                        self.finish_copy(&mut db, run)?;
-                    }
-                }
+            Observed::Replayed => {
+                self.publish_if_matched(run).await?;
                 consume_budget().await;
                 Ok(())
             }
@@ -96,20 +84,9 @@ impl JournalRecorder {
         }
     }
 
-    fn finish_copy(&self, db: &mut Db, run: RunId) -> Result<(), Error> {
-        if self.shared.prefix_complete() {
-            let mut manifest = self
-                .shared
-                .manifest
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if manifest["copy_pending"] == true {
-                let mut updated = manifest.clone();
-                updated["copy_pending"] = Value::Bool(false);
-                db.set_manifest(run.get(), &updated)
-                    .map_err(make_recorder_error)?;
-                *manifest = updated;
-            }
+    async fn publish_if_matched(&self, run: RunId) -> Result<(), Error> {
+        if let Err(reason) = self.shared.publish_if_matched(run).await {
+            return Err(self.diverged(run, reason).await);
         }
         Ok(())
     }
@@ -195,12 +172,11 @@ impl RunRecorder for JournalRecorder {
                 Ok(live_stop) => live_stop,
                 Err(reason) => return Err(self.diverged(run, reason).await),
             };
-            if live_stop || self.shared.is_fork() {
+            if live_stop {
                 let mut db = self.shared.db.lock().await;
                 db.stop(run.get(), stop).map_err(make_recorder_error)?;
-                if !live_stop && stop.after == self.shared.replayed_prefix_len() {
-                    self.finish_copy(&mut db, run)?;
-                }
+            } else {
+                self.publish_if_matched(run).await?;
             }
             Ok(())
         })
@@ -225,10 +201,13 @@ impl RunRecorder for JournalRecorder {
 impl JournalRecorder {
     async fn diverged(&self, run: RunId, reason: String) -> Error {
         let error = make_recorder_error(reason);
-        if self.shared.is_fork()
-            && let Err(write) = self.finalize(run, Err(error.clone()), None).await
-        {
-            return write.with_cause(&error);
+        if self.shared.is_fork() {
+            if let Err(write) = self.finalize(run, Err(error.clone()), None).await {
+                return write.with_cause(&error);
+            }
+        } else {
+            // A failed comparison leaves the existing run open for retry.
+            self.writer().take();
         }
         error
     }
@@ -291,7 +270,6 @@ impl JournalRecorder {
 
     fn insert(&self, db: &mut Db, meta: &RunMeta) -> Result<i64, JournalError> {
         let parent = self.shared.fork_parent();
-        let replayed = self.shared.replayed_prefix_len();
         let manifest = self
             .shared
             .manifest
@@ -299,20 +277,14 @@ impl JournalRecorder {
             .unwrap_or_else(PoisonError::into_inner);
         #[cfg(test)]
         if manifest.is_null() {
-            return db.begin(
-                &self.shared.launch,
-                meta.seed,
-                meta.started_at,
-                parent,
-                replayed,
-            );
+            return db.begin(&self.shared.launch, meta.seed, meta.started_at, parent, 0);
         }
         db.begin_archive(
             &self.shared.launch,
             meta.seed,
             meta.started_at,
             parent,
-            replayed,
+            0,
             &manifest,
         )
     }

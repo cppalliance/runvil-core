@@ -322,6 +322,18 @@ fn standalone_journal_replays_deleted_graph_and_preserves_edited_fork() {
         grandchild["run"]["replayed_records"],
         child["run"]["record_count"]
     );
+    // Copy only the checkpointed database. Run 4 needs both the original
+    // draft and the edited append, even though its own replay was complete.
+    let nested = TempDir::new().unwrap();
+    fs::copy(
+        archive.path().join("runs.db"),
+        nested.path().join("runs.db"),
+    )
+    .unwrap();
+    assert_eq!(
+        stdout(replay("4").current_dir(nested.path()).arg("--offline")),
+        "result:draft:linked-B\n"
+    );
     assert_eq!(stdout(&mut replay("1")), "result:draft:linked-A\n");
     assert_eq!(inspect("1", "draft:linked-A"), parent);
     assert_eq!(connections.load(Ordering::SeqCst), 0);

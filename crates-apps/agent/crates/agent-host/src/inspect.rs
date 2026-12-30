@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use runvil_harness::harness::{Record, RecordKind, RunId};
 use runvil_harness_journal::{
-    Journal, MaterializedFiles, RunInfo, RunStatus, RunUsageReport, SectionSpan, StoredRecord,
+    Journal, MaterializedFiles, RecordingOptions, RunInfo, RunStatus, RunUsageReport, SectionSpan,
+    StoredRecord,
 };
 use runvil_types::Timestamp;
 use serde_json::{Map, Value, json};
@@ -78,6 +79,15 @@ pub enum InspectKind {
     Rounds,
     /// Windowed compact records with their complete persisted details.
     Details,
+}
+
+fn needs_manifest(views: &[InspectKind]) -> bool {
+    views.iter().any(|view| {
+        matches!(
+            view,
+            InspectKind::Manifest | InspectKind::Sources | InspectKind::Source(_)
+        )
+    })
 }
 
 /// Parameters for [`inspect_run_json`] (kept <= 12 fields for `build-checks`).
@@ -227,6 +237,24 @@ impl InspectQuery {
         views: &[InspectKind],
         redactor: &Redactor,
     ) -> Result<Map<String, Value>, Diagnostic> {
+        let manifest = if needs_manifest(views) {
+            journal
+                .manifest(self.run_id)
+                .await
+                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?
+        } else {
+            None
+        };
+        self.render_archive(manifest, stored, views, redactor)
+    }
+
+    fn render_archive(
+        &self,
+        manifest: Option<Value>,
+        stored: &[StoredRecord],
+        views: &[InspectKind],
+        redactor: &Redactor,
+    ) -> Result<Map<String, Value>, Diagnostic> {
         let mut fields = Map::new();
         let max_bytes = self.preview_limit();
         let metadata = views.contains(&InspectKind::Manifest);
@@ -236,11 +264,7 @@ impl InspectQuery {
         });
         let sources = source.is_some() || views.contains(&InspectKind::Sources);
         if metadata || sources {
-            let mut manifest = journal
-                .manifest(self.run_id)
-                .await
-                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?
-                .unwrap_or(Value::Null);
+            let mut manifest = manifest.unwrap_or(Value::Null);
             let graph = manifest
                 .as_object_mut()
                 .and_then(|obj| obj.remove("sources"))
@@ -271,7 +295,7 @@ impl InspectQuery {
         let cutoff = self.at.unwrap_or(stored.len()).min(stored.len());
         let records = &stored[..cutoff];
         if views.contains(&InspectKind::Rounds) {
-            // A request can be on another page, or copied from a parent
+            // A request can be on another page, or inherited from a parent
             // before this run dispatches it to a different provider.
             let answers: BTreeMap<_, _> = records
                 .iter()
@@ -574,37 +598,55 @@ impl InspectQuery {
         redactor: &Redactor,
     ) -> Result<InspectReport, Diagnostic> {
         let (path, journal) = self.open_recording().await?;
-        let (mut info, mut stored) = tokio::try_join!(
-            journal.run_info(self.run_id),
-            journal.stored_records(self.run_id),
-        )
-        .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
-        redactor.redact_run_info(&mut info);
-        if let Some(at) = self.at {
-            stored.truncate(at);
-        }
         let mut views = additional.to_vec();
         views.push(self.kind.clone());
-        let mut fields = self
-            .archive_fields(&journal, &stored, &views, redactor)
-            .await?;
-        let records: Vec<_> = stored.iter().map(|row| row.record.clone()).collect();
-        let files = self.files(&journal, &records).await?;
-        let mut timeline = runvil_harness_journal::section_timeline(&records);
-        drop(records);
-        let task = self.task.as_deref();
-        timeline.retain(|span| task_matches(task, &span.task_id));
-        let usage = runvil_harness_journal::summarize_usage(&stored, None, task)
-            .with_replayed_records(info.replayed_records);
-        let diff_base = if let Some(id) = self.diff {
-            let base = journal
-                .usage_report(id, None, task)
-                .await
-                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
-            Some((id, base))
-        } else {
-            None
+        // Comparing a prefix with the same run needs its full history once.
+        let same_run = self.diff == Some(self.run_id);
+        let options = RecordingOptions {
+            end: if same_run { None } else { self.at },
+            manifest: needs_manifest(&views),
+            outputs: self.at.is_none(),
         };
+        let mut recording = journal
+            .recording(self.run_id, options)
+            .await
+            .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
+        let task = self.task.as_deref();
+        let diff_base = match self.diff {
+            Some(id) if same_run => {
+                let base = recording.usage_report(task);
+                if let Some(at) = self.at {
+                    recording.records.truncate(at);
+                }
+                Some((id, base))
+            }
+            Some(id) => {
+                let base = journal
+                    .usage_report(id, None, task)
+                    .await
+                    .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
+                Some((id, base))
+            }
+            None => None,
+        };
+        let mut fields = self.render_archive(
+            recording.manifest.take(),
+            &recording.records,
+            &views,
+            redactor,
+        )?;
+        let files = match recording.outputs.take() {
+            Some(files) => files,
+            None => recording
+                .materialize()
+                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?,
+        };
+        let mut timeline = recording.section_timeline();
+        timeline.retain(|span| task_matches(task, &span.task_id));
+        let usage = recording.usage_report(task);
+        let mut info = recording.info;
+        let mut stored = recording.records;
+        redactor.redact_run_info(&mut info);
 
         let mut summary = Map::new();
         summary.insert(

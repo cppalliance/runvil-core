@@ -111,11 +111,10 @@ impl Shared {
             RecordDetail::Effect { id, effect }
                 if record.kind == RecordKind::Effect && record.effect_id == Some(id.get()) =>
             {
-                let value = history_codec::request(effect)?;
-                if let runvil_harness::effect::Effect::Chat { round, .. } = effect {
-                    self.state().rounds.requested(id.get(), round.id);
-                }
-                Ok(Some(value))
+                history_codec::request_with_history(effect, |chat| {
+                    self.state().rounds.requested(id.get(), chat)
+                })
+                .map(Some)
             }
             RecordDetail::Answer { id, answer, file }
                 if record.kind == RecordKind::Answer && record.effect_id == Some(id.get()) =>

@@ -96,10 +96,7 @@ impl Shared {
         // A refusal here precedes begin_run, so the recorder cannot settle
         // waiters on our behalf.
         self.capture_program(prompt, setup, &state.old)
-            .inspect_err(|_| {
-                self.progress
-                    .send_modify(|progress| progress.diverged = true);
-            })?;
+            .inspect_err(|_| self.fail_replay(&mut state))?;
         Ok(state.started_at)
     }
 
@@ -121,7 +118,6 @@ impl Shared {
             .map(|file| (file.file().to_owned(), Value::from(file.source())))
             .collect();
         let fork = self.is_fork();
-        let copy_pending = fork && self.has_prefix();
         let mut raw = self.startup_manifest();
         let prepared = if self.restores_config() {
             let ready = previous_ready(&raw, self.has_prefix())?;
@@ -142,15 +138,13 @@ impl Shared {
             "version": 1,
             "entry": prompt.file(),
             "ready": prepared && !fork,
-            "copy_pending": copy_pending,
             "config": config(setup),
             "agent": null,
             "packs": null,
         });
         next["sources"] = sources;
         prepare_files(setup, prefix, &raw, &mut next["config"])?;
-        // The stamp is needed until begin_run rechecks the parent. Keep the
-        // child's cutoffs, but never inherit the parent's terminal snapshot.
+        // Keep the child's cutoffs, but never inherit the parent's terminal snapshot.
         for key in ["agent", "requested_cutoff", "actual_cutoff", "cancel"] {
             if let Some(value) = raw.get_mut(key) {
                 next[key] = value.take();
@@ -169,9 +163,9 @@ impl Shared {
             return Ok(None);
         }
         let raw = self.startup_manifest();
-        // Only the active fork can use the parent's validated Packs while
-        // its own copy is pending. A saved incomplete copy is unusable.
-        if started && self.is_fork() && raw["copy_pending"] == true {
+        // capture_program validated the parent's Packs before clearing ready
+        // for the child's own preparation.
+        if started && self.is_fork() && self.has_prefix() {
             return Ok(Some(raw));
         }
         Ok(previous_ready(&raw, self.has_prefix())?.then_some(raw))
@@ -183,20 +177,50 @@ impl Shared {
 
     pub(super) async fn prepare_program(&self, run: RunId, packs: Value) -> Result<(), Error> {
         let mut raw = self.startup_manifest().clone();
-        if (raw["ready"] == true || raw["copy_pending"] == true) && raw["packs"] != packs {
+        if (raw["ready"] == true || self.has_prefix()) && raw["packs"] != packs {
+            self.fail_replay(&mut self.state());
             return Err(make_recorder_error(
                 "prepared Plugins or Packs differ from the recorded run",
             ));
         }
         raw["packs"] = packs;
         raw["ready"] = Value::Bool(true);
-        self.db
-            .lock()
-            .await
-            .set_manifest(run.get(), &raw)
-            .map_err(make_recorder_error)?;
+        // On in-place resume, a failed comparison must leave the original
+        // file ownership and reconstruction offset available to the next try.
+        if self.is_fork() || !self.has_prefix() {
+            self.db
+                .lock()
+                .await
+                .set_manifest(run.get(), &raw)
+                .inspect_err(|_| self.fail_replay(&mut self.state()))
+                .map_err(make_recorder_error)?;
+        }
         *self.startup_manifest() = raw;
         self.arm_stall();
+        Ok(())
+    }
+
+    /// The serial recorder drives both records and stops. It must commit the
+    /// last match itself, even when the run never dispatches live work.
+    pub(crate) async fn publish_if_matched(&self, run: RunId) -> Result<(), String> {
+        if !self.progress.borrow().matched() {
+            return Ok(());
+        }
+        let mut db = self.db.lock().await;
+        let result = if self.is_fork() {
+            db.publish_fork(run.get(), self.replayed_prefix_len())
+        } else {
+            db.set_manifest(run.get(), &self.startup_manifest())
+        };
+        drop(db);
+        if let Err(error) = result {
+            let reason = format!("could not publish replay of run {}: {error}", run.get());
+            let mut state = self.state();
+            state.divergence = Some(reason.clone());
+            self.fail_replay(&mut state);
+            return Err(reason);
+        }
+        self.completion.send_replace(Some(true));
         Ok(())
     }
 }
@@ -283,7 +307,7 @@ fn incomplete() -> Error {
 }
 
 fn previous_ready(raw: &Value, required: bool) -> Result<bool, Error> {
-    if raw["version"] != 1 || raw["copy_pending"] != false {
+    if raw["version"] != 1 {
         return Err(incomplete());
     }
     match raw["ready"].as_bool() {
@@ -355,11 +379,13 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Waker};
     use std::time::Duration;
 
     use runvil_context::OfflineBroker;
     use runvil_harness::harness::{
-        FindTextPrompt, HostResources, MemoryRecorder, PromptSet, Record, Timer,
+        FindTextPrompt, HostResources, MemoryRecorder, PromptSet, Record, RunMeta, RunRecorder,
+        StopAt, StopCheck, Timer,
     };
     use runvil_harness::vfs::{VfsError, VfsOutcome};
     use runvil_harness::{Harness, Host, RunSeed};
@@ -747,6 +773,97 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
     }
 
     #[tokio::test]
+    async fn resume_commits_file_ownership_only_after_the_terminal_stop_matches() {
+        let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+        let first = journal.start(Launch {
+            prompt: "Entry".to_owned(),
+            args: "{}".to_owned(),
+            model: None,
+        });
+        let (host, prompt) = program(LEAF);
+        let start = |session: &Session, mut options: RunSetup| {
+            let control = Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup()).control();
+            session
+                .shared
+                .start_program(control, &prompt, &mut options)
+                .unwrap();
+            session.test_recorder()
+        };
+        let meta = || RunMeta {
+            started_at: Timestamp::UNIX_EPOCH,
+            seed: RunSeed::from_bytes([7; 32]),
+        };
+        let packs = json!({"plugins": [], "preludes": [], "tools": [], "roster": []});
+        let record = Record {
+            kind: RecordKind::Event,
+            task_id: "0".into(),
+            task_seq: 1,
+            effect_id: None,
+            payload: json!({"kind":"section_started","section":"Only"}),
+        };
+        let stop = StopAt {
+            after: 1,
+            check: 1,
+            at: StopCheck::BeforeStep,
+            reached: 0,
+        };
+        let writer = start(&first, setup());
+        let run = writer.begin_run(meta()).await.unwrap();
+        first
+            .shared
+            .prepare_program(run, packs.clone())
+            .await
+            .unwrap();
+        writer.append(run, record.clone()).await.unwrap();
+        writer.record_stop(run, stop).await.unwrap();
+        drop(writer);
+        let saved = journal.manifest(run).await.unwrap().unwrap();
+        assert_eq!(saved["config"]["vfs"], "memory");
+
+        let failed = journal.resume(run).await.unwrap();
+        let writer = start(&failed, setup().vfs(VfsRef::default()));
+        writer.begin_run(meta()).await.unwrap();
+        failed
+            .shared
+            .prepare_program(run, packs.clone())
+            .await
+            .unwrap();
+        writer.append(run, record.clone()).await.unwrap();
+        assert!(
+            writer
+                .record_stop(run, StopAt { check: 2, ..stop })
+                .await
+                .is_err()
+        );
+        assert!(!failed.replayed().await);
+        assert_eq!(journal.manifest(run).await.unwrap().unwrap(), saved);
+
+        let retry = journal.resume(run).await.unwrap();
+        let writer = start(&retry, setup().vfs(VfsRef::default()));
+        writer.begin_run(meta()).await.unwrap();
+        retry.shared.prepare_program(run, packs).await.unwrap();
+        writer.append(run, record).await.unwrap();
+        assert!(retry.replaying());
+        let held = retry.shared.db.lock().await;
+        let mut last = writer.record_stop(run, stop);
+        assert!(
+            last.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert!(retry.replaying());
+        assert_eq!(held.manifest(run.get()).unwrap().unwrap(), saved);
+        drop(held);
+        last.await.unwrap();
+        assert!(retry.replayed().await);
+        assert_eq!(
+            journal.manifest(run).await.unwrap().unwrap()["config"]["vfs"],
+            "external"
+        );
+        writer.end_run(run, Ok("done".into())).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn edited_forks_capture_their_own_sources_and_only_prefixes_reuse_packs() {
         let journal = Journal::open(Path::new(":memory:")).await.unwrap();
         let launch = Launch {
@@ -761,11 +878,11 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         resources
             .provide("vendor/private", || unreachable!())
             .unwrap();
-        let setup = session
+        let options = session
             .setup(Arc::new(OfflineBroker), Arc::new(Clock))
             .resources(resources);
         let (host, prompt) = program(LEAF);
-        let report = Harness::new(host, prompt, setup).run().await.unwrap();
+        let report = Harness::new(host, prompt, options).run().await.unwrap();
         report.result.unwrap();
         let run = report.run_id;
         let raw = journal.manifest(run).await.unwrap().unwrap();
@@ -786,6 +903,44 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         assert_eq!(zero.replayed_prefix_len(), 0);
         assert!(!zero.replay_ready().unwrap());
         assert!(zero.shared.saved_packs().unwrap().is_none());
+        let rejected = journal
+            .fork(run, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let control = Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup()).control();
+        let mut options = rejected.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+        rejected
+            .shared
+            .start_program(control, &prompt, &mut options)
+            .unwrap();
+        assert_eq!(
+            rejected.shared.saved_packs().unwrap().unwrap(),
+            raw["packs"]
+        );
+        let writer = rejected.test_recorder();
+        let id = writer
+            .begin_run(RunMeta {
+                started_at: Timestamp::UNIX_EPOCH,
+                seed: RunSeed::from_bytes([7; 32]),
+            })
+            .await
+            .unwrap();
+        let info = journal.run_info(id).await.unwrap();
+        assert_eq!(info.parent_run_id, Some(run));
+        assert_eq!(info.replayed_records, 0);
+        let pending = journal.manifest(id).await.unwrap().unwrap();
+        assert_eq!(pending["ready"], false);
+        assert_eq!(pending["actual_cutoff"], rejected.replayed_prefix_len());
+        assert!(
+            rejected
+                .shared
+                .prepare_program(id, json!({}))
+                .await
+                .is_err()
+        );
+        assert!(!rejected.replayed().await);
+        drop(writer);
+        assert_eq!(journal.manifest(id).await.unwrap().unwrap()["ready"], false);
         let child = journal
             .fork(run, ForkPoint::PauseOrEnd, None)
             .await
@@ -796,10 +951,10 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         let options = child.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         let replay = Harness::new(host, prompt, options).run().await.unwrap();
         replay.result.unwrap();
-        let copy = journal.manifest(replay.run_id).await.unwrap().unwrap();
-        assert_eq!(copy["sources"]["leaf"], edited);
-        assert_eq!(copy["copy_pending"], false);
-        assert_eq!(copy["actual_cutoff"], child.replayed_prefix_len());
+        let saved = journal.manifest(replay.run_id).await.unwrap().unwrap();
+        assert_eq!(saved["sources"]["leaf"], edited);
+        assert_eq!(saved["ready"], true);
+        assert_eq!(saved["actual_cutoff"], child.replayed_prefix_len());
         assert_eq!(journal.manifest(run).await.unwrap().unwrap(), raw);
     }
 }

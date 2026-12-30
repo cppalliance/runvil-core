@@ -16,6 +16,7 @@ Capitalize these terms in comments, docs, and rules: **Engine** (parses prompts 
 
 ## Principles
 
+- Use the journal API. Its schema is private. Report corruption encountered in normal work. Never add storage or extra passes solely to find it.
 - Plugins are trusted, decentralized, and self-contained; keep them additive so neither the Host nor Harness special-cases any Plugin by name or settings.
 - Error and status messages assume a model reads them: concise, factual, self-contained, naming required versus actual.
 - Prefer smaller crates, types, and compiler checks over runtime checks, and ship behavior changes with tests.

@@ -1,4 +1,6 @@
-/* Apply to archive-baseline.sql to reproduce the pre-archive schema. */
+/* Unmarked three-table database for incompatible-open tests. */
+PRAGMA application_id = 0;
+PRAGMA user_version = 0;
 DROP TABLE run_outputs;
 DROP TABLE run_snapshots;
 DROP TABLE run_sources;
