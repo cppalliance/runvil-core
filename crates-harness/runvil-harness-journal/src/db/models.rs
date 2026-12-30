@@ -128,8 +128,12 @@ struct RefusalNote {
 }
 
 pub(super) fn is_switch(note: &Note) -> bool {
-    serde_json::from_str::<serde_json::Value>(&note.body)
-        .is_ok_and(|v| matches!(v["kind"].as_str(), Some("catalog_switch" | "refusal")))
+    serde_json::from_str::<serde_json::Value>(&note.body).is_ok_and(|v| {
+        matches!(
+            v["kind"].as_str(),
+            Some("catalog_switch" | "refusal" | "fail")
+        )
+    })
 }
 
 impl Db {
@@ -191,11 +195,8 @@ impl Db {
             if is_switch(&note) {
                 let raw: serde_json::Value =
                     serde_json::from_str(&note.body).map_err(|_| invalid())?;
-                if raw["kind"] == "refusal" {
+                if raw["kind"] != "catalog_switch" {
                     let r: RefusalNote = serde_json::from_str(&note.body).map_err(|_| invalid())?;
-                    if r.kind != "refusal" {
-                        return Err(invalid());
-                    }
                     let point = ControlPoint {
                         after,
                         check: r.check,
@@ -205,7 +206,12 @@ impl Db {
                         .error
                         .map(|stored| stored.rebuild().map_err(|_| invalid()))
                         .transpose()?;
-                    controls.push((point, Control::Refusal(error)));
+                    let control = match r.kind.as_str() {
+                        "refusal" => Control::Refusal(error),
+                        "fail" => Control::Fail(error.ok_or_else(invalid)?),
+                        _ => return Err(invalid()),
+                    };
+                    controls.push((point, control));
                 } else {
                     let s: Switch = serde_json::from_str(&note.body).map_err(|_| invalid())?;
                     if s.kind != "catalog_switch" || s.models != format!("{after}:{}", note.ordinal)
@@ -257,15 +263,20 @@ impl DbWriter {
     pub(crate) fn refusal(
         &mut self,
         point: ControlPoint,
-        error: Option<&runvil_types::Error>,
+        control: &Control,
     ) -> Result<(), JournalError> {
         if point.after != self.end.0 {
             return Err(invalid());
         }
+        let (kind, error) = match control {
+            Control::Fail(e) => ("fail", Some(e)),
+            Control::Refusal(e) => ("refusal", e.as_ref()),
+            _ => return Err(invalid()),
+        };
         let stored = error.map(crate::answer::StoredError::of);
         self.commit(&ArchiveBatch {
             notes: vec![
-                json!({"kind":"refusal","check":point.check,"at":point.at.as_str(),"error":stored})
+                json!({"kind":kind,"check":point.check,"at":point.at.as_str(),"error":stored})
                     .to_string(),
             ],
             ..Default::default()

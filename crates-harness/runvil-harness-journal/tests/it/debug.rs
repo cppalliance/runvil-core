@@ -111,6 +111,7 @@ struct Echo {
 
 thread_local! {
     static ECHO_LOAD: std::cell::Cell<Option<Echo>> = const { std::cell::Cell::new(None) };
+    static ECHO_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Echo {
@@ -167,6 +168,15 @@ struct EchoPack {
 impl sdk::Pack for EchoPack {
     fn tools(&self) -> Vec<sdk::ToolInfo> {
         vec![echo_tool()]
+    }
+
+    fn render(
+        &self,
+        _: &sdk::RenderContext<'_>,
+        offered: Vec<sdk::ToolInfo>,
+    ) -> Result<Vec<sdk::ToolInfo>, sdk::Refusal> {
+        ECHO_RENDERS.set(ECHO_RENDERS.get() + 1);
+        Ok(offered)
     }
 
     fn call<'a>(

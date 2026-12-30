@@ -42,7 +42,12 @@ pub(in crate::execute) fn resolve(
 ) -> Result<Roles> {
     let mut roles = Roles::new();
     for (role, id) in selection.role_models {
-        roles.insert(role, catalog.get(&id).ok_or_else(|| absent(&id))?.clone());
+        let model = catalog.get(&id).ok_or_else(|| {
+            let mut error = absent(&id);
+            error.message = format!("role `{}`: {}", role.as_str(), error.message);
+            error
+        })?;
+        roles.insert(role, model.clone());
     }
     if let std::collections::btree_map::Entry::Vacant(entry) = roles.entry(ModelRole::Default) {
         let default = match &selection.selected_model {

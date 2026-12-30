@@ -852,6 +852,8 @@ pub runvil_harness::harness::Control::Cancel
 pub runvil_harness::harness::Control::Catalog(..)
 pub runvil_harness::harness::Control::Catalog::0: runvil_types::ModelCatalog
 pub runvil_harness::harness::Control::Catalog::1: runvil_types::ModelSelection
+pub runvil_harness::harness::Control::Fail(..)
+pub runvil_harness::harness::Control::Fail::0: runvil_types::Error
 pub runvil_harness::harness::Control::Refusal(..)
 pub runvil_harness::harness::Control::Refusal::0: core::option::Option<runvil_types::Error>
 pub runvil_harness::harness::Control::Stop(..)

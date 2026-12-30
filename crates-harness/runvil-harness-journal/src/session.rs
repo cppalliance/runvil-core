@@ -628,16 +628,20 @@ impl Shared {
     pub(crate) fn refusal_changed(
         &self,
         point: ControlPoint,
-        reason: Option<&Error>,
+        control: &Control,
     ) -> Result<bool, String> {
         let mut state = self.state();
         if state.published {
             return Ok(true);
         }
-        if let Some((expected, Control::Refusal(saved))) = state.controls.get(state.consumed)
+        if let Some((expected, saved)) = state.controls.get(state.consumed)
             && *expected == point
             && point.after == state.cursor as u64
-            && saved.as_ref() == reason
+            && match (saved, control) {
+                (Control::Refusal(a), Control::Refusal(b)) => a == b,
+                (Control::Fail(a), Control::Fail(b)) => a == b,
+                _ => false,
+            }
         {
             state.consumed += 1;
             return Ok(false);
