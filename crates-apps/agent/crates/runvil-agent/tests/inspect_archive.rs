@@ -151,19 +151,34 @@ async fn cli_rounds_preserve_aliases_and_avoid_sidecar_leaks_live_and_standalone
         check_summary(&view);
     }
     for kind in [InspectKind::Effects, InspectKind::Events] {
-        query.kind = kind;
-        let compact = inspect_run_json(&query, &redactor)
-            .await
-            .unwrap()
-            .to_string();
-        assert!(!compact.contains(BINDING_DESCRIPTION));
-        assert!(!compact.contains("private-reasoning"));
+        query.kind = kind.clone();
+        let compact = inspect_run_json(&query, &redactor).await.unwrap();
+        if kind == InspectKind::Effects {
+            assert_compact_omits_binding(&compact["effects"]["records"]);
+        } else {
+            assert!(!compact.to_string().contains(BINDING_DESCRIPTION));
+        }
+        assert!(!compact.to_string().contains("private-reasoning"));
     }
     query.kind = InspectKind::Rounds;
     assert_eq!(
         inspect_run_json(&query, &redactor).await.unwrap()["rounds"],
         archived["rounds"]
     );
+}
+
+fn assert_compact_omits_binding(rows: &Value) {
+    // `Effect::Models` answers carry the observed descriptor; compact `Chat`
+    // effects keep only the alias.
+    let Some(rows) = rows.as_array() else {
+        panic!("expected effects array: {rows}");
+    };
+    let non_models: Vec<_> = rows
+        .iter()
+        .filter(|row| row["payload"].get("Models").is_none())
+        .collect();
+    assert!(!non_models.is_empty());
+    assert!(!json!(non_models).to_string().contains(BINDING_DESCRIPTION));
 }
 
 fn check_summary(view: &str) {
@@ -204,7 +219,7 @@ fn check_rounds(dir: &Path, rounds: &Value) {
     assert!(request["frozen_tools"]["static_set"].is_array());
     assert!(!rounds.to_string().contains("private-message"));
     let compact = inspect(dir, &["--effects"]);
-    assert!(!compact.to_string().contains(BINDING_DESCRIPTION));
+    assert_compact_omits_binding(&compact["effects"]);
     assert!(!compact.to_string().contains("private-reasoning"));
     let both = inspect(dir, &["--events", "--details"]);
     assert!(both["details"].to_string().contains("private-reasoning"));

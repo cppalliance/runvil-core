@@ -171,9 +171,16 @@ async fn help_model() -> ExitCode {
     };
     match res {
         Ok(index) => {
-            let card = runvil_help_pages::embedded()
-                .get("agent/model-card")
-                .expect("the model card is a required build input");
+            let Some(card) = runvil_help_pages::embedded().get("agent/model-card") else {
+                let diag = Diagnostic::new(
+                    ExitKind::Runtime,
+                    "cli.internal",
+                    "missing embedded agent/model-card help page".to_owned(),
+                    ErrorCode::Internal.prose(),
+                    "Rebuild `runvil` with its embedded help pages.",
+                );
+                return render_error(&diag, ErrorFormat::Text, &Redactor::from_env(None));
+            };
             emit_stdout(&format!("{}{index}", card.body), ErrorFormat::Text)
         }
         Err(failure) => finish_run(Err(failure), ErrorFormat::Text),

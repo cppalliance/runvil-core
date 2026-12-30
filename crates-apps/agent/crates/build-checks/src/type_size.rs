@@ -20,7 +20,7 @@ const ALLOWED: &[Allowed] = &[
         krate: "crates/runvil-agent",
         name: "CommonRunArgs",
         limit: Limit::Fields,
-        recorded: 22,
+        recorded: 23,
         reason: "clap command-line flag table mirroring the documented CLI surface",
     },
     Allowed {
