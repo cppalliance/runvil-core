@@ -341,7 +341,7 @@ fn conflict(detail: &'static str) -> Error {
 }
 
 /// One immutable selection of direct models. Share it via `Arc` across
-/// ordinary and journaled runs. [`InferenceBroker::models`] returns the
+/// ordinary and journaled runs. [`InferenceBroker::catalog`] returns the
 /// configured catalog in model ID order, without contacting any provider.
 /// For live discovery use [`Client::fetch_models`](crate::Client::fetch_models)
 /// instead.
