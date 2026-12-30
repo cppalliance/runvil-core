@@ -566,7 +566,7 @@ impl Scheduler {
     }
 
     /// Decides the run.
-    pub(super) fn end(&mut self, result: Result<String>) {
+    fn end(&mut self, result: Result<String>) {
         match self.phase {
             Phase::Ending(_) | Phase::Done => return,
             Phase::Fresh => {}

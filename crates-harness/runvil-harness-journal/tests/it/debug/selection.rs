@@ -310,18 +310,13 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     // so the child closes the new request with a drop, not a provider error.
     let rows = journal.stored_records(failed.run_id).unwrap();
     let live_rows = &rows[refused.replayed_prefix_len()..];
-    let [before @ .., terminal, answer] = live_rows else {
+    let [.., request, answer] = live_rows else {
         panic!("missing live request")
     };
-    assert_eq!(terminal.record.payload["kind"], "run_failed");
-    let request = before
-        .iter()
-        .find(|r| {
-            r.record.kind == RecordKind::Effect && r.record.effect_id == answer.record.effect_id
-        })
-        .expect("the refused request precedes teardown");
+    assert_eq!(request.record.kind, RecordKind::Effect);
     assert!(request.record.payload.get("Chat").is_some());
     assert_eq!(answer.record.kind, RecordKind::Answer);
+    assert_eq!(answer.record.effect_id, request.record.effect_id);
     assert_eq!(answer.record.payload, "Dropped");
     assert_eq!(
         journal

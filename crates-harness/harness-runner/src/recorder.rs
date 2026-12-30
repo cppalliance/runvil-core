@@ -214,8 +214,6 @@ pub enum Control {
     Catalog(runvil_types::ModelCatalog, runvil_types::ModelSelection),
     /// Replace or clear the empty-catalog inference refusal.
     Refusal(Option<Error>),
-    /// End the run now because the Host refused the handoff.
-    Fail(Error),
 }
 /// Position in the combined record stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
