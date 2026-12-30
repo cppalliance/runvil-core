@@ -214,6 +214,8 @@ pub(super) struct TaskArena {
     entries: BTreeMap<TaskId, TaskEntry>,
     /// The `since` stamp the next task to go idle takes.
     next_idle: u64,
+    #[cfg(test)]
+    cleanup_scans: std::cell::Cell<usize>,
 }
 
 impl TaskArena {
@@ -303,6 +305,8 @@ impl TaskArena {
 
     /// Stops every live task `owner` owns and returns cleanup in spawn order.
     fn abandon_live(&mut self, owner: ChainIndex) -> Vec<Abandoned> {
+        #[cfg(test)]
+        self.cleanup_scans.update(|count| count + 1);
         let mut stopped = Vec::new();
         for (task, entry) in &mut self.entries {
             if entry.owner == owner && entry.state.is_live() {
@@ -519,6 +523,8 @@ impl TaskArena {
     /// The happens-before identity of every task `owner` owns, ended or
     /// not; an internal timer has none.
     pub(super) fn execs_owned_by(&self, owner: ChainIndex) -> impl Iterator<Item = ExecId> + '_ {
+        #[cfg(test)]
+        self.cleanup_scans.update(|count| count + 1);
         self.entries
             .values()
             .filter(move |entry| entry.owner == owner)
@@ -983,11 +989,20 @@ impl Scheduler {
         }
     }
 
+    /// Spawns and timers both reserve a child id before registration.
+    /// Calls and executes reserve one too, so only zero is conclusive.
+    fn may_own_tasks(&self, owner: ChainIndex) -> bool {
+        self.chains[owner].next_child != 0
+    }
+
     /// Joins every task `owner` owns into `access`.
     pub(super) fn join_owned_tasks(&self, owner: ChainIndex, access: &Access) {
         let Some(scope) = &self.scope else {
             return;
         };
+        if !self.may_own_tasks(owner) {
+            return;
+        }
         for exec in self.tasks.execs_owned_by(owner) {
             scope.join(access.id(), exec);
         }
@@ -1005,6 +1020,9 @@ impl Scheduler {
         reason: AbandonReason,
         collect_leaks: bool,
     ) -> Vec<TaskId> {
+        if !self.may_own_tasks(owner) {
+            return Vec::new();
+        }
         let mut leaked = Vec::new();
         for stopped in self.tasks.abandon_live(owner) {
             match stopped {
@@ -1073,7 +1091,7 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests {
-    //! Tests for the task arena alone, one rule each.
+    //! Tests for the task arena and chain-end cleanup.
 
     use std::num::NonZeroUsize;
 
@@ -1085,6 +1103,7 @@ mod tests {
     use super::{Stop, TaskArena, TaskBacking, TaskState};
     use crate::error;
     use crate::execute::run::EffectId;
+    use crate::test_support::scenario::Scenario;
     use runvil_types::Error;
 
     fn chain(raw: u32) -> ChainIndex {
@@ -1148,6 +1167,38 @@ mod tests {
         arena.insert(task(3), chain_backing(3), chain(0), worker, None);
         let stored = arena.target_of(&task(3)).expect("worker registered");
         assert_eq!(stored.as_ptr().addr(), buffer);
+    }
+
+    #[test]
+    fn leaf_cleanup_skips_arena_scans_but_nested_owners_still_abandon_tasks() {
+        let mut rig = Scenario::sections(&[
+            (
+                "Main",
+                "return tasks.join({ tasks.spawn('../Owner') })[1].result.kind",
+            ),
+            (
+                "Owner",
+                "tasks.join({ tasks.spawn('../Leaf') })\n\
+                 tasks.spawn('../Leaf')\n\
+                 return 'leaked'",
+            ),
+            ("Leaf", "return 'done'"),
+        ])
+        .into_rig();
+        let (result, _) = rig.done();
+        assert_eq!(result.expect("the owner reports its leak"), "tasks_live");
+        let arena = &rig.scheduler_for_test().tasks;
+        let child = |index| TaskId::from(ChainId::root().child(0).child(index));
+        assert_eq!(
+            arena.state_of(&child(0)),
+            Some(TaskState::Delivered { ok: true })
+        );
+        assert_eq!(arena.state_of(&child(1)), Some(TaskState::Abandoned));
+        assert_eq!(
+            arena.cleanup_scans.get(),
+            4,
+            "only Main and Owner scan for live tasks and execution identities"
+        );
     }
 
     #[test]
