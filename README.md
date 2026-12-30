@@ -10,7 +10,7 @@ The Rust libraries that power [Runvil](https://github.com/cppalliance/runvil) ap
 - **`runvil-engine`** parses Runvil Markdown prompts and steps their deterministic Lua and task state machine, emitting outside work as effects.
 - **`runvil-harness`** drives `runvil-engine` prompt runs on any async executor over a `PluginSet` and an `InferenceBroker`, recording events, effects, and answers.
 
-For a model call on its own, use `runvil_host::client::Model` or build a `runvil_host::client::Client` for an endpoint to list models first. Call `model.infer("...")` for prompt text. For a conversation, take a snapshot with `let sent = history.project()?;` and call `model.infer(&sent).tools(&tools).await?`. Read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns, and replay.
+For a model call on its own, use `runvil_host::client::Model` or build a `runvil_host::client::Client` for an endpoint to list models first. Call `model.infer("...")` for prompt text. For a conversation, take a snapshot with `let sent = history.project()?;` and call `model.infer(&sent).tools(&tools).await?`. Read `reply.visible_text()` for the answer. See [models](help/reference/models.md) and [models and conversations](decisions/models-and-conversations.md) for reasoning controls, deployment limits, streaming, tool turns, and replay.
 
 For Lua prompt authoring, start with [models](help/reference/models.md). The bundled prompts demonstrate [one review at the highest supported effort](prompts/review-effort.md), [selective fallback](prompts/review-portable.md), and [a native thinking budget followed by a reset](prompts/budgeted-draft.md).
 
@@ -26,7 +26,7 @@ The workspace is grouped into five flat top-level directories with directory-sco
 | `crates-engine/` (`runvil-engine`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine`. |
 | `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [prompt recording and replay](crates-harness/runvil-harness-journal/README.md). Recording runs synchronously on the thread polling the Harness. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `runvil-scheduler`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, [memory and SQLite journals](crates/runvil-journal/README.md), [keyed future scheduling](crates/runvil-scheduler/README.md), the `lexical` Plugin and workspace structural checks. |
+| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-help-pages`, `runvil-journal`, `runvil-scheduler`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, help pages, [memory and SQLite journals](crates/runvil-journal/README.md), and [keyed future scheduling](crates/runvil-scheduler/README.md). |
 
 ## Using `runvil-host` in an application
 
@@ -94,7 +94,7 @@ Examples:
 ## Downstream migration
 
 - Replace `Message` with `runvil_context::SharedItem`. Import `InferenceRequest`, `InferenceResponse`, `InferenceBroker`, `OfflineBroker`, `validate_history`, `validate_tool_offers` and `chat_has_tools` from `runvil_context`. Keep model settings, protocol types, usage and errors in `runvil_types`.
-- For [conversation turns](docs/inference.md#send-a-conversation-snapshot), replace `Vec<Message>` with `Conversation`, pass a borrowed `Projection` to `Model::infer` and commit each complete reply with `append_exchange`. Start with fresh databases and journals for the new record format.
+- For [conversation turns](decisions/models-and-conversations.md), replace `Vec<Message>` with `Conversation`, pass a borrowed `Projection` to `Model::infer` and commit each complete reply with `append_exchange`. Start with fresh databases and journals for the new record format.
 - For Rust Plugins, pass `runvil_plugin_sdk::entry::<Example>` to `with_plugin`. Use `Host::builder(finder)` for private installation or `Host::from_plugins(set)` to reuse a set. Standalone loaders live in `runvil_host::plugins`.
 - Import prompt `Journal`, `Launch` and `Session` from `runvil_harness_journal`. Use `runvil_journal` for independent Host facts.
 - Install the [standalone MCP client](help/plugins/mcp/index.md) and declare `uses: [mcp]`. Prompts calling `mcp/get_dynamic_tools` or `mcp/call_dynamic_tool` must change. List with `mcp:servers()` and `mcp:tools(server)`, inspect with `mcp:describe(server, name)` and invoke with `tools.call(mcp:tool(server, name), args)`. Engine discovery uses model-visible names, so the old server-specific calls cannot be aliases.

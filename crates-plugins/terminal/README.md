@@ -21,7 +21,7 @@ Install the helper alongside the Host executable or set its absolute path in the
 
 Linux requires `/usr/bin/bwrap` with user, network and PID namespaces, seccomp, `--disable-userns` and JSON status reporting. The filter supports little-endian x86-64 and ARM64. Use a native Linux filesystem for writable projects. The helper temporarily creates missing protected directories as mount points for writable roots. Forced termination can leave empty directories behind.
 
-The macOS backend uses `/usr/bin/sandbox-exec` and a generated Seatbelt profile. Native verification is pending. The macOS workflow exercises both Bash and Zsh on a Mac.
+The macOS backend uses `/usr/bin/sandbox-exec` and a generated Seatbelt profile. Native macOS verification is pending; repository CI tests this Plugin on Linux only.
 
 The Plugin uses the system Bash or Zsh matching `SHELL` when possible, preferring Bash otherwise. Set `RUNVIL_TERMINAL_SHELL` to `bash` or `zsh` to require one. The executable comes from `/bin` or `/usr/bin`.
 

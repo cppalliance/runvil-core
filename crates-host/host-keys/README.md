@@ -1,6 +1,6 @@
-# runvil-keys
+# host-keys
 
-`runvil-keys` stores API keys, endpoint settings and model role assignments for Runvil applications.
+`host-keys` (re-exported under `runvil_host::keys`) stores API keys, endpoint settings and model role assignments for Runvil applications.
 
 The Host chooses which sources to use. The crate reads environment variables, the OS keyring and an encrypted fallback vault. The Host decides where to send requests.
 
@@ -43,17 +43,17 @@ Listing never probes a server. Saving a catalog default URL with `set_base_url` 
 
 ## Roles and resets
 
-Use `KeyStore::role`, `set_role`, and `update_roles` with `runvil_types::ModelRole` for programmatic reads and partial edits. Omitted roles stay unchanged and `None` clears a role. Use `replace_roles` only for intentional bulk replacement from text names; it rejects unknown roles and duplicate canonical spellings before writing. `parse_role` normalizes a single role name and `validate_http_base` returns a validated `BaseUrl`. Custom endpoints use `runvil_providers::Dialect` directly.
+Use `KeyStore::role`, `set_role`, and `update_roles` with `runvil_types::ModelRole` for programmatic reads and partial edits. Omitted roles stay unchanged and `None` clears a role. Use `replace_roles` only for intentional bulk replacement from text names; it rejects unknown roles and duplicate canonical spellings before writing. `parse_role` normalizes a single role name and `validate_http_base` returns a validated `BaseUrl`. Custom endpoints use `host_providers::Dialect` directly.
 
 If the settings blob is damaged, `KeyStore::reset_settings()` deletes just the `config` account without decoding it. Reapply URL overrides, custom endpoint definitions and roles. All keys remain stored, including custom keys. Get explicit approval before sending a retained key to a different destination, including a restored catalog default or a recreated endpoint.
 
-## Migrating from the previous API
+## Prefer the current API
 
-- Replace `lookup_provider` plus `status_for`/`remove(&entry.id)` with `store.provider(query)?` and its handle methods (`clear_key` vs `remove_custom_endpoint`).
-- Replace `resolve_for_run(include_store)`, `resolve_for_run_with_env`, and `endpoints_with_env` with `store.resolve()` or `store.resolver().environment_only().with_environment(reader)`.
-- Read Brave settings from `settings.brave()` instead of `brave_key` plus a separate `effective_base_url` call.
-- Replace string-based `set_role` calls with `ModelRole`, and use `update_roles` instead of whole-form `replace_roles` for partial edits.
-- Replace `CustomDialect` with `runvil_providers::Dialect` and expect `BaseUrl` from `validate_http_base`.
+- Prefer `store.provider(query)?` and its handle methods (`clear_key` vs `remove_custom_endpoint`) over `lookup_provider` plus `status_for` / `remove(&entry.id)`.
+- Use `store.resolve()` or `store.resolver().environment_only().with_environment(reader)` for resolution.
+- Read Brave settings from `settings.brave()`.
+- Pass `ModelRole` to `set_role`, and use `update_roles` instead of whole-form `replace_roles` for partial edits.
+- Use `host_providers::Dialect` and expect `BaseUrl` from `validate_http_base`.
 - Handle `SavedEndpoint` from `upsert_custom_endpoint`.
 
 ## Outbound MCP servers
@@ -76,4 +76,4 @@ The default root is `https://huggingface.co`. Use [`HF_TOKEN`](https://huggingfa
 
 For persistence, use `store.provider("hf")?.set_key_and_base_url(token, url)?`. Each saved token records its approved root in the same secret account. Changing the root alone leaves the token stored but unavailable at the new destination. Status sets `saved_for_other_url` so the console can still offer removal. Re-enter the token to authorize the new root. Removing the token retains the URL. Hub roots require HTTPS except on loopback. Strip authorization on redirects outside the approved root.
 
-After any [catalog](providers.toml) edit, update the Agent credentials console and run its [browser tests](../../../runvil-agent/CONTRIBUTING.md#test-the-credentials-console) against a local build.
+After any [catalog](providers.toml) edit, update the Agent credentials console and run its browser tests against a local build.

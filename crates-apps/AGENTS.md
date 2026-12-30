@@ -1,3 +1,5 @@
 # Apps
 
+End-user applications and standalone daemons live here, each isolated in its own Cargo workspace. They compose shared libraries, Host services, Plugins, and the Harness into runnable products. Reusable library logic, credential formats, and core contracts stay out so other Hosts can share them without pulling in an application binary.
+
 - Runtime and serve paths never compile native dependencies or invoke build tools.

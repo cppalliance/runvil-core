@@ -31,7 +31,7 @@ cargo build -p plugin-std --release
 
 This writes `plugin_std.dll` (Windows), `libplugin_std.so` (Linux), or `libplugin_std.dylib` (macOS) to `target/release`. That one file goes in the Host's Plugin directory. The Plugin and the Host must speak the same contract version. See the `runvil-plugin-sdk` pin in `Cargo.toml`.
 
-A Host can also link the crate in. It turns the `dll` feature off, so the crate exports no symbol, and passes `runvil_plugin_sdk::entry::<plugin_std::Std>` to the Harness's `insert_plugin`.
+A Host can also link the crate in. It turns the `dll` feature off, so the crate exports no symbol, and passes `runvil_plugin_sdk::entry::<plugin_std::Std>` to `with_plugin` on `HostBuilder` or `PluginSetBuilder`.
 
 ## Working on this repository
 
@@ -43,7 +43,7 @@ A Host can also link the crate in. It turns the `dll` feature off, so the crate 
 | Docs, with `RUSTDOCFLAGS="-D warnings"` | `cargo doc --locked --workspace --no-deps --all-features --document-private-items` |
 | The library Plugin | `cargo build --locked -p plugin-std --release` |
 
-CI runs these five. `AGENTS.md` holds the rules the code follows. Sizes are limited on functions and types, never on files: `clippy.toml` sets the function limits, and `crates/build-checks` checks the type limits as a test.
+Repository CI runs `fmt`, `clippy`, `test`, and `doc` (without `--document-private-items`) on Linux. `AGENTS.md` holds the rules the code follows. Sizes are limited on functions and types, never on files: `clippy.toml` sets the function limits, and `crates/build-checks` checks the type limits as a test.
 
 ## Platform notes
 

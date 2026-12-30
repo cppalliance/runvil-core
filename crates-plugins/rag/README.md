@@ -13,4 +13,4 @@ Declare `uses: [rag]`. The [Pack reference](../../help/plugins/rag/index.md) cov
 
 Link `plugin-rag` with default features disabled and register `runvil_plugin_sdk::entry::<plugin_rag::Rag>` on a Host using Plugin contract 0.16. Pass startup and attachment configuration through the `runvil/rag` entry in `HostResources` (`prefetch_dir`, `hub`, `embeddings_dir`, `runtime_path`, and `download_policy`). Attachment reads only its own `HostResources` and never inherits load-time `hub` credentials. Never place a token in prompt input.
 
-Run `cargo test --locked --workspace --all-features` for the offline suite. The native workflow also exercises real model downloads, replay, and offline use.
+Run `cargo test --locked --workspace --all-features` for the offline suite. Repository CI runs `fmt`, `clippy`, `test`, and `doc` for this Plugin on Linux.

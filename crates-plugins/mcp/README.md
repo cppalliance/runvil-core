@@ -16,18 +16,18 @@ Denial, a missing answer or an oversized question stops submission. Approval per
 
 For job recovery in a new run, the Host can supply `taskDirectory` and a stable `taskScope` string inside `runvil/mcp`. Choose a dedicated absolute directory per trusted user, outside mounted workdirs. The Plugin keeps an encryption key and bounded, encrypted task receipts there. Scope, server, credentials and tool schema must match on resume. In Agent, set `RUNVIL_MCP_TASK_DIR` before launch. See [the Lua workflow](../../help/plugins/mcp/index.md#pick-up-a-job-in-a-new-run).
 
-The transport and result conversion code builds on the original Rust client in `runvil-core/crates/plugin-mcp` under the [Boost Software License](LICENSE).
+The transport and result conversion code carries forward the [Boost Software License](LICENSE).
 
 ## Verification
 
-On pull requests and pushes to `master`, [CI](.github/workflows/ci.yml) runs formatting, strict Clippy, documentation checks, Rust tests and transport tests on Linux and Windows. The `ci-green` check succeeds when both platforms pass.
+On pull requests and pushes to `master`, repository CI runs formatting, strict Clippy, documentation checks, and Rust tests for this Plugin on Linux. Run `tests/transports.py` locally for end-to-end transport coverage.
 
 Run linked-mode Cargo checks before building the exported library, or give them a separate target directory. A build with the export feature disabled can replace the shared library that the Python suite loads.
 
 The fixtures exercise 2024-11-05 over stdio, the March, June and November 2025 revisions over HTTP, and 2026-07-28 over both transports. The current checkout supplies the exported library. The linked client comes from the revision in the Agent build.
 
-For an upgrade check, keep the sibling Agent binary as the baseline or set `RUNVIL_TEST_BASELINE_AGENT` to its path. Set `RUNVIL_TEST_LINKED_AGENT` to a second Agent executable built with this checkout linked in. CI builds the same pinned Agent revision twice, using [a Cargo patch](.github/linked-agent.toml) for the second build only. The suite runs live linked tests with that candidate and loads the shared library with the baseline. It compares the two manuals, records with the original bundled plugin, stops both servers, removes the configuration and replays offline with the candidate.
+For an upgrade check, set `RUNVIL_TEST_BASELINE_AGENT` to a baseline Agent binary and `RUNVIL_TEST_LINKED_AGENT` to a second Agent executable built with this checkout linked in. The suite runs live linked tests with that candidate and loads the shared library with the baseline. It compares the two manuals, records with the original bundled plugin, stops both servers, removes the configuration and replays offline with the candidate.
 
-Run `cargo test --locked` for catalog, restore and configuration tests. Build this checkout and the sibling `runvil-agent` checkout with `cargo build --locked`. Run `python tests/transports.py -v` here to exercise the linked client and the exported library against local stdio and Streamable HTTP servers. The tests use a loopback model fixture to inspect static offers and dynamic discovery. They record real tool calls, stop the servers and replay without credentials. No external services are needed.
+Run `cargo test --locked` for catalog, restore and configuration tests. Build this checkout and Agent (`crates-apps/agent`) with `cargo build --locked`. Run `python tests/transports.py -v` here to exercise the linked client and the exported library against local stdio and Streamable HTTP servers. The tests use a loopback model fixture to inspect static offers and dynamic discovery. They record real tool calls, stop the servers and replay without credentials. No external services are needed.
 
 Set `RUNVIL_TEST_TASK_AGENT` to an Agent executable that passes the private storage configuration and links this Plugin. The transport suite then includes task recovery across process death, workspace isolation, expiry, and replay. The historical Agent used for the upgrade baseline predates this Host option.

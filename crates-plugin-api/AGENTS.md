@@ -1,6 +1,6 @@
 # runvil-plugin-api
 
-Defines the C contract and safe Rust SDK between a Host and its Plugins, independent of the Engine and Harness.
+The stable C contract, raw Rust mirror, and safe Rust SDK between a Host and its Plugins live here in an isolated workspace. Everything stays independent of the Engine and Harness so external Plugins build against this contract alone. Plugin implementations, Host policy, and application logic stay out.
 
 - The raw mirror crate is the single source of the contract; generate the C header from it and never edit the header by hand.
 - Every status code, verb, result kind, file type, file error kind, and field keeps its number and position across versions; never reuse a reserved verb number.
