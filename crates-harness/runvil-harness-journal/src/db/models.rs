@@ -61,15 +61,39 @@ fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
         selected_model: snapshot.selected,
         role_models: snapshot.roles,
     };
+    // The Engine consults selected_model only when default is unbound.
+    let fallback = selection
+        .selected_model
+        .as_ref()
+        .filter(|_| !selection.role_models.contains_key(&ModelRole::Default));
     if selection
         .role_models
         .values()
-        .chain(selection.selected_model.iter())
+        .chain(fallback)
         .any(|id| catalog.get(id).is_none())
     {
         return Err(invalid());
     }
     Ok((catalog, selection))
+}
+
+#[test]
+fn explicit_default_shadows_a_missing_fallback() {
+    let id = ModelId::new("test", "active").unwrap();
+    let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
+    let mut selection = ModelSelection {
+        selected_model: Some(ModelId::new("test", "missing").unwrap()),
+        role_models: BTreeMap::from([(ModelRole::Default, id)]),
+    };
+    let restore = |s: &ModelSelection| {
+        let file = attachment("initial".into(), &catalog, s).unwrap();
+        decode(&file.bytes)
+    };
+    let (_, saved) = restore(&selection).unwrap();
+    assert_eq!(saved.selected_model, selection.selected_model);
+    assert_eq!(saved.role_models, selection.role_models);
+    selection.role_models.clear();
+    assert!(matches!(restore(&selection), Err(JournalError::Corrupt(_))));
 }
 
 fn load(view: &dyn ArchiveView, name: &str) -> Result<Models, JournalError> {
