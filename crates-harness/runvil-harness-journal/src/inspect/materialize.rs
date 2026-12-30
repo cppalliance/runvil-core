@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 
 use runvil_harness::harness::{Record, RecordKind};
-use runvil_harness::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
+use runvil_harness::vfs::{Access, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -141,34 +141,11 @@ fn reconstruction(error: VfsError) -> JournalError {
 
 fn collect_files(access: &Access) -> Result<BTreeMap<String, Vec<u8>>, JournalError> {
     let mut files = BTreeMap::new();
-    let mut dirs = vec![String::from("/")];
-    while let Some(dir) = dirs.pop() {
-        for entry in access.list(&dir).map_err(reconstruction)? {
-            let path = format!("{dir}{}", entry.name);
-            match entry.stat.file_type {
-                FileType::Directory => dirs.push(format!("{path}/")),
-                FileType::File => {
-                    let bytes = if entry.stat.size == 0 {
-                        Vec::new()
-                    } else {
-                        access
-                            .read_range(&path, 0, entry.stat.size)
-                            .map_err(reconstruction)?
-                    };
-                    if u64::try_from(bytes.len()) != Ok(entry.stat.size) {
-                        return Err(JournalError::Corrupt(
-                            "short read of reconstructed file".to_owned(),
-                        ));
-                    }
-                    files.insert(path.trim_start_matches('/').to_owned(), bytes);
-                }
-                _ => {
-                    return Err(JournalError::Corrupt(
-                        "unexpected in-memory file type".to_owned(),
-                    ));
-                }
-            }
-        }
+    // Each directory listing scans the whole memory store. Access filters the
+    // backend's glob matches to files and returns relative paths for "**".
+    for path in access.glob("**").map_err(reconstruction)? {
+        let bytes = access.read(&path).map_err(reconstruction)?;
+        files.insert(path, bytes);
     }
     Ok(files)
 }
@@ -288,4 +265,39 @@ fn tool_key(path: &str) -> Result<String, JournalError> {
         return Err(JournalError::Corrupt("expected a VFS file path".to_owned()));
     }
     Ok(parts.join("/"))
+}
+
+#[test]
+fn collect_files_scans_once_across_nested_directories() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use runvil_harness::vfs::{MemoryBackend, Op};
+
+    let scans = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&scans);
+    let access = VfsRef::builder()
+        .mount("/", MemoryBackend::new())
+        .on_op(move |event| {
+            if matches!(event.op(), Op::Glob | Op::List) {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+        .build()
+        .acquire(Origin::new("collect_files"))?;
+
+    access.write("empty", b"")?;
+    access.write("deleted/only", b"gone")?;
+    access.remove("deleted/only", false)?;
+    let mut expected = BTreeMap::from([("empty".to_owned(), Vec::new())]);
+    for i in 0..64 {
+        let path = format!("dir {i}/資料/.file[*]?.bin");
+        let bytes = vec![0xff; i + 1];
+        access.write(&path, &bytes)?;
+        expected.insert(path, bytes);
+    }
+
+    assert_eq!(collect_files(&access)?, expected);
+    assert_eq!(scans.load(Ordering::Relaxed), 1);
+    Ok(())
 }
