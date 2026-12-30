@@ -243,7 +243,7 @@ fn the_plugin_inserts_the_one_pack_runvil_web() {
     assert_eq!(packs.len(), 1);
     assert_eq!(packs[0].name, PACK);
     let summary = &packs[0].description;
-    assert!(!summary.trim().is_empty());
+    assert_ne!(summary.trim(), "");
     assert!(!summary.contains(['\r', '\n']));
 }
 
@@ -259,7 +259,7 @@ fn the_pack_and_all_tools_expose_authoring_notes() {
     assert!(loaded.packs()[0].lua_prelude.contains("store.write"));
 
     let fetch_help = loaded.tool_help(PACK, "fetch").expect("fetch help loads");
-    assert!(!fetch_help.is_empty());
+    assert_ne!(fetch_help, "");
     assert!(fetch_help.starts_with('#'));
     assert!(fetch_help.contains(r#"tools.call("web/fetch""#));
     assert!(fetch_help.contains("url:"));
@@ -273,7 +273,7 @@ fn the_pack_and_all_tools_expose_authoring_notes() {
         .expect("download help loads");
     assert!(download.contains("web/download"));
     let search_help = loaded.tool_help(PACK, "search").expect("search help loads");
-    assert!(!search_help.is_empty());
+    assert_ne!(search_help, "");
     assert!(search_help.starts_with('#'));
     assert!(search_help.contains(r#"tools.call("web/search""#));
     assert!(search_help.contains("json.decode"));

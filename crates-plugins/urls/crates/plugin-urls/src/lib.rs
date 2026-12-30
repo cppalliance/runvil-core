@@ -99,7 +99,7 @@ mod tests {
         assert_eq!(packs.len(), 1);
         assert_eq!(packs[0].name, "runvil/urls");
         let summary = &packs[0].description;
-        assert!(!summary.trim().is_empty());
+        assert_ne!(summary.trim(), "");
         assert!(!summary.contains(['\r', '\n']));
         assert_eq!(loaded.unload(), RV_OK);
     }
