@@ -106,7 +106,6 @@ async fn graph_errors_name_the_missing_or_unreachable_source_before_replay() {
                     RunSeed::from_bytes([1; 32]),
                     Timestamp::UNIX_EPOCH,
                     None,
-                    0,
                     &saved,
                 )
                 .unwrap();
@@ -151,9 +150,7 @@ async fn a_legacy_row_is_inspectable_and_can_restart_with_an_explicit_program() 
         let mut db = writer.writer.lock().await;
         let mut old = launch();
         old.model = Some("retired".to_owned());
-        let id = db
-            .begin(&old, seed, Timestamp::UNIX_EPOCH, None, 0)
-            .unwrap();
+        let id = db.begin(&old, seed, Timestamp::UNIX_EPOCH, None).unwrap();
         db.stop(
             id,
             StopAt {

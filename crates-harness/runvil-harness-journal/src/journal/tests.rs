@@ -54,7 +54,6 @@ fn begin(db: &mut Db) -> i64 {
         RunSeed::from_bytes([1; 32]),
         Timestamp::from_unix_millis(10),
         None,
-        0,
         &setup(),
     )
     .unwrap()
@@ -364,7 +363,6 @@ async fn an_interrupted_comparison_cannot_become_a_fresh_run() {
                 RunSeed::from_bytes([1; 32]),
                 Timestamp::UNIX_EPOCH,
                 Some(parent),
-                0,
                 &manifest,
             )
             .unwrap(),
@@ -495,7 +493,6 @@ async fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
                 RunSeed::from_bytes([1; 32]),
                 Timestamp::UNIX_EPOCH,
                 None,
-                0,
                 &setup(),
             )
             .unwrap();

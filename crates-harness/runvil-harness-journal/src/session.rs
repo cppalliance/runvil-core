@@ -31,7 +31,6 @@ use crate::history_codec;
 use crate::journal::Launch;
 use crate::recorder::JournalRecorder;
 
-mod groups;
 mod history;
 mod rounds;
 mod startup;
@@ -1563,9 +1562,10 @@ mod tests {
             rows.push(Stored { record, answer });
         };
         for seq in [1, 2] {
+            let payload = call.record();
             append(
-                record(RecordKind::Effect, seq, u64::from(seq), call.record()),
-                Some(history_codec::request(&call).unwrap()),
+                record(RecordKind::Effect, seq, u64::from(seq), payload.clone()),
+                Some(history_codec::request(&call, &payload).unwrap()),
             );
         }
         for (seq, text) in [(2, "second"), (1, "first")] {
@@ -1582,9 +1582,10 @@ mod tests {
         for (seq, id, expected) in [(1, 1, 3), (2, 2, 2)] {
             let current = record(RecordKind::Effect, seq, id, call.record());
             assert!(matches!(
-                session
-                    .shared
-                    .observe(&current, Some(history_codec::request(&call).unwrap())),
+                session.shared.observe(
+                    &current,
+                    Some(history_codec::request(&call, &current.payload).unwrap())
+                ),
                 Observed::Replayed
             ));
             let key = Provenance::new(ChainId::root().into(), seq);
@@ -1686,10 +1687,10 @@ mod tests {
             };
             let session = replay_session(vec![row], vec![]);
 
-            let Observed::Diverged(reason) = session
-                .shared
-                .observe(&current, Some(history_codec::request(&timer).unwrap()))
-            else {
+            let Observed::Diverged(reason) = session.shared.observe(
+                &current,
+                Some(history_codec::request(&timer, &current.payload).unwrap()),
+            ) else {
                 panic!("missing or changed timer detail was accepted");
             };
             assert!(reason.contains("typed detail"));

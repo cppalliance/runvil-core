@@ -107,16 +107,8 @@ impl Db {
         seed: RunSeed,
         started_at: Timestamp,
         parent_run_id: Option<i64>,
-        replayed_records: u64,
     ) -> Result<i64, JournalError> {
-        Self::insert_run(
-            &self.lock_conn(),
-            launch,
-            seed,
-            started_at,
-            parent_run_id,
-            replayed_records,
-        )
+        Self::insert_run(&self.lock_conn(), launch, seed, started_at, parent_run_id)
     }
 
     fn insert_run(
@@ -125,7 +117,6 @@ impl Db {
         seed: RunSeed,
         started_at: Timestamp,
         parent_run_id: Option<i64>,
-        replayed_records: u64,
     ) -> Result<i64, JournalError> {
         conn.execute(
             INSERT_RUN,
@@ -136,7 +127,6 @@ impl Db {
                 seed.to_string(),
                 started_at.unix_millis(),
                 parent_run_id,
-                signed(replayed_records),
                 now_ms(),
             ],
         )?;
@@ -545,8 +535,8 @@ const INSERT_STOP: &str = "INSERT INTO stops \
     WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
 
 const INSERT_RUN: &str = "INSERT INTO runs \
-    (prompt, args, model, seed, started_at, parent_run_id, replayed_records, wall_started_at) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    (prompt, args, model, seed, started_at, parent_run_id, wall_started_at) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const INSERT_RECORD: &str = "INSERT INTO records \
     (run_id, seq, task_id, task_seq, kind, effect_id, payload, answer) \

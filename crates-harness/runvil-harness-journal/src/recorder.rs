@@ -277,14 +277,13 @@ impl JournalRecorder {
             .unwrap_or_else(PoisonError::into_inner);
         #[cfg(test)]
         if manifest.is_null() {
-            return db.begin(&self.shared.launch, meta.seed, meta.started_at, parent, 0);
+            return db.begin(&self.shared.launch, meta.seed, meta.started_at, parent);
         }
         db.begin_archive(
             &self.shared.launch,
             meta.seed,
             meta.started_at,
             parent,
-            0,
             &manifest,
         )
     }

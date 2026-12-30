@@ -17,11 +17,12 @@ use runvil_types::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    ChatMessages, ChatTools, answer, matches_detail, matches_payload, request,
-    request_with_history, restore, semantic_detail,
-};
+use super::{answer, matches_detail, matches_payload, request, restore, semantic_detail};
 use crate::inspect::StoredRecord;
+
+fn encode_request(effect: &Effect) -> Result<Value, Error> {
+    request(effect, &effect.record())
+}
 
 fn stored(result: &EffectAnswer, file: Option<&Result<VfsOutcome, VfsError>>) -> StoredRecord {
     StoredRecord {
@@ -126,8 +127,8 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
     };
     for ((name, old), (_, replay)) in effects(deployed).into_iter().zip(effects(logical)) {
         let kind = RecordKind::Effect;
-        let saved = request(&old).unwrap();
-        let current = request(&replay).unwrap();
+        let saved = encode_request(&old).unwrap();
+        let current = encode_request(&replay).unwrap();
         assert_eq!(saved[name]["binding"]["options"]["effort"], "high");
         for key in ["id", "render_info", "options"] {
             assert_eq!(current[name]["binding"].get(key), Some(&Value::Null));
@@ -196,8 +197,8 @@ fn request_keeps_relative_effort_separate_from_the_live_route() {
         round: InferenceRound::new(InferenceRoundId::new(1), InferenceRoundOrigin::Infer),
         frozen_tools: None,
     };
-    let chat = request(&effect).unwrap();
-    let render = request(&Effect::Render {
+    let chat = encode_request(&effect).unwrap();
+    let render = encode_request(&Effect::Render {
         entry: "start".into(),
         binding: selected,
         offered: vec![PackToolSets::new(
@@ -237,7 +238,7 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
         vec![tool()],
         vec![],
     )];
-    let render = request(&Effect::Render {
+    let render = encode_request(&Effect::Render {
         entry: "start".into(),
         binding: binding.clone(),
         offered: offered.clone(),
@@ -245,7 +246,7 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
     .unwrap();
     assert_eq!(render["Render"]["offered"], json!(offered));
     let chat = |messages: Vec<SharedItem>, tools, after| {
-        request(&Effect::Chat {
+        encode_request(&Effect::Chat {
             binding: binding.clone(),
             messages: messages.into(),
             after,
@@ -267,32 +268,38 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
     assert!(kept["Chat"]["binding"]["options"].is_null());
     let error = chat(vec![], vec![], Some((InferenceRoundId::new(1), keep))).unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
-}
-
-#[test]
-fn growing_chat_visits_only_appended_and_replaced_messages() {
-    for count in [64, 128] {
-        let mut history = ChatTools::default();
-        let mut messages = Vec::new();
-        let mut previous = None;
-        let mut id = 0;
-        for _ in 0..count {
-            let keep = messages.len();
-            for text in ["append", "replace"] {
-                messages.truncate(keep);
-                messages.push(SharedItem::user(text));
-                let round = InferenceRoundId::new(id);
-                assert!(!history.has_exchange(ChatMessages {
-                    round,
-                    after: previous.map(|prior| (prior, keep)),
-                    messages: &messages,
-                }));
-                previous = Some(round);
-                id += 1;
-            }
-        }
-        assert_eq!(history.visits, 2 * count);
-    }
+    let effect = Effect::Chat {
+        binding: binding.clone(),
+        messages: vec![SharedItem::user("hello")].into(),
+        after: None,
+        tools: vec![],
+        round: InferenceRound::new(InferenceRoundId::new(3), InferenceRoundOrigin::Chat),
+        frozen_tools: None,
+    };
+    assert_eq!(
+        request(&effect, &json!({"Chat": {}})).unwrap_err().code,
+        ErrorCode::RecorderFailed
+    );
+    assert_eq!(
+        request(&effect, &json!({"Chat": {"effective": "bad"}}))
+            .unwrap_err()
+            .code,
+        ErrorCode::RecorderFailed
+    );
+    let deferred = Effect::Chat {
+        binding: ModelBinding::anonymous(ModelRole::Fast, None),
+        messages: vec![SharedItem::user("hello")].into(),
+        after: None,
+        tools: vec![],
+        round: InferenceRound::new(InferenceRoundId::new(4), InferenceRoundOrigin::Chat),
+        frozen_tools: None,
+    };
+    let deferred_detail = encode_request(&deferred).unwrap();
+    assert_eq!(
+        deferred_detail["Chat"]["binding"]["options"],
+        deferred.record()["Chat"]["effective"]
+    );
+    assert!(deferred_detail["Chat"]["binding"]["options"].is_null());
 }
 
 #[test]
@@ -300,8 +307,7 @@ fn chat_options_follow_retained_exchanges_and_current_offers() {
     let mut info = model();
     info.controls.tools = ModelControlSupport::Unsupported;
     let binding = binding().with_catalog_info(info);
-    let mut history = ChatTools::default();
-    let mut check = |id, after, messages: &[SharedItem], tools| {
+    let check = |id, after, messages: &[SharedItem], tools| {
         let effect = Effect::Chat {
             binding: binding.clone(),
             messages: messages.to_vec().into(),
@@ -310,10 +316,11 @@ fn chat_options_follow_retained_exchanges_and_current_offers() {
             round: InferenceRound::new(InferenceRoundId::new(id), InferenceRoundOrigin::Chat),
             frozen_tools: None,
         };
-        let detail = request_with_history(&effect, |chat| history.has_exchange(chat)).unwrap();
+        let compact = effect.record();
+        let detail = request(&effect, &compact).unwrap();
         assert_eq!(
             detail["Chat"]["binding"]["options"],
-            effect.record()["Chat"]["effective"]
+            compact["Chat"]["effective"]
         );
     };
     let mut messages = vec![SharedItem::user("start")];
@@ -338,7 +345,6 @@ fn chat_options_follow_retained_exchanges_and_current_offers() {
     check(5, Some((InferenceRoundId::new(4), 1)), &messages, vec![]);
     messages.push(SharedItem::user("new tail"));
     check(6, Some((InferenceRoundId::new(5), 1)), &messages, vec![]);
-    assert_eq!(history.visits, 4);
 }
 
 fn signed_turn() -> InferenceResponse {
@@ -385,7 +391,7 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
         round: InferenceRound::new(InferenceRoundId::new(5), InferenceRoundOrigin::Chat),
         frozen_tools: Some(frozen.clone()),
     };
-    let detail = request(&effect).unwrap();
+    let detail = encode_request(&effect).unwrap();
     let chat = &detail["Chat"];
     assert_eq!(chat["binding"]["id"]["server"], "second");
     assert_eq!(chat["binding"]["description"], "local");
@@ -454,7 +460,10 @@ fn render_offers_and_returned_sets_preserve_order_and_schemas() {
         binding: binding(),
         offered: sets.clone(),
     };
-    assert_eq!(request(&render).unwrap()["Render"]["offered"], json!(sets));
+    assert_eq!(
+        encode_request(&render).unwrap()["Render"]["offered"],
+        json!(sets)
+    );
     let mut row = stored(&EffectAnswer::Render(sets.clone()), None);
     let EffectAnswer::Render(decoded) = restore(&row).unwrap() else {
         panic!("render")
@@ -492,7 +501,7 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
         model: Some(model()),
         survives_stop: true,
     };
-    let detail = request(&tool).unwrap();
+    let detail = encode_request(&tool).unwrap();
     let call = &detail["ToolCall"];
     assert_eq!(call["origin"]["entry"], "begin");
     assert_eq!(call["model"]["id"]["server"], "second");
@@ -531,7 +540,7 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
         duration: Duration::new(u64::MAX, 17),
     };
     assert_eq!(
-        request(&timer).unwrap()["Timer"],
+        encode_request(&timer).unwrap()["Timer"],
         json!({"secs": u64::MAX, "nanos": 17})
     );
 }

@@ -106,19 +106,11 @@ impl Db {
         seed: RunSeed,
         started_at: Timestamp,
         parent_run_id: Option<i64>,
-        replayed_records: u64,
         manifest: &Value,
     ) -> Result<i64, JournalError> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let run = Self::insert_run(
-            &tx,
-            launch,
-            seed,
-            started_at,
-            parent_run_id,
-            replayed_records,
-        )?;
+        let run = Self::insert_run(&tx, launch, seed, started_at, parent_run_id)?;
         write_manifest(&tx, run, manifest)?;
         tx.commit()?;
         Ok(run)

@@ -38,7 +38,7 @@ Protect the database, its side files and exports as user data. Agent configurati
 
 A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. A full replay adds zero records. Positions stay absolute across nested forks, even if an ancestor later appends more work.
 
-When setup depends on archived inputs, select `let fork = journal.prepare_fork(id, point).await?;` first. Read `fork.parent()`, `fork.sources()` and `fork.metadata()` from that selection, then call `fork.session(launch_override)`. Both fork and resume recheck the full recording before writing. A changed parent requires a new selection. `session.affected_pack_groups()?` groups winning Packs by Plugin for calls and renders answered within the prefix. Resolve those Packs against the current installation when deciding whether private state can be restored.
+When setup depends on archived inputs, select `let fork = journal.prepare_fork(id, point).await?;` first. Read `fork.parent()`, `fork.sources()` and `fork.metadata()` from that selection, then call `fork.session(launch_override)`. Both fork and resume recheck the full recording before writing. A changed parent requires a new selection.
 
 For the original graph, `journal.prompt_sources(id).await?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work. Divergence leaves a resume open and fails a started fork.
 

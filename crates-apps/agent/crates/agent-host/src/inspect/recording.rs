@@ -142,7 +142,7 @@ pub async fn export_recording(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| required(args, "directory"))?;
     let (path, journal) = query.open_recording().await?;
-    let files = query.snapshot(&journal, None).await?;
+    let files = query.snapshot(&journal).await?;
     let paths = export_files(files, Path::new(dir)).await?;
     Ok(redactor.redact_json(&json!({
         "journal": path.to_string_lossy(),

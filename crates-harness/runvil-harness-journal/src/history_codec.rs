@@ -1,11 +1,9 @@
 //! Details supplement the Engine's compact record at the same sequence.
 //! The record is also the independent projection checked before replay.
 
-use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use runvil_context::{SharedItem, chat_has_tools};
 use runvil_harness::effect::{
     Effect, EffectAnswer, ModelQuery, ModelQueryAnswer, PackToolSets, VfsAsker, VfsReceipt,
 };
@@ -44,7 +42,7 @@ struct Binding<'a> {
 }
 
 impl<'a> Binding<'a> {
-    fn new(binding: &'a ModelBinding, has_tools: bool) -> Self {
+    fn new(binding: &'a ModelBinding, options: Option<InferenceOptions>) -> Self {
         let deployment = binding.deployment();
         Self {
             id: deployment,
@@ -58,7 +56,7 @@ impl<'a> Binding<'a> {
             requested_options: binding.invocation().into(),
             // A replayed role can lack a deployment. Live dispatch validates
             // the settings against the model that will actually answer.
-            options: binding.effective_options(has_tools).ok(),
+            options,
             render_info: deployment.map(|_| binding.render_info()),
         }
     }
@@ -91,55 +89,7 @@ enum Request<'a> {
     Models(&'a ModelQuery),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ChatMessages<'a> {
-    pub(crate) round: InferenceRoundId,
-    after: Option<(InferenceRoundId, usize)>,
-    messages: &'a [SharedItem],
-}
-
-#[derive(Default)]
-pub(crate) struct ChatTools {
-    first: HashMap<InferenceRoundId, Option<usize>>,
-    #[cfg(test)]
-    visits: usize,
-}
-
-impl ChatTools {
-    pub(crate) fn has_exchange(&mut self, chat: ChatMessages<'_>) -> bool {
-        // The first exchange answers the question for every prefix. A missing
-        // round differs from a known tool-free round: scan from the start.
-        let (start, retained) = chat
-            .after
-            .and_then(|(previous, keep)| {
-                self.first
-                    .get(&previous)
-                    .map(|&first| (keep, first.filter(|&index| index < keep)))
-            })
-            .unwrap_or((0, None));
-        let first = retained.or_else(|| {
-            (start..chat.messages.len()).find(|&index| {
-                #[cfg(test)]
-                {
-                    self.visits += 1;
-                }
-                chat_has_tools::<()>(std::slice::from_ref(&chat.messages[index]), &[])
-            })
-        });
-        self.first.insert(chat.round, first);
-        first.is_some()
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
-    request_with_history(effect, |chat| ChatTools::default().has_exchange(chat))
-}
-
-pub(crate) fn request_with_history(
-    effect: &Effect,
-    has_exchange: impl FnOnce(ChatMessages<'_>) -> bool,
-) -> Result<Value, Error> {
+pub(crate) fn request(effect: &Effect, payload: &Value) -> Result<Value, Error> {
     let detail = match effect {
         Effect::Chat {
             binding,
@@ -151,25 +101,21 @@ pub(crate) fn request_with_history(
         } => {
             // The record contains the lossless after/keep/messages delta.
             // Reject an impossible prefix before the projection skips it.
-            let after = match *after {
-                Some((previous, keep)) => {
-                    let keep = usize::try_from(keep)
-                        .ok()
-                        .filter(|&n| previous < round.id && n <= messages.len())
-                        .ok_or_else(|| make_recorder_error("invalid conversation prefix"))?;
-                    Some((previous, keep))
-                }
-                None => None,
-            };
-            // Offers apply only to this round. Always index the messages,
-            // even when an offer already makes the current request use tools.
-            let exchange = has_exchange(ChatMessages {
-                round: round.id,
-                after,
-                messages,
-            });
+            if let Some((previous, keep)) = *after
+                && (previous >= round.id
+                    || !usize::try_from(keep).is_ok_and(|n| n <= messages.len()))
+            {
+                return Err(make_recorder_error("invalid conversation prefix"));
+            }
+            // Reuse the Engine's effective options from the compact record
+            // instead of scanning the conversation again.
+            let effective = payload
+                .pointer("/Chat/effective")
+                .ok_or_else(|| make_recorder_error("record and typed detail disagree"))?;
+            let options = Option::<InferenceOptions>::deserialize(effective)
+                .map_err(|_| make_recorder_error("record and typed detail disagree"))?;
             Request::Chat {
-                binding: Binding::new(binding, exchange || !tools.is_empty()),
+                binding: Binding::new(binding, options),
                 round: round.id,
                 origin: round.origin,
                 tools: tools.iter().map(AsRef::as_ref).collect(),
@@ -184,7 +130,7 @@ pub(crate) fn request_with_history(
             entry,
             // A Pack can remove offers. Only Chat knows which tools the
             // model will actually receive after rendering.
-            binding: Binding::new(binding, false),
+            binding: Binding::new(binding, binding.effective_options(false).ok()),
             offered,
         },
         Effect::ToolCall {

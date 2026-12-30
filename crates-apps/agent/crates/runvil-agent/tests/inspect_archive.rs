@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use agent_host::{InspectKind, InspectQuery, Redactor, inspect_run_json, list_runs_json};
 use runvil_harness::harness::{Record, RecordKind, RunId};
-use runvil_harness_journal::{Journal, StoredRecord};
+use runvil_harness_journal::StoredRecord;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -301,15 +301,24 @@ async fn summary_redacts_serialized_keys_and_complete_tokens_before_previewing()
 
 #[test]
 fn compact_debug_events_keep_sequence_metadata_without_wire_bodies() {
-    let mut events: Vec<_> = ["request", "response", "thinking"].into_iter().map(|kind| {
-        let mut row = chat("0", 1, None);
-        row.record.kind = RecordKind::Event;
-        row.record.payload = match kind {
-            "thinking" => json!({"kind":kind,"round":1,"text":"private"}),
-            _ => json!({"kind":kind,"round":1,"body":{"messages":["private"]},"reasoning_content":"private"}),
-        };
-        row
-    }).collect();
+    let mut events: Vec<_> = ["request", "response", "thinking"]
+        .into_iter()
+        .map(|kind| StoredRecord {
+            record: Record {
+                task_id: "0".into(),
+                task_seq: 1,
+                effect_id: None,
+                kind: RecordKind::Event,
+                payload: match kind {
+                    "thinking" => json!({"kind":kind,"round":1,"text":"private"}),
+                    _ => {
+                        json!({"kind":kind,"round":1,"body":{"messages":["private"]},"reasoning_content":"private"})
+                    }
+                },
+            },
+            answer: None,
+        })
+        .collect();
     InspectQuery::compact_events(&mut events);
     for event in events {
         assert_eq!(event.record.payload["round"], 1);
@@ -450,125 +459,4 @@ async fn standalone_inspection_is_read_only_and_large_sources_are_opt_in() {
     assert_eq!(clipped["store_file"]["text"], "[R");
     assert_eq!(fs::read(&db).unwrap(), before);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
-}
-
-fn chat(task: &str, round: u32, detail: Option<Value>) -> StoredRecord {
-    StoredRecord {
-        record: Record {
-            task_id: task.into(),
-            task_seq: round,
-            effect_id: Some(u64::from(round)),
-            kind: RecordKind::Effect,
-            payload: json!({"Chat": {"round": round, "alias": "fast", "tools": ["ask"],
-                                   "messages": ["private conversation"]}}),
-        },
-        answer: detail,
-    }
-}
-
-#[tokio::test]
-async fn windowed_rounds_and_details_preserve_legacy_and_redact_before_truncation() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let detail = json!({"Chat": {
-        "binding": {"alias": "strong", "id": {"server": "local", "name": "m"}, "options": {"thinking": false}},
-        "messages": ["private conversation"], "raw": {"request": "wire-body"},
-        "tools": [{"name": "ask", "description": "secret-value"}],
-        "frozen_tools": {"static_set": ["ask"], "dynamic_set": []}
-    }});
-    let answer = StoredRecord {
-        record: Record {
-            task_id: "0".into(),
-            task_seq: 1,
-            effect_id: Some(1),
-            kind: RecordKind::Answer,
-            payload: json!({"Chat": {"Ok": {"model": "m"}}}),
-        },
-        answer: Some(json!({"Ok": {"api_key": "sensitive", "reply": "secret-value"}})),
-    };
-    let mut records = [
-        chat("0.1", 0, None),
-        chat("0", 1, Some(detail)),
-        answer,
-        chat("0", 2, None),
-    ];
-    records[1].record.payload["Chat"]
-        .as_object_mut()
-        .unwrap()
-        .remove("alias");
-    let redactor = Redactor::new(["secret-value".into()]);
-    let mut query = InspectQuery::summary(RunId::from_raw(1), None);
-    query.task = Some("0".into());
-    query.limit = Some(1);
-    let views = [InspectKind::Rounds, InspectKind::Details];
-    let page = query
-        .archive_fields(&journal, &records, &views, &redactor)
-        .await
-        .unwrap();
-    assert_eq!(page["rounds"]["total_records"], 2);
-    assert_eq!(page["rounds"]["next_from_seq"], 2);
-    let round = &page["rounds"]["records"][0];
-    assert_eq!(round["seq"], 1);
-    assert_eq!(round["alias"], "strong");
-    assert_eq!(round["request"]["binding"]["id"]["server"], "local");
-    assert_eq!(round["request"]["tools"][0]["description"], "[REDACTED]");
-    assert_eq!(round["request"]["frozen_tools"]["static_set"][0], "ask");
-    assert!(!round.to_string().contains("private conversation"));
-    assert!(!round.to_string().contains("wire-body"));
-    assert_eq!(
-        page["details"]["records"][0]["detail"]["Chat"]["raw"]["request"],
-        "wire-body"
-    );
-    assert_eq!(
-        page["details"]["records"][0]["payload"]["Chat"]["messages"][0],
-        "private conversation"
-    );
-
-    query.from_seq = Some(2);
-    query.at = Some(3);
-    let next = query
-        .archive_fields(&journal, &records, &views, &redactor)
-        .await
-        .unwrap();
-    assert_eq!(next["rounds"]["returned"], 0);
-    let saved = &next["details"]["records"][0]["detail"]["Ok"];
-    assert_eq!(saved["api_key"], "[REDACTED]");
-    assert_eq!(saved["reply"], "[REDACTED]");
-    query.at = None;
-    query.tail = Some(1);
-    query.max_bytes = Some(8);
-    let tail = query
-        .archive_fields(&journal, &records, &views, &redactor)
-        .await
-        .unwrap();
-    let legacy = &tail["rounds"]["records"][0];
-    assert_eq!(legacy["seq"], 3);
-    assert_eq!(legacy["request"], Value::Null);
-    assert_eq!(legacy["alias"], "fast");
-    assert_eq!(legacy["tools"], json!(["ask"]));
-    assert_eq!(tail["details"]["records"][0]["payload"]["truncated"], true);
-}
-
-#[tokio::test]
-async fn explicit_cutoffs_check_file_history_instead_of_silently_returning_empty_outputs() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let records = [Record {
-        task_id: "0".into(),
-        task_seq: 0,
-        kind: RecordKind::Effect,
-        effect_id: Some(1),
-        payload: json!({"Vfs": {"store": "0"}}),
-    }];
-    let mut query = InspectQuery::summary(RunId::from_raw(1), None);
-    query.at = Some(0);
-    assert!(
-        query
-            .files(&journal, &records)
-            .await
-            .unwrap()
-            .stores
-            .is_empty()
-    );
-    query.at = Some(1);
-    let err = query.files(&journal, &records).await.unwrap_err();
-    assert_eq!(err.code(), "journal.read_failed");
 }

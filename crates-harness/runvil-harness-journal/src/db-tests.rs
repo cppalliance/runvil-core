@@ -25,9 +25,9 @@ fn inspection_times_a_fork_separately_from_its_replay_clock() {
     };
     let seed = super::RunSeed::from_bytes([0; 32]);
     let logical = Timestamp::from_unix_millis(1_000);
-    let parent = db.begin(&launch, seed, logical, None, 0).unwrap();
+    let parent = db.begin(&launch, seed, logical, None).unwrap();
     let before = super::now_ms();
-    let child = db.begin(&launch, seed, logical, Some(parent), 1).unwrap();
+    let child = db.begin(&launch, seed, logical, Some(parent)).unwrap();
     let after = super::now_ms();
     let wall = db.run_info(child).unwrap().started_at;
     assert!((before..=after).contains(&wall.unix_millis()), "{wall:?}");
@@ -185,7 +185,6 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
         RunSeed::from_bytes([7; 32]),
         Timestamp::from_unix_millis(123),
         parent,
-        0,
         archive,
     )
 }

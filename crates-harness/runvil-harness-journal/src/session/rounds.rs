@@ -7,19 +7,15 @@ use runvil_harness::harness::{Record, RecordKind};
 use runvil_types::{InferenceRoundId, ModelBinding};
 use serde_json::{Value, json};
 
-use crate::history_codec::{ChatMessages, ChatTools};
-
 #[derive(Default)]
 pub(super) struct Rounds {
     outstanding: HashMap<u64, InferenceRoundId>,
     attempts: HashMap<(u64, InferenceRoundId), Value>,
-    tools: ChatTools,
 }
 
 impl Rounds {
-    pub(super) fn requested(&mut self, id: u64, chat: ChatMessages<'_>) -> bool {
-        self.outstanding.insert(id, chat.round);
-        self.tools.has_exchange(chat)
+    pub(super) fn requested(&mut self, id: u64, round: InferenceRoundId) {
+        self.outstanding.insert(id, round);
     }
 
     pub(super) fn dispatched(&mut self, id: u64, round: InferenceRoundId, binding: &ModelBinding) {

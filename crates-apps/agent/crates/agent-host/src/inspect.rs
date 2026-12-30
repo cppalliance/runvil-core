@@ -90,6 +90,17 @@ fn needs_manifest(views: &[InspectKind]) -> bool {
     })
 }
 
+fn recording_files(
+    recording: &mut runvil_harness_journal::RunRecording,
+) -> Result<MaterializedFiles, Diagnostic> {
+    match recording.outputs.take() {
+        Some(files) => Ok(files),
+        None => recording
+            .materialize()
+            .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err)),
+    }
+}
+
 /// Parameters for [`inspect_run_json`] (kept <= 12 fields for `build-checks`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectQuery {
@@ -192,24 +203,7 @@ impl InspectQuery {
         }
     }
 
-    /// Reads the saved terminal snapshot, including the clean prefix of a pause.
-    /// Explicit cutoffs and runs predating snapshots use the recorded operations.
-    ///
-    /// # Errors
-    /// Returns a diagnostic for unreadable snapshots or inconsistent file history.
-    pub async fn files(
-        &self,
-        journal: &Journal,
-        records: &[Record],
-    ) -> Result<MaterializedFiles, Diagnostic> {
-        self.snapshot(journal, Some(records)).await
-    }
-
-    async fn snapshot(
-        &self,
-        journal: &Journal,
-        records: Option<&[Record]>,
-    ) -> Result<MaterializedFiles, Diagnostic> {
+    async fn snapshot(&self, journal: &Journal) -> Result<MaterializedFiles, Diagnostic> {
         if self.at.is_none()
             && let Some(files) = journal
                 .outputs(self.run_id)
@@ -218,34 +212,10 @@ impl InspectQuery {
         {
             return Ok(files);
         }
-        match records {
-            Some(rows) => MaterializedFiles::from_records(rows, self.at),
-            None => journal.materialize(self.run_id, self.at).await,
-        }
-        .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))
-    }
-
-    /// Renders the requested archive sections for CLI and MCP callers. The
-    /// CLI can combine sections, so fetch the source graph at most once.
-    ///
-    /// # Errors
-    /// Returns a diagnostic for a damaged archive or an unknown source name.
-    pub async fn archive_fields(
-        &self,
-        journal: &Journal,
-        stored: &[StoredRecord],
-        views: &[InspectKind],
-        redactor: &Redactor,
-    ) -> Result<Map<String, Value>, Diagnostic> {
-        let manifest = if needs_manifest(views) {
-            journal
-                .manifest(self.run_id)
-                .await
-                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?
-        } else {
-            None
-        };
-        self.render_archive(manifest, stored, views, redactor)
+        journal
+            .materialize(self.run_id, self.at)
+            .await
+            .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))
     }
 
     fn render_archive(
@@ -398,8 +368,8 @@ fn round_json(
             bounded(redactor.redact_json(target), max_bytes),
         );
     }
-    // Old journals contain only the compact offer. Never resolve a missing
-    // binding against a current model catalog or reconstruct tool definitions.
+    // When request detail is absent, fall back to the compact record. Never
+    // resolve a missing binding against a current catalog or invent schemas.
     let chat = sr.answer.as_ref().and_then(|request| request.get("Chat"));
     if let Some(round) = compact.get("round").or_else(|| chat?.get("round")) {
         row.insert(
@@ -582,6 +552,14 @@ impl InspectQuery {
         self.build_report(views, Some(directory), redactor).await
     }
 
+    fn recording_options(&self, views: &[InspectKind], same_run: bool) -> RecordingOptions {
+        RecordingOptions {
+            end: if same_run { None } else { self.at },
+            manifest: needs_manifest(views),
+            outputs: self.at.is_none(),
+        }
+    }
+
     async fn open_recording(&self) -> Result<(PathBuf, Journal), Diagnostic> {
         let path = resolve_journal_path(self.journal.as_deref());
         let journal = Journal::open_read_only(&path)
@@ -602,11 +580,7 @@ impl InspectQuery {
         views.push(self.kind.clone());
         // Comparing a prefix with the same run needs its full history once.
         let same_run = self.diff == Some(self.run_id);
-        let options = RecordingOptions {
-            end: if same_run { None } else { self.at },
-            manifest: needs_manifest(&views),
-            outputs: self.at.is_none(),
-        };
+        let options = self.recording_options(&views, same_run);
         let mut recording = journal
             .recording(self.run_id, options)
             .await
@@ -635,12 +609,7 @@ impl InspectQuery {
             &views,
             redactor,
         )?;
-        let files = match recording.outputs.take() {
-            Some(files) => files,
-            None => recording
-                .materialize()
-                .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?,
-        };
+        let files = recording_files(&mut recording)?;
         let mut timeline = recording.section_timeline();
         timeline.retain(|span| task_matches(task, &span.task_id));
         let usage = recording.usage_report(task);
@@ -1081,9 +1050,8 @@ fn record_json(seq: usize, sr: &StoredRecord, redactor: &Redactor, max_bytes: us
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn compact_pages_preserve_task_sequence_and_unabridged_details() {
-        let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    #[test]
+    fn compact_pages_preserve_task_sequence_and_unabridged_details() {
         let redactor = Redactor::new(["secret-value".into()]);
         let mut query = InspectQuery::summary(RunId::from_raw(1), None);
         query.task = Some("0.1".into());
@@ -1122,8 +1090,7 @@ mod tests {
             })
             .collect();
         let mut fields = query
-            .archive_fields(&journal, &rows, &views, &redactor)
-            .await
+            .render_archive(None, &rows, &views, &redactor)
             .unwrap();
         query.compact_windows(&mut fields, &mut rows, &views, &redactor);
         assert_eq!(fields["events"]["records"][0]["seq"], 4);
@@ -1203,5 +1170,152 @@ mod tests {
         };
         let row = record_json(2, &stored, &Redactor::default(), 256);
         assert_eq!(row["finish_reason"], "length");
+    }
+
+    fn chat_record(task: &str, round: u32, detail: Option<Value>) -> StoredRecord {
+        StoredRecord {
+            record: Record {
+                task_id: task.into(),
+                task_seq: round,
+                effect_id: Some(u64::from(round)),
+                kind: RecordKind::Effect,
+                payload: json!({"Chat": {"round": round, "alias": "fast", "tools": ["ask"],
+                                       "messages": ["private conversation"]}}),
+            },
+            answer: detail,
+        }
+    }
+
+    #[test]
+    fn windowed_rounds_and_details_preserve_compact_fallback_and_redact_before_truncation() {
+        let detail = json!({"Chat": {
+            "binding": {"alias": "strong", "id": {"server": "local", "name": "m"}, "options": {"thinking": false}},
+            "messages": ["private conversation"], "raw": {"request": "wire-body"},
+            "tools": [{"name": "ask", "description": "secret-value"}],
+            "frozen_tools": {"static_set": ["ask"], "dynamic_set": []}
+        }});
+        let answer = StoredRecord {
+            record: Record {
+                task_id: "0".into(),
+                task_seq: 1,
+                effect_id: Some(1),
+                kind: RecordKind::Answer,
+                payload: json!({"Chat": {"Ok": {"model": "m"}}}),
+            },
+            answer: Some(json!({"Ok": {"api_key": "sensitive", "reply": "secret-value"}})),
+        };
+        let mut records = [
+            chat_record("0.1", 0, None),
+            chat_record("0", 1, Some(detail)),
+            answer,
+            chat_record("0", 2, None),
+        ];
+        records[1].record.payload["Chat"]
+            .as_object_mut()
+            .unwrap()
+            .remove("alias");
+        let redactor = Redactor::new(["secret-value".into()]);
+        let mut query = InspectQuery::summary(RunId::from_raw(1), None);
+        query.task = Some("0".into());
+        query.limit = Some(1);
+        let views = [InspectKind::Rounds, InspectKind::Details];
+        let page = query
+            .render_archive(None, &records, &views, &redactor)
+            .unwrap();
+        assert_eq!(page["rounds"]["total_records"], 2);
+        assert_eq!(page["rounds"]["next_from_seq"], 2);
+        let round = &page["rounds"]["records"][0];
+        assert_eq!(round["seq"], 1);
+        assert_eq!(round["alias"], "strong");
+        assert_eq!(round["request"]["binding"]["id"]["server"], "local");
+        assert_eq!(round["request"]["tools"][0]["description"], "[REDACTED]");
+        assert_eq!(round["request"]["frozen_tools"]["static_set"][0], "ask");
+        assert!(!round.to_string().contains("private conversation"));
+        assert!(!round.to_string().contains("wire-body"));
+        assert_eq!(
+            page["details"]["records"][0]["detail"]["Chat"]["raw"]["request"],
+            "wire-body"
+        );
+        assert_eq!(
+            page["details"]["records"][0]["payload"]["Chat"]["messages"][0],
+            "private conversation"
+        );
+
+        query.from_seq = Some(2);
+        query.at = Some(3);
+        let next = query
+            .render_archive(None, &records, &views, &redactor)
+            .unwrap();
+        assert_eq!(next["rounds"]["returned"], 0);
+        let saved = &next["details"]["records"][0]["detail"]["Ok"];
+        assert_eq!(saved["api_key"], "[REDACTED]");
+        assert_eq!(saved["reply"], "[REDACTED]");
+        query.at = None;
+        query.tail = Some(1);
+        query.max_bytes = Some(8);
+        let tail = query
+            .render_archive(None, &records, &views, &redactor)
+            .unwrap();
+        let fallback = &tail["rounds"]["records"][0];
+        assert_eq!(fallback["seq"], 3);
+        assert_eq!(fallback["request"], Value::Null);
+        assert_eq!(fallback["alias"], "fast");
+        assert_eq!(fallback["tools"], json!(["ask"]));
+        assert_eq!(tail["details"]["records"][0]["payload"]["truncated"], true);
+    }
+
+    #[test]
+    fn explicit_cutoffs_check_file_history_instead_of_silently_returning_empty_outputs() {
+        let malformed = StoredRecord {
+            record: Record {
+                task_id: "0".into(),
+                task_seq: 0,
+                kind: RecordKind::Effect,
+                effect_id: Some(1),
+                payload: json!({"Vfs": {"store": "0"}}),
+            },
+            answer: None,
+        };
+        let info = RunInfo {
+            id: RunId::from_raw(1),
+            launch: runvil_harness_journal::Launch {
+                prompt: "entry.md".into(),
+                args: "{}".into(),
+                model: None,
+            },
+            started_at: Timestamp::UNIX_EPOCH,
+            ended_at: None,
+            status: RunStatus::Running,
+            result: None,
+            parent_run_id: None,
+            replayed_records: 0,
+            paused_at_seq: None,
+            record_count: 1,
+        };
+        let mut query = InspectQuery::summary(RunId::from_raw(1), None);
+        query.at = Some(0);
+        let opts = query.recording_options(&[], false);
+        assert_eq!(opts.end, Some(0));
+        assert!(!opts.outputs);
+        let mut empty = runvil_harness_journal::RunRecording {
+            info: info.clone(),
+            records: vec![],
+            manifest: None,
+            outputs: None,
+        };
+        assert!(recording_files(&mut empty).unwrap().stores.is_empty());
+
+        query.at = Some(1);
+        let opts = query.recording_options(&[], false);
+        assert_eq!(opts.end, Some(1));
+        assert!(!opts.outputs);
+        let mut one = runvil_harness_journal::RunRecording {
+            info,
+            records: vec![malformed],
+            manifest: None,
+            outputs: None,
+        };
+        let err = recording_files(&mut one).unwrap_err();
+        assert_eq!(err.code(), "journal.read_failed");
     }
 }

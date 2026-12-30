@@ -722,7 +722,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .db
             .lock()
             .await
-            .begin_archive(&launch, seed, start, None, 0, &initial)
+            .begin_archive(&launch, seed, start, None, &initial)
             .unwrap();
         let run = RunId::from_raw(id);
         shared.begin(run).unwrap();
