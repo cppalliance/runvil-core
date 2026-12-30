@@ -802,11 +802,13 @@ impl BuiltVm {
             if is_table {
                 let suffix = format!(". {}", ErrorCode::LuaRuntime.prose());
                 let body = message.strip_suffix(&suffix).unwrap_or(message);
+                let max_line = source.lines().count() + 1;
                 let body = body
                     .strip_prefix(&format!("{UNNAMED_FILE}:"))
                     .and_then(|rest| rest.split_once(": "))
                     .filter(|(line, _)| {
-                        !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+                        line.parse::<usize>()
+                            .is_ok_and(|n| (1..=max_line).contains(&n))
                     })
                     .map_or(body, |(_, tail)| tail);
                 return body.to_owned();
