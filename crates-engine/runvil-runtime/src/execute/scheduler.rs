@@ -36,7 +36,7 @@ use crate::execute::run::{Effect, EffectAnswer, EffectId, ModelQueryAnswer, Step
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
 use crate::{Result, error};
-use admission::{Admission, ChainTree};
+use admission::TaskQueue;
 use chain::{Chain, ChainArena, ChainIndex, ChainKind, Parked, Running};
 use chat::accept_infer;
 use effects::{
@@ -234,9 +234,8 @@ pub(crate) struct Scheduler {
     tasks: TaskArena,
     /// The inboxes.
     inboxes: Inboxes,
-    /// Admission: the task chains waiting for slots and the chains holding
-    /// slots now.
-    admission: Admission,
+    /// Task admission queue: the chains waiting for slots and holding them.
+    admission: TaskQueue,
     /// Where the step loop stands.
     phase: Phase,
     /// The handle on the run's scope.
@@ -260,7 +259,7 @@ impl Scheduler {
             effects: EffectTable::default(),
             tasks: TaskArena::default(),
             inboxes: Inboxes::default(),
-            admission: Admission::default(),
+            admission: TaskQueue::default(),
             phase: Phase::Fresh,
             scope: None,
         }
@@ -695,13 +694,8 @@ impl Scheduler {
                 | Request::Call { .. }
                 | Request::Execute { .. }
                 | Request::Spawn { .. }
-        ) && self.admission.wake(
-            id,
-            &ChainTree {
-                chains: &self.chains,
-                tasks: &self.tasks,
-            },
-        ) {
+        ) && self.wake_for_slots(id)?
+        {
             self.chains[id].parked = Some(Parked::Deferred(Box::new(request)));
             return Ok(());
         }

@@ -14,7 +14,6 @@ use crate::execute::context::empty_args;
 use crate::execute::run::EffectId;
 use crate::section_path::{SectionIndex, SectionPos};
 
-use super::admission::ChainTree;
 use super::chain::{CallDepth, ChainKind};
 use super::tasks::TaskBacking;
 pub(crate) use super::tasks::TaskState;
@@ -60,7 +59,7 @@ impl Scheduler {
                     self.ctx.default_binding().cloned(),
                     Arc::new(access),
                     SectionPos::top(SectionIndex::FIRST),
-                    ChainKind::Task,
+                    ChainKind::Task { owner },
                     empty_args(),
                     CallDepth::ROOT,
                     NonZeroUsize::MIN,
@@ -73,11 +72,10 @@ impl Scheduler {
                 "wedge".to_owned(),
                 None,
             );
-            let tree = ChainTree {
-                chains: &self.chains,
-                tasks: &self.tasks,
-            };
-            self.admission.hold_for_test(wedge, &tree);
+            let chains = &self.chains;
+            self.admission.hold_for_test(wedge, owner, |c| {
+                (chains[c].kind.enclosing(), chains[c].concurrency)
+            });
         }
     }
 

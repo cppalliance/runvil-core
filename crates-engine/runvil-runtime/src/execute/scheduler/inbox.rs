@@ -10,7 +10,6 @@ use runvil_engine_types::ids::{ChainId, TaskId};
 use runvil_lua::{Answer, MessageList, RenderedTools};
 use runvil_types::ModelBinding;
 
-use super::admission::ChainTree;
 use super::chain::Parked;
 use super::tasks::TaskBacking;
 use super::{ChainIndex, Scheduler};
@@ -246,11 +245,7 @@ impl Scheduler {
                     provenance,
                 }
             });
-        let tree = ChainTree {
-            chains: &self.chains,
-            tasks: &self.tasks,
-        };
-        self.admission.park(id, &tree, true);
+        self.park_for_wait(id, true);
     }
 
     /// Dispatches a `send` request.
@@ -272,7 +267,7 @@ impl Scheduler {
             Ok(None) => return self.answer_inline(id, Ok(Answer::Send(false))),
             Err(refused) => return self.answer_inline(id, Err(refused)),
         };
-        if self.admission.is_queued(chain) {
+        if self.chains[chain].is_unstarted() {
             self.inboxes.push(task, text);
             return self.answer_inline(id, Ok(Answer::Send(true)));
         }

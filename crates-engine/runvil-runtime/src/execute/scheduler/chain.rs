@@ -15,6 +15,7 @@ use runvil_prompt::{Block, BodyText, Section};
 use runvil_types::{ErrorCode, ModelBinding, ModelId, TokenUsage, place};
 use runvil_vfs::Access;
 
+use super::admission::SpawnRecord;
 use super::{GENERIC_COMPLETION, Scheduler, prompt_origin};
 use crate::execute::context::{ChainState, empty_args};
 use crate::execute::run::EffectId;
@@ -37,9 +38,11 @@ pub(in crate::execute::scheduler) enum ChainKind {
         /// The call parent blocked on this chain.
         parent: ChainIndex,
     },
-    /// A spawned task's backing chain, a fanout arm included. Its owner is
-    /// recorded on its task entry.
-    Task,
+    /// A spawned task's backing chain, a fanout arm included.
+    Task {
+        /// The spawner chain that owns this task.
+        owner: ChainIndex,
+    },
 }
 
 impl ChainKind {
@@ -47,7 +50,16 @@ impl ChainKind {
     pub(in crate::execute::scheduler) fn parent(&self) -> Option<ChainIndex> {
         match self {
             ChainKind::Call { parent } => Some(*parent),
-            ChainKind::Root | ChainKind::Task => None,
+            ChainKind::Root | ChainKind::Task { .. } => None,
+        }
+    }
+
+    /// The enclosing chain in the task tree (`None` at the root walk).
+    pub(in crate::execute::scheduler) fn enclosing(&self) -> Option<ChainIndex> {
+        match self {
+            ChainKind::Root => None,
+            ChainKind::Call { parent } => Some(*parent),
+            ChainKind::Task { owner } => Some(*owner),
         }
     }
 }
@@ -167,6 +179,8 @@ pub(super) enum Parked {
     /// A simple suspension whose status is directly `Blocked` (`Chat`,
     /// `ToolCall`, `Store`, `Call`, or `Queued`).
     Simple(Blocked),
+    /// A freshly spawned task chain awaiting its first admission.
+    Unstarted(SpawnRecord),
     /// Work yielded during timer recovery, awaiting admission before
     /// dispatch. The suspended coroutine still has to receive its answer.
     Deferred(Box<Request>),
@@ -192,7 +206,7 @@ impl Parked {
     fn blocked(&self) -> Blocked {
         match self {
             Parked::Simple(blocked) => *blocked,
-            Parked::Deferred(_) => Blocked::Queued,
+            Parked::Unstarted(_) | Parked::Deferred(_) => Blocked::Queued,
             Parked::Batch { .. } => Blocked::ToolCall,
             Parked::Tasks(_) => Blocked::Tasks,
             Parked::Inbox { .. } => Blocked::Inbox,
@@ -342,6 +356,8 @@ pub(super) struct Chain {
     pub(super) next_entry: u32,
     /// What kind of chain this is, with the links only that kind has.
     pub(super) kind: ChainKind,
+    /// Task chain whose admission slots this chain runs under (`None` on the main walk).
+    pub(super) slot_owner: Option<ChainIndex>,
     /// The nearest enclosing task.
     pub(super) task: TaskId,
     /// A spawned task chain's `item` and `sys.index` seeds, shared by every
@@ -439,6 +455,11 @@ impl Chain {
             .checked_add(1)
             .ok_or_else(|| error::make_internal_error("a chain's entry count cannot exceed u32"))?;
         Ok(self.lineage.entry(index))
+    }
+
+    /// Whether the chain is a freshly spawned task awaiting its first admission.
+    pub(super) fn is_unstarted(&self) -> bool {
+        matches!(self.parked, Some(Parked::Unstarted(_)))
     }
 
     /// What `tasks.status` reports the chain blocked on, or `None` while
@@ -698,6 +719,7 @@ impl Chain {
             next_child: 0,
             next_entry: 0,
             kind,
+            slot_owner: None,
             seed: TaskSeed::default(),
             parked: None,
             ctx,
@@ -754,7 +776,7 @@ impl ChainArena {
     }
 
     /// Adds `chain` and returns the index that names it.
-    pub(in crate::execute::scheduler) fn push(&mut self, chain: Chain) -> Result<ChainIndex> {
+    pub(in crate::execute::scheduler) fn push(&mut self, mut chain: Chain) -> Result<ChainIndex> {
         if self.chains.len() >= self.max_chains {
             return Err(error::make_internal_error(
                 "a run's chain count cannot exceed u32",
@@ -763,6 +785,13 @@ impl ChainArena {
         let id = ChainIndex(u32::try_from(self.chains.len()).map_err(|cause| {
             error::make_internal_error("a run's chain count cannot exceed u32").with_cause(&cause)
         })?);
+        chain.slot_owner = match chain.kind {
+            ChainKind::Root => None,
+            ChainKind::Call { parent } => {
+                self.chains.get(parent.index()).and_then(|p| p.slot_owner)
+            }
+            ChainKind::Task { .. } => Some(id),
+        };
         self.chains.push(chain);
         Ok(id)
     }
@@ -888,13 +917,14 @@ impl Scheduler {
         let task = match &kind {
             ChainKind::Root => TaskId::from(ChainId::root()),
             ChainKind::Call { parent } => self.chains[*parent].task.clone(),
-            ChainKind::Task => ctx.emitter().task().clone(),
+            ChainKind::Task { .. } => ctx.emitter().task().clone(),
         };
         self.chains.push(Chain {
             lineage,
             next_child: 0,
             next_entry: 0,
             kind,
+            slot_owner: None,
             task,
             seed: TaskSeed::default(),
             parked: None,
@@ -970,7 +1000,7 @@ impl Scheduler {
             .section(prompt)
             .map_or(&[][..], Section::blocks);
         let parent = kind.parent();
-        let is_task = matches!(kind, ChainKind::Task);
+        let is_task = matches!(kind, ChainKind::Task { .. });
         let mut entered = entered.take();
         let access = access.take();
         let outcome = outcome.and_then(|returned| {
@@ -1365,7 +1395,12 @@ mod tests {
     fn the_message_label_uses_the_latest_parked_chain_outside_a_call_wait() {
         let mut arena = ChainArena::new();
         let mut add = |id, parked| {
-            let mut c = chain(ChainId::root().child(id), ChainKind::Task);
+            let mut c = chain(
+                ChainId::root().child(id),
+                ChainKind::Task {
+                    owner: ChainIndex(0),
+                },
+            );
             c.parked = parked;
             arena.push(c).expect("the arena has room")
         };
@@ -1386,7 +1421,12 @@ mod tests {
     fn inbox_waiters_borrow_each_waiting_task_once_in_numeric_order() {
         let mut arena = ChainArena::new();
         let mut add = |id, waiting| {
-            let mut c = chain(ChainId::root().child(id), ChainKind::Task);
+            let mut c = chain(
+                ChainId::root().child(id),
+                ChainKind::Task {
+                    owner: ChainIndex(0),
+                },
+            );
             c.parked = Some(Parked::Inbox { waiting });
             arena.push(c).expect("the arena has room")
         };
@@ -1416,7 +1456,7 @@ mod tests {
         let root = ChainId::root();
         let walk = push(root.clone(), ChainKind::Root);
         let first = push(root.child(0), call_of(walk));
-        push(root.child(1), ChainKind::Task);
+        push(root.child(1), ChainKind::Task { owner: walk });
         let grandchild = push(root.child(0).child(0), call_of(first));
         let second = push(root.child(2), call_of(walk));
         let children: Vec<ChainIndex> = arena.call_children(walk).collect();

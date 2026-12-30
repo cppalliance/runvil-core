@@ -15,7 +15,7 @@ use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::detail::ClockSnapshot;
 use runvil_vfs::{Access, ExecId, ScopeHandle};
 
-use super::admission::{ChainTree, SpawnRecord};
+use super::admission::SpawnRecord;
 use super::chain::{ChainKind, Parked};
 use super::{ChainIndex, Continuation, Scheduler, prompt_origin};
 use crate::execute::run::{Effect, EffectId};
@@ -583,7 +583,7 @@ impl Scheduler {
         var: Arc<serde_json::Value>,
         from: Option<&LibraryKey>,
     ) -> Result<()> {
-        let prepared: Result<(TaskId, ChainIndex, SpawnRecord)> = (|| {
+        let prepared: Result<(TaskId, ChainIndex, usize)> = (|| {
             let chain = &self.chains[id];
             let depth = chain.call_depth.deeper()?;
             let spawner_section = chain.section_name().to_owned();
@@ -614,14 +614,17 @@ impl Scheduler {
                 model,
                 Arc::new(access),
                 resolved.pos,
-                ChainKind::Task,
+                ChainKind::Task { owner: id },
                 var,
                 depth,
                 child_concurrency,
             )?;
             let spawned = &mut self.chains[child];
             spawned.seed = seed;
-            spawned.parked = Some(Parked::Simple(Blocked::Queued));
+            spawned.parked = Some(Parked::Unstarted(SpawnRecord {
+                has_own_args,
+                section: spawner_section,
+            }));
             self.tasks.insert(
                 task.clone(),
                 TaskBacking::Chain { chain: child, exec },
@@ -629,22 +632,14 @@ impl Scheduler {
                 worker_name,
                 spawn_line,
             );
-            Ok((
-                task,
-                child,
-                SpawnRecord {
-                    has_own_args,
-                    section: spawner_section,
-                },
-            ))
+            Ok((task, child, depth.get()))
         })();
         match prepared {
-            Ok((task, child, record)) => {
-                let tree = ChainTree {
-                    chains: &self.chains,
-                    tasks: &self.tasks,
-                };
-                self.admission.enqueue_spawn(child, &tree, record);
+            Ok((task, child, rank)) => {
+                let chains = &self.chains;
+                self.admission.submit(id, rank, child, child, |c| {
+                    (chains[c].kind.enclosing(), chains[c].concurrency)
+                });
                 self.answer_inline(id, Ok(Answer::Spawn(task)))
             }
             Err(error) => self.answer_inline(id, Err(error)),
@@ -684,11 +679,7 @@ impl Scheduler {
                     .iter()
                     .any(|task| self.tasks.exec_of(task).is_some());
                 self.chains[id].parked = Some(Parked::Tasks(wait_set));
-                let tree = ChainTree {
-                    chains: &self.chains,
-                    tasks: &self.tasks,
-                };
-                self.admission.park(id, &tree, waits_on_tasks);
+                self.park_for_wait(id, waits_on_tasks);
                 Ok(())
             }
             Err(error) => self.answer_inline(id, Err(error)),
@@ -761,12 +752,8 @@ impl Scheduler {
         limit: Option<NonZeroU64>,
     ) -> Result<()> {
         let effective = if let Some(limit) = limit {
-            let tree = ChainTree {
-                chains: &self.chains,
-                tasks: &self.tasks,
-            };
-            let parent_limit = match tree.enclosing(id) {
-                Some(parent) => tree.limit(parent),
+            let parent_limit = match self.chains[id].kind.enclosing() {
+                Some(parent) => self.chains[parent].concurrency,
                 None => self.ctx.limits().max_concurrency,
             };
             let limit = NonZeroUsize::try_from(limit).unwrap_or(NonZeroUsize::MAX);
@@ -862,7 +849,7 @@ impl Scheduler {
         if matches!(
             self.chains[owner].parked,
             Some(Parked::Simple(Blocked::Queued))
-        ) && self.admission.take_resuming(owner)
+        ) && self.admission.cancel(owner)
         {
             self.chains[owner].parked = None;
             self.ready.push_back(owner);
@@ -1072,7 +1059,7 @@ impl Scheduler {
                 return false;
             }
         };
-        let admitted = !self.admission.is_queued(chain);
+        let admitted = !self.chains[chain].is_unstarted();
         self.inboxes.discard(&self.chains[chain].task);
         self.abort_subtree(chain);
         if admitted && let Some(target) = self.tasks.target_of(&task) {
