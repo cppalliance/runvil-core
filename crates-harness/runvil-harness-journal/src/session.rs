@@ -500,9 +500,9 @@ impl Shared {
         }
         self.db.settled().await;
         let file = own(self.lock.clone()).await?;
-        let mut db = self.db.lock().await;
+        let db = self.db.lock().await;
         if let Some(snapshot) = &self.snapshot {
-            snapshot.validate(&mut db, run.is_some())?;
+            snapshot.validate(&db, run.is_some())?;
         } else if let Some(first) = db.unfinished()?.first() {
             return Err(JournalError::Unfinished(first.id));
         }

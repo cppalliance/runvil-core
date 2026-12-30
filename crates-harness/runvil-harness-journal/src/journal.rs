@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil_harness::harness::{PromptSet, Record, RecordKind, RunId};
+use runvil_harness::harness::{PromptSet, Record, RunId};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 
-use crate::db::{Db, ReplayHistory, Stored, utf8};
+use crate::db::{Db, History, ReplayHistory, utf8};
 use crate::error::JournalError;
 use crate::inspect::{
     MaterializedFiles, RecordingOptions, RunInfo, RunRecording, RunStatus, RunUsageReport,
@@ -22,11 +22,11 @@ use crate::inspect::{
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
 
 mod lineage;
-mod replay;
+pub(crate) mod replay;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use lineage::Snapshot;
+pub(crate) use crate::db::Snapshot;
 pub(crate) use replay::valid_prepared_setup;
 
 /// Cutoff point in a prior run where a forked replay switches to live execution.
@@ -79,8 +79,8 @@ pub struct Journal {
     lock: LockFile,
 }
 
-/// A fixed replay prefix and its parent metadata. Starting rechecks the
-/// parent under the writer lease, even when the prefix is empty.
+/// A fixed replay prefix and its parent metadata. Starting rechecks an
+/// unfinished parent under the writer lease, even for an empty prefix.
 pub struct PreparedFork {
     journal: Journal,
     resumed: Resumed,
@@ -528,28 +528,20 @@ impl Journal {
         self.require_writer()?;
         self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
-        let mut db = self.db.lock().await;
-        let row = db.run(run.get())?;
-        if row.ended {
-            return Err(JournalError::RunEnded(row.id));
-        }
-        let seed = row.seed()?;
         let ReplayHistory {
-            info,
+            row,
+            snapshot,
             records,
             stops,
             manifest,
-        } = db.replay_history(row.id)?;
-        replay::validate_inheritance(&info, manifest.as_ref())?;
-        let snapshot = Snapshot::new(info, &row, &records, &stops, manifest.as_ref())?;
-        drop(db);
+        } = self.db.lock().await.select_replay(run.get(), None)?;
+        let seed = row.seed()?;
         replay::validate_setup(
             row.id,
             manifest.as_ref(),
             !records.is_empty() || !stops.is_empty(),
         )?;
-        replay::validate_cut(&row, &records, &stops, None)?;
-        replay::validate_pairs(row.id, &records, records.len(), RunStatus::Running)?;
+        replay::validate_pairs(row.id, &records, false)?;
         Ok(Session::new(
             Arc::clone(&self.writer),
             self.lock.clone(),
@@ -603,38 +595,37 @@ impl Journal {
         self.require_writer()?;
         self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
-        let mut db = self.db.lock().await;
-        let row = db.run(parent.get())?;
-        let seed = row.seed()?;
         let ReplayHistory {
-            info,
-            mut records,
+            row,
+            snapshot,
+            records,
             stops,
             manifest,
-        } = db.replay_history(row.id)?;
-        replay::validate_inheritance(&info, manifest.as_ref())?;
-        let status = info.status;
-        drop(db);
+        } = self
+            .db
+            .lock()
+            .await
+            .select_replay(parent.get(), Some(&point))?;
+        let seed = row.seed()?;
+        let status = snapshot.info.status;
 
-        let prefix_len = resolve_fork_point(row.id, &records, status, row.paused_at_seq, &point)?;
+        let prefix_len = records.len();
+        let at_end = prefix_len == snapshot.info.record_count;
         replay::validate_setup(row.id, manifest.as_ref(), prefix_len != 0)?;
-        replay::validate_cut(&row, &records, &stops, Some(prefix_len))?;
-        replay::validate_pairs(row.id, &records, prefix_len, status)?;
-        let snapshot = Snapshot::new(info, &row, &records, &stops, manifest.as_ref())?;
+        replay::validate_pairs(row.id, &records, at_end && status == RunStatus::Completed)?;
         let mut manifest = lineage::for_fork(manifest, &point, prefix_len);
         // A marker at the cutoff belongs to the suffix, except when replaying
         // through the end (including cancellation with no subsequent record).
         if let Some(after) = manifest["cancel"]["after"].as_u64()
             && (after > prefix_len as u64
                 || (after == prefix_len as u64
-                    && (prefix_len != records.len()
+                    && (!at_end
                         || status == RunStatus::Paused
                         || !matches!(point, ForkPoint::PauseOrEnd))))
             && let Some(fields) = manifest.as_object_mut()
         {
             fields.remove("cancel");
         }
-        records.truncate(prefix_len);
         let prefix_limit = u64::try_from(prefix_len).unwrap_or(u64::MAX);
         let prefix_stops = stops
             .into_iter()
@@ -777,24 +768,23 @@ fn resolve(path: &Path, create: bool) -> Result<Option<PathBuf>, JournalError> {
     fs::canonicalize(path).map(Some).map_err(failed)
 }
 
-fn resolve_fork_point(
-    run_id: i64,
-    records: &[Stored],
-    status: RunStatus,
-    paused_at_seq: Option<u64>,
+pub(crate) fn resolve_fork_point(
+    info: &RunInfo,
+    history: &History<'_>,
     point: &ForkPoint,
 ) -> Result<usize, JournalError> {
+    let run_id = info.id.get();
     // Only an explicit restart can ignore a lost pause boundary. Treating
     // a missing marker as the end could replay the cancellation tail.
     if matches!(point, ForkPoint::Record(0)) {
         return Ok(0);
     }
-    let clean = match (status, paused_at_seq) {
+    let clean = match (info.status, info.paused_at_seq) {
         (RunStatus::Paused, Some(seq)) => usize::try_from(seq)
             .ok()
-            .filter(|&cut| cut <= records.len()),
+            .filter(|&cut| cut <= info.record_count),
         (RunStatus::Paused, None) | (_, Some(_)) => None,
-        (_, None) => Some(records.len()),
+        (_, None) => Some(info.record_count),
     }
     .ok_or_else(|| {
         JournalError::Corrupt(format!(
@@ -810,13 +800,7 @@ fn resolve_fork_point(
             occurrence,
         } => {
             let target = (*occurrence).max(1);
-            let found = find_section_event(
-                records,
-                "section_started",
-                section,
-                task_id.as_deref(),
-                target,
-            );
+            let found = history.section("section_started", section, task_id.as_deref(), target)?;
             found.ok_or_else(|| JournalError::ForkPointNotFound {
                 run: run_id,
                 detail: format_missing_section("before", section, task_id.as_deref(), target),
@@ -828,13 +812,7 @@ fn resolve_fork_point(
             occurrence,
         } => {
             let target = (*occurrence).max(1);
-            let found = find_section_event(
-                records,
-                "section_finished",
-                section,
-                task_id.as_deref(),
-                target,
-            );
+            let found = history.section("section_finished", section, task_id.as_deref(), target)?;
             found
                 .map(|index| index + 1)
                 .ok_or_else(|| JournalError::ForkPointNotFound {
@@ -843,36 +821,6 @@ fn resolve_fork_point(
                 })
         }
     }
-}
-
-fn find_section_event(
-    records: &[Stored],
-    event_kind: &str,
-    section: &str,
-    task_id: Option<&str>,
-    target_occurrence: usize,
-) -> Option<usize> {
-    let mut seen = 0usize;
-    for (index, stored) in records.iter().enumerate() {
-        let record = &stored.record;
-        if record.kind != RecordKind::Event {
-            continue;
-        }
-        if let Some(expected_task) = task_id
-            && record.task_id != expected_task
-        {
-            continue;
-        }
-        if record.payload.get("kind").and_then(Value::as_str) == Some(event_kind)
-            && record.payload.get("section").and_then(Value::as_str) == Some(section)
-        {
-            seen += 1;
-            if seen == target_occurrence {
-                return Some(index);
-            }
-        }
-    }
-    None
 }
 
 fn format_missing_section(

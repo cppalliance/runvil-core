@@ -4,7 +4,11 @@ The Host defines the meaning of a fact. Prompt replay requires typed answers and
 
 A prompt fork can finish while its parent remains interrupted. A fresh recording checks every open row, and automatic abandonment rechecks the sole candidate under the writer lease. Explicit recovery selects a run by identity.
 
-Prompt preflight selects launch metadata, sources, winning Packs, records and stops together. Resume and fork check that selection again before writing, including the suffix because it can determine a section cutoff. Counts alone miss edits. A replayed call or render can affect sibling Packs of the same Plugin, even on failure. The Host decides whether the current implementation can reconstruct that state using winning Pack identities. Numeric installation positions only group Packs within one recording.
+Fork preparation selects setup, sources and history in one snapshot. It reads the chosen prefix and only what it needs to locate and check the cutoff. A missing section can require searching all events. An unsafe cut can require reading ahead to the next safe point or the clean end. A partial read cannot verify the discarded history.
+
+The Host prepares the prompt between writer leases. Finished runs are immutable. For unfinished runs, fork and resume compare the original run information, manifest metadata and last local stop position and ordinal when writing begins. A second stop at the same position can change replay without adding a record. A stale selection fails before live work so the Host can select again and rebuild setup.
+
+A replayed call or render can affect sibling Packs of the same Plugin, even on failure. The Host decides whether the current implementation can reconstruct that state using winning Pack identities. Numeric installation positions only group Packs within one recording.
 
 File commits acknowledge after SQLite synchronizes the WAL at FULL. This costs a sync per barrier, so a Host can group adjacent facts that become visible together. Combining an intent with its later outcome would lose the evidence needed after a crash. A checkpoint can remain busy after commit and must never cause an external retry.
 

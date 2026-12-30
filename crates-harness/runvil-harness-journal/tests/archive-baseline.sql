@@ -1,6 +1,6 @@
 /* Fixed seed and normalized wall times. Run 2 inherits records 0 through 9. */
 PRAGMA application_id = 0x5256484A;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 CREATE TABLE runs (
     run_id           INTEGER PRIMARY KEY,
     prompt           TEXT    NOT NULL,

@@ -135,33 +135,9 @@ impl Db {
 
     pub(super) fn read_manifest(tx: &Connection, run: i64) -> Result<Option<Value>, JournalError> {
         let finished = ended(tx, run)?;
-        let Some((metadata, count)) = tx
-            .query_row(
-                "SELECT metadata, source_count FROM run_manifests WHERE run_id = ?1",
-                [run],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?
-        else {
+        let Some((mut manifest, _)) = Self::read_setup(tx, run)? else {
             return Ok(None);
         };
-        let mut fields: Map<String, Value> = serde_json::from_str(&metadata)?;
-        let mut sources = Map::new();
-        {
-            let mut stmt =
-                tx.prepare("SELECT name, source FROM run_sources WHERE run_id = ?1 ORDER BY name")?;
-            let mut rows = stmt.query([run])?;
-            while let Some(row) = rows.next()? {
-                sources.insert(row.get(0)?, Value::String(row.get(1)?));
-            }
-        }
-        if sql_size(sources.len())? != count || fields.contains_key("sources") {
-            return Err(JournalError::Corrupt(format!(
-                "inconsistent sources for run {run}"
-            )));
-        }
-        fields.insert("sources".to_owned(), Value::Object(sources));
-        validate_manifest(&fields)?;
         if finished {
             let (unread, failure, unavailable) = tx
                 .query_row(
@@ -178,24 +154,63 @@ impl Db {
                 )
                 .optional()?
                 .ok_or_else(|| missing_snapshot(run))?;
-            fields.insert(
-                "unread".to_owned(),
-                Value::from(serde_json::from_str::<Vec<String>>(&unread)?),
-            );
-            fields.insert(
-                "failure".to_owned(),
-                failure
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?
-                    .unwrap_or(Value::Null),
-            );
-            fields.insert(
-                "vfs_unavailable".to_owned(),
-                Value::from(serde_json::from_str::<Vec<String>>(&unavailable)?),
-            );
+            #[cfg(test)]
+            super::history::VISITS.with_borrow_mut(|v| {
+                v.final_bytes +=
+                    unread.len() + failure.as_ref().map_or(0, String::len) + unavailable.len();
+            });
+            manifest["unread"] = Value::from(serde_json::from_str::<Vec<String>>(&unread)?);
+            manifest["failure"] = failure
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or(Value::Null);
+            manifest["vfs_unavailable"] =
+                Value::from(serde_json::from_str::<Vec<String>>(&unavailable)?);
         }
-        Ok(Some(Value::Object(fields)))
+        Ok(Some(manifest))
+    }
+
+    pub(super) fn metadata(
+        tx: &Connection,
+        run: i64,
+    ) -> Result<Option<(String, i64)>, JournalError> {
+        Ok(tx
+            .query_row(
+                "SELECT metadata, source_count FROM run_manifests WHERE run_id = ?1",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    // Selection needs the original metadata for an open run's freshness
+    // check, but never the parent's final inbox, failure or output files.
+    pub(super) fn read_setup(
+        tx: &Connection,
+        run: i64,
+    ) -> Result<Option<(Value, String)>, JournalError> {
+        let Some((metadata, count)) = Self::metadata(tx, run)? else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        super::history::VISITS.with_borrow_mut(|v| v.metadata_bytes += metadata.len());
+        let mut fields: Map<String, Value> = serde_json::from_str(&metadata)?;
+        let mut sources = Map::new();
+        let mut stmt =
+            tx.prepare("SELECT name, source FROM run_sources WHERE run_id = ?1 ORDER BY name")?;
+        let mut rows = stmt.query([run])?;
+        while let Some(row) = rows.next()? {
+            sources.insert(row.get(0)?, Value::String(row.get(1)?));
+        }
+        if sql_size(sources.len())? != count || fields.contains_key("sources") {
+            return Err(JournalError::Corrupt(format!(
+                "inconsistent sources for run {run}"
+            )));
+        }
+        fields.insert("sources".to_owned(), Value::Object(sources));
+        validate_manifest(&fields)?;
+        Ok(Some((Value::Object(fields), metadata)))
     }
 
     pub(crate) fn end_archive(

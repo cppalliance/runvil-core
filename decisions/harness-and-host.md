@@ -74,7 +74,7 @@ When `session.replay_ready()?` is true, the Host can use `session.setup_deferred
 
 `Journal::resume` replays the original program and appends to its unfinished row. `Journal::fork` records a child and leaves the parent intact. For a fork, parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. At the cutoff, the source of answers changes. A Lua edit that leaves the observed prefix unchanged can therefore affect later work. A zero-record fork runs entirely live and can choose new models.
 
-Each fork shares immutable records and stops before its cutoff and appends only new ones. The cutoff fixes the inherited range even if the parent resumes. Within one snapshot the journal walks the parent chain once, then reads the selected ranges oldest first. This gives callers one ordered history with absolute positions and keeps traversal linear in history size and ancestor depth.
+Each fork shares immutable records and stops before its cutoff and appends only new ones. The cutoff fixes the inherited range even if the parent resumes. The journal reads the selected ancestor ranges oldest first, preserving absolute positions. A model request or timer still pending at a safe cutoff runs live, even if the parent recorded its answer later.
 
 ### The Host chooses progress and approval independently
 
@@ -196,7 +196,7 @@ Persist the first observed cancellation independently of the next event because 
 
 The loop writes a step's events before it starts the step's effects, each effect before its performer starts, and each answer before the run resumes with it. A finished Engine run answers each effect once, including a `Dropped` answer for an effect issued and withdrawn in one step. An interruption can leave requests unanswered. A recorder that returns an error stops its run.
 
-The journal saves the binding, options and actual tool definitions alongside each `Chat` request's message delta. A successful model answer keeps the ordered output the prompt received. Inspection and replay derive the compact answer from that output and check it against the original summary's checksum. This keeps one copy of the reply text in the answer even if the Host displayed a preview twice. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
+The journal saves the binding, options and actual tool definitions alongside each `Chat` request's message delta. A successful model answer keeps one copy of the ordered output the prompt received. Inspection and replay derive the compact answer from that output. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
 
 For a dispatched model call, the answer's `attribution` gives the configured `provider` (or server ID), `requested_model`, optional `reported_model` and status `answered`, `failed` or `dropped`. A request alone identifies neither a dispatch nor a reply. Inherited answers retain their attribution. If the fork inherits only the request, the new answer identifies the actual attempt, which can use a different provider.
 

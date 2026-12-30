@@ -189,7 +189,7 @@ fn a_stop_can_be_excluded_or_replayed_whole() {
 }
 
 #[tokio::test]
-async fn completed_history_must_account_for_pending_effects_even_across_a_cut() {
+async fn only_a_completed_end_requires_answers_to_every_timer() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let records = [
         timer(1),
@@ -214,7 +214,12 @@ async fn completed_history_must_account_for_pending_effects_even_across_a_cut() 
             .unwrap();
         assert_eq!(fork.replayed_prefix_len(), cut);
     }
-    for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(1)] {
+    let pending = journal
+        .fork(truncated, ForkPoint::Record(1), None)
+        .await
+        .unwrap();
+    assert_eq!(pending.replayed_prefix_len(), 1);
+    for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(3)] {
         let error = journal.fork(truncated, point, None).await.unwrap_err();
         assert!(
             matches!(error, JournalError::Corrupt(ref text) if text.contains("missing an answer"))
@@ -530,23 +535,20 @@ fn fork_records_the_request_and_rechecks_even_a_same_size_change() {
         task_id: Some("0.1".into()),
         occurrence: 2,
     };
-    let row = db.run(id).unwrap();
     let manifest = db.manifest(id).unwrap();
-    let snapshot =
-        lineage::Snapshot::new(db.run_info(id).unwrap(), &row, &[], &[], manifest.as_ref())
-            .unwrap();
+    let snapshot = db.select_replay(id, None).unwrap().snapshot;
     let child = lineage::for_fork(manifest, &point, 0);
     assert_eq!(child["actual_cutoff"], 0);
     assert_eq!(
         child["requested_cutoff"],
         json!({"kind":"before_section","section":"Review","task_id":"0.1","occurrence":2})
     );
-    snapshot.validate(&mut db, false).unwrap();
+    snapshot.validate(&db, false).unwrap();
     let mut changed = setup();
     changed["agent"] = json!({"updated": true});
     db.set_manifest(id, &changed).unwrap();
     assert!(matches!(
-        snapshot.validate(&mut db, false),
+        snapshot.validate(&db, false),
         Err(JournalError::Changed(_))
     ));
 }
@@ -561,8 +563,16 @@ async fn a_historical_pause_inside_a_tool_or_its_cancellation_tail_is_unsafe() {
         db.end(id, "paused", "old pause", Some(5)).unwrap();
         RunId::from_raw(id)
     };
-    for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(7)] {
+    for (point, reason) in [
+        (
+            ForkPoint::PauseOrEnd,
+            "unanswered tool call or file operation",
+        ),
+        (ForkPoint::Record(7), "breakpoint cancellation tail"),
+        (ForkPoint::Record(8), "cutoff beyond recorded history"),
+    ] {
         let error = journal.fork(run, point, None).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
         assert!(error.to_string().contains("nearest safe position: 1"));
     }
     assert_eq!(journal.records(run).await.unwrap().len(), 7);

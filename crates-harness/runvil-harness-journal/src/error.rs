@@ -43,8 +43,8 @@ pub enum JournalError {
     /// Another session holds the journal lock.
     #[error("journal: another session writes to this journal")]
     InUse,
-    /// Run changed on disk after being read for resume.
-    #[error("journal: run {0} changed after this session read it, so resume it again")]
+    /// A writer changed the selected run before the session acquired it.
+    #[error("journal: run {0} changed after selection; prepare the fork or resume again")]
     Changed(i64),
     /// Session already began a run.
     #[error("journal: a session begins one run, so start or resume another session")]

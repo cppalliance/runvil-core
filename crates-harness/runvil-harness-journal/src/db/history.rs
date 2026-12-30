@@ -3,9 +3,14 @@
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::Value;
 
-use super::{Db, Stored, checked_chat_payload, record_row, run_info, stop_row};
+use super::{
+    Db, RunRow, SELECT_RUN, Stored, checked_chat_payload, corrupt_stop, record_row, run_info,
+    run_row, stop_row,
+};
 use crate::error::JournalError;
 use crate::inspect::{Materializer, RunInfo, RunRecording};
+use crate::journal::replay::{Boundary, dropped};
+use crate::journal::{self, ForkPoint};
 use runvil_harness::harness::{RecordKind, StopAt};
 
 #[cfg(test)]
@@ -15,6 +20,12 @@ pub(super) struct Visits {
     pub records: usize,
     pub bytes: usize,
     pub stops: usize,
+    pub metadata_bytes: usize,
+    pub final_bytes: usize,
+    pub section_events: usize,
+    pub boundary_probes: usize,
+    pub diagnostic_rows: usize,
+    pub freshness_checks: usize,
 }
 
 #[cfg(test)]
@@ -34,7 +45,7 @@ impl Segment {
     }
 }
 
-pub(super) struct History<'a> {
+pub(crate) struct History<'a> {
     conn: &'a Connection,
     segments: Vec<Segment>,
 }
@@ -77,11 +88,132 @@ impl<'a> History<'a> {
         Ok(Self { conn, segments })
     }
 
-    fn records(&self, expected: usize) -> Result<Vec<Stored>, JournalError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT task_id, task_seq, kind, effect_id, payload, answer, seq
+    fn before(&self, cut: usize) -> Self {
+        let cut = i64::try_from(cut).unwrap_or(i64::MAX);
+        let segments = self
+            .segments
+            .iter()
+            .take_while(|part| part.start < cut)
+            .map(|part| Segment {
+                owner: part.owner,
+                start: part.start,
+                end: part.end.min(cut),
+            })
+            .collect();
+        Self {
+            conn: self.conn,
+            segments,
+        }
+    }
+
+    pub(crate) fn section(
+        &self,
+        kind: &str,
+        section: &str,
+        task: Option<&str>,
+        occurrence: usize,
+    ) -> Result<Option<usize>, JournalError> {
+        let mut stmt = self.conn.prepare_cached(SECTION_EVENTS)?;
+        let mut remaining = occurrence.max(1);
+        for part in &self.segments {
+            let mut rows = stmt.query(params![part.owner, part.start, part.end, task])?;
+            while let Some(row) = rows.next()? {
+                #[cfg(test)]
+                VISITS.with_borrow_mut(|v| v.section_events += 1);
+                if row.get_ref(1)? == rusqlite::types::ValueRef::Text(kind.as_bytes())
+                    && row.get_ref(2)? == rusqlite::types::ValueRef::Text(section.as_bytes())
+                {
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return usize::try_from(row.get::<_, i64>(0)?)
+                            .map(Some)
+                            .map_err(|_| JournalError::Corrupt("invalid section position".into()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Only a dropped answer immediately before the cut needs lookahead.
+    pub(crate) fn splits_drops(&self, cut: usize) -> Result<bool, JournalError> {
+        let seq = i64::try_from(cut).unwrap_or(i64::MAX);
+        let part = self
+            .segments
+            .iter()
+            .find(|part| part.end > seq)
+            .ok_or_else(|| JournalError::Corrupt("missing cutoff position".into()))?;
+        #[cfg(test)]
+        VISITS.with_borrow_mut(|v| v.boundary_probes += 1);
+        Ok(self.conn.query_row(
+            "SELECT kind = 'answer' AND json_extract(payload, '$') IS 'Dropped' AND NOT EXISTS
+                (SELECT 1 FROM stops WHERE run_id = ?1 AND position = ?2)
+             FROM records WHERE run_id = ?1 AND seq = ?2",
+            [part.owner, seq],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// An unsafe cut needs a forward diagnostic. Continue the same safety
+    /// state, streaming compact rows and only the details of file receipts.
+    pub(crate) fn next_safe(
+        &self,
+        cut: usize,
+        end: usize,
+        boundary: &mut Boundary,
+    ) -> Result<Option<usize>, JournalError> {
+        let mut records = self.conn.prepare_cached(
+            "SELECT task_id, task_seq, kind, effect_id, payload,
+                    CASE WHEN kind = 'answer' AND json_type(payload, '$.VfsReceipt') IS NOT NULL
+                         THEN answer END, seq
              FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
         )?;
+        let mut stops = self.conn.prepare_cached(
+            "SELECT position, ordinal, place, dropped FROM stops
+             WHERE run_id = ?1 AND position >= ?2 AND position < ?3 ORDER BY position, ordinal",
+        )?;
+        let mut pos = cut;
+        for part in &self.segments {
+            let start = part.start.max(i64::try_from(cut).unwrap_or(i64::MAX));
+            let limit = part.end.min(i64::try_from(end).unwrap_or(i64::MAX));
+            if start >= limit {
+                continue;
+            }
+            let bounds = [part.owner, start, limit];
+            let mut rows = records.query(bounds)?;
+            let mut notes = stops.query(bounds)?;
+            let mut next = notes.next()?.map(stop_row).transpose()?;
+            while let Some(row) = rows.next()? {
+                #[cfg(test)]
+                VISITS.with_borrow_mut(|v| v.diagnostic_rows += 1);
+                let record = record_row(row, pos)?;
+                let at = u64::try_from(pos).unwrap_or(u64::MAX);
+                let has_stop = next.is_some_and(|note| note.after == at);
+                if pos > cut && boundary.blocked(dropped(&record), has_stop).is_none() {
+                    return Ok(Some(pos));
+                }
+                while let Some(note) = next.filter(|note| note.after == at) {
+                    boundary.stop(note);
+                    next = notes.next()?.map(stop_row).transpose()?;
+                }
+                let answer = row
+                    .get::<_, Option<String>>(5)?
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()?;
+                if boundary.observe(&Stored { record, answer }).is_err() {
+                    return Ok(None);
+                }
+                pos += 1;
+                if boundary.safe_without_lookahead() {
+                    return Ok(Some(pos));
+                }
+            }
+        }
+        Ok((pos == end && pos > cut && boundary.blocked(false, false).is_none()).then_some(pos))
+    }
+
+    fn records(&self, expected: usize) -> Result<Vec<Stored>, JournalError> {
+        let mut stmt = self.conn.prepare_cached(RECORDS)?;
         let mut records = Vec::new();
         for part in &self.segments {
             let mut rows = stmt.query(part.bounds())?;
@@ -224,21 +356,130 @@ impl<'a> History<'a> {
     }
 }
 
-pub(crate) struct ReplayHistory {
+pub(crate) struct Snapshot {
     pub(crate) info: RunInfo,
+    open: Option<OpenRun>,
+}
+
+// Stops and startup changes can commit without appending an execution record.
+// The record tail itself is already part of RunInfo.
+struct OpenRun {
+    metadata: Option<String>,
+    stop: Option<(i64, i64)>,
+}
+
+pub(super) const RECORDS: &str = "SELECT task_id, task_seq, kind, effect_id, payload, answer, seq
+    FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq";
+
+pub(super) const SECTION_EVENTS: &str =
+    "SELECT seq, json_extract(payload, '$.kind'), json_extract(payload, '$.section')
+    FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3
+    AND kind = 'event' AND (?4 IS NULL OR task_id = ?4) ORDER BY seq";
+
+pub(super) const LAST_STOP: &str = "SELECT position, ordinal FROM stops WHERE run_id = ?1
+    ORDER BY position DESC, ordinal DESC LIMIT 1";
+
+fn last_stop(conn: &Connection, run: i64) -> Result<Option<(i64, i64)>, JournalError> {
+    let mut stmt = conn.prepare_cached(LAST_STOP)?;
+    let mut rows = stmt.query([run])?;
+    rows.next()?
+        .map(|row| {
+            Ok((
+                row.get(0).map_err(|err| corrupt_stop("position", &err))?,
+                row.get(1).map_err(|err| corrupt_stop("ordinal", &err))?,
+            ))
+        })
+        .transpose()
+}
+
+impl Snapshot {
+    pub(crate) fn validate(&self, db: &Db, resume: bool) -> Result<(), JournalError> {
+        // Even a finished fork needs its parent identity, but an ended
+        // parent cannot change between selection and writer acquisition.
+        let Some(open) = &self.open else {
+            return Ok(());
+        };
+        let run = self.info.id.get();
+        let mut conn = db.lock_conn();
+        let tx = conn.transaction()?;
+        #[cfg(test)]
+        VISITS.with_borrow_mut(|v| v.freshness_checks += 1);
+        let info = run_info(&tx, run)?;
+        if resume && info.ended_at.is_some() {
+            return Err(JournalError::RunEnded(run));
+        }
+        if self.info != info
+            || open.stop != last_stop(&tx, run)?
+            || open.metadata != Db::metadata(&tx, run)?.map(|(text, _)| text)
+        {
+            return Err(JournalError::Changed(run));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct ReplayHistory {
+    pub(crate) row: RunRow,
+    pub(crate) snapshot: Snapshot,
     pub(crate) records: Vec<Stored>,
     pub(crate) stops: Vec<StopAt>,
     pub(crate) manifest: Option<Value>,
 }
 
 impl Db {
+    #[cfg(test)]
     pub(crate) fn replay_history(&self, run: i64) -> Result<ReplayHistory, JournalError> {
+        self.select_replay(run, Some(&ForkPoint::PauseOrEnd))
+    }
+
+    pub(crate) fn select_replay(
+        &self,
+        run: i64,
+        point: Option<&ForkPoint>,
+    ) -> Result<ReplayHistory, JournalError> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
+        let mut stmt = tx.prepare_cached(SELECT_RUN)?;
+        let row = run_row(
+            stmt.query([run])?
+                .next()?
+                .ok_or(JournalError::UnknownRun(run))?,
+        )?;
+        if point.is_none() && row.ended {
+            return Err(JournalError::RunEnded(run));
+        }
         let info = run_info(&tx, run)?;
-        let manifest = Self::read_manifest(&tx, run)?;
-        let history = History::new(&tx, run, None)?;
-        let records = history.records(info.record_count)?;
+        let (manifest, metadata) = Self::read_setup(&tx, run)?.unzip();
+        journal::replay::validate_inheritance(&info, manifest.as_ref())?;
+        let open = if row.ended {
+            None
+        } else {
+            Some(OpenRun {
+                metadata,
+                stop: last_stop(&tx, run)?,
+            })
+        };
+        let restart = matches!(point, Some(ForkPoint::Record(0)));
+        let history = History::new(&tx, run, restart.then_some(0))?;
+        let total = info.record_count;
+        let cut = point
+            .map(|p| journal::resolve_fork_point(&info, &history, p))
+            .transpose()?;
+        let clean = info
+            .paused_at_seq
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(total)
+            .min(total);
+        let limit = cut.map_or(total, |n| n.min(clean));
+        let full = limit == total && !restart;
+        let prefix;
+        let selected = if full {
+            &history
+        } else {
+            prefix = history.before(limit);
+            &prefix
+        };
+        let records = selected.records(limit)?;
         let stop_count = tx
             .query_row(
                 "SELECT stop_count FROM run_snapshots WHERE run_id = ?1",
@@ -246,9 +487,16 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        let stops = history.stops(stop_count)?;
+        if row.ended && manifest.is_some() && stop_count.is_none() {
+            return Err(JournalError::Corrupt(format!(
+                "missing final snapshot for run {run}"
+            )));
+        }
+        let stops = selected.stops(stop_count.filter(|&n| full || n == 0))?;
+        journal::replay::check_cut(&row, &records, &stops, cut, Some((&history, total)))?;
         Ok(ReplayHistory {
-            info,
+            row,
+            snapshot: Snapshot { info, open },
             records,
             stops,
             manifest,

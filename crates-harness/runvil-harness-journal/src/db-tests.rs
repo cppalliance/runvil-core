@@ -7,6 +7,7 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use runvil_context::InferenceResponse;
 use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
 use rusqlite::{Connection, MAIN_DB, backup::NO_PROGRESS};
@@ -14,6 +15,9 @@ use serde_json::{Value, json};
 
 use super::{Db, JournalError, Launch, RunSeed};
 use crate::inspect::{MaterializedFiles, RunStatus};
+
+#[path = "db/fork_tests.rs"]
+mod forks;
 
 #[test]
 fn inspection_times_a_fork_separately_from_its_replay_clock() {
@@ -60,15 +64,15 @@ fn only_creation_initializes_an_empty_unmarked_schema() {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!((app, version), (0x5256_484A, 1));
+    assert_eq!((app, version), (0x5256_484A, 2));
 }
 
 #[test]
 fn marked_or_nonempty_databases_are_never_initialized() {
     for sql in [
         "PRAGMA application_id = 0x5256484A",
-        "PRAGMA user_version = 1",
-        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 1",
+        "PRAGMA user_version = 2",
+        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 2",
         "CREATE VIEW other AS SELECT 1",
     ] {
         let dir = TempDir::new("marked");
@@ -88,8 +92,10 @@ fn secondary_writer_rechecks_the_file_format() {
     let db = Db::open(&dir.db_path()).unwrap();
     for sql in [
         "PRAGMA application_id = 0",
-        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 2",
-        "PRAGMA user_version = 1; ALTER TABLE runs DROP COLUMN wall_started_at",
+        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 0",
+        "PRAGMA user_version = 1",
+        "PRAGMA user_version = 3",
+        "PRAGMA user_version = 2; ALTER TABLE runs DROP COLUMN wall_started_at",
     ] {
         db.lock_conn().execute_batch(sql).unwrap();
         assert!(
@@ -189,14 +195,9 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
     )
 }
 
-#[test]
-fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
-    use runvil_context::InferenceResponse;
+fn chat_record(reply: InferenceResponse) -> (Record, Value) {
     use runvil_harness::effect::EffectAnswer;
 
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    let reply = InferenceResponse::text("test", "$500, then another $500").unwrap();
     let model = Box::new(runvil_types::ModelDescriptor::new(
         runvil_types::ModelId::new("test", "test").unwrap(),
         "test",
@@ -204,7 +205,10 @@ fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
         None,
     ));
     let result = EffectAnswer::Chat(Ok((Box::new(reply), model)));
-    let detail = crate::history_codec::answer(&result, None).unwrap();
+    let mut detail = crate::history_codec::answer(&result, None)
+        .unwrap()
+        .unwrap();
+    detail["attribution"] = json!({"provider":"test","reported_model":"deployment"});
     let record = Record {
         task_id: "0".to_owned(),
         task_seq: 1,
@@ -212,24 +216,110 @@ fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
         effect_id: Some(1),
         payload: result.record(),
     };
-    db.append(run, 0, &record, detail.as_ref()).unwrap();
-    let payload: String = db
-        .lock_conn()
-        .query_row("SELECT payload FROM records", [], |row| row.get(0))
-        .unwrap();
-    assert!(!payload.contains("$500"));
-    let restored = db.records(run).unwrap().remove(0);
-    assert_eq!(restored.record.payload, record.payload);
-    assert_eq!(restored.answer, detail);
-    // A plausible but changed answer still decodes. The independent check
-    // made from the original summary must reject it.
+    (record, detail)
+}
+
+#[test]
+fn reopening_derives_chat_summaries_from_one_ordered_answer() {
+    use runvil_types::{InferenceMetrics, TokenUsage, ToolCall};
+
+    let text = InferenceResponse::text("test", "$500, then another $500").unwrap();
+    let calls = InferenceResponse::tool_calls(
+        "test",
+        vec![
+            ToolCall::from_parts("second", "read", json!({"path":"a"})).unwrap(),
+            ToolCall::from_parts("first", "read", json!({"path":"b"})).unwrap(),
+        ],
+    )
+    .unwrap();
+    let signed = serde_json::from_str::<InferenceResponse>(include_str!(
+        "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .unwrap()
+    .with_metrics(InferenceMetrics::new().with_usage(Some(TokenUsage::new(7, 3, 10))))
+    .with_metadata_diagnostics(vec!["notice".into()]);
+    for (reply, unique) in [
+        (text, "$500, then another $500"),
+        (calls, "second"),
+        (signed, "sig-A"),
+    ] {
+        let dir = TempDir::new("chat");
+        let path = dir.db_path();
+        let mut db = Db::open(&path).unwrap();
+        let run = start(&mut db, &manifest(), None).unwrap();
+        let (record, detail) = chat_record(reply);
+        db.append(run, 0, &record, Some(&detail)).unwrap();
+        drop(db);
+
+        let db = Db::open_read_only(&path).unwrap().unwrap();
+        let (payload, answer): (String, String) = db
+            .lock_conn()
+            .query_row("SELECT payload, answer FROM records", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(payload, r#"{"Chat":{"Ok":null}}"#);
+        assert_eq!(answer.matches(unique).count(), 1);
+        let restored = db.records(run).unwrap().remove(0);
+        assert_eq!(restored.record.payload, record.payload);
+        assert_eq!(restored.answer, Some(detail));
+        assert_eq!(
+            crate::history_codec::restore(&restored).unwrap().record(),
+            record.payload
+        );
+    }
+}
+
+#[test]
+fn a_valid_changed_reply_and_label_determine_the_read_summary() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let run = start(&mut db, &manifest(), None).unwrap();
+    let (record, detail) = chat_record(InferenceResponse::text("test", "$500").unwrap());
+    db.append(run, 0, &record, Some(&detail)).unwrap();
     db.lock_conn()
         .execute(
-            "UPDATE records SET answer = json_replace(answer, '$.Ok.output[0].blocks[0].text', '$501')",
+            "UPDATE records SET answer = json_replace(answer,
+             '$.Ok.output[0].blocks[0].text', '$501', '$.Ok.model', 'renamed')",
             [],
         )
         .unwrap();
-    assert!(matches!(db.records(run), Err(JournalError::Corrupt(_))));
+    let (expected, detail) = chat_record(InferenceResponse::text("renamed", "$501").unwrap());
+    let restored = db.records(run).unwrap().remove(0);
+    assert_eq!(restored.record.payload, expected.payload);
+    assert_eq!(restored.answer, Some(detail));
+}
+
+#[test]
+fn chat_success_requires_the_exact_marker_and_a_typed_success() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let run = start(&mut db, &manifest(), None).unwrap();
+    let (record, detail) = chat_record(InferenceResponse::text("test", "ok").unwrap());
+    db.append(run, 0, &record, Some(&detail)).unwrap();
+    let marker = json!({"Chat":{"Ok":null}});
+    let mut malformed = detail.clone();
+    malformed["Ok"]["output"] = json!([]);
+    let failure = crate::answer::of_chat(&Err(runvil_types::Error::new(
+        runvil_types::ErrorCode::Unavailable,
+        "busy",
+        "busy",
+    )))
+    .unwrap();
+    for (payload, answer) in [
+        (&record.payload, Some(&detail)),
+        (&json!({"Chat":{"Ok":null,"Err":null}}), Some(&detail)),
+        (&marker, None),
+        (&marker, Some(&malformed)),
+        (&marker, Some(&json!({"Ok":"Unit"}))),
+        (&marker, Some(&failure)),
+    ] {
+        db.lock_conn()
+            .execute(
+                "UPDATE records SET payload = ?1, answer = ?2",
+                [Some(payload.to_string()), answer.map(Value::to_string)],
+            )
+            .unwrap();
+        assert!(matches!(db.records(run), Err(JournalError::Corrupt(_))));
+    }
 }
 
 fn file_pair(db: &mut Db, run: i64, store: Option<&str>, op: &Value) {
@@ -473,10 +563,38 @@ fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() 
     db.lock_conn()
         .execute("DELETE FROM stops WHERE run_id = ?1", [run])
         .unwrap();
-    assert!(matches!(
-        db.replay_history(run),
-        Err(JournalError::Corrupt(message)) if message.contains("expected 1 stops, found 0")
-    ));
+    // The missing stop at 13 is outside the clean pause at 12.
+    let selected = db.replay_history(run).unwrap();
+    assert_eq!(selected.records.len(), 12);
+    assert!(selected.stops.is_empty());
+}
+
+#[test]
+fn full_selection_checks_terminal_stops_before_the_fork_excludes_them() {
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let run = start(&mut db, &manifest(), None).unwrap();
+    write(&mut db, run, "0", "saved", "bytes");
+    for check in 1..=2 {
+        db.stop(
+            run,
+            StopAt {
+                after: 2,
+                check,
+                at: StopCheck::Waiting,
+                reached: 0,
+            },
+        )
+        .unwrap();
+    }
+    db.end(run, "completed", "ok", None).unwrap();
+    assert_eq!(db.replay_history(run).unwrap().stops.len(), 2);
+    db.lock_conn()
+        .execute("DELETE FROM stops WHERE run_id=?1 AND ordinal=2", [run])
+        .unwrap();
+    assert!(
+        matches!(db.replay_history(run), Err(JournalError::Corrupt(message))
+        if message.contains("expected 2 stops, found 1"))
+    );
 }
 
 #[tokio::test]
@@ -544,8 +662,8 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     assert!(archive.get("record_count").is_none());
     assert!(archive.get("stop_count").is_none());
 
-    // Both remaining histories are contiguous and every remaining effect
-    // has an answer. Even an explicit zero cutoff must validate the parent.
+    // A full replay must not treat a truncated parent as a shorter run.
+    // An explicit restart intentionally excludes every saved answer.
     for keep in [2_usize, 0] {
         db.lock_conn()
             .execute(
@@ -554,14 +672,20 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
             )
             .unwrap();
         assert_eq!(db.count(run).unwrap().0, keep);
-        for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(0)] {
-            let error = journal.fork(parent, point, None).await.unwrap_err();
-            assert!(
-                matches!(error, JournalError::Corrupt(ref message)
-                if message.contains(&format!("expected 6 records, found {keep}"))),
-                "{error:?}"
-            );
-        }
+        let error = journal
+            .fork(parent, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, JournalError::Corrupt(ref message)
+            if message.contains(&format!("expected 6 records, found {keep}"))),
+            "{error:?}"
+        );
+        let restart = journal
+            .fork(parent, ForkPoint::Record(0), None)
+            .await
+            .unwrap();
+        assert_eq!(restart.replayed_prefix_len(), 0);
         assert_eq!(journal.runs().await.unwrap().len(), 1);
     }
     assert!(db.checkpoint().unwrap());
@@ -907,13 +1031,25 @@ fn history_visits_each_ancestor_and_selected_row_once() {
         let history = db.replay_history(parent).unwrap();
         assert_eq!(history.records.len(), rows);
         assert_eq!(history.stops.len(), stops);
+        let visits = VISITS.take();
+        assert!(visits.metadata_bytes > 0);
         assert_eq!(
-            VISITS.take(),
+            visits,
             Visits {
                 ancestors: depth,
                 records: rows,
                 stops,
                 bytes: rows * event.payload.to_string().len(),
+                metadata_bytes: visits.metadata_bytes,
+                ..Visits::default()
+            }
+        );
+        history.snapshot.validate(&db, false).unwrap();
+        assert_eq!(
+            VISITS.take(),
+            Visits {
+                freshness_checks: 1,
+                ..Visits::default()
             }
         );
         assert_eq!(db.count(parent).unwrap(), (0, 0));

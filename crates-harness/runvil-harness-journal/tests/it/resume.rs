@@ -1488,7 +1488,7 @@ async fn a_resumed_session_holds_its_journal_from_its_runs_start_and_only_as_it_
         (
             Ok(false),
             Err(format!(
-                "the run could not be recorded: the run recorder failed: journal: run {} changed after this session read it, so resume it again",
+                "the run could not be recorded: the run recorder failed: journal: run {} changed after selection; prepare the fork or resume again",
                 run.get()
             ))
         )
@@ -1524,7 +1524,7 @@ async fn a_resumed_session_is_stale_if_the_launch_label_changed_after_it_read_th
         (changed, refused),
         (
             1,
-            Err("the run could not be recorded: the run recorder failed: journal: run 1 changed after this session read it, so resume it again".to_owned())
+            Err("the run could not be recorded: the run recorder failed: journal: run 1 changed after selection; prepare the fork or resume again".to_owned())
         )
     );
     drop(journal_again);

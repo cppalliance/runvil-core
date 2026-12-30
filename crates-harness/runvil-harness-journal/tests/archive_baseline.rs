@@ -174,7 +174,7 @@ async fn reopening_a_fork_requires_its_cutoff_commit_and_keeps_the_boundary_on_r
 
 #[tokio::test]
 async fn incompatible_versions_report_expected_and_found_without_writes() {
-    for version in [-1, 0, 2] {
+    for version in [-1, 0, 1, 3] {
         let path = fixture("version", &format!("PRAGMA user_version = {version}"));
         let before = fs::read(&path).unwrap();
         for error in [
@@ -185,10 +185,12 @@ async fn incompatible_versions_report_expected_and_found_without_writes() {
             let JournalError::Corrupt(message) = error else {
                 panic!("expected a format error, got {error}");
             };
-            assert!(message.contains("user_version 1"), "{message}");
-            assert!(
-                message.contains(&format!("user_version {version}")),
-                "{message}"
+            assert_eq!(
+                message,
+                format!(
+                    "expected Harness journal application_id 0x5256484A, user_version 2; \
+                     found application_id 0x5256484A, user_version {version}"
+                )
             );
         }
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -267,36 +269,118 @@ async fn parent_progress_after_selection_refuses_child_publication() {
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+async fn assert_selection_refused(journal: &Journal, id: RunId, session: Session, reason: &str) {
+    let (entry, sources) = journal.prompt_sources(id).await.unwrap().unwrap();
+    let host = Host::builder(Arc::new(PromptSet::new())).build();
+    let prompt = host.parse_with(&sources, &entry).unwrap();
+    let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+    let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
+    assert_eq!(error.code.tag(), "recorder_failed");
+    assert!(error.message.contains(reason), "{error}");
+}
+
 #[tokio::test]
-async fn same_length_record_edit_invalidates_resume_and_fork_before_begin() {
-    let path = fixture("stale", include_str!("archive-interrupted.sql"));
+async fn setup_stops_and_cancellation_each_invalidate_resume_and_zero_cut_fork() {
+    let path = fixture("controls", include_str!("archive-interrupted.sql"));
+    let journal = Journal::open(&path).await.unwrap();
+    let id = RunId::from_raw(1);
+    let before = journal.runs().await.unwrap();
+    // Reselect between writes so even the second stop must invalidate both sessions.
+    for change in [
+        "UPDATE run_manifests SET metadata=json_set(metadata, '$.agent', json_object('updated', 1))
+         WHERE run_id=1",
+        "INSERT INTO stops VALUES (1, 10, 1, 'after_step', 0)",
+        "INSERT INTO stops VALUES (1, 10, 2, 'after_step', 0)",
+        "UPDATE run_manifests SET metadata=json_set(metadata, '$.cancel',
+             json_object('after', 10, 'checks_done', 2, 'at', 'after_step')) WHERE run_id=1",
+    ] {
+        let resume = journal.resume(id).await.unwrap();
+        let fork = journal.fork(id, ForkPoint::Record(0), None).await.unwrap();
+        let writes = Connection::open(&path)
+            .unwrap()
+            .execute(change, [])
+            .unwrap();
+        assert_eq!(writes, 1, "{change}");
+        let saved = journal.manifest(id).await.unwrap();
+        for session in [resume, fork] {
+            assert_selection_refused(&journal, id, session, "changed").await;
+        }
+        assert_eq!(journal.runs().await.unwrap(), before, "{change}");
+        assert_eq!(journal.manifest(id).await.unwrap(), saved, "{change}");
+    }
+
+    let retry = journal.fork(id, ForkPoint::Record(0), None).await.unwrap();
+    let report = replay(&journal, id, retry).await;
+    assert_eq!(report.result.unwrap(), "done");
+    let child = journal.run_info(report.run_id).await.unwrap();
+    assert_eq!(child.parent_run_id, Some(id));
+    assert_eq!(child.replayed_records, 0);
+    drop(journal);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn abandonment_refuses_pending_resume_as_ended_and_fork_as_changed() {
+    let path = fixture("abandon", include_str!("archive-interrupted.sql"));
     let journal = Journal::open(&path).await.unwrap();
     let id = RunId::from_raw(1);
     let resume = journal.resume(id).await.unwrap();
+    let fork = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
+    journal.abandon(id, "interrupted").await.unwrap();
+
+    assert_selection_refused(&journal, id, resume, "has ended").await;
+    assert_selection_refused(&journal, id, fork, "changed").await;
+    assert_eq!(journal.runs().await.unwrap().len(), 1);
+    assert_eq!(
+        journal.run_info(id).await.unwrap().status,
+        RunStatus::Failed
+    );
+    drop(journal);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn ancestor_growth_preserves_child_fork_and_unrelated_writes_preserve_resume() {
+    let path = fixture("ancestor", include_str!("archive-interrupted.sql"));
+    let journal = Journal::open(&path).await.unwrap();
+    let parent = RunId::from_raw(1);
     let fork = journal
-        .prepare_fork(id, ForkPoint::Record(0))
+        .fork(parent, ForkPoint::PauseOrEnd, None)
         .await
         .unwrap();
-    let (entry, sources) = journal.prompt_sources(id).await.unwrap().unwrap();
-    let conn = Connection::open(&path).unwrap();
-    assert_eq!(
-        conn.execute(
-            "UPDATE records SET task_id='1' WHERE seq=9 AND task_id='0'",
-            []
+    let child = replay(&journal, parent, fork).await;
+    assert_eq!(child.result.unwrap(), "done");
+    let grandchild = journal
+        .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let restart = journal
+        .fork(parent, ForkPoint::Record(0), None)
+        .await
+        .unwrap();
+
+    // Append the next event beyond the child's inherited range, leaving the parent open.
+    let appended = Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO records SELECT 1, seq, task_id, task_seq, kind, effect_id, payload, answer
+             FROM records WHERE run_id=?1 AND seq=10",
+            [child.run_id.get()],
         )
-        .unwrap(),
-        1
-    );
-    drop(conn);
-    for session in [resume, fork.session(None)] {
-        let host = Host::builder(Arc::new(PromptSet::new())).build();
-        let prompt = host.parse_with(&sources, &entry).unwrap();
-        let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
-        let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
-        assert!(error.to_string().contains("changed"), "{error:?}");
-    }
-    assert_eq!(journal.runs().await.unwrap().len(), 1);
-    assert_eq!(journal.unfinished().await.unwrap().unwrap().0, id);
+        .unwrap();
+    assert_eq!(appended, 1);
+    assert_selection_refused(&journal, parent, restart, "changed").await;
+
+    let resume = journal.resume(parent).await.unwrap();
+    assert_eq!(resume.replayed_prefix_len(), 11);
+    let copy = replay(&journal, child.run_id, grandchild).await;
+    assert_eq!(copy.result.unwrap(), "done");
+    let info = journal.run_info(copy.run_id).await.unwrap();
+    assert_eq!(info.parent_run_id, Some(child.run_id));
+    assert_eq!(info.replayed_records, 17);
+    let report = replay(&journal, parent, resume).await;
+    assert_eq!(report.run_id, parent);
+    assert_eq!(report.result.unwrap(), "done");
     drop(journal);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

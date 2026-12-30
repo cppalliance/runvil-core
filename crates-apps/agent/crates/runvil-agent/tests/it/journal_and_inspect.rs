@@ -138,7 +138,8 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
             .env("RUNVIL_INCLUDE_DIRS", temp.path().join("missing"));
         cmd
     };
-    let suffix = ["--until-before", "Step4"];
+    // The archived prompt must reuse Step1 and run the remaining three steps live.
+    let suffix = ["--until-before", "Step2"];
     let missing = replay()
         .args(suffix)
         .args(["--error-format", "json"])
@@ -149,10 +150,10 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
     assert_eq!(error["code"], "provider.config", "{error}");
     let failed = inspect_rounds(temp.path(), "2", &["--usage"]);
     assert_eq!(failed["run"]["status"], "failed");
-    assert_eq!(failed["usage"]["replayed_calls"], 3);
+    assert_eq!(failed["usage"]["replayed_calls"], 1);
     let rounds = failed["rounds"]["records"].as_array().unwrap();
-    assert_eq!(rounds.len(), 4);
-    assert!(rounds[3].get("attribution").is_none());
+    assert_eq!(rounds.len(), 2);
+    assert!(rounds[1].get("attribution").is_none());
     assert_eq!((server.chat_count(), other.chat_count()), (4, 0));
 
     let child = replay()
@@ -163,11 +164,23 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
     assert!(child.status.success(), "{child:?}");
     assert_eq!(
         child.stdout,
-        b"llm-1:p1|llm-2:p2:llm-1:p1|llm-3:p3-old:llm-2:p2:llm-1:p1|llm-1:p4:llm-3:p3-old:llm-2:p2:llm-1:p1\n"
+        b"llm-1:p1|llm-1:p2:llm-1:p1|llm-2:p3-old:llm-1:p2:llm-1:p1|llm-3:p4:llm-2:p3-old:llm-1:p2:llm-1:p1\n"
     );
-    let current = inspect_rounds(temp.path(), "3", &[]);
+    let current = inspect_rounds(temp.path(), "3", &["--events", "--usage"]);
     assert_eq!(current["run"]["model"], "openai/mock-model");
-    assert_eq!((server.chat_count(), other.chat_count()), (4, 1));
+    assert_eq!(current["run"]["parent_run_id"], 1);
+    let step2 = current["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| {
+            event["payload"]["kind"] == "section_started" && event["payload"]["section"] == "Step2"
+        })
+        .unwrap();
+    assert_eq!(current["run"]["replayed_records"], step2["seq"]);
+    assert_eq!(current["usage"]["replayed_calls"], 1);
+    assert_eq!(current["usage"]["live_calls"], 3);
+    assert_eq!((server.chat_count(), other.chat_count()), (4, 3));
 
     fs::write(temp.path().join("credentials.vault.toml"), "[").unwrap();
     for selection in [
@@ -178,7 +191,7 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
         let copied = replay().args(selection).output().unwrap();
         assert!(copied.status.success(), "{copied:?}");
         assert_eq!(copied.stdout, parent.stdout);
-        assert_eq!((server.chat_count(), other.chat_count()), (4, 1));
+        assert_eq!((server.chat_count(), other.chat_count()), (4, 3));
     }
     server.stop();
     other.stop();

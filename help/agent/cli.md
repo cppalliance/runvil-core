@@ -36,7 +36,7 @@ For lost replies generate and save a private random UUID **before** submission, 
 
 Use the returned IDs and paths. The daemon requires an explicit journal for `runs`, `inspect`, `replay` and `export`. Local commands default to `RUNVIL_JOURNAL`, then `.runvil/journal.db` when recording is required. An ordinary run records only when configured or requested. A `:memory:` journal lasts one execution.
 
-The journal format version must match exactly, even for inspection. Runvil leaves incompatible files unchanged. Choose a new journal path to start fresh.
+Runvil requires journal format 2, even for inspection. It leaves incompatible files unchanged. Use a matching Runvil binary to inspect a format 1 journal or choose a new journal path to start fresh.
 
 ```sh
 runvil hello.md --input Ada --offline --journal runs.db --stop-after Prepare
@@ -52,7 +52,9 @@ Use `run.paused_at_seq` as `--at N` to exclude cleanup. At 16 you see records 0 
 
 Replay forks a child in a writable journal. Omit `--prompt` to reuse archived sources and input. Supply it even for in-place edits. Lua restarts and checks the recorded prefix. Mismatches stop replay. The default cutoff is the parent's clean pause or end. `--until-record 0` repeats **all** work, including writes.
 
-The child shares the verified records and stops before the cutoff. Inspection and usage include that history. At `--until-record 16`, the first new record is 16. If replay stops before it verifies the full prefix, retry from the parent.
+With `--until-record 16`, replay checks the cutoff and loads details only for records 0 through 15 if the cutoff is safe. The child shares those records and earlier stops. Inspection and usage include that history. The first new record is 16.
+
+Runvil checks for changes to an unfinished parent before creating a child. If it reports a change or replay stops before verifying the prefix, retry from the same parent ID.
 
 Local shortcuts `runvil continue 1`, `runvil step 1` and `runvil step 1 --effect` continue, step a section or step an effect. Repeat custom journal paths and follow each child ID. See `runvil doc replay` for named stops and task filters.
 

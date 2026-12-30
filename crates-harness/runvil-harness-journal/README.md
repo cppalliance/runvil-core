@@ -12,7 +12,7 @@ For RAG, successful mutations rebuild a run-local index. Saved queries remain au
 
 ## Inspect a run
 
-`Journal::open_read_only(path).await?` opens an existing journal for inspection without the original files, a running Host, Plugins or credentials. All opens require an exact format version match. The journal rejects incompatible files without changing them.
+`Journal::open_read_only(path).await?` opens an existing journal for inspection without the original files, a running Host, Plugins or credentials. All opens require journal format 2. For a format 1 file, use a matching binary to inspect it or a new path to record. The journal leaves incompatible files unchanged.
 
 For a report on a running fork, use `journal.recording(id, RecordingOptions::default()).await?`. The run summary and records come from the same database snapshot. Set `end` to limit the records, or request `manifest` and `outputs` in the same read. Use the returned recording's `usage_report` to distinguish inherited answers from new ones.
 
@@ -38,7 +38,11 @@ Protect the database, its side files and exports as user data. Agent configurati
 
 A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. A full replay adds zero records. Positions stay absolute across nested forks, even if an ancestor later appends more work.
 
-When setup depends on archived inputs, select `let fork = journal.prepare_fork(id, point).await?;` first. Read `fork.parent()`, `fork.sources()` and `fork.metadata()` from that selection, then call `fork.session(launch_override)`. Both fork and resume recheck the full recording before writing. A changed parent requires a new selection.
+If `Record(10)` is safe on a 100,000-record run, preparation loads just 10 detailed records. It also reads setup, sources and metadata, follows ancestors and checks the boundary. Starting the fork reuses that history. Resume loads the entire history.
+
+When setup depends on archived inputs, select `let fork = journal.prepare_fork(id, point).await?;` first. Read `fork.parent()`, `fork.sources()` and `fork.metadata()` from that selection, then call `fork.session(launch_override)`.
+
+If an unfinished run changes during setup, `Harness::run` can return `RecorderFailed` with `JournalError::Changed` before creating a child or starting live work. Repeat `prepare_fork` or `resume` and rebuild setup. If resume reports `RunEnded`, fork the finished run instead.
 
 For the original graph, `journal.prompt_sources(id).await?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work. Divergence leaves a resume open and fails a started fork.
 
@@ -60,7 +64,7 @@ A replayed prefix uses saved limits and effect answers. The Harness prepares cur
 
 The journal records the model answer the prompt received: validated output in order, including signed blocks, provider replay data, the stop reason, metrics and diagnostics. The Host handles live previews separately. Network debugging copies stay with the caller. If the stream fails, replay delivers the recorded failure.
 
-Inspection and replay derive each successful model answer's compact summary from that answer. The journal checks the summary against a checksum of the original Engine summary before returning it. Execution events keep their own positions in the run.
+Inspection and replay derive the compact summary from the saved model answer. Execution events keep their own positions in the run.
 
 When `session.replay_ready()?` is true, `session.setup_deferred(services, timer)?` can start replay without opening a broker. A resume can be ready even before the first record if Pack preparation finished. Fresh runs, forks at record zero and runs interrupted before preparation need `Session::setup` with a ready broker for discovery.
 

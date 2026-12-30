@@ -7,11 +7,11 @@ use runvil_harness::harness::{Record, RecordKind, StopAt};
 use runvil_types::{Error, ErrorCode};
 use serde_json::Value;
 
-use crate::db::{RunRow, Stored};
+use crate::db::{History, RunRow, Stored};
 use crate::debug::SafePause;
 use crate::error::JournalError;
 use crate::history_codec;
-use crate::inspect::{RunInfo, RunStatus};
+use crate::inspect::RunInfo;
 
 /// Use the Engine's own traversal, including its handling of aliases, cycles
 /// and unused links. A Host would also check installed Packs, which would
@@ -59,7 +59,7 @@ pub(super) fn source_graph(run: i64, saved: &Value) -> Result<Prompt, JournalErr
 
 /// Check the run we are about to read, even if the caller asks for a fresh
 /// cut at zero. A failed comparison must never look like a successful empty fork.
-pub(super) fn validate_inheritance(
+pub(crate) fn validate_inheritance(
     info: &RunInfo,
     manifest: Option<&Value>,
 ) -> Result<(), JournalError> {
@@ -147,11 +147,9 @@ fn valid_config(config: &Value) -> bool {
 /// live dispatch, so check both identities before constructing the indexes.
 pub(super) fn validate_pairs(
     run: i64,
-    records: &[Stored],
-    cut: usize,
-    status: RunStatus,
+    prefix: &[Stored],
+    completed_end: bool,
 ) -> Result<(), JournalError> {
-    let (prefix, suffix) = records.split_at(cut);
     let mut provenance = HashSet::new();
     // Keep settled ids as None to detect reuse, including after a drop.
     let mut issued = HashMap::<u64, Option<usize>>::new();
@@ -198,22 +196,9 @@ pub(super) fn validate_pairs(
             return Err(invalid("missing or inconsistent answer detail"));
         }
     }
-    if status != RunStatus::Completed || issued.values().all(Option::is_none) {
-        return Ok(());
-    }
-    // An intentional cut can leave a model round in flight. Its later
-    // answer proves the completed parent is intact but isn't replayed.
-    for item in suffix {
-        let record = &item.record;
-        if record.kind == RecordKind::Answer
-            && let Some(id) = record.effect_id
-            && let Some(slot @ Some(_)) = issued.get_mut(&id)
-            && slot.is_some_and(|index| matches_request(&prefix[index].record, record))
-        {
-            *slot = None;
-        }
-    }
-    if let Some(position) = issued.into_values().flatten().min() {
+    // Safe partial cuts can leave work for the child. The parent's later
+    // answer belongs to the discarded suffix.
+    if completed_end && let Some(position) = issued.into_values().flatten().min() {
         return Err(JournalError::Corrupt(format!(
             "completed run {run} is missing an answer for the effect at record {position}"
         )));
@@ -251,13 +236,67 @@ fn matches_request(request: &Record, answer: &Record) -> bool {
     }
 }
 
-/// A fork cuts *before* stops noted at its boundary. Resume must also
-/// account for any note committed immediately before an interruption.
+/// The prefix and the search for the next safe position follow the same
+/// rules. A stop starts a new group even between two dropped answers.
+#[derive(Default)]
+pub(crate) struct Boundary {
+    safe: SafePause,
+    previous_drop: bool,
+}
+
+impl Boundary {
+    pub(crate) fn blocked(&self, dropped: bool, has_stop: bool) -> Option<&'static str> {
+        if self.previous_drop && dropped && !has_stop {
+            Some("between consecutive dropped answers")
+        } else {
+            self.safe.blocked()
+        }
+    }
+
+    pub(crate) fn stop(&mut self, stop: StopAt) {
+        self.safe.stop(stop);
+    }
+
+    pub(crate) fn observe(&mut self, stored: &Stored) -> Result<(), &'static str> {
+        let record = &stored.record;
+        if record.kind == RecordKind::Answer
+            && record.payload.get("VfsReceipt").is_some()
+            && history_codec::restore(stored).is_err()
+        {
+            return Err("missing or inconsistent file receipt detail");
+        }
+        self.previous_drop = dropped(record);
+        self.safe.observe(record);
+        Ok(())
+    }
+
+    pub(crate) fn safe_without_lookahead(&self) -> bool {
+        !self.previous_drop && self.safe.blocked().is_none()
+    }
+}
+
+pub(crate) fn dropped(record: &Record) -> bool {
+    record.kind == RecordKind::Answer && record.payload == "Dropped"
+}
+
+#[cfg(test)]
 pub(super) fn validate_cut(
     row: &RunRow,
     records: &[Stored],
     stops: &[StopAt],
     fork: Option<usize>,
+) -> Result<(), JournalError> {
+    check_cut(row, records, stops, fork, None)
+}
+
+/// A fork cuts before stops at the boundary. Resume must account for notes
+/// committed immediately before an interruption, even after the last record.
+pub(crate) fn check_cut(
+    row: &RunRow,
+    records: &[Stored],
+    stops: &[StopAt],
+    fork: Option<usize>,
+    tail: Option<(&History<'_>, usize)>,
 ) -> Result<(), JournalError> {
     if let Some(stop) = stops.last()
         && usize::try_from(stop.after).map_or(true, |at| at > records.len())
@@ -270,41 +309,42 @@ pub(super) fn validate_cut(
     }
 
     let cut = fork.unwrap_or(records.len());
+    let total = tail.map_or(records.len(), |(_, count)| count);
     let clean = row
         .paused_at_seq
         .and_then(|seq| usize::try_from(seq).ok())
-        .unwrap_or(records.len())
-        .min(records.len());
-    let mut reason = if cut > records.len() {
+        .unwrap_or(total)
+        .min(total);
+    let mut reason = if cut > total {
         "cutoff beyond recorded history"
     } else {
         "breakpoint cancellation tail"
     };
     let mut earlier = 0;
     let mut later = None;
-    let mut boundary = SafePause::default();
+    let mut boundary = Boundary::default();
     let mut stops = stops.iter().peekable();
-    let mut previous_drop = false;
-    let positions = records[..clean].iter().map(Some).chain([None]);
+    let positions = records.iter().take(clean).map(Some).chain([None]);
     for (position, stored) in positions.enumerate() {
-        let before_stop = boundary.blocked();
-        let mut has_stop = false;
+        let has_stop = stops
+            .peek()
+            .is_some_and(|stop| usize::try_from(stop.after) == Ok(position));
+        let next_drop = match (stored, tail) {
+            (Some(item), _) => dropped(&item.record),
+            (None, Some((history, _)))
+                if boundary.previous_drop && position == cut && cut < clean =>
+            {
+                history.splits_drops(cut)?
+            }
+            _ => false,
+        };
+        let mut blocked = boundary.blocked(next_drop, has_stop);
         while let Some(stop) = stops.next_if(|stop| usize::try_from(stop.after) == Ok(position)) {
-            has_stop = true;
             boundary.stop(*stop);
         }
-        let dropped = stored.is_some_and(|item| {
-            item.record.kind == RecordKind::Answer && item.record.payload == "Dropped"
-        });
-        let blocked = if fork.is_none() && position == records.len() {
-            boundary.blocked()
-        } else if previous_drop && dropped && !has_stop {
-            // Cancellation and withdrawal can drop a batch without a stop note.
-            Some("between consecutive dropped answers")
-        } else {
-            before_stop
-        };
-        previous_drop = dropped;
+        if fork.is_none() && position == records.len() {
+            blocked = boundary.blocked(false, false);
+        }
         if let Some(problem) = blocked {
             if position == cut {
                 reason = problem;
@@ -317,18 +357,21 @@ pub(super) fn validate_cut(
             later = Some(position);
             break;
         }
-        let Some(stored) = stored else { break };
-        if stored.record.kind == RecordKind::Answer
-            && stored.record.payload.get("VfsReceipt").is_some()
-            && history_codec::restore(stored).is_err()
-        {
-            // A compact receipt alone cannot confirm the actual file result.
+        let Some(stored) = stored else {
+            if position == cut
+                && cut < clean
+                && let Some((history, _)) = tail
+            {
+                later = history.next_safe(cut, clean, &mut boundary)?;
+            }
+            break;
+        };
+        if let Err(problem) = boundary.observe(stored) {
             if position < cut && cut <= clean {
-                reason = "missing or inconsistent file receipt detail";
+                reason = problem;
             }
             break;
         }
-        boundary.observe(&stored.record);
     }
     let nearest = later.map_or_else(
         || format!("nearest safe position: {earlier}"),

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
     FindTextPrompt, LiveServices, PromptSet, Record, RecordKind, RunId, RunMeta, Timer,
@@ -202,6 +202,58 @@ fn program(name: &str, source: &str, setup: RunSetup) -> Harness {
 
 fn pipeline(setup: RunSetup) -> Harness {
     program("pipe.md", THREE_STEP_PIPELINE, setup)
+}
+
+#[tokio::test]
+async fn cutting_before_the_timer_answer_fires_the_timer_once() {
+    const SOURCE: &str = "---\nname: wait\ndescription: Timer cutoff\nrunvil: 0\n---\n\
+## Main\n\n```lua\n\
+local child = tasks.spawn('../Wait')\n\
+assert(tasks.join_any({child}, {timeout=1}) == nil)\n\
+tasks.cancel(child)\n\
+return 'done'\n```\n\n\
+## Wait\n\n```lua\nreturn tasks.receive()\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let run = |session: Session| {
+        let fired = fired.clone();
+        let setup = session.setup(
+            Arc::new(OfflineBroker),
+            Arc::new(move |_: Duration| {
+                fired.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            }),
+        );
+        program("wait.md", SOURCE, setup)
+    };
+    let parent = run(journal.start(Launch {
+        prompt: "wait.md".into(),
+        args: "{}".into(),
+        model: None,
+    }))
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), "done");
+    assert_eq!(fired.swap(0, Ordering::SeqCst), 1);
+    let rows = journal.records(parent.run_id).await.unwrap();
+    let cut = rows
+        .iter()
+        .position(|r| r.kind == RecordKind::Answer && r.payload == "Timer")
+        .unwrap();
+    let child = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .await
+        .unwrap();
+    let result = run(child).run().await.unwrap();
+    assert_eq!(result.result.unwrap(), "done");
+    assert_eq!(fired.swap(0, Ordering::SeqCst), 1);
+    let fork = journal
+        .fork(result.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    assert_eq!(run(fork).run().await.unwrap().result.unwrap(), "done");
+    assert_eq!(fired.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

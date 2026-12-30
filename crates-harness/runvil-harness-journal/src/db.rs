@@ -1,17 +1,17 @@
 //! SQLite persistence layer backed by `rusqlite` in WAL mode.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use runvil_harness::RunSeed;
+use runvil_harness::effect::EffectAnswer;
 use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
 use rusqlite::{Connection, OpenFlags, Row, Transaction, params};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use crate::error::JournalError;
 use crate::inspect::{RunInfo, RunStatus};
@@ -20,8 +20,7 @@ use crate::{answer, history_codec};
 
 mod archive;
 mod history;
-use history::History;
-pub(crate) use history::ReplayHistory;
+pub(crate) use history::{History, ReplayHistory, Snapshot};
 
 pub(crate) struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -142,7 +141,7 @@ impl Db {
     ) -> Result<(), JournalError> {
         let payload =
             if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
-                serde_json::to_string(&checked_summary(&record.payload)?)?
+                serde_json::to_string(&chat_success_marker())?
             } else {
                 serde_json::to_string(&record.payload)?
             };
@@ -417,7 +416,7 @@ fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalE
 }
 
 const APPLICATION_ID: i32 = 0x5256_484A;
-const USER_VERSION: i32 = 1;
+const USER_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE runs (
@@ -581,35 +580,25 @@ fn history_counts(conn: &Connection, run: i64) -> Result<(i64, i64), JournalErro
     )?)
 }
 
-// The Engine produces the summary independently of the recorded detail.
-// Keep that check without repeating the answer text. As in matches_payload,
-// the deployment label is informational.
-fn checked_summary(payload: &Value) -> Result<Value, JournalError> {
-    let summary = &payload["Chat"]["Ok"];
-    let fields = (
-        &summary["finish_reason"],
-        &summary["reply"],
-        &summary["tool_calls"],
-    );
-    let mut check = String::with_capacity(64);
-    for byte in Sha256::digest(serde_json::to_vec(&fields)?) {
-        let _ = write!(check, "{byte:02x}");
-    }
-    Ok(json!({"Chat":{"Ok":check}}))
+// Store the ordered response once. Detailed reads ask the Engine for its summary.
+fn chat_success_marker() -> Value {
+    json!({"Chat":{"Ok":null}})
 }
 
 fn checked_chat_payload(
-    check: &Value,
+    marker: &Value,
     detail: Option<&Value>,
     seq: usize,
 ) -> Result<Value, JournalError> {
     let corrupt = || JournalError::Corrupt(format!("inconsistent model answer at record {seq}"));
-    let saved = history_codec::semantic_detail(detail.ok_or_else(corrupt)?);
-    let payload = answer::chat(&saved).map_err(|_| corrupt())?.record();
-    if payload.pointer("/Chat/Ok").is_none() || check != &checked_summary(&payload)? {
+    if marker != &chat_success_marker() {
         return Err(corrupt());
     }
-    Ok(payload)
+    let saved = history_codec::semantic_detail(detail.ok_or_else(corrupt)?);
+    match answer::chat(&saved) {
+        Ok(answer @ EffectAnswer::Chat(Ok(_))) => Ok(answer.record()),
+        _ => Err(corrupt()),
+    }
 }
 
 fn record_row(row: &Row<'_>, index: usize) -> Result<Record, JournalError> {
