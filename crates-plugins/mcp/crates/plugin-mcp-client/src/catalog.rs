@@ -592,7 +592,7 @@ impl Pack for Catalog {
                             .prepare_catalog(true, call.resources(), Some(snapshot))
                     })
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(|refusal| ToolError::new(ToolErrorKind::Transport, refusal.reason()))?
             } else {
                 snapshot
             };

@@ -291,6 +291,8 @@ When replaying after an upgrade, keep the same workspace permissions and plugin 
 
 ## Connection failures
 
+If the first live call after replay cannot load the MCP catalog, the error reports why. For example, if the server refuses to list tools, check the credentials and permissions it requires.
+
 The default deadline is 5 minutes for a dispatched call. On timeout or cancellation the client stops waiting and requests cancellation when possible. Cancellation cannot undo work the server already completed.
 
 If a legacy HTTP session expires, the current call fails. A subsequent call waits for the client to reconnect and check the replacement tool list. The client never resubmits the failed call. A lost response can leave the outcome unknown, so check the remote state before repeating a write.

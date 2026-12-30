@@ -462,6 +462,26 @@ class AgentFixture(unittest.TestCase):
 
 
 class Transports(AgentFixture):
+    def test_live_catalog_refusal_after_replay_preserves_reason(self):
+        (self.workspace / "runvil.toml").write_text('[mcp]\nservers = ["remote"]\n', encoding="utf8")
+        self.script('''assert(mcp:tool("remote", "greet"))
+```
+
+## After
+
+```lua
+return tools.call("mcp/remote__greet", {})''')
+        args = ["--workspace", "prompts", "--journal", "runs.db"]
+        with http_server() as server:
+            self.configure(server)
+            self.assertIn("hello from http", self.invoke("client.md", *args).splitlines())
+            server.methods.clear()
+            server.challenge_method = "tools/list"
+            error = self.invoke("replay", "1", *args, "--until-before", "After", success=False)
+            self.assertIn("credentials and granted permissions", error)
+            self.assertNotIn("fixture-private-realm", error)
+            self.assertNotIn("tools/call", server.methods)
+
     def test_live_call_after_replaying_mcp_with_moved_config(self):
         self.script('''assert(tools.call("mcp/remote__greet", {}) == "hello from http")
 ```
