@@ -1,499 +1,39 @@
-//! Run-local archives. The manifest never embeds the indexed source bodies.
+//! Run-local setup and finalization. Source and output bytes stay out of
+//! listings and are only loaded by callers requesting those attachments.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
 
-use runvil_harness::RunSeed;
-use runvil_types::Timestamp;
-use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior, params,
+use runvil_journal::Attachment;
+use serde_json::Map;
+
+use super::{
+    AbandonGuard, ArchiveBatch, ArchiveView, BackendError, Batch, Db, DbWriter, JournalError,
+    Launch, Origin, Outcome, OutputLog, Position, RunSeed, Summary, Timestamp, Value, now_ms,
+    storage_id,
 };
-use serde_json::{Map, Value};
-
-use super::{BUSY_TIMEOUT, Db, DbTarget, History, UPDATE_RUN_ENDED, now_ms, utf8, validate_schema};
-use crate::error::JournalError;
 use crate::inspect::{MaterializedFiles, Materializer};
-use crate::journal::Launch;
+use serde::{Deserialize, Serialize};
 
-pub(super) const SCHEMA: &str = "
-CREATE TABLE run_manifests (
-    run_id INTEGER PRIMARY KEY REFERENCES runs (run_id),
-    metadata TEXT NOT NULL,
-    source_count INTEGER NOT NULL
-);
-CREATE TABLE run_sources (
-    run_id INTEGER NOT NULL REFERENCES run_manifests (run_id),
-    name TEXT NOT NULL,
-    source TEXT NOT NULL,
-    PRIMARY KEY (run_id, name)
-) WITHOUT ROWID;
-CREATE TABLE run_snapshots (
-    run_id INTEGER PRIMARY KEY REFERENCES runs (run_id),
-    unread TEXT NOT NULL,
-    failure TEXT,
-    vfs_unavailable TEXT NOT NULL,
-    file_count INTEGER NOT NULL,
-    record_count INTEGER NOT NULL,
-    stop_count INTEGER NOT NULL
-);
-CREATE TABLE run_outputs (
-    run_id INTEGER NOT NULL REFERENCES run_snapshots (run_id),
-    chain TEXT NOT NULL,
-    path TEXT NOT NULL,
-    contents BLOB NOT NULL,
-    PRIMARY KEY (run_id, chain, path)
-) WITHOUT ROWID;
-";
+const SOURCES: &str = "sources";
+const OUTPUTS: &str = "outputs";
+const FINAL: &str = "final";
 
-impl Db {
-    pub(crate) fn open_read_only(path: &Path) -> Result<Option<Db>, JournalError> {
-        if path == Path::new(":memory:") {
-            return Ok(None);
-        }
-        match fs::metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-            Ok(meta) if !meta.is_file() => {
-                return Err(JournalError::Io {
-                    context: "open read-only journal".to_owned(),
-                    source: io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"),
-                });
-            }
-            Ok(meta) if meta.len() == 0 => return Ok(None),
-            Ok(_) => {}
-        }
-        let path = fs::canonicalize(path).map_err(|source| JournalError::Io {
-            context: format!("resolve journal path {}", path.display()),
-            source,
-        })?;
-        let name = utf8(&path)?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        // Immutable SQLite connections skip locking and ignore WAL frames.
-        // Only use one under a lifetime guard, and recheck the sidecars after
-        // acquiring it: a writer could have opened since the first check.
-        let (mut conn, standalone) = if live_wal(name)? {
-            (Connection::open_with_flags(name, flags)?, None)
-        } else {
-            let guard = guard_standalone(name)?;
-            if live_wal(name)? {
-                return Err(JournalError::InUse);
-            }
-            let conn = Connection::open_with_flags(
-                immutable_uri(name),
-                flags | OpenFlags::SQLITE_OPEN_URI,
-            )?;
-            (conn, Some(Arc::new(guard)))
-        };
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")?;
-        if !validate_schema(&conn.transaction()?)? {
-            return Ok(None);
-        }
-        Ok(Some(Db {
-            target: DbTarget::ReadOnly {
-                _standalone: standalone,
-            },
-            conn: Arc::new(Mutex::new(conn)),
-        }))
-    }
-
-    pub(crate) fn begin_archive(
-        &mut self,
-        launch: &Launch,
-        seed: RunSeed,
-        started_at: Timestamp,
-        parent_run_id: Option<i64>,
-        manifest: &Value,
-    ) -> Result<i64, JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let run = Self::insert_run(&tx, launch, seed, started_at, parent_run_id)?;
-        write_manifest(&tx, run, manifest)?;
-        tx.commit()?;
-        Ok(run)
-    }
-
-    pub(crate) fn set_manifest(&mut self, run: i64, manifest: &Value) -> Result<(), JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if ended(&tx, run)? {
-            return Err(JournalError::RunEnded(run));
-        }
-        write_manifest(&tx, run, manifest)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub(crate) fn manifest(&self, run: i64) -> Result<Option<Value>, JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction()?;
-        Self::read_manifest(&tx, run)
-    }
-
-    pub(super) fn read_manifest(tx: &Connection, run: i64) -> Result<Option<Value>, JournalError> {
-        let finished = ended(tx, run)?;
-        let Some((mut manifest, _)) = Self::read_setup(tx, run)? else {
-            return Ok(None);
-        };
-        if finished {
-            let (unread, failure, unavailable) = tx
-                .query_row(
-                    "SELECT unread, failure, vfs_unavailable \
-                     FROM run_snapshots WHERE run_id = ?1",
-                    [run],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    },
-                )
-                .optional()?
-                .ok_or_else(|| missing_snapshot(run))?;
-            #[cfg(test)]
-            super::history::VISITS.with_borrow_mut(|v| {
-                v.final_bytes +=
-                    unread.len() + failure.as_ref().map_or(0, String::len) + unavailable.len();
-            });
-            manifest["unread"] = Value::from(serde_json::from_str::<Vec<String>>(&unread)?);
-            manifest["failure"] = failure
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?
-                .unwrap_or(Value::Null);
-            manifest["vfs_unavailable"] =
-                Value::from(serde_json::from_str::<Vec<String>>(&unavailable)?);
-        }
-        Ok(Some(manifest))
-    }
-
-    pub(super) fn metadata(
-        tx: &Connection,
-        run: i64,
-    ) -> Result<Option<(String, i64)>, JournalError> {
-        Ok(tx
-            .query_row(
-                "SELECT metadata, source_count FROM run_manifests WHERE run_id = ?1",
-                [run],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?)
-    }
-
-    // Selection needs the original metadata for an open run's freshness
-    // check, but never the parent's final inbox, failure or output files.
-    pub(super) fn read_setup(
-        tx: &Connection,
-        run: i64,
-    ) -> Result<Option<(Value, String)>, JournalError> {
-        let Some((metadata, count)) = Self::metadata(tx, run)? else {
-            return Ok(None);
-        };
-        #[cfg(test)]
-        super::history::VISITS.with_borrow_mut(|v| v.metadata_bytes += metadata.len());
-        let mut fields: Map<String, Value> = serde_json::from_str(&metadata)?;
-        let mut sources = Map::new();
-        let mut stmt =
-            tx.prepare("SELECT name, source FROM run_sources WHERE run_id = ?1 ORDER BY name")?;
-        let mut rows = stmt.query([run])?;
-        while let Some(row) = rows.next()? {
-            sources.insert(row.get(0)?, Value::String(row.get(1)?));
-        }
-        if sql_size(sources.len())? != count || fields.contains_key("sources") {
-            return Err(JournalError::Corrupt(format!(
-                "inconsistent sources for run {run}"
-            )));
-        }
-        fields.insert("sources".to_owned(), Value::Object(sources));
-        validate_manifest(&fields)?;
-        Ok(Some((Value::Object(fields), metadata)))
-    }
-
-    pub(crate) fn end_archive(
-        &mut self,
-        run: i64,
-        status: &str,
-        result: &str,
-        paused_at_seq: Option<usize>,
-        unread: &[String],
-        failure: Option<&Value>,
-    ) -> Result<(), JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let cutoff = paused_at_seq.map(sql_size).transpose()?;
-        if tx.execute(
-            UPDATE_RUN_ENDED,
-            params![run, now_ms(), status, result, cutoff],
-        )? == 0
-        {
-            return Err(JournalError::RunEnded(run));
-        }
-        let mut materializer = Materializer::default();
-        let (records, stops) =
-            History::new(&tx, run, None)?.materialize(&mut materializer, paused_at_seq)?;
-        let (files, unavailable) = materializer.finish()?;
-        let count = files.vfs.len() + files.stores.values().map(BTreeMap::len).sum::<usize>();
-        tx.execute(
-            "INSERT INTO run_snapshots \
-             (run_id, unread, failure, vfs_unavailable, file_count, record_count, stop_count) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                run,
-                serde_json::to_string(unread)?,
-                failure.map(serde_json::to_string).transpose()?,
-                serde_json::to_string(&unavailable)?,
-                sql_size(count)?,
-                sql_size(records)?,
-                stops,
-            ],
-        )?;
-        {
-            // A chain identifier is always nonempty. The empty key is reserved
-            // for evidence of tool writes, separate from all private stores.
-            let mut stmt = tx.prepare(
-                "INSERT INTO run_outputs (run_id, chain, path, contents) VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for (chain, entries) in files
-                .stores
-                .iter()
-                .map(|(chain, entries)| (chain.as_str(), entries))
-                .chain([("", &files.vfs)])
-            {
-                for (path, bytes) in entries {
-                    stmt.execute(params![run, chain, path, bytes])?;
-                }
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub(crate) fn outputs(&self, run: i64) -> Result<Option<MaterializedFiles>, JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction()?;
-        Self::read_outputs(&tx, run)
-    }
-
-    pub(super) fn read_outputs(
-        tx: &Connection,
-        run: i64,
-    ) -> Result<Option<MaterializedFiles>, JournalError> {
-        if !ended(tx, run)? {
-            return Ok(None);
-        }
-        let Some(expected) = tx
-            .query_row(
-                "SELECT file_count FROM run_snapshots WHERE run_id = ?1",
-                [run],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-        else {
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM run_manifests WHERE run_id = ?1)",
-                [run],
-                |row| row.get::<_, bool>(0),
-            )? {
-                return Err(missing_snapshot(run));
-            }
-            return Ok(None);
-        };
-        let mut files = MaterializedFiles::default();
-        let mut stmt =
-            tx.prepare("SELECT chain, path, contents FROM run_outputs WHERE run_id = ?1")?;
-        let mut rows = stmt.query([run])?;
-        let mut count = 0;
-        while let Some(row) = rows.next()? {
-            let chain: String = row.get(0)?;
-            let target = if chain.is_empty() {
-                &mut files.vfs
-            } else {
-                files.stores.entry(chain).or_default()
-            };
-            target.insert(row.get(1)?, row.get(2)?);
-            count += 1;
-        }
-        if count != expected {
-            return Err(JournalError::Corrupt(format!(
-                "inconsistent output count for run {run}"
-            )));
-        }
-        Ok(Some(files))
-    }
-
-    /// Call on the blocking writer while still holding journal ownership.
-    /// The connection's busy timeout bounds a pinned reader's wait.
-    pub(crate) fn checkpoint(&self) -> Result<bool, JournalError> {
-        if matches!(self.target, DbTarget::Memory) {
-            return Ok(true);
-        }
-        let conn = self.lock_conn();
-        let result = conn.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        });
-        match result {
-            Ok((0, 0, 0)) => Ok(true),
-            Ok((1, _, _)) => Ok(false),
-            Ok(row) => Err(JournalError::Corrupt(format!(
-                "unexpected checkpoint result {row:?}"
-            ))),
-            Err(error)
-                if matches!(
-                    error.sqlite_error_code(),
-                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
+#[derive(Deserialize)]
+struct Setup {
+    fields: Map<String, Value>,
+    source_count: usize,
 }
 
-fn sidecar_exists(name: &str, suffix: &str) -> Result<bool, JournalError> {
-    let path = format!("{name}-{suffix}");
-    Path::new(&path)
-        .try_exists()
-        .map_err(|source| JournalError::Io {
-            context: format!("check journal side file {path}"),
-            source,
-        })
-}
-
-fn live_wal(name: &str) -> Result<bool, JournalError> {
-    let wal = sidecar_exists(name, "wal")?;
-    let index = sidecar_exists(name, "shm")?;
-    if wal != index || sidecar_exists(name, "journal")? {
-        return Err(JournalError::Io {
-            context: "open journal for recovery before inspection".to_owned(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidData,
-                "incomplete WAL or rollback journal",
-            ),
-        });
-    }
-    Ok(wal)
-}
-
-#[cfg(windows)]
-fn guard_standalone(name: &str) -> Result<fs::File, JournalError> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    const FILE_SHARE_READ: u32 = 1;
-    fs::File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(name)
-        .map_err(|source| JournalError::Io {
-            context: format!("open standalone journal {name} for reading"),
-            source,
-        })
-}
-
-#[cfg(not(windows))]
-fn guard_standalone(name: &str) -> Result<fs::File, JournalError> {
-    let file = fs::File::open(name).map_err(|source| JournalError::Io {
-        context: format!("open standalone journal {name} for reading"),
-        source,
-    })?;
-    file.try_lock_shared().map_err(lock_error)?;
-    // A writer may have handed off from the database lock to the writer
-    // lock, but not yet created the WAL. Probe it without creating a file.
-    let gate = format!("{name}-lck");
-    match fs::File::open(&gate) {
-        Ok(opening) => opening.try_lock_shared().map_err(lock_error)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(JournalError::Io {
-                context: format!("check journal writer lock {gate}"),
-                source,
-            });
-        }
-    }
-    Ok(file)
-}
-
-#[cfg(not(windows))]
-pub(super) fn guard_writer_open(
-    name: &str,
-    memory: bool,
-) -> Result<Option<fs::File>, JournalError> {
-    // Already-live databases use SQLite's own synchronization, including
-    // when recovering a pending WAL.
-    if memory || sidecar_exists(name, "wal")? {
-        return Ok(None);
-    }
-    let file = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(name)
-        .map_err(|source| JournalError::Io {
-            context: format!("open journal {name} for writing"),
-            source,
-        })?;
-    file.try_lock().map_err(lock_error)?;
-    // macOS coordinates flock and fcntl on the same inode. Keeping this
-    // exclusive lock during SQLite's first query would block SQLite itself.
-    // Take the writer lock before releasing the database to close the gap.
-    let opening = crate::session::locked(Path::new(&format!("{name}-lck")))?;
-    Ok(Some(opening))
-}
-
-#[cfg(not(windows))]
-fn lock_error(error: fs::TryLockError) -> JournalError {
-    match error {
-        fs::TryLockError::WouldBlock => JournalError::InUse,
-        fs::TryLockError::Error(source) => source.into(),
-    }
-}
-
-fn immutable_uri(name: &str) -> String {
-    #[cfg(windows)]
-    let name = if let Some(unc) = name.strip_prefix(r"\\?\UNC\") {
-        format!("////{}", unc.replace('\\', "/"))
-    } else {
-        format!(
-            "/{}",
-            name.strip_prefix(r"\\?\")
-                .unwrap_or(name)
-                .replace('\\', "/")
-        )
-    };
-    let escaped = name
-        .replace('%', "%25")
-        .replace('?', "%3F")
-        .replace('#', "%23");
-    format!("file:{escaped}?immutable=1")
-}
-
-fn ended(conn: &Connection, run: i64) -> Result<bool, JournalError> {
-    conn.query_row(
-        "SELECT ended_at IS NOT NULL FROM runs WHERE run_id = ?1",
-        [run],
-        |row| row.get(0),
-    )
-    .optional()?
-    .ok_or(JournalError::UnknownRun(run))
-}
-
-fn sql_size(value: usize) -> Result<i64, JournalError> {
-    i64::try_from(value)
-        .map_err(|_| JournalError::Corrupt("archive size exceeds SQLite integer range".to_owned()))
-}
-
-fn missing_snapshot(run: i64) -> JournalError {
-    JournalError::Corrupt(format!("missing final snapshot for run {run}"))
+#[derive(Serialize, Deserialize)]
+struct Final {
+    unread: Vec<String>,
+    failure: Option<Value>,
+    vfs_unavailable: BTreeSet<String>,
+    file_count: usize,
 }
 
 fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>, JournalError> {
-    let invalid = || JournalError::Corrupt("invalid version 1 archive manifest".to_owned());
+    let invalid = || JournalError::Corrupt("invalid version 1 archive manifest".into());
     let entry = fields
         .get("entry")
         .and_then(Value::as_str)
@@ -512,48 +52,339 @@ fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>,
     Ok(sources)
 }
 
-fn write_manifest(conn: &Connection, run: i64, manifest: &Value) -> Result<(), JournalError> {
+fn metadata(manifest: &Value, source_count: usize) -> Result<ArchiveBatch, JournalError> {
+    #[derive(Serialize)]
+    struct Metadata<'a> {
+        fields: &'a Map<String, Value>,
+        source_count: usize,
+    }
     let fields = manifest
         .as_object()
-        .ok_or_else(|| JournalError::Corrupt("expected a manifest object".to_owned()))?;
-    let sources = validate_manifest(fields)?;
-    let metadata: BTreeMap<_, _> = fields
-        .iter()
-        .filter(|(key, _)| key.as_str() != "sources")
-        .collect();
-    let metadata = serde_json::to_string(&metadata)?;
-    let inserted = conn.execute(
-        "INSERT INTO run_manifests (run_id, metadata, source_count) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(run_id) DO NOTHING",
-        params![run, metadata, sql_size(sources.len())?],
-    )?;
-    if inserted == 0 {
-        // Setup only changes metadata. Preserve the exact graph captured with
-        // the launch, including unused links.
-        let mut stmt = conn.prepare("SELECT name, source FROM run_sources WHERE run_id = ?1")?;
-        let mut rows = stmt.query([run])?;
-        let mut count = 0;
-        while let Some(row) = rows.next()? {
-            let name: String = row.get(0)?;
-            if sources.get(&name).and_then(Value::as_str) != Some(row.get::<_, String>(1)?.as_str())
-            {
+        .ok_or_else(|| JournalError::Corrupt("expected a manifest object".into()))?;
+    if fields.contains_key("sources") {
+        return Err(JournalError::Corrupt(
+            "expected source-free metadata".into(),
+        ));
+    }
+    let mut batch = ArchiveBatch::default();
+    batch.changes.state = Some(serde_json::to_string(&Metadata {
+        fields,
+        source_count,
+    })?);
+    Ok(batch)
+}
+
+fn capture(manifest: &mut Value) -> Result<ArchiveBatch, JournalError> {
+    let fields = manifest
+        .as_object_mut()
+        .ok_or_else(|| JournalError::Corrupt("expected a manifest object".into()))?;
+    validate_manifest(fields)?;
+    let Some(Value::Object(sources)) = fields.remove("sources") else {
+        return Err(JournalError::Corrupt("expected a source graph".into()));
+    };
+    let mut batch = metadata(manifest, sources.len())?;
+    for (name, text) in sources {
+        let Value::String(text) = text else {
+            return Err(JournalError::Corrupt("expected prompt source text".into()));
+        };
+        batch.attachments.push(Attachment {
+            group: SOURCES.into(),
+            name,
+            bytes: text.into_bytes(),
+        });
+    }
+    Ok(batch)
+}
+
+impl Db {
+    #[cfg(test)]
+    pub(crate) fn begin_archive(
+        &self,
+        launch: &Launch,
+        seed: RunSeed,
+        started_at: Timestamp,
+        origin: Origin,
+        manifest: &Value,
+    ) -> Result<DbWriter, JournalError> {
+        self.admit(launch, seed, started_at, origin, &mut manifest.clone())
+    }
+
+    pub(crate) fn admit(
+        &self,
+        launch: &Launch,
+        seed: RunSeed,
+        started_at: Timestamp,
+        origin: Origin,
+        manifest: &mut Value,
+    ) -> Result<DbWriter, JournalError> {
+        let backend = self.require_writer()?;
+        let (parent, selected) = match &origin {
+            Origin::Root => (None, None),
+            Origin::Fork(prefix) => (Some(prefix.parent), Some(prefix.end)),
+        };
+        let summary = Summary {
+            launch: launch.clone(),
+            seed,
+            logical_start: started_at.unix_millis(),
+            wall_start: now_ms(),
+            parent,
+            outcome: None,
+        };
+        // Validate before admission. A crash between admission and setup
+        // leaves a recognizable interrupted run, never a partial source graph.
+        let setup = (!manifest.is_null())
+            .then(|| capture(manifest))
+            .transpose()?;
+        let writer = backend.begin_archive(origin, &serde_json::to_string(&summary)?)?;
+        let mut active = DbWriter {
+            #[cfg(test)]
+            db: self.clone(),
+            writer,
+            end: Position(0),
+            selected,
+            summary,
+            source_count: setup.as_ref().map_or(0, |batch| batch.attachments.len()),
+            outputs: OutputLog::default(),
+        };
+        if let Some(batch) = setup {
+            active.commit(&batch)?;
+        }
+        Ok(active)
+    }
+
+    pub(crate) fn abandon(
+        &self,
+        run: i64,
+        guard: AbandonGuard,
+        reason: &str,
+    ) -> Result<(), JournalError> {
+        let backend = self.require_writer()?;
+        let id = storage_id(run)?;
+        let mut summary: Summary = serde_json::from_str(&self.view(run)?.info().summary)?;
+        summary.outcome = Some(Outcome {
+            status: "failed".into(),
+            result: reason.to_owned(),
+            ended_at: now_ms(),
+            paused_at_seq: None,
+            abandoned: true,
+        });
+        // OnlyUnfinished is checked inside the backend's writer lease.
+        match backend.abandon(id, guard, &serde_json::to_string(&summary)?) {
+            Err(BackendError::Unfinished(_)) if guard == AbandonGuard::OnlyUnfinished => {
+                let ids = self
+                    .reader()
+                    .runs()?
+                    .into_iter()
+                    .filter(|info| !info.finished)
+                    .map(|info| info.id.get())
+                    .collect::<Vec<_>>();
+                return Err(if ids.len() > 1 {
+                    JournalError::Ambiguous(ids)
+                } else {
+                    JournalError::Changed(run)
+                });
+            }
+            Err(BackendError::Ended(_)) if guard == AbandonGuard::OnlyUnfinished => {
                 return Err(JournalError::Changed(run));
             }
-            count += 1;
+            other => other?,
         }
-        if count != sources.len() {
-            return Err(JournalError::Changed(run));
-        }
-        conn.execute(
-            "UPDATE run_manifests SET metadata = ?2 WHERE run_id = ?1",
-            params![run, metadata],
-        )?;
-    } else {
-        let mut stmt =
-            conn.prepare("INSERT INTO run_sources (run_id, name, source) VALUES (?1, ?2, ?3)")?;
-        for (name, source) in sources {
-            stmt.execute(params![run, name, source.as_str()])?;
-        }
+        self.checkpoint().map(|_| ())
     }
-    Ok(())
+
+    pub(crate) fn manifest(&self, run: i64) -> Result<Option<Value>, JournalError> {
+        Self::read_manifest(self.view(run)?.as_ref())
+    }
+
+    pub(crate) fn outputs(&self, run: i64) -> Result<Option<MaterializedFiles>, JournalError> {
+        Self::read_outputs(self.view(run)?.as_ref())
+    }
+
+    pub(super) fn read_setup(view: &dyn ArchiveView) -> Result<Option<Value>, JournalError> {
+        let Some(state) = &view.head().state else {
+            return Ok(None);
+        };
+        let Setup {
+            mut fields,
+            source_count,
+        } = serde_json::from_str(state)?;
+        let mut sources = Map::new();
+        for file in view.attachments(SOURCES)? {
+            let text = String::from_utf8(file.bytes).map_err(|_| {
+                JournalError::Corrupt(format!("invalid prompt source {:?}", file.name))
+            })?;
+            sources.insert(file.name, Value::String(text));
+        }
+        if sources.len() != source_count || fields.contains_key("sources") {
+            return Err(JournalError::Corrupt(format!(
+                "inconsistent sources for run {}",
+                view.head().id.get()
+            )));
+        }
+        fields.insert("sources".into(), Value::Object(sources));
+        validate_manifest(&fields)?;
+        Ok(Some(Value::Object(fields)))
+    }
+
+    pub(super) fn read_manifest(view: &dyn ArchiveView) -> Result<Option<Value>, JournalError> {
+        let Some(mut saved) = Self::read_setup(view)? else {
+            return Ok(None);
+        };
+        if view.info().finished {
+            let snapshot = if abandoned(view)? {
+                let (_, unavailable) = materialize(view)?;
+                Final {
+                    unread: Vec::new(),
+                    failure: None,
+                    vfs_unavailable: unavailable,
+                    file_count: 0,
+                }
+            } else {
+                read_final(view)?
+            };
+            saved["unread"] = Value::from(snapshot.unread);
+            saved["failure"] = snapshot.failure.unwrap_or(Value::Null);
+            saved["vfs_unavailable"] = serde_json::to_value(snapshot.vfs_unavailable)?;
+        }
+        Ok(Some(saved))
+    }
+
+    pub(super) fn read_outputs(
+        view: &dyn ArchiveView,
+    ) -> Result<Option<MaterializedFiles>, JournalError> {
+        if !view.info().finished {
+            return Ok(None);
+        }
+        if abandoned(view)? {
+            // Settlement seals the interrupted history without acquiring a
+            // recording writer. Reconstruct evidence from that immutable cut.
+            return Ok(Some(materialize(view)?.0));
+        }
+        let snapshot = read_final(view)?;
+        let mut files = MaterializedFiles::default();
+        let outputs = view.attachments(OUTPUTS)?;
+        if outputs.len() != snapshot.file_count {
+            return Err(JournalError::Corrupt(format!(
+                "inconsistent output count for run {}",
+                view.head().id.get()
+            )));
+        }
+        for file in outputs {
+            let (chain, path): (Option<String>, String) = serde_json::from_str(&file.name)?;
+            let target = match chain {
+                Some(chain) => files.stores.entry(chain).or_default(),
+                None => &mut files.vfs,
+            };
+            if target.insert(path, file.bytes).is_some() {
+                return Err(JournalError::Corrupt("duplicate output name".into()));
+            }
+        }
+        Ok(Some(files))
+    }
+}
+
+fn abandoned(view: &dyn ArchiveView) -> Result<bool, JournalError> {
+    let summary: Summary = serde_json::from_str(&view.info().summary)?;
+    Ok(summary.outcome.is_some_and(|outcome| outcome.abandoned))
+}
+
+fn read_final(view: &dyn ArchiveView) -> Result<Final, JournalError> {
+    let attachments = view.attachments(FINAL)?;
+    let [snapshot] = attachments.as_slice() else {
+        return Err(JournalError::Corrupt(format!(
+            "missing final snapshot for run {}",
+            view.head().id.get()
+        )));
+    };
+    Ok(serde_json::from_slice(&snapshot.bytes)?)
+}
+
+fn materialize(
+    view: &dyn ArchiveView,
+) -> Result<(MaterializedFiles, BTreeSet<String>), JournalError> {
+    let end = usize::try_from(view.head().end.0)
+        .map_err(|_| JournalError::Corrupt("invalid record count".into()))?;
+    let mut files = Materializer::default();
+    super::history::visit_entries(view, 0, end, |index, entry| {
+        files.push(&super::decode(entry, index)?.record)
+    })?;
+    files.finish()
+}
+
+impl DbWriter {
+    pub(crate) fn set_metadata(&mut self, fields: &Value) -> Result<(), JournalError> {
+        self.commit(&metadata(fields, self.source_count)?)
+    }
+
+    pub(crate) fn end_archive(
+        &mut self,
+        status: &str,
+        result: &str,
+        paused_at_seq: Option<usize>,
+        unread: &[String],
+        failure: Option<&Value>,
+    ) -> Result<(), JournalError> {
+        if self.summary.outcome.is_some() {
+            return Err(JournalError::RunEnded(self.id()));
+        }
+        let cut = paused_at_seq.map_or(self.end.0, |cut| cut as u64);
+        if cut > self.end.0 {
+            return Err(JournalError::Corrupt(
+                "pause beyond the end of the run".into(),
+            ));
+        }
+        let mut projection = Materializer::default();
+        for (_, record) in self.outputs.records.iter().take_while(|(at, _)| *at < cut) {
+            projection.push(record)?;
+        }
+        let (files, vfs_unavailable) = projection.finish()?;
+
+        let outcome = Outcome {
+            status: status.to_owned(),
+            result: result.to_owned(),
+            ended_at: now_ms(),
+            paused_at_seq: paused_at_seq.map(|n| n as u64),
+            abandoned: false,
+        };
+        let mut attachments = Vec::new();
+        for (chain, entries) in files
+            .stores
+            .into_iter()
+            .map(|(chain, files)| (Some(chain), files))
+            .chain([(None, files.vfs)])
+        {
+            for (path, bytes) in entries {
+                attachments.push(Attachment {
+                    group: OUTPUTS.into(),
+                    name: serde_json::to_string(&(&chain, path))?,
+                    bytes,
+                });
+            }
+        }
+        attachments.push(Attachment {
+            group: FINAL.into(),
+            name: "snapshot".into(),
+            bytes: serde_json::to_vec(&Final {
+                unread: unread.to_vec(),
+                failure: failure.cloned(),
+                vfs_unavailable,
+                file_count: attachments.len(),
+            })?,
+        });
+        let terminal = serde_json::to_string(&outcome)?;
+        self.summary.outcome = Some(outcome);
+        let summary = serde_json::to_string(&self.summary);
+        let outcome = self.summary.outcome.take();
+        self.commit(&ArchiveBatch {
+            changes: Batch {
+                terminal: Some(terminal),
+                ..Batch::default()
+            },
+            summary: Some(summary?),
+            attachments,
+            ..ArchiveBatch::default()
+        })?;
+        self.summary.outcome = outcome;
+        Ok(())
+    }
 }

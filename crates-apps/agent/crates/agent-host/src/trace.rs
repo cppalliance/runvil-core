@@ -430,7 +430,7 @@ mod tests {
         use runvil_harness_journal::{Journal, Launch};
 
         let temp = TempDir::new().unwrap();
-        let journal = Journal::open(&temp.path().join("trace.db")).await.unwrap();
+        let journal = Journal::open(&temp.path().join("trace.db")).unwrap();
         let source = "---\nname: demo\ndescription: Demo\nrunvil: 0\n---\n\n## Run\n\n```lua\nstore.write('a', 'secret-42')\nreturn store.read('a')\n```\n";
         let host = Host::builder(FindTextPrompt::new("demo.md", source)).build();
         let prompt = host.parse("demo.md").unwrap();

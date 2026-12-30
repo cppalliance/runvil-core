@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::recorder::{FileObservation, RecordDetail, Recording};
+use crate::recorder::{FileObservation, RecordDetail, Recording, StopAt, StopCheck};
 use futures_util::FutureExt as _;
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{EffectAnswer, EffectId, VfsReceipt};
+use runvil_engine::effect::{EffectAnswer, EffectId, ModelQueryAnswer, VfsReceipt};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::{MemoryBackend, VfsError, VfsOp, VfsOutcome, VfsRef};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
@@ -27,7 +27,7 @@ use runvil_types::{
 };
 use serde_json::{Value, json};
 
-use super::{Dispatch, DriveError, RunControl, STALLED, drive};
+use super::{CommitLog, Dispatch, DriveError, RunControl, STALLED, drive};
 use crate::harness::{RunReport, RunSetup};
 use crate::models::LiveModels;
 use crate::packs::{PackSet, RunPacks};
@@ -74,11 +74,11 @@ struct SendsOnFirstAppend {
 }
 
 impl RunRecorder for SendsOnFirstAppend {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.inner.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         if !self.sent.swap(true, Ordering::SeqCst) {
             assert!(
                 self.control.send(self.text.to_owned()),
@@ -89,11 +89,7 @@ impl RunRecorder for SendsOnFirstAppend {
         self.inner.append(run, record)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.inner.end_run(run, result)
     }
 }
@@ -133,15 +129,16 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
         seed: SEED,
         started_at: Timestamp::UNIX_EPOCH,
     };
-    let run_id = recorder.begin_run(meta).await.unwrap();
+    let setup = RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused));
+    let log = CommitLog::begin(&setup, &meta).unwrap();
+    let run_id = log.run_id;
     let control = RunControl::new(CancelHandle::new());
 
     let report = drive(
         lost_run(),
-        &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused)),
+        log,
         RunPacks::default(),
         LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
-        run_id,
         &control,
     )
     .await
@@ -174,23 +171,24 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
         seed: SEED,
         started_at: Timestamp::UNIX_EPOCH,
     };
-    let run_id = recorder.begin_run(meta).await.unwrap();
+    let history = Arc::new(History::default());
+    let setup = RunSetup::restored(
+        Recording::paired(recorder.clone(), history.clone()),
+        BrokerSource::Ready(Arc::new(Unused)),
+        Arc::new(Unused),
+    );
+    let log = CommitLog::begin(&setup, &meta).unwrap();
+    let run_id = log.run_id;
     assert!(control.send("first".to_owned()));
 
     // The loop delivers `first` before its first step, and `second`
     // arrives as the loop records that delivery. The step then finds
     // nothing to await, so the loop never delivers `second`.
-    let history = Arc::new(History::default());
     let report = drive(
         lost_run(),
-        &RunSetup::restored(
-            Recording::paired(recorder.clone(), history.clone()),
-            BrokerSource::Ready(Arc::new(Unused)),
-            Arc::new(Unused),
-        ),
+        log,
         RunPacks::default(),
         LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
-        run_id,
         &control,
     )
     .await
@@ -212,8 +210,7 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
     );
 }
 
-/// Scripted answers with a log of the typed values and the times the
-/// driver waited. Unscripted effects are live.
+/// Scripted answers with their absolute record positions.
 #[derive(Default)]
 struct History {
     ends: AtomicUsize,
@@ -228,51 +225,58 @@ struct History {
     script: Mutex<VecDeque<Dispatch>>,
     details: Mutex<Vec<Value>>,
     outcomes: Mutex<Vec<Result<VfsOutcome, VfsError>>>,
-    waits: Mutex<Vec<Option<usize>>>,
+    prefix: u64,
+    receipts: Mutex<Vec<usize>>,
+    control: OnceLock<RunControl>,
+    cancel_on: Mutex<Option<(&'static str, usize)>>,
     prepared: Mutex<Vec<String>>,
     unread: Mutex<Option<Vec<String>>>,
 }
 
 impl RunRecorder for History {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.recorder.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            if record.payload.get("VfsReceipt").is_some() {
-                // Hold back the receipt for one executor turn. The parent
-                // cannot ask for its next child until this append settles.
-                let before = self.waits.lock().unwrap().clone();
-                tokio::task::yield_now().await;
-                assert_eq!(*self.waits.lock().unwrap(), before);
-                if self.cancel_at_receipt {
-                    self.cancel.cancel();
-                }
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        if record.payload.get("VfsReceipt").is_some() {
+            self.receipts
+                .lock()
+                .unwrap()
+                .push(self.recorder.records(run).len());
+            if self.cancel_at_receipt {
+                self.cancel.cancel();
             }
-            self.recorder.append(run, record).await
-        })
+        }
+        if record.kind == RecordKind::Effect
+            && let Some((kind, remaining)) = &mut *self.cancel_on.lock().unwrap()
+            && record.payload.get(*kind).is_some()
+        {
+            *remaining -= 1;
+            if *remaining == 0 {
+                self.control.get().unwrap().cancel();
+            }
+        }
+        self.recorder.append(run, record)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+        self.recorder.record_stop(run, stop)
+    }
+
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.ends.fetch_add(1, Ordering::SeqCst);
         if self.fail_end.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(Error::from_text(ErrorCode::Io, "terminal write failed"))
-            });
+            return Err(Error::from_text(ErrorCode::Io, "terminal write failed"));
         }
         self.recorder.end_run(run, result)
     }
-    fn append_detailed<'a>(
-        &'a self,
+    fn append_detailed(
+        &self,
         run: RunId,
-        record: Record,
-        detail: RecordDetail<'a>,
-    ) -> BoxFuture<'a, Result<(), Error>> {
+        record: &Record,
+        detail: RecordDetail<'_>,
+    ) -> Result<(), Error> {
         let payload = match detail {
             RecordDetail::Effect { id, effect } => {
                 assert_eq!(record.effect_id, Some(id.get()));
@@ -303,10 +307,11 @@ impl LiveServices for History {
 impl RunHistory for History {
     fn start(
         &self,
-        _: RunControl,
+        control: RunControl,
         _: &Prompt,
         _: &mut RunSetup,
     ) -> Result<Option<Timestamp>, Error> {
+        self.control.set(control).unwrap();
         Ok(None)
     }
 
@@ -316,8 +321,8 @@ impl RunHistory for History {
             .then(|| json!({"tools": [probe_tool().with_pack("probe")]})))
     }
 
-    fn prepared(&self, _: RunId, _: Value) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { Ok(()) })
+    fn prepared(&self, _: RunId, _: Value) -> Result<(), Error> {
+        Ok(())
     }
 
     fn dispatched(&self, _id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
@@ -334,26 +339,14 @@ impl RunHistory for History {
                 "request differs",
             ));
         }
-        if self
-            .details
-            .lock()
-            .unwrap()
-            .last()
-            .is_some_and(|payload| payload.get("Models").is_some())
-        {
-            return Ok((Replay::Live, Vec::new()));
-        }
         Ok(match self.script.lock().unwrap().pop_front() {
             Some(dispatch) => (dispatch.replay, dispatch.files),
             None => (Replay::Live, Vec::new()),
         })
     }
 
-    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.waits.lock().unwrap().push(at);
-            tokio::task::yield_now().await;
-        })
+    fn replayed_prefix_len(&self) -> u64 {
+        self.prefix
     }
 
     fn unread(&self, texts: &[String]) {
@@ -500,13 +493,10 @@ async fn run_probe_lua(
         .with_tools(packs.catalog.clone())
         .with_vfs(vfs);
     let run = Run::new(Arc::new(prompt), "{}", params);
-    let id = history
-        .begin_run(RunMeta {
-            seed: SEED,
-            started_at: Timestamp::UNIX_EPOCH,
-        })
-        .await
-        .unwrap();
+    let meta = RunMeta {
+        seed: SEED,
+        started_at: Timestamp::UNIX_EPOCH,
+    };
     let reviews = history.clone();
     let updates = history.clone();
     let setup = RunSetup::restored(
@@ -520,14 +510,15 @@ async fn run_probe_lua(
     })
     .tool_output(move |_, text| updates.interactions.lock().unwrap().push(text.to_owned()))
     .live_services(history.clone());
+    let log = CommitLog::begin(&setup, &meta).unwrap();
+    let id = log.run_id;
     let report = tokio::time::timeout(
         Duration::from_secs(5),
         drive(
             run,
-            &setup,
+            log,
             packs,
             LiveModels::fresh(Arc::new(Unused), crate::models::LocalModels::default()),
-            id,
             &control,
         ),
     )
@@ -561,6 +552,7 @@ async fn replay_skips_a_dropped_lua_store_write() {
         .nth(1)
         .unwrap();
     let history = Arc::new(History {
+        prefix: u64::try_from(at + 1).unwrap(),
         script: Mutex::new(VecDeque::from([
             Dispatch {
                 replay: Replay::Live,
@@ -596,7 +588,6 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         *live.outcomes.lock().unwrap(),
         [Ok(VfsOutcome::Unit), Ok(VfsOutcome::Bytes(vec![0, 255]))]
     );
-    assert_eq!(*live.waits.lock().unwrap(), [None]);
     assert_eq!(*live.prepared.lock().unwrap(), ["probe/read"]);
     let positions: Vec<_> = records
         .iter()
@@ -628,7 +619,9 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         ])
     };
     calls.store(0, Ordering::SeqCst);
+    let prefix = u64::try_from(parent + 1).unwrap();
     let replay = Arc::new(History {
+        prefix,
         script: Mutex::new(script()),
         ..History::default()
     });
@@ -638,13 +631,11 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     assert!(replay.interactions.lock().unwrap().is_empty());
     assert!(replay.outcomes.lock().unwrap().is_empty());
     assert!(replay.prepared.lock().unwrap().is_empty());
-    assert_eq!(
-        *replay.waits.lock().unwrap(),
-        [Some(append - 1), Some(read - 1), Some(parent)]
-    );
+    assert_eq!(*replay.receipts.lock().unwrap(), [append, read]);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let continued = Arc::new(History {
+        prefix,
         script: Mutex::new(script()),
         ..History::default()
     });
@@ -658,6 +649,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     calls.store(0, Ordering::SeqCst);
 
     let canceled = Arc::new(History {
+        prefix,
         script: Mutex::new(script()),
         cancel_at_receipt: true,
         ..History::default()
@@ -665,7 +657,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     let (report, stopped) = run_probe(canceled.clone(), calls.clone()).await.unwrap();
     assert!(report.result.is_err_and(|error| error.is_canceled()));
     assert_eq!(stopped[append], records[append]);
-    assert_eq!(*canceled.waits.lock().unwrap(), [Some(append - 1)]);
+    assert_eq!(*canceled.receipts.lock().unwrap(), [append]);
     assert!(canceled.outcomes.lock().unwrap().is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
@@ -679,6 +671,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         let mut answers = script();
         answers[3].replay = Replay::Recorded { at: read, answer };
         let replay = Arc::new(History {
+            prefix,
             script: Mutex::new(answers),
             ..History::default()
         });
@@ -693,6 +686,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         let mut answers = script();
         answers[1].files[0].0 = invalid;
         let history = Arc::new(History {
+            prefix,
             script: Mutex::new(answers),
             ..History::default()
         });
@@ -711,6 +705,7 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
         let mut answers = script();
         answers[2].replay = broken;
         let history = Arc::new(History {
+            prefix,
             script: Mutex::new(answers),
             ..History::default()
         });
@@ -737,6 +732,9 @@ struct RoundBroker {
     selections: AtomicUsize,
     listings: AtomicUsize,
     cancel_listing: OnceLock<RunControl>,
+    fail_listing: AtomicBool,
+    hold_inference: AtomicBool,
+    first_polls: Arc<AtomicUsize>,
     calls: Mutex<Vec<ModelId>>,
 }
 
@@ -756,6 +754,9 @@ impl InferenceBroker for RoundBroker {
 
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.listings.fetch_add(1, Ordering::SeqCst);
+        if self.fail_listing.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(Error::from_text(ErrorCode::Io, "listing failed")) });
+        }
         let cancel = self.cancel_listing.get().cloned();
         Box::pin(async move {
             if let Some(control) = cancel {
@@ -783,7 +784,15 @@ impl InferenceBroker for RoundBroker {
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.calls.lock().unwrap().push(request.model().clone());
         assert!(on_event.is_none());
-        Box::pin(async move { InferenceResponse::text(request.model().name(), "live reply") })
+        let polls = self.first_polls.clone();
+        let hold = self.hold_inference.load(Ordering::SeqCst);
+        Box::pin(async move {
+            polls.fetch_add(1, Ordering::SeqCst);
+            if hold {
+                return std::future::pending().await;
+            }
+            InferenceResponse::text(request.model().name(), "live reply")
+        })
     }
 }
 
@@ -815,7 +824,10 @@ impl LiveServices for Resolver {
 
     fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
-        assert!(self.history.waits.lock().unwrap().contains(&None));
+        let accepted = self.history.recorder.records(RunId::from_raw(1));
+        assert!(accepted.len() as u64 >= self.history.prefix);
+        assert!(accepted.iter().any(|row| row.kind == RecordKind::Effect
+            && (row.payload.get("Chat").is_some() || row.payload.get("Render").is_some())));
         Box::pin(async move {
             match &self.lookup {
                 Lookup::Return => Ok(self.broker.clone() as Arc<dyn InferenceBroker>),
@@ -835,9 +847,16 @@ impl LiveServices for Resolver {
 
 impl Resolver {
     fn new(replay: Replay, lookup: Lookup) -> Arc<Self> {
+        let prefix = match &replay {
+            Replay::Live => 0,
+            Replay::Recorded { at, .. } => u64::try_from(*at + 1).unwrap(),
+            // Initial run, section and Lua events, then the request and drop.
+            Replay::Stopped => 5,
+        };
         Arc::new(Self {
             history: Arc::new(History {
                 ready: true,
+                prefix,
                 script: Mutex::new(VecDeque::from([Dispatch {
                     replay,
                     files: Vec::new(),
@@ -888,11 +907,11 @@ fn with_lua(setup: RunSetup, front: &str, lua: &str) -> Harness {
     Harness::new(host, prompt, setup)
 }
 
-#[tokio::test]
-async fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
+#[test]
+fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
     let recorded = Resolver::new(
         Replay::Recorded {
-            at: 7,
+            at: 4,
             answer: EffectAnswer::Chat(
                 InferenceResponse::text("same-name", "saved reply")
                     .map(|r| (Box::new(r), Box::new(descriptor("same-name")))),
@@ -900,28 +919,90 @@ async fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
         },
         Lookup::Return,
     );
-    let report = recorded.harness().run().await.unwrap();
+    let report = recorded.harness().run().now_or_never().unwrap().unwrap();
     assert_eq!(report.result.unwrap(), "saved reply");
-    assert_eq!(*recorded.history.waits.lock().unwrap(), [Some(7)]);
+    assert_eq!(
+        recorded.history.recorder.records(report.run_id)[4].kind,
+        RecordKind::Answer
+    );
     recorded.assert_idle();
 
     let stopped = Resolver::new(Replay::Stopped, Lookup::Return);
-    let harness = stopped.harness();
-    let control = harness.control();
-    let mut run = std::pin::pin!(harness.run());
-    assert!(run.as_mut().now_or_never().is_none());
+    let stop = StopAt {
+        after: 4,
+        check: 1,
+        at: StopCheck::Waiting,
+        reached: 1,
+    };
+    let report = inference(stopped.setup().stops(vec![stop]))
+        .run()
+        .now_or_never()
+        .unwrap()
+        .unwrap();
     assert!(stopped.history.script.lock().unwrap().is_empty());
-    control.stop_round();
-    assert!(run.await.unwrap().result.unwrap_err().is_canceled());
-    assert!(stopped.history.waits.lock().unwrap().is_empty());
+    assert!(report.result.unwrap_err().is_canceled());
+    assert_eq!(stopped.history.recorder.stops(report.run_id), [stop]);
     stopped.assert_idle();
+}
+
+#[test]
+fn an_impossible_prefix_fails_in_one_poll_without_starting_the_pending_request() {
+    let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let history = Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history).unwrap();
+    // The request at 3 has no answer, but the prefix still claims another record.
+    history.prefix = 5;
+    let error = resolver
+        .harness()
+        .run()
+        .now_or_never()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.message.contains("record 4: expected an answer"),
+        "{error}"
+    );
+    assert_eq!(resolver.history.ends.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        resolver
+            .history
+            .recorder
+            .result(RunId::from_raw(1))
+            .unwrap()
+            .unwrap_err()
+            .code,
+        ErrorCode::RecorderFailed
+    );
+    resolver.assert_idle();
+}
+
+#[test]
+fn a_refused_stop_mismatch_end_is_attempted_once() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    resolver.history.fail_end.store(true, Ordering::SeqCst);
+    let stop = StopAt {
+        after: 0,
+        check: 1,
+        at: StopCheck::AfterStep,
+        reached: 0,
+    };
+    let error = inference(resolver.setup().stops(vec![stop]))
+        .run()
+        .now_or_never()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.message.contains("terminal write failed"), "{error}");
+    assert!(error.message.contains("differs from the stop"), "{error}");
+    assert_eq!(resolver.history.ends.load(Ordering::SeqCst), 1);
+    resolver.assert_idle();
 }
 
 #[tokio::test]
 async fn a_divergent_request_stops_before_resolution() {
     let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
-    let history = &mut Arc::get_mut(&mut resolver).unwrap().history;
-    Arc::get_mut(history).unwrap().diverged = true;
+    let history = Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history).unwrap();
+    // Include the request at record 3 in the prefix to test comparison.
+    history.prefix = 4;
+    history.diverged = true;
     let error = resolver.harness().run().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(error.message.contains("request differs"));
@@ -929,12 +1010,12 @@ async fn a_divergent_request_stops_before_resolution() {
 }
 
 #[tokio::test]
-async fn live_dispatch_waits_then_resolves_and_attributes_the_current_model() {
+async fn live_dispatch_resolves_after_commit_and_attributes_the_current_model() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let mut run = std::pin::pin!(resolver.harness().run());
     assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(*resolver.history.waits.lock().unwrap(), [None]);
-    resolver.assert_idle();
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert!(resolver.broker.calls.lock().unwrap().is_empty());
     let report = run.await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
     assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
@@ -947,18 +1028,92 @@ async fn live_dispatch_waits_then_resolves_and_attributes_the_current_model() {
 }
 
 #[tokio::test]
-async fn resolution_failure_answers_the_round_before_inference() {
-    let resolver = Resolver::new(Replay::Live, Lookup::Refuse);
-    let report = resolver.harness().run().await.unwrap();
-    assert!(report.result.is_err());
-    let error = Error::from_text(ErrorCode::Unavailable, "lookup refused");
-    assert_eq!(
-        resolver.history.details.lock().unwrap().last(),
-        Some(&EffectAnswer::Chat(Err(error)).record())
-    );
-    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
-    assert!(resolver.history.dispatched.lock().unwrap().is_empty());
-    assert!(resolver.broker.calls.lock().unwrap().is_empty());
+async fn the_poll_completing_setup_also_polls_the_provider_for_a_pending_or_new_chat() {
+    for prefix in [0, 4] {
+        let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
+        Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+            .unwrap()
+            .prefix = prefix;
+        resolver.broker.hold_inference.store(true, Ordering::SeqCst);
+        let harness = resolver.harness();
+        let control = harness.control();
+        let mut run = std::pin::pin!(harness.run());
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.broker.first_polls.load(Ordering::SeqCst), 0);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(resolver.history.dispatched.lock().unwrap().len(), 1);
+        assert_eq!(resolver.broker.first_polls.load(Ordering::SeqCst), 1);
+        // The script is only consulted for the inherited request. New
+        // requests proceed directly from durable recording to live work.
+        assert_eq!(
+            resolver.history.script.lock().unwrap().len(),
+            usize::from(prefix == 0)
+        );
+        control.cancel();
+        let report = run.await.unwrap();
+        assert!(report.result.unwrap_err().is_canceled());
+        assert_eq!(
+            resolver.history.details.lock().unwrap().last(),
+            Some(&EffectAnswer::Dropped.record())
+        );
+    }
+}
+
+#[tokio::test]
+async fn broker_and_catalog_setup_failures_end_the_run_outside_pcall_before_dispatch() {
+    for listing in [false, true] {
+        let resolver = Resolver::new(
+            Replay::Live,
+            if listing {
+                Lookup::Return
+            } else {
+                Lookup::Refuse
+            },
+        );
+        resolver
+            .broker
+            .fail_listing
+            .store(listing, Ordering::SeqCst);
+        let report = with_lua(
+            resolver.setup(),
+            "",
+            "pcall(models.infer, 'hello')\nreturn 'continued'",
+        )
+        .run()
+        .await
+        .unwrap();
+        let error = report.result.unwrap_err();
+        assert_eq!(
+            error.code,
+            if listing {
+                ErrorCode::Io
+            } else {
+                ErrorCode::Unavailable
+            }
+        );
+        assert!(error.message.contains(if listing {
+            "listing failed"
+        } else {
+            "lookup refused"
+        }));
+        assert_eq!(resolver.history.ends.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resolver.history.recorder.result(report.run_id),
+            Some(Err(error))
+        );
+        assert_eq!(
+            resolver.history.details.lock().unwrap().last(),
+            Some(&EffectAnswer::Dropped.record())
+        );
+        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resolver.broker.listings.load(Ordering::SeqCst),
+            usize::from(listing)
+        );
+        assert!(resolver.history.dispatched.lock().unwrap().is_empty());
+        assert!(resolver.broker.calls.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -989,7 +1144,7 @@ async fn cancellation_in_the_poll_that_returns_the_broker_drops_the_round() {
 }
 
 #[tokio::test]
-async fn cancellation_drops_the_round_while_waiting_for_history_or_a_broker() {
+async fn cancellation_drops_the_round_at_commit_or_while_waiting_for_a_broker() {
     for during_lookup in [false, true] {
         let resolver = Resolver::new(Replay::Live, Lookup::Hold(tokio::sync::Notify::new()));
         let harness = resolver.harness();
@@ -1004,11 +1159,10 @@ async fn cancellation_drops_the_round_while_waiting_for_history_or_a_broker() {
                 result = &mut run => panic!("lookup should still be pending: {result:?}"),
             }
             assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+            control.cancel();
         } else {
-            assert!(run.as_mut().now_or_never().is_none());
-            assert_eq!(*resolver.history.waits.lock().unwrap(), [None]);
+            *resolver.history.cancel_on.lock().unwrap() = Some(("Chat", 1));
         }
-        control.cancel();
         assert!(run.await.unwrap().result.unwrap_err().is_canceled());
         assert_eq!(
             resolver.history.details.lock().unwrap().last(),
@@ -1086,7 +1240,7 @@ async fn fresh_rounds_reuse_startup_selection_and_discovery() {
 async fn current_catalog_reads_and_recorded_replies_skip_live_discovery() {
     let resolver = Resolver::new(
         Replay::Recorded {
-            at: 1,
+            at: 6,
             answer: EffectAnswer::Chat(
                 InferenceResponse::text("yesterday", "saved")
                     .map(|r| (Box::new(r), Box::new(descriptor("yesterday")))),
@@ -1094,6 +1248,21 @@ async fn current_catalog_reads_and_recorded_replies_skip_live_discovery() {
         },
         Lookup::Refuse,
     );
+    resolver
+        .history
+        .script
+        .lock()
+        .unwrap()
+        .push_front(Dispatch {
+            replay: Replay::Recorded {
+                at: 4,
+                answer: EffectAnswer::Models(ModelQueryAnswer::List(vec![
+                    descriptor("first"),
+                    descriptor("local"),
+                ])),
+            },
+            files: Vec::new(),
+        });
     let report = with_lua(
         resolver.setup(),
         "",
@@ -1135,7 +1304,7 @@ async fn a_missing_selection_leaves_the_ready_brokers_local_catalog_visible() {
 async fn only_the_unanswered_arm_of_a_parallel_call_is_dispatched() {
     let resolver = Resolver::new(
         Replay::Recorded {
-            at: 7,
+            at: 11,
             answer: EffectAnswer::Chat(
                 InferenceResponse::text("old", "saved")
                     .map(|r| (Box::new(r), Box::new(descriptor("old")))),
@@ -1251,19 +1420,27 @@ fn guarded_render(resolver: &Arc<Resolver>, guard: Arc<RenderGuard>) -> (Harness
 }
 
 #[tokio::test]
-async fn render_guard_waits_for_history_and_cancellation_skips_it() {
+async fn cancellation_at_the_second_render_request_skips_both_guards() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let guard = Arc::new(RenderGuard {
         calls: AtomicUsize::new(0),
         check: || Ok(()),
     });
     let (harness, probe) = guarded_render(&resolver, guard.clone());
-    let control = harness.control();
-    let mut run = std::pin::pin!(harness.run());
-    assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(*resolver.history.waits.lock().unwrap(), [None, None]);
-    control.cancel();
-    assert!(run.await.unwrap().result.unwrap_err().is_canceled());
+    *resolver.history.cancel_on.lock().unwrap() = Some(("Render", 2));
+    assert!(
+        harness
+            .run()
+            .await
+            .unwrap()
+            .result
+            .unwrap_err()
+            .is_canceled()
+    );
+    assert_eq!(
+        *resolver.history.cancel_on.lock().unwrap(),
+        Some(("Render", 0))
+    );
     assert_eq!(guard.calls.load(Ordering::SeqCst), 0);
     assert!(probe.renders.lock().unwrap().is_empty());
     resolver.assert_idle();
@@ -1343,10 +1520,14 @@ async fn render_failure_ends_once_outside_pcall_and_withdraws_the_other_render()
                 1
             );
         }
-        assert_eq!(
-            answers[0].payload,
-            EffectAnswer::RenderFailed(error).record()
-        );
+        if case == "lookup" {
+            assert_eq!(answers[0].payload, "Dropped");
+        } else {
+            assert_eq!(
+                answers[0].payload,
+                EffectAnswer::RenderFailed(error).record()
+            );
+        }
         assert_eq!(answers[1].payload, "Dropped");
     }
 }

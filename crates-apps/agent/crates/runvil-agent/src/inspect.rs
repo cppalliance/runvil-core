@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(not_found.code(), "journal.not_found");
 
         let empty_db = temp.path().join("empty.db");
-        let opened = Journal::open(&empty_db).await.unwrap();
+        let opened = Journal::open(&empty_db).unwrap();
         drop(opened);
 
         let unknown_err = run_inspect(

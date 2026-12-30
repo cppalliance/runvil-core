@@ -6,7 +6,7 @@
 
 The Engine emits an effect for a model reply, a Pack render, a Pack tool call, a timer or a file operation. The Host sets policy. The Harness owns the effect loop because it sees every request and answer in order, including work that a step withdraws.
 
-The same loop drives recording, replay and live continuation. The journal owns storage and checks history. The Harness decides when an effect can run and when to deliver its answer. The Engine uses the same stepping API in each case.
+The same loop drives recording, replay and live continuation. The journal backend stores opaque entries. The Harness adapter checks typed history. The Harness decides when an effect can run and when to deliver its answer. The Engine uses the same stepping API in each case.
 
 ### A prompt names roles and Pack ids, and the Host binds both
 
@@ -32,11 +32,11 @@ Outbound MCP server definitions follow the same separation between recoverable s
 
 The Host can set startup and call timeouts, simultaneous calls, waiting slots and result size per MCP server. These settings govern execution, so changing them preserves the approved destination. The Host submits and reads them together under `limits`. An edit that omits `limits` keeps the saved choices, so clients that only edit the transport preserve them. An empty object restores the Plugin defaults. The resolved entry passes each override alongside the HTTP or stdio fields to the Plugin.
 
-### The Harness's async code uses `futures-util`, and any executor can poll a run
+### The Host chooses where to poll a run
 
-`harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when the Harness facade or runner lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
+The Harness and its journal adapter work independently of the async runtime. Recording, replay comparisons and file operations run synchronously on the thread polling `Harness::run`. A durable commit can block that thread. The Host chooses where to drive the whole run and where to perform inspection.
 
-A Host that uses the HTTP clients in `runvil-host` polls the run on Tokio and passes `Arc::new(tokio::time::sleep)` as its timer.
+A Host using the HTTP clients in `runvil-host` can poll the run on Tokio and pass `Arc::new(tokio::time::sleep)` as its timer. Agent drives the run on a worker thread so the runtime can still service I/O, timeouts and cancellation during a commit. The worker retains the journal guard until the run stops, even if its caller leaves.
 
 ## Share setup, isolate executions
 
@@ -64,17 +64,17 @@ The Host supplies linked prompts rather than making the parser depend on a files
 
 ### A journal session uses the ordinary Harness
 
-`runvil-journal` stores independent Host facts. `runvil-harness-journal` owns the prompt archive and supplies history to the ordinary effect loop. Sharing SQLite mechanics keeps durability consistent without requiring independent Hosts to understand Engine answers. See [journal recovery](journal.md).
+`runvil-harness-journal` supplies the recorder and history to the ordinary effect loop. It uses `ForkJournal` from `runvil-journal` for execution and accepts an `ArchiveReader` for trusted inspection. The adapter converts run IDs and storage errors at that boundary. The Harness runtime knows only its own recording interfaces. See [journal recovery](journal.md).
 
 `RunSetup::new(recorder, broker, timer)` starts a ready run. A session pairs its own recorder and history through `session.setup(broker, timer)` and supplies arguments, seed and stop notes. Custom integrations pass `Recording::paired(recorder, history)` to `RunSetup::restored(recording, source, timer)`. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
 
-When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A resume can be ready even if the only action was a stop before the first record. A fresh run, a fork at record zero or a resume interrupted before preparation needs a ready broker for discovery. Replay fails if recorded work or stops lack their setup.
+When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A fresh run or a fork at record zero needs a ready broker for discovery. Replay fails if recorded work or stops lack their setup.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
-`Journal::resume` replays the original program and appends to its unfinished row. `Journal::fork` records a child and leaves the parent intact. For a fork, parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. At the cutoff, the source of answers changes. A Lua edit that leaves the observed prefix unchanged can therefore affect later work. A zero-record fork runs entirely live and can choose new models.
+Continue an interrupted prompt with `Journal::fork`. This records a child and leaves the parent intact. Use `Journal::prepare_fork` when the Host needs to read the selected sources or metadata before constructing the session. Parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. A Lua edit that leaves the observed prefix unchanged can affect later work. A zero-record fork runs entirely live and can choose new models.
 
-Each fork shares immutable records and stops before its cutoff and appends only new ones. The cutoff fixes the inherited range even if the parent resumes. The journal reads the selected ancestor ranges oldest first, preserving absolute positions. A model request or timer still pending at a safe cutoff runs live, even if the parent recorded its answer later.
+Each fork shares immutable records and stops before its cutoff and appends only new ones. The journal reads the selected ancestor ranges oldest first, preserving absolute positions. A model request or timer still pending at a safe cutoff can run live, even if the parent recorded its answer later.
 
 ### The Host chooses progress and approval independently
 
@@ -96,7 +96,7 @@ For a fresh run the Harness draws 32 random bytes, builds a `RunSeed`, and passe
 
 A seed lets the Engine derive repeatable values without consulting an operating-system entropy source.
 
-For a resume or fork the journal supplies the saved seed through `RunSetup::seed` and restores the logical start. This keeps the nonce, `math.random` draws and prompt clock reproducible.
+For a fork the journal supplies the saved seed through `RunSetup::seed` and restores the logical start. This keeps the nonce, `math.random` draws and prompt clock reproducible.
 
 ### Readiness belongs to the Pack
 
@@ -110,13 +110,19 @@ The Harness records the typed request before dispatch and the answer before resu
 
 Model observations (`models.available`, `models.get`, `models.use`, `models.current` and `models.loop` pre-round resolution) are recorded as `Effect::Models` requests and `EffectAnswer::Models` answers in each task's order. For a model request the journal checks the role when present, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
 
-Recorded model rounds, Pack renders, tool calls and timers skip their performers. For a tool that requested files, the Harness reports the recorded requests through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. Lua store operations run again so later Lua sees their effects.
+During replay the Harness holds outstanding requests as data, keyed by effect ID. It consumes recorded answers and nested file requests at their absolute positions. Recorded inbox batches enter at their release points. New Host messages wait for live execution. Cancellation can interrupt replay. If the next action cannot occur, the driver reports the mismatch at that position.
 
-The first mismatch stops replay. A resume stays open and a started fork fails. Once all selected records and applicable stops match, a fork commits the inherited count in one transaction, even on a full replay. Live work waits for that commit. An interruption before it leaves a nonempty prefix unverified, so the Host can inspect or abandon the child but cannot resume or fork it.
+For a tool that requested files, the Harness reports each operation through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. An opted-in Pack receives the accepted historical outcome once before the Engine resumes. Lua store operations run again so later Lua sees their effects.
+
+One `Run::step` can produce records on both sides of the cutoff. Suppose it issues A at 29 and B at 30. A fork at `Record(30)` matches A, publishes the prefix and records B from the same step. If A still needs an answer, the Harness admits it for live work under its original ID. Repeating the step or recording A again would change the history.
+
+The adapter publishes the inherited range once all selected records and stops match, even on full replay. A mismatch fails the child. A mismatch or publication failure prevents live dispatch. If verification was interrupted, inspect or abandon the child and retry from the parent.
 
 ### `Harness::run` is one future that polls every effect
 
-The effect loop polls the future of every effect in flight inside the one future that `Harness::run` returned, on whichever thread polls that future.
+The Harness uses [Runvil Scheduler](../crates/runvil-scheduler/README.md) to poll live futures by effect ID inside the run's own task. Tool calls share a cap and wait in issue order. Other jobs bypass the cap. Submission registers a job. Polling starts it. The Engine separately decides which prompt chains can run.
+
+The Harness selects withdrawals using provenance and stop policy. The scheduler removes the whole group before refilling slots, so a queued call selected for withdrawal stays unpolled. The Harness records each drop and translates performer panics into answers. Canceling a future ends local waiting, but a remote service may already have acted.
 
 The design sets a rule for every performer, which is a broker, a Pack, or a timer: return to the poll quickly, and send blocking work to the Host's own runtime. A performer that blocks stalls every other effect of the run, and the run's stop and cancel with them. The rule covers a performer's own work, such as a network request or a long computation. A file operation is synchronous by design, and the run waits for each one ([Files and the VFS](files-and-the-vfs.md)).
 
@@ -126,7 +132,7 @@ The loop answers file operations inline because storage is synchronous. Replay r
 
 The loop catches a panic from a broker, a Pack, or a timer and logs it with the effect id. A panicked model round or tool call is answered with an `Internal` error with a fixed message that excludes the panic payload, so Lua sees the `internal` error kind and an uncaught panic ends the run as `Internal`. A panicked Pack render or timer is answered `Dropped`; a Pack's render that returns an error gets the same answer, logged with its cause.
 
-After history releases a live render, the Harness checks cancellation and asks the Host whether each offered Pack can continue before resolving the broker. A refusal, a guard panic (reported as `Internal`), or a binding error ends the run with a recorded `RenderFailed` answer. Replaying that answer skips the guard, lookup and Pack. This prevents Lua from continuing with missing private state and keeps a failed execution distinct from an interrupted recording.
+For a live render, the Harness checks cancellation and asks the Host whether the offered Packs can continue. When that render would trigger model preparation, its guard runs first. A refusal, a guard panic (reported as `Internal`), or a binding error ends the run with a recorded `RenderFailed` answer. Replaying that answer skips the guard, lookup and Pack. This prevents Lua from continuing with missing private state.
 
 ### A pending run whose effects are all answered ends with an `Internal` error, unless its main chain waits for a message
 
@@ -140,15 +146,17 @@ The Harness inherits the broker's roles. `RunSetup::role_model` edits one bindin
 
 For ordinary startup the Harness awaits `models()` until the broker answers or the Host cancels. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives the role map for startup validation and queries runtime model information through `Effect::Models`.
 
-With prepared history the Harness answers live `Effect::Models` queries from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. An explicitly assigned role absent from the local catalog resolves to `None` rather than substituting `default`. Recorded `Effect::Models` answers replay verbatim so a catalog change cannot redirect a recorded branch. New queries after each task's cutoff use the current local catalog.
+With prepared history the Harness takes a local snapshot from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. An explicitly assigned role absent from the local catalog resolves to `None` rather than substituting `default`. Recorded `Effect::Models` answers replay verbatim so a catalog change cannot redirect a recorded branch. New queries after the cutoff use the local snapshot.
 
-### The first live render or model round resolves the current broker
+### Prepare the broker and catalog before model dispatch
 
-After the prefix and its stops match, the Harness uses the ready broker or awaits `LiveServices::resolve_broker()` for the current `Arc<dyn InferenceBroker>`. Live renders and rounds share the lookup and the broker's `models()` result. Recorded and stopped rounds skip both lookup and inference, so a fully recorded run can replay offline.
+Fresh runs use the broker and catalog prepared at startup. After verified replay the Harness waits until a live render or round needs a model. It takes the supplied broker or awaits `LiveServices::resolve_broker()`, then lists models once. Live renders and rounds share the resulting selection and catalog. A full replay or a continuation using only local queries and tools skips this preparation.
+
+Pending requests remain subject to steering while preparation runs. A stop or message can interrupt the wait. A later request can continue the same lookup. The Harness checks cancellation again after preparation. If broker or catalog setup fails, it records drops for outstanding requests and ends the run with the error in `RunReport::result` before inference. This failure occurs outside Lua, so `pcall` cannot catch it.
 
 Each live request binds just the role it needs. If `fast` now selects a different model, that model answers the next `fast` request, including one left unanswered at the cutoff. A catalog handle keeps the exact ID Lua selected from the list it saw. The Harness checks the role's requirements and requested options against the current deployment. A loop request must fit its current input allowance as issued. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
 
-Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error.
+On polling an eligible round, the Harness validates the binding and request, checks cancellation, reports the actual dispatch target and polls `broker.infer` directly. A failed request check or inference error answers that round. Lua can handle such a failure under the usual error rules.
 
 ### A Host streams through a callback on its setup, and each Host owns its queue
 
@@ -186,7 +194,11 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 ## Recording is part of execution
 
-Pair the recorder and history for one execution. Startup and deferred readiness checks precede opening the recording. A refusal has a run ID only after the recorder accepts the start. Each request, answer or Host inbox input arrives with its borrowed evidence in one append, so overlapping runs and out-of-order answers cannot exchange details. A nested file position counts all records from zero. A copied receipt uses that position to retain the original observation without reading the file again.
+Pair the recorder and history for one execution. Startup and deferred readiness checks precede opening the recording. A refusal has a run ID only after the recorder accepts the start. `RunRecorder` calls and `RunHistory::prepared` complete synchronously. The Harness counts accepted records and control checks for both replay and live work.
+
+Each request, answer or Host inbox input arrives with its borrowed evidence in `append_detailed`, so overlapping runs and out-of-order answers cannot exchange details. Wrappers must forward that evidence. A nested file position counts all records from zero. A copied receipt uses that position to retain the original observation without reading the file again.
+
+The Harness can group adjacent events from one live step with `append_events`. The default forwards each to `append_event`. The journal adapter commits the group in one transaction when all its events can become visible together. Replay comparisons, observer callbacks and breakpoint decisions still see individual records at their original positions. A request commits before dispatch and its answer commits separately. Only inherited requests need a replay lookup.
 
 Use `RunSetup::observe` for progress and traces, with `DiscardRecorder` when persistence is unnecessary. Publish the compact record, borrowed event and replay flag only after the append or prefix comparison succeeds. Keep private evidence with the recorder. An observer failure cannot invalidate a committed record. Report unread messages before terminal commit.
 
@@ -216,7 +228,7 @@ Replay compares the new run's observable history with the saved payloads. With t
 
 ### The journal commits the result before checkpointing
 
-The terminal transaction saves status, result or reason and output files together. A pause uses the clean cutoff. File journals then attempt a truncating WAL checkpoint while the writer still owns the journal. A reader can keep the log busy past the bounded wait. The Host can retry `Journal::checkpoint` after that reader finishes, without rerunning the prompt. A main-file copy requires a successful checkpoint and idle writers through the copy.
+The terminal transaction saves status, unread messages, result or reason and output files together. A pause uses the clean cutoff. The adapter releases the writer and then attempts a truncating WAL checkpoint for a file journal. A reader can keep the log busy past the bounded wait. The Host can retry `Journal::checkpoint` after that reader finishes, without rerunning the prompt. A main-file copy requires a successful checkpoint and idle writers through the copy.
 
 Inspection and execution both require an exact journal format version match. Opening an incompatible file fails before any writes. Execution requires the saved setup and typed details for the chosen prefix, because consulting current services to fill a gap could repeat an action.
 
@@ -227,7 +239,7 @@ A stop is a call of its own because a cancel ends the run. Stopping the round le
 ### `RunControl::send` queues text for the main chain, and `RunReport::unread` returns what the run left unread
 
 `send` queues the text and returns `true`.
-The next time the loop waits, it delivers each queued message to the Engine, records the events of the delivery, and steps the run.
+The next time the live loop waits, it accepts already-ready answers before delivering queued messages to the Engine. It records the delivery events and steps the run.
 If the run exhausts its replay positions, the Engine returns any unaccepted text unread. The Harness records the failure without inventing a delivery event.
 When a stop is raised as the loop takes the messages, the loop acts on the stop first and delivers them at a later wait, the next one unless another stop comes first.
 Once the run has ended, `send` drops the text and returns `false`.
@@ -250,11 +262,11 @@ A stop that the loop first sees after that step drops the reissued round unstart
 
 A message leaves tool calls running. To cut a long tool call short, the Host stops the round and then sends.
 
-### The recorder notes each stop, and a resumed run acts on it at the same point
+### Replay applies each stop at its original check
 
 `RunRecorder::record_stop` receives the record count, the position and kind of the stop check, and how many effects the stop reached. The loop waits for the note before dropping work. A stop during a file operation takes effect after that operation and its answer. The note matters even when the stop reached nothing, because an answer delivered too soon can change which work a later stop reaches.
 
-`Session::setup` restores these notes through `RunSetup::stops`. A fork inherits stops strictly before the cutoff. Resume includes every committed stop, even at the end. History replays inbox messages in order and holds later answers until the appropriate stop. `session.replayed().await` returns `true` after replay succeeds, including the commit for a nonempty fork, and `false` on divergence. An empty prefix with no stops settles even before startup. A fully recorded run can settle without reaching live work. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
+`Session::setup` restores these notes through `RunSetup::stops`. Only events, requests and answers advance the record count. A fork at `Record(n)` inherits stops with `after < n`, preserving the order of multiple stops at one position. A stop after exactly n records belongs beyond the cutoff. History holds later answers until the appropriate stop. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
 
 ### A journal breakpoint ends the run at a safe prefix
 

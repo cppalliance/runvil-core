@@ -11,12 +11,13 @@
 //! - Harness runtime crates may depend on each other,
 //!   `host-plugins`, `runvil-engine`, `runvil-plugin`, `runvil-prelude`,
 //!   `runvil-context`, `runvil-tools`, `runvil-types`, `runvil-vfs`, and (in `[dev-dependencies]` only)
-//!   `runvil-host`. Outside callers use `runvil-harness` or its separate
+//!   `runvil-host`. Only `harness-runner` may use `runvil-scheduler` within
+//!   the Harness. Outside callers use `runvil-harness` or its separate
 //!   `runvil-harness-journal` adapter. The adapter consumes the public Harness
-//!   facade, shared types, context and storage, plus the Host facade for tests.
-//!   Runtime crates cannot import the adapter, even in tests.
-//! - Only `runvil-journal` and the adapter may use `journal-storage`, a leaf
-//!   and the independent journal's only permitted workspace dependency.
+//!   facade, shared types, context and `runvil-journal`, plus the Host facade
+//!   for tests. Runtime crates cannot import either journal, even in tests.
+//! - `runvil-journal` and `runvil-scheduler` are independent workspace leaves.
+//!   The scheduler uses only the standard library and `futures-util`.
 //! - Host crates (`crates-host/*`) may depend on `crates-host/*`,
 //!   `runvil-plugin`, `runvil-prelude`, `runvil-context`, `runvil-tools`, `runvil-vfs`, and `runvil-types`, and
 //!   must never depend on Engine or Harness crates; outside crates other than
@@ -32,6 +33,7 @@
 //!   outside libraries; Engine and Harness crates must not depend on `plugin-*` crates.
 //! - `build-*` crates are meta tooling bound by the public entry points.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -123,26 +125,12 @@ pub(crate) fn product_boundary_violations(root: &Path) -> Vec<String> {
                 }
             }
         }
-        for dep_name in &package.deps {
-            let Some(dep) = crates.iter().find(|krate| &krate.package == dep_name) else {
-                continue;
-            };
-            if let Some(reason) = boundary_breach(package, dep, false) {
-                violations.push(format!(
-                    "{} depends on {}: {reason}",
-                    package.package, dep.package
-                ));
-            }
-        }
-        for dep_name in &package.dev_deps {
-            let Some(dep) = crates.iter().find(|krate| &krate.package == dep_name) else {
-                continue;
-            };
-            if let Some(reason) = boundary_breach(package, dep, true) {
-                violations.push(format!(
-                    "{} dev-depends on {}: {reason}",
-                    package.package, dep.package
-                ));
+        for (deps, is_dev) in [(&package.deps, false), (&package.dev_deps, true)] {
+            let verb = if is_dev { "dev-depends" } else { "depends" };
+            for name in deps {
+                if let Some(reason) = boundary_breach(package, name, &crates, is_dev) {
+                    violations.push(format!("{} {verb} on {name}: {reason}", package.package));
+                }
             }
         }
     }
@@ -154,8 +142,8 @@ const PUBLIC_ENGINE: [&str; 1] = ["runvil-engine"];
 /// The Harness family's public facade.
 const HARNESS_FACADE: &str = "runvil-harness";
 pub(crate) const JOURNAL_ADAPTER: &str = "runvil-harness-journal";
-const JOURNAL: &str = "runvil-journal";
-const STORAGE: &str = "journal-storage";
+pub(crate) const JOURNAL: &str = "runvil-journal";
+pub(crate) const SCHEDULER: &str = "runvil-scheduler";
 /// The Host family's public facade, plus the internal Plugin bridge the Harness consumes.
 const HOST_FACADE: &str = "runvil-host";
 const HOST_HARNESS_BRIDGE: &str = "host-plugins";
@@ -169,35 +157,44 @@ pub(crate) fn is_journal_adapter(dir: &Path, package: &str) -> bool {
     package == JOURNAL_ADAPTER && dir == Path::new("crates-harness/runvil-harness-journal")
 }
 
-/// The reason a dependency from `package` to `dep` breaches the matrix,
+/// The reason a dependency from `package` to `name` breaches the matrix,
 /// or `None` when the edge is legal.
-fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option<String> {
+fn boundary_breach(
+    package: &CrateInfo,
+    name: &str,
+    crates: &[CrateInfo],
+    is_dev: bool,
+) -> Option<String> {
+    // These rules also cover packages outside the workspace.
+    if name == "journal-storage" {
+        return Some("storage belongs to runvil-journal".to_owned());
+    }
+    if package.package == SCHEDULER && name != "futures-util" {
+        return Some("runvil-scheduler may depend only on futures-util".to_owned());
+    }
+    let dep = crates.iter().find(|krate| krate.package == name)?;
     if package.package == dep.package {
         return None;
     }
     let from = family(&package.dir, &package.package);
     let to = family(&dep.dir, &dep.package);
 
-    if package.package == STORAGE {
-        return Some("journal-storage must remain a workspace leaf".to_owned());
-    }
-    if dep.package == STORAGE {
-        return (package.package != JOURNAL && from != Family::JournalAdapter)
-            .then(|| "journal-storage is private to the two journals".to_owned());
-    }
-    if package.package == JOURNAL {
-        return Some(
-            "runvil-journal may depend only on journal-storage in this workspace".to_owned(),
-        );
+    if matches!(package.package.as_str(), JOURNAL | SCHEDULER) {
+        return Some(format!("{} must remain a workspace leaf", package.package));
     }
     if from == Family::JournalAdapter {
         let allowed = matches!(
             dep.package.as_str(),
-            HARNESS_FACADE | "runvil-types" | "runvil-context"
+            HARNESS_FACADE | JOURNAL | "runvil-types" | "runvil-context"
         ) || (is_dev && dep.package == HOST_FACADE);
         return (!allowed).then(|| {
-            "the journal adapter uses only runvil-harness, runvil-types, runvil-context, journal-storage and dev-only runvil-host".to_owned()
+            "the journal adapter uses only runvil-harness, runvil-types, runvil-context, runvil-journal and dev-only runvil-host".to_owned()
         });
+    }
+    if from == Family::Harness && name == SCHEDULER {
+        return (package.package != "harness-runner"
+            || package.dir != Path::new("crates-harness/harness-runner"))
+        .then(|| "only harness-runner may use runvil-scheduler within the Harness".to_owned());
     }
     if to == Family::JournalAdapter && !matches!(from, Family::Unaffiliated | Family::Build) {
         return Some("the journal adapter belongs in the application".to_owned());
@@ -280,7 +277,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         }
         (Family::Harness, Family::Build | Family::Unaffiliated) => {
             return Some(
-                "Harness crates may name only crates-harness/*, host-plugins, runvil-engine, runvil-plugin, runvil-prelude, runvil-context, runvil-tools, runvil-vfs, and runvil-types"
+                "Harness runtime crates may name only other runtime crates, host-plugins, runvil-engine, runvil-plugin, runvil-prelude, runvil-context, runvil-tools, runvil-help-pages, runvil-vfs, runvil-types, dev-only runvil-host and (harness-runner only) runvil-scheduler"
                     .to_owned(),
             );
         }
@@ -340,6 +337,7 @@ fn plugin_breach(from: Family, to: Family, dep: &CrateInfo, is_dev: bool) -> Opt
 /// Walks the top-level workspace crate directories and collects every
 /// crate manifest.
 pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
+    let aliases = crate::manifest::workspace_aliases(root);
     let mut walk = CrateWalk {
         crates: Vec::new(),
         unread: Vec::new(),
@@ -348,7 +346,7 @@ pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
     for dir_name in WORKSPACE_CRATE_DIRS {
         let dir = root.join(dir_name);
         if dir.is_dir() {
-            walk_crates(root, &dir, &mut walk);
+            walk_crates(root, &dir, &aliases, &mut walk);
         }
     }
     walk
@@ -356,7 +354,7 @@ pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
 
 /// Walks one directory level: crates are read, manifestless containers are
 /// descended into.
-fn walk_crates(root: &Path, dir: &Path, walk: &mut CrateWalk) {
+fn walk_crates(root: &Path, dir: &Path, aliases: &BTreeMap<String, String>, walk: &mut CrateWalk) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -369,7 +367,7 @@ fn walk_crates(root: &Path, dir: &Path, walk: &mut CrateWalk) {
         let manifest_path = sub.join("Cargo.toml");
         if manifest_path.is_file() {
             let rel = sub.strip_prefix(root).unwrap_or(&sub).to_path_buf();
-            match read_crate(&manifest_path, rel.clone()) {
+            match read_crate(&manifest_path, rel.clone(), aliases) {
                 Ok(info) => walk.crates.push(info),
                 Err(reason) => {
                     walk.unread.push(rel);
@@ -377,12 +375,16 @@ fn walk_crates(root: &Path, dir: &Path, walk: &mut CrateWalk) {
                 }
             }
         } else {
-            walk_crates(root, &sub, walk);
+            walk_crates(root, &sub, aliases, walk);
         }
     }
 }
 
-fn read_crate(manifest_path: &Path, rel: PathBuf) -> Result<CrateInfo, String> {
+fn read_crate(
+    manifest_path: &Path,
+    rel: PathBuf,
+    aliases: &BTreeMap<String, String>,
+) -> Result<CrateInfo, String> {
     let text = fs::read_to_string(manifest_path)
         .map_err(|err| format!("{}: unreadable manifest: {err}", manifest_path.display()))?;
     let value: toml::Value = toml::from_str(&text)
@@ -393,8 +395,8 @@ fn read_crate(manifest_path: &Path, rel: PathBuf) -> Result<CrateInfo, String> {
         .and_then(toml::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| format!("{}: manifest has no package name", manifest_path.display()))?;
-    let deps = extract_dep_names(&value, &NON_DEV_DEP_KINDS);
-    let dev_deps = extract_dep_names(&value, &DEV_DEP_KINDS);
+    let deps = extract_dep_names(&value, &NON_DEV_DEP_KINDS, aliases);
+    let dev_deps = extract_dep_names(&value, &DEV_DEP_KINDS, aliases);
     Ok(CrateInfo {
         package,
         dir: rel,
@@ -403,14 +405,15 @@ fn read_crate(manifest_path: &Path, rel: PathBuf) -> Result<CrateInfo, String> {
     })
 }
 
-fn extract_dep_names(value: &toml::Value, kinds: &[&str]) -> Vec<String> {
+fn extract_dep_names(
+    value: &toml::Value,
+    kinds: &[&str],
+    aliases: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut names = Vec::new();
     for (_, table) in crate::manifest::dependency_tables(value, kinds) {
         for (key, entry) in table {
-            let name = entry
-                .get("package")
-                .and_then(toml::Value::as_str)
-                .unwrap_or(key);
+            let name = crate::manifest::dependency_name(key, entry, aliases);
             names.push(name.to_owned());
         }
     }

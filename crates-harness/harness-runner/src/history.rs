@@ -46,9 +46,10 @@ pub trait LiveServices: Send + Sync {
         RunModels::default()
     }
 
-    /// Return the current broker once replay permits live model work.
-    /// Rounds and renders share its selection and catalog for this run.
-    /// Ready brokers bypass this hook, so tool-only services can omit it.
+    /// Prepare the current broker once after the prefix is verified and
+    /// before the first live model batch starts. Rounds and renders share
+    /// its selection and catalog for this run. A setup error ends the run
+    /// before inference. Ready brokers and tool-only runs skip this hook.
     fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         Box::pin(async { Err(Error::unavailable()) })
     }
@@ -71,7 +72,8 @@ pub trait LiveServices: Send + Sync {
 }
 
 /// A history paired with the run's recorder. Record callbacks are serialized
-/// by the driver. Only performer futures wait for a later history position.
+/// by the driver. The driver consumes the selected prefix synchronously
+/// before submitting outstanding requests for live work.
 /// Startup and deferred readiness precede opening the recorder. Pack preparation
 /// precedes requests. Each accepted request precedes replay selection, each
 /// accepted answer precedes Pack observation and Engine resume, and unread
@@ -79,7 +81,7 @@ pub trait LiveServices: Send + Sync {
 /// the run future can leave an open recording.
 pub trait RunHistory: Send + Sync {
     /// The Harness rejected the prompt before calling [`Self::start`].
-    /// Settle pending replay waiters without disturbing an active run.
+    /// Release unused startup state without disturbing an active run.
     fn refused_before_start(&self) {}
 
     /// Capture the program and bind its control before the recorder begins.
@@ -104,13 +106,18 @@ pub trait RunHistory: Send + Sync {
     }
 
     /// Save or check the prepared Packs before the first Engine step.
-    fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>>;
+    ///
+    /// # Errors
+    /// Rejects a failed write or a manifest that differs from recorded history.
+    fn prepared(&self, run: RunId, packs: Value) -> Result<(), Error>;
 
     /// Identify the actual target immediately before a live inference call.
     /// A dispatch marks an attempt. The answer determines its outcome.
     fn dispatched(&self, _id: EffectId, _round: InferenceRoundId, _binding: &ModelBinding) {}
 
-    /// Length of the compared prefix for post-acceptance notifications.
+    /// Exact number of records to replay. The recorder must publish the
+    /// verified prefix before accepting its final record. A write failure
+    /// prevents the driver from starting live work.
     fn replayed_prefix_len(&self) -> u64 {
         0
     }
@@ -123,9 +130,11 @@ pub trait RunHistory: Send + Sync {
     /// Returns a recording error for malformed or incompatible history.
     fn replay(&self, provenance: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error>;
 
-    /// Wait for a recorded position, or for live work when `at` is `None`.
-    /// Divergence must never release a pending live action.
-    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()>;
+    /// Take the historical inbox batch released at the current position,
+    /// after any stops at that position. Each batch is returned once.
+    fn take_inbox(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Request replay of a cancellation at this exact check. Live cancellation
     /// always wins. The recorder persists the first observation independently.

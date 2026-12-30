@@ -1,15 +1,31 @@
-//! Frozen SQLite inputs exercise readers independently of the current writer.
+//! Replay from captured archive commits. Frozen SQLite files exercise rejection
+//! before a legacy database can be changed.
 
 #![cfg(test)]
 
-use runvil_context::OfflineBroker;
-use runvil_harness::harness::{PromptSet, RunId, Timer};
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
+use runvil_harness::harness::{FindTextPrompt, PromptSet, RunId, Timer};
 use runvil_harness::{Harness, Host, RunReport};
-use runvil_harness_journal::{ForkPoint, Journal, JournalError, RunStatus, Session};
-use runvil_types::{BoxFuture, Timestamp};
+use runvil_harness_journal::{
+    ForkPoint, Journal, JournalError, Launch, RunStatus, Session, StopCondition,
+};
+use runvil_journal::{ArchiveBatch, ArchiveReader, Batch, Origin, Position, Prefix, SqliteJournal};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ModelCatalog, ModelDescriptor, ModelId, StreamEventSink,
+    ThinkingSupport, Timestamp,
+};
 use rusqlite::Connection;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{env, fs, process, sync::Arc, time::Duration};
+use serde_json::{Value, json};
+use std::{fs, sync::Arc, time::Duration};
+
+mod common;
+use common::{Capture, Recording};
+
+const SAMPLE: &str = "---\nname: sample\ndescription: Archive sample\nrunvil: 0\n---\n\n\
+    ## Save\n\n```lua\nstore.write('note.md', 'memo')\n```\n\n\
+    ## Finish\n\n```lua\nreturn 'done'\n```\n";
+const CUT: usize = 10;
+const TOTAL: usize = 17;
 
 struct Clock;
 
@@ -22,26 +38,71 @@ impl Timer for Clock {
     }
 }
 
-fn fixture(name: &str, variant: &str) -> std::path::PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = env::temp_dir().join(format!(
-        "archive-{name}-{}-{}",
-        process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).expect("create fixture directory");
-    let path = dir.join("journal.db");
-    let db = Connection::open(&path).expect("open fixture database");
-    db.execute_batch(include_str!("archive-baseline.sql"))
-        .expect("load baseline archive");
-    db.execute_batch(variant).expect("apply fixture variant");
-    path
+// Offer a real route so refusal is a recorded Chat answer. An empty
+// catalog would reject the Lua call before the Engine issues a request.
+struct Refusal;
+
+impl InferenceBroker for Refusal {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        Box::pin(async {
+            ModelCatalog::new([ModelDescriptor::new(
+                ModelId::new("test", "stub")?,
+                "stub",
+                None,
+                ThinkingSupport::Never,
+            )])
+        })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn infer(
+        &self,
+        _: InferenceRequest,
+        _: Option<StreamEventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        Box::pin(async { Err(Error::from_text(ErrorCode::Io, "recorded refusal")) })
+    }
 }
 
-async fn replay(journal: &Journal, id: RunId, session: Session) -> RunReport {
+async fn record(journal: &Journal, source: &str, pause: bool) -> RunReport {
+    let host = Host::builder(FindTextPrompt::new("entry.md", source)).build();
+    let prompt = host.parse("entry.md").unwrap();
+    let session = journal.start(Launch {
+        prompt: "entry.md".into(),
+        args: "{}".into(),
+        model: None,
+    });
+    if pause {
+        session.set_stop_condition(StopCondition::BeforeSection {
+            section: "Finish".into(),
+            task_id: None,
+        });
+    }
+    let setup = session.setup(Arc::new(Refusal), Arc::new(Clock));
+    Harness::new(host, prompt, setup).run().await.unwrap()
+}
+
+async fn sample() -> Recording {
+    let capture = Capture::new();
+    let report = record(&capture.journal(), SAMPLE, false).await;
+    assert_eq!(report.result.unwrap(), "done");
+    capture.recording()
+}
+
+async fn interrupted() -> (Journal, RunId) {
+    let db = Arc::new(SqliteJournal::memory().unwrap());
+    let writer = sample().await.interrupt(db.as_ref(), Origin::Root, CUT);
+    let id = RunId::from_raw(writer.id().get());
+    drop(writer);
+    (Journal::from_backend(db), id)
+}
+
+fn harness(journal: &Journal, id: RunId, session: &Session) -> Harness {
     let (entry, sources) = journal
         .prompt_sources(id)
-        .await
         .expect("read prompt sources")
         .expect("archived prompt graph");
     assert_eq!(entry, "entry.md");
@@ -51,343 +112,400 @@ async fn replay(journal: &Journal, id: RunId, session: Session) -> RunReport {
         .expect("parse archived prompt");
     let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
     Harness::new(host, prompt, setup)
-        .run()
-        .await
-        .expect("replay archive")
+}
+
+async fn replay(journal: &Journal, id: RunId, session: Session) -> RunReport {
+    let report = harness(journal, id, &session).run().await.unwrap();
+    assert_ne!(report.run_id, id);
+    let child = journal.run_info(report.run_id).unwrap();
+    assert_eq!(child.parent_run_id, Some(id));
+    assert_eq!(
+        child.replayed_records,
+        u64::try_from(session.replayed_prefix_len()).unwrap()
+    );
+    report
+}
+
+#[test]
+fn offline_replay_finishes_in_one_poll_and_keeps_new_messages_separate() {
+    use std::task::{Context, Poll, Waker};
+
+    fn immediate<F: Future>(future: F) -> F::Output {
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(result) = std::pin::pin!(future).poll(&mut cx) else {
+            panic!("the offline run parked without a runtime")
+        };
+        result
+    }
+
+    let journal = Journal::open(std::path::Path::new(":memory:")).unwrap();
+    let source = SAMPLE.replace("'done'", "models.infer('hello')");
+    let parent = immediate(record(&journal, &source, false));
+    assert!(parent.result.is_err());
+    let session = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let child = harness(&journal, parent.run_id, &session);
+    assert!(child.control().send("new input".into()));
+    let replayed = immediate(child.run()).unwrap();
+    assert_eq!(replayed.result, parent.result);
+    assert_eq!(replayed.unread, ["new input"]);
+    assert_eq!(
+        journal.stored_records(replayed.run_id).unwrap(),
+        journal.stored_records(parent.run_id).unwrap()
+    );
 }
 
 #[tokio::test]
 async fn archived_pause_success_and_model_refusal_replay_offline() {
-    let path = fixture("current", "");
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let paused = RunId::from_raw(1);
-    let child = journal.run_info(RunId::from_raw(2)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.db");
+    let journal = Journal::open(&path).unwrap();
+    let paused = record(&journal, SAMPLE, true).await.run_id;
+    let session = journal.fork(paused, ForkPoint::PauseOrEnd, None).unwrap();
+    let completed = replay(&journal, paused, session).await;
+    assert_eq!(completed.result.unwrap(), "done");
+    let refused = record(
+        &journal,
+        &SAMPLE.replace("'done'", "models.infer('hello')"),
+        false,
+    )
+    .await;
+    let failure = refused.result.unwrap_err();
+    drop(journal);
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let child = journal.run_info(completed.run_id).unwrap();
     assert_eq!(child.parent_run_id, Some(paused));
     assert_eq!(child.replayed_records, 10);
-    assert_eq!(child.record_count, 17);
-    assert_eq!(journal.records(child.id).await.unwrap().len(), 17);
-    assert_eq!(
-        journal.run_info(paused).await.unwrap().paused_at_seq,
-        Some(10)
-    );
-    for (id, status, prefix) in [
-        (paused, RunStatus::Paused, 10),
-        (child.id, RunStatus::Completed, 17),
-        (RunId::from_raw(3), RunStatus::Failed, 16),
+    assert_eq!(child.record_count, TOTAL);
+    assert_eq!(journal.records(child.id).unwrap().len(), TOTAL);
+    assert_eq!(journal.run_info(paused).unwrap().paused_at_seq, Some(10));
+    for (id, status) in [
+        (paused, RunStatus::Paused),
+        (child.id, RunStatus::Completed),
+        (refused.run_id, RunStatus::Failed),
     ] {
-        let info = journal.run_info(id).await.unwrap();
+        let info = journal.run_info(id).unwrap();
         assert_eq!(info.status, status);
-        let outputs = journal.outputs(id).await.unwrap().unwrap();
+        let outputs = journal.outputs(id).unwrap().unwrap();
         assert_eq!(outputs.stores["0"]["note.md"], b"memo");
-        let session = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
-        if status == RunStatus::Failed {
-            // Run 3 in the frozen pre-effect baseline recorded a legacy
-            // `model_decisions` refusal instead of an `Effect::Models` /
-            // `Effect::Chat` record, so replaying it fails gracefully as a
-            // replay divergence without any schema error.
-            let (entry, sources) = journal.prompt_sources(id).await.unwrap().unwrap();
-            let host = Host::builder(Arc::new(PromptSet::new())).build();
-            let prompt = host.parse_with(&sources, &entry).unwrap();
-            let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
-            let err = Harness::new(host, prompt, setup).run().await.unwrap_err();
-            assert_eq!(err.code.tag(), "recorder_failed");
-            assert!(err.message.contains("replay diverged"), "{err}");
-            continue;
-        }
+        let session = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
+        let expected = if id == paused { CUT } else { info.record_count };
+        assert_eq!(session.replayed_prefix_len(), expected);
         let report = replay(&journal, id, session).await;
-        let copy = journal.run_info(report.run_id).await.unwrap();
-        assert_eq!(copy.replayed_records, prefix);
-        assert_eq!(copy.parent_run_id, Some(id));
-        assert_eq!(report.result.unwrap(), "done");
+        if status == RunStatus::Failed {
+            assert_eq!(report.result.unwrap_err(), failure);
+        } else {
+            assert_eq!(report.result.unwrap(), "done");
+        }
+        assert_eq!(journal.outputs(report.run_id).unwrap().unwrap(), outputs);
     }
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[tokio::test]
-async fn interrupted_prefix_resumes_in_place() {
-    let path = fixture("interrupted", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let (id, _) = journal.unfinished().await.unwrap().unwrap();
-    assert_eq!(journal.records(id).await.unwrap().len(), 10);
-    assert!(journal.outputs(id).await.unwrap().is_none());
-    let session = journal.resume(id).await.unwrap();
+async fn interrupted_prefix_is_preserved_while_the_child_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.db");
+    let db = SqliteJournal::open_or_create(&path).unwrap();
+    drop(sample().await.interrupt(&db, Origin::Root, CUT));
+    drop(db);
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let (id, _) = journal.unfinished().unwrap().unwrap();
+    let before = journal.stored_records(id).unwrap();
+    assert_eq!(before.len(), CUT);
+    assert!(journal.outputs(id).unwrap().is_none());
+    let session = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
     let report = replay(&journal, id, session).await;
-    assert_eq!(report.run_id, id);
     assert_eq!(report.result.unwrap(), "done");
-    assert_eq!(journal.records(id).await.unwrap().len(), 17);
+    let child = journal.stored_records(report.run_id).unwrap();
+    assert_eq!(child.len(), TOTAL);
+    assert_eq!(child[..CUT], before);
     assert_eq!(
-        journal.outputs(id).await.unwrap().unwrap().stores["0"]["note.md"],
+        journal.outputs(report.run_id).unwrap().unwrap().stores["0"]["note.md"],
         b"memo"
     );
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert_eq!(journal.stored_records(id).unwrap(), before);
+    assert!(journal.outputs(id).unwrap().is_none());
+    assert_eq!(journal.unfinished().unwrap().unwrap().0, id);
 }
 
 #[tokio::test]
-async fn reopening_a_fork_requires_its_cutoff_commit_and_keeps_the_boundary_on_resume() {
-    for published in [0, 10] {
-        let path = fixture(
-            "publication",
-            &format!(
-                "DELETE FROM run_outputs WHERE run_id=2;
-             DELETE FROM run_snapshots WHERE run_id=2;
-             DELETE FROM records WHERE run_id=2;
-             UPDATE runs SET ended_at=NULL, status=NULL, result=NULL,
-                 replayed_records={published} WHERE run_id=2;"
-            ),
+async fn reopening_an_interrupted_fork_requires_publication_of_the_selected_prefix() {
+    let capture = Capture::new();
+    let original = capture.journal();
+    let parent = record(&original, SAMPLE, true).await.run_id;
+    let root = capture.recording();
+    let session = original.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    let child = replay(&original, parent, session).await.run_id;
+    let fork = capture.recording();
+    for published in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let db = SqliteJournal::open_or_create(&path).unwrap();
+        root.restore_into(&db);
+        let prefix = Prefix {
+            parent: parent.get().try_into().unwrap(),
+            revision: db.runs().unwrap().pop().unwrap().revision,
+            end: Position(10),
+        };
+        let mut writer = fork.interrupt(&db, Origin::Fork(prefix), 0);
+        assert_eq!(writer.id().get(), child.get());
+        if published {
+            assert_eq!(writer.publish_prefix().unwrap(), Position(10));
+        }
+        drop(writer);
+        drop(db);
+        let journal = Journal::open_existing(&path).unwrap().unwrap();
+        assert_eq!(journal.unfinished().unwrap().unwrap().0, child);
+        let interrupted = journal.run_info(child).unwrap();
+        assert_eq!(interrupted.record_count, if published { CUT } else { 0 });
+        assert_eq!(
+            journal.records(child).unwrap().len(),
+            interrupted.record_count
         );
-        let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-        let child = RunId::from_raw(2);
-        assert_eq!(journal.unfinished().await.unwrap().unwrap().0, child);
-        assert_eq!(journal.records(child).await.unwrap().len(), published);
-        if published == 0 {
-            assert!(journal.resume(child).await.is_err());
-            assert!(
-                journal
-                    .fork(child, ForkPoint::Record(0), None)
-                    .await
-                    .is_err()
-            );
-            journal.abandon(child, "interrupted").await.unwrap();
-        } else {
-            let session = journal.resume(child).await.unwrap();
+        if published {
+            let session = journal.fork(child, ForkPoint::PauseOrEnd, None).unwrap();
             let report = replay(&journal, child, session).await;
             assert_eq!(report.result.unwrap(), "done");
-            let info = journal.run_info(child).await.unwrap();
+            let info = journal.run_info(report.run_id).unwrap();
             assert_eq!(info.replayed_records, 10);
-            assert_eq!(info.record_count, 17);
-            let bounds: (i64, i64) = Connection::open(&path)
-                .unwrap()
-                .query_row(
-                    "SELECT min(seq), count(*) FROM records WHERE run_id=2",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            assert_eq!(bounds, (10, 7));
+            assert_eq!(info.record_count, TOTAL);
+            assert_eq!(journal.run_info(child).unwrap(), interrupted);
+            assert_eq!(
+                journal.stored_records(report.run_id).unwrap(),
+                original.stored_records(child).unwrap()
+            );
+        } else {
+            for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(0)] {
+                let error = journal.fork(child, point, None).unwrap_err();
+                assert!(matches!(error, JournalError::Corrupt(_)), "{error}");
+            }
+            journal.abandon(child, "interrupted").unwrap();
         }
-        drop(journal);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
 
-#[tokio::test]
-async fn incompatible_versions_report_expected_and_found_without_writes() {
-    for version in [-1, 0, 1, 3] {
-        let path = fixture("version", &format!("PRAGMA user_version = {version}"));
-        let before = fs::read(&path).unwrap();
-        for error in [
-            Journal::open_read_only(&path).await.unwrap_err(),
-            Journal::open_existing(&path).await.unwrap_err(),
-            Journal::open(&path).await.unwrap_err(),
-        ] {
-            let JournalError::Corrupt(message) = error else {
-                panic!("expected a format error, got {error}");
-            };
-            assert_eq!(
-                message,
-                format!(
-                    "expected Harness journal application_id 0x5256484A, user_version 2; \
-                     found application_id 0x5256484A, user_version {version}"
-                )
-            );
-        }
-        assert_eq!(fs::read(&path).unwrap(), before);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+fn assert_rejected(path: &std::path::Path) {
+    let before = fs::read(path).unwrap();
+    for error in [
+        Journal::open_read_only(path).unwrap_err(),
+        Journal::open_existing(path).unwrap_err(),
+        Journal::open(path).unwrap_err(),
+    ] {
+        assert!(matches!(error, JournalError::Corrupt(_)), "{error}");
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn incompatible_versions_of_the_current_schema_are_refused_without_writes() {
+    for version in [-1, 0, i32::MAX] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        drop(Journal::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        assert_rejected(&path);
     }
 }
 
 #[tokio::test]
 async fn completed_child_does_not_hide_an_interrupted_parent() {
-    let path = fixture("parent", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open(&path).await.unwrap();
-    let parent = RunId::from_raw(1);
-    let fork = journal
-        .prepare_fork(parent, ForkPoint::PauseOrEnd)
-        .await
-        .unwrap();
+    use runvil_journal::ForkJournal;
+    let db = Arc::new(SqliteJournal::memory().unwrap());
+    let recording = sample().await;
+    let parent = RunId::from_raw(
+        recording
+            .interrupt(db.as_ref(), Origin::Root, CUT)
+            .id()
+            .get(),
+    );
+    let journal = Journal::from_backend(db.clone());
+    let fork = journal.prepare_fork(parent, ForkPoint::PauseOrEnd).unwrap();
     assert_eq!(fork.sources().unwrap().0, "entry.md");
     let report = replay(&journal, parent, fork.session(None)).await;
     assert_eq!(report.result.unwrap(), "done");
-    assert_eq!(journal.unfinished().await.unwrap().unwrap().0, parent);
-    assert_eq!(journal.records(parent).await.unwrap().len(), 10);
-    let conn = Connection::open(&path).unwrap();
-    conn.execute(
-        "UPDATE runs SET ended_at=NULL, status=NULL, result=NULL WHERE run_id=?1",
-        [report.run_id.get()],
-    )
-    .unwrap();
-    drop(conn);
+    assert_eq!(journal.unfinished().unwrap().unwrap().0, parent);
+    assert_eq!(journal.records(parent).unwrap().len(), CUT);
+    let parent_id = parent.get().try_into().unwrap();
     assert!(matches!(
-        journal.unfinished().await,
+        db.begin_archive(Origin::Root, &recording.input),
+        Err(runvil_journal::Error::Unfinished(id)) if id == parent_id
+    ));
+    let prefix = Prefix {
+        parent: parent_id,
+        revision: db.archive(parent_id).unwrap().info().revision.clone(),
+        end: Position(CUT as u64),
+    };
+    let input = db
+        .archive(report.run_id.get().try_into().unwrap())
+        .unwrap()
+        .head()
+        .input
+        .clone();
+    let another = RunId::from_raw(
+        db.begin_archive(Origin::Fork(prefix), &input)
+            .unwrap()
+            .id()
+            .get(),
+    );
+    assert!(matches!(
+        journal.unfinished(),
         Err(JournalError::Ambiguous(_))
     ));
     assert!(matches!(
-        journal.abandon_if_only(parent, "automatic").await,
+        journal.abandon_if_only(parent, "automatic"),
         Err(JournalError::Ambiguous(_))
     ));
-    let open = journal.unfinished_runs().await.unwrap();
+    let open = journal.unfinished_runs().unwrap();
     assert_eq!(
         open.iter().map(|r| r.0).collect::<Vec<_>>(),
-        [parent, report.run_id]
+        [parent, another]
     );
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert_eq!(
+        journal.run_info(report.run_id).unwrap().status,
+        RunStatus::Completed
+    );
 }
 
 #[tokio::test]
 async fn parent_progress_after_selection_refuses_child_publication() {
-    let path = fixture("progress", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open(&path).await.unwrap();
-    let id = RunId::from_raw(1);
-    let fork = journal
-        .prepare_fork(id, ForkPoint::PauseOrEnd)
-        .await
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.db");
+    let db = SqliteJournal::open_or_create(&path).unwrap();
+    let recording = sample().await;
+    let mut writer = recording.interrupt(&db, Origin::Root, CUT);
+    let id = RunId::from_raw(writer.id().get());
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let fork = journal.prepare_fork(id, ForkPoint::PauseOrEnd).unwrap();
+    let next = recording
+        .batches
+        .iter()
+        .flat_map(|b| &b.changes.entries)
+        .nth(CUT)
         .unwrap();
-    let other = Journal::open_existing(&path).await.unwrap().unwrap();
-    let report = replay(&other, id, other.resume(id).await.unwrap()).await;
-    assert_eq!(report.result.unwrap(), "done");
-    drop(other);
-
-    assert_eq!(fork.parent().record_count, 10);
-    let (entry, sources) = fork.sources().unwrap();
-    let mut prompts = PromptSet::new();
-    for (name, source) in sources {
-        prompts.insert(name, source);
-    }
-    let host = Host::builder(Arc::new(prompts)).build();
-    let prompt = host.parse(&entry).unwrap();
-    let session = fork.session(None);
-    let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
-    let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
-    assert!(error.to_string().contains("changed"), "{error:?}");
-    assert_eq!(journal.runs().await.unwrap().len(), 1);
-    assert_eq!(journal.run_info(id).await.unwrap().record_count, 17);
-    drop(session);
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    writer
+        .commit(&ArchiveBatch {
+            changes: Batch {
+                entries: vec![next.clone()],
+                ..Batch::default()
+            },
+            ..ArchiveBatch::default()
+        })
+        .unwrap();
+    drop(writer);
+    assert_eq!(fork.parent().record_count, CUT);
+    assert_selection_refused(&journal, id, fork.session(None)).await;
+    assert_eq!(journal.runs().unwrap().len(), 1);
+    assert_eq!(journal.run_info(id).unwrap().record_count, CUT + 1);
 }
 
-async fn assert_selection_refused(journal: &Journal, id: RunId, session: Session, reason: &str) {
-    let (entry, sources) = journal.prompt_sources(id).await.unwrap().unwrap();
-    let host = Host::builder(Arc::new(PromptSet::new())).build();
-    let prompt = host.parse_with(&sources, &entry).unwrap();
-    let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
-    let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
+async fn assert_selection_refused(journal: &Journal, id: RunId, session: Session) {
+    let error = harness(journal, id, &session).run().await.unwrap_err();
     assert_eq!(error.code.tag(), "recorder_failed");
-    assert!(error.message.contains(reason), "{error}");
+    assert!(error.message.contains("changed after selection"), "{error}");
+    assert!(session.run_id().is_none());
 }
 
 #[tokio::test]
-async fn setup_stops_and_cancellation_each_invalidate_resume_and_zero_cut_fork() {
-    let path = fixture("controls", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open(&path).await.unwrap();
-    let id = RunId::from_raw(1);
-    let before = journal.runs().await.unwrap();
-    // Reselect between writes so even the second stop must invalidate both sessions.
-    for change in [
-        "UPDATE run_manifests SET metadata=json_set(metadata, '$.agent', json_object('updated', 1))
-         WHERE run_id=1",
-        "INSERT INTO stops VALUES (1, 10, 1, 'after_step', 0)",
-        "INSERT INTO stops VALUES (1, 10, 2, 'after_step', 0)",
-        "UPDATE run_manifests SET metadata=json_set(metadata, '$.cancel',
-             json_object('after', 10, 'checks_done', 2, 'at', 'after_step')) WHERE run_id=1",
-    ] {
-        let resume = journal.resume(id).await.unwrap();
-        let fork = journal.fork(id, ForkPoint::Record(0), None).await.unwrap();
-        let writes = Connection::open(&path)
-            .unwrap()
-            .execute(change, [])
-            .unwrap();
-        assert_eq!(writes, 1, "{change}");
-        let saved = journal.manifest(id).await.unwrap();
-        for session in [resume, fork] {
-            assert_selection_refused(&journal, id, session, "changed").await;
-        }
-        assert_eq!(journal.runs().await.unwrap(), before, "{change}");
-        assert_eq!(journal.manifest(id).await.unwrap(), saved, "{change}");
-    }
-
-    let retry = journal.fork(id, ForkPoint::Record(0), None).await.unwrap();
-    let report = replay(&journal, id, retry).await;
-    assert_eq!(report.result.unwrap(), "done");
-    let child = journal.run_info(report.run_id).await.unwrap();
-    assert_eq!(child.parent_run_id, Some(id));
-    assert_eq!(child.replayed_records, 0);
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
-}
-
-#[tokio::test]
-async fn abandonment_refuses_pending_resume_as_ended_and_fork_as_changed() {
-    let path = fixture("abandon", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open(&path).await.unwrap();
-    let id = RunId::from_raw(1);
-    let resume = journal.resume(id).await.unwrap();
-    let fork = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
-    journal.abandon(id, "interrupted").await.unwrap();
-
-    assert_selection_refused(&journal, id, resume, "has ended").await;
-    assert_selection_refused(&journal, id, fork, "changed").await;
-    assert_eq!(journal.runs().await.unwrap().len(), 1);
-    assert_eq!(
-        journal.run_info(id).await.unwrap().status,
-        RunStatus::Failed
-    );
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
-}
-
-#[tokio::test]
-async fn ancestor_growth_preserves_child_fork_and_unrelated_writes_preserve_resume() {
-    let path = fixture("ancestor", include_str!("archive-interrupted.sql"));
-    let journal = Journal::open(&path).await.unwrap();
-    let parent = RunId::from_raw(1);
-    let fork = journal
-        .fork(parent, ForkPoint::PauseOrEnd, None)
-        .await
+async fn setup_stops_and_cancellation_each_invalidate_end_and_zero_cut_forks() {
+    let recording = sample().await;
+    for changes in 1..=4 {
+        let db = Arc::new(SqliteJournal::memory().unwrap());
+        let mut writer = recording.interrupt(db.as_ref(), Origin::Root, CUT);
+        let id = RunId::from_raw(writer.id().get());
+        let journal = Journal::from_backend(db.clone());
+        let mut state: Value = serde_json::from_str(
+            db.archive(writer.id())
+                .unwrap()
+                .head()
+                .state
+                .as_ref()
+                .unwrap(),
+        )
         .unwrap();
+        state["fields"]["agent"] = json!({"updated": 1});
+        let update = |state: &Value| ArchiveBatch {
+            changes: Batch {
+                state: Some(state.to_string()),
+                ..Batch::default()
+            },
+            ..ArchiveBatch::default()
+        };
+        let stop = |check: u32| ArchiveBatch {
+            notes: vec![json!({"check":check, "at":"after_step", "reached":0}).to_string()],
+            ..ArchiveBatch::default()
+        };
+        let metadata = update(&state);
+        state["fields"]["cancel"] = json!({"after": CUT, "checks_done":2, "at":"after_step"});
+        let batches = [metadata, stop(1), stop(2), update(&state)];
+        // Recreate each interruption to release the lease before starting
+        // the child. Even the second note at the same position must fence it.
+        for batch in &batches[..changes - 1] {
+            writer.commit(batch).unwrap();
+        }
+        let before = journal.runs().unwrap();
+        let end = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
+        let zero = journal.fork(id, ForkPoint::Record(0), None).unwrap();
+        assert_eq!(writer.commit(&batches[changes - 1]).unwrap(), Position(10));
+        drop(writer);
+        let saved = journal.manifest(id).unwrap();
+        for session in [end, zero] {
+            assert_selection_refused(&journal, id, session).await;
+        }
+        assert_eq!(journal.runs().unwrap(), before);
+        assert_eq!(journal.manifest(id).unwrap(), saved);
+        let retry = journal.fork(id, ForkPoint::Record(0), None).unwrap();
+        let report = replay(&journal, id, retry).await;
+        assert_eq!(report.result.unwrap(), "done");
+        assert_eq!(journal.run_info(report.run_id).unwrap().replayed_records, 0);
+    }
+}
+
+#[tokio::test]
+async fn abandonment_invalidates_pending_forks_without_appending_records() {
+    let (journal, id) = interrupted().await;
+    let end = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
+    let zero = journal.fork(id, ForkPoint::Record(0), None).unwrap();
+    journal.abandon(id, "interrupted").unwrap();
+    for session in [end, zero] {
+        assert_selection_refused(&journal, id, session).await;
+    }
+    assert_eq!(journal.runs().unwrap().len(), 1);
+    let info = journal.run_info(id).unwrap();
+    assert_eq!((info.status, info.record_count), (RunStatus::Failed, CUT));
+}
+
+#[tokio::test]
+async fn ancestor_settlement_preserves_child_fork_and_unrelated_writes_preserve_selection() {
+    let (journal, parent) = interrupted().await;
+    let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
     let child = replay(&journal, parent, fork).await;
     assert_eq!(child.result.unwrap(), "done");
     let grandchild = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
-    let restart = journal
-        .fork(parent, ForkPoint::Record(0), None)
-        .await
-        .unwrap();
+    let restart = journal.fork(parent, ForkPoint::Record(0), None).unwrap();
 
-    // Append the next event beyond the child's inherited range, leaving the parent open.
-    let appended = Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO records SELECT 1, seq, task_id, task_seq, kind, effect_id, payload, answer
-             FROM records WHERE run_id=?1 AND seq=10",
-            [child.run_id.get()],
-        )
-        .unwrap();
-    assert_eq!(appended, 1);
-    assert_selection_refused(&journal, parent, restart, "changed").await;
-
-    let resume = journal.resume(parent).await.unwrap();
-    assert_eq!(resume.replayed_prefix_len(), 11);
+    journal.abandon(parent, "settled").unwrap();
+    assert_selection_refused(&journal, parent, restart).await;
+    let sibling = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    assert_eq!(sibling.replayed_prefix_len(), CUT);
     let copy = replay(&journal, child.run_id, grandchild).await;
     assert_eq!(copy.result.unwrap(), "done");
-    let info = journal.run_info(copy.run_id).await.unwrap();
-    assert_eq!(info.parent_run_id, Some(child.run_id));
-    assert_eq!(info.replayed_records, 17);
-    let report = replay(&journal, parent, resume).await;
-    assert_eq!(report.run_id, parent);
+    assert_eq!(journal.run_info(copy.run_id).unwrap().replayed_records, 17);
+    let report = replay(&journal, parent, sibling).await;
     assert_eq!(report.result.unwrap(), "done");
-    drop(journal);
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert_eq!(journal.run_info(parent).unwrap().status, RunStatus::Failed);
 }
 
-#[tokio::test]
-async fn opening_rejects_legacy_partial_and_foreign_archives_without_writes() {
+#[test]
+fn opening_rejects_legacy_partial_and_foreign_archives_without_writes() {
     for change in [
+        "",
+        include_str!("archive-interrupted.sql"),
         include_str!("archive-legacy.sql"),
         "PRAGMA application_id=0; PRAGMA user_version=0",
         "PRAGMA application_id=0",
@@ -398,12 +516,13 @@ async fn opening_rejects_legacy_partial_and_foreign_archives_without_writes() {
         "ALTER TABLE run_sources RENAME COLUMN source TO body",
         "PRAGMA application_id=0x52564a4c",
     ] {
-        let path = fixture("partial", change);
-        let before = fs::read(&path).unwrap();
-        assert!(Journal::open(&path).await.is_err(), "{change}");
-        assert!(Journal::open_existing(&path).await.is_err(), "{change}");
-        assert!(Journal::open_read_only(&path).await.is_err(), "{change}");
-        assert_eq!(fs::read(&path).unwrap(), before);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("archive-baseline.sql"))
+            .unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        assert_rejected(&path);
     }
 }

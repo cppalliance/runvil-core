@@ -57,10 +57,10 @@ fn labels(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
-async fn records_come_back_in_append_order() {
+#[test]
+fn records_come_back_in_append_order() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
 
     let appended = [
         record(RecordKind::Event, 0, "started"),
@@ -69,7 +69,7 @@ async fn records_come_back_in_append_order() {
         record(RecordKind::Event, 2, "finished"),
     ];
     for item in &appended {
-        recorder.append(run, item.clone()).await.unwrap();
+        recorder.append(run, item).unwrap();
     }
 
     assert_eq!(
@@ -79,29 +79,30 @@ async fn records_come_back_in_append_order() {
     );
 }
 
-#[tokio::test]
-async fn two_interleaved_runs_keep_their_own_records() {
+#[test]
+fn two_interleaved_runs_keep_their_own_records() {
     let recorder = MemoryRecorder::new();
-    let first = recorder.begin_run(meta()).await.unwrap();
-    let second = recorder.begin_run(meta()).await.unwrap();
+    let first = recorder.begin_run(meta()).unwrap();
+    let second = recorder.begin_run(meta()).unwrap();
 
     recorder
-        .append(first, record(RecordKind::Event, 0, "first-a"))
-        .await
+        .append(first, &record(RecordKind::Event, 0, "first-a"))
         .unwrap();
     recorder
-        .append(second, record(RecordKind::Event, 0, "second-a"))
-        .await
+        .append(second, &record(RecordKind::Event, 0, "second-a"))
         .unwrap();
-    let (one, two) = tokio::join!(
-        recorder.append(first, record(RecordKind::Effect, 1, "first-b")),
-        recorder.append(second, record(RecordKind::Effect, 1, "second-b")),
-    );
-    one.unwrap();
-    two.unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            recorder
+                .append(first, &record(RecordKind::Effect, 1, "first-b"))
+                .unwrap();
+        });
+        recorder
+            .append(second, &record(RecordKind::Effect, 1, "second-b"))
+            .unwrap();
+    });
     recorder
-        .append(first, record(RecordKind::Answer, 1, "first-c"))
-        .await
+        .append(first, &record(RecordKind::Answer, 1, "first-c"))
         .unwrap();
 
     assert_eq!(
@@ -111,36 +112,35 @@ async fn two_interleaved_runs_keep_their_own_records() {
     assert_eq!(labels(&recorder.records(second)), ["second-a", "second-b"]);
 }
 
-#[tokio::test]
-async fn run_ids_start_at_one_and_are_distinct() {
+#[test]
+fn run_ids_start_at_one_and_are_distinct() {
     let recorder = MemoryRecorder::new();
-    let first = recorder.begin_run(meta()).await.unwrap();
-    let second = recorder.begin_run(meta()).await.unwrap();
-    let third = recorder.begin_run(meta()).await.unwrap();
+    let first = recorder.begin_run(meta()).unwrap();
+    let second = recorder.begin_run(meta()).unwrap();
+    let third = recorder.begin_run(meta()).unwrap();
 
     assert_eq!(first, RunId::from_raw(1), "the first run is run 1");
     assert_eq!(second, RunId::from_raw(2));
     assert_eq!(third, RunId::from_raw(3));
 }
 
-#[tokio::test]
-async fn a_run_keeps_the_meta_it_began_with() {
+#[test]
+fn a_run_keeps_the_meta_it_began_with() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
 
     assert_eq!(recorder.meta(run), Some(meta()));
     assert_eq!(recorder.meta(RunId::from_raw(99)), None);
 }
 
-#[tokio::test]
-async fn result_is_none_while_a_run_is_open_and_set_when_it_ends() {
+#[test]
+fn result_is_none_while_a_run_is_open_and_set_when_it_ends() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
     assert_eq!(recorder.result(run), None, "a fresh run is open");
 
     recorder
-        .append(run, record(RecordKind::Event, 0, "started"))
-        .await
+        .append(run, &record(RecordKind::Event, 0, "started"))
         .unwrap();
     assert_eq!(
         recorder.result(run),
@@ -148,28 +148,27 @@ async fn result_is_none_while_a_run_is_open_and_set_when_it_ends() {
         "a run with records is still open"
     );
 
-    recorder.end_run(run, Ok("done".to_owned())).await.unwrap();
+    recorder.end_run(run, Ok("done".to_owned())).unwrap();
     assert_eq!(recorder.result(run), Some(Ok("done".to_owned())));
 }
 
-#[tokio::test]
-async fn ending_one_run_leaves_the_other_open() {
+#[test]
+fn ending_one_run_leaves_the_other_open() {
     let recorder = MemoryRecorder::new();
-    let first = recorder.begin_run(meta()).await.unwrap();
-    let second = recorder.begin_run(meta()).await.unwrap();
+    let first = recorder.begin_run(meta()).unwrap();
+    let second = recorder.begin_run(meta()).unwrap();
 
-    recorder.end_run(first, canceled()).await.unwrap();
+    recorder.end_run(first, canceled()).unwrap();
 
     assert_eq!(recorder.result(first), Some(canceled()));
     assert_eq!(recorder.result(second), None);
     recorder
-        .append(second, record(RecordKind::Event, 0, "still open"))
-        .await
+        .append(second, &record(RecordKind::Event, 0, "still open"))
         .expect("the second run still takes records");
 }
 
-#[tokio::test]
-async fn an_unknown_run_has_no_records_and_no_result() {
+#[test]
+fn an_unknown_run_has_no_records_and_no_result() {
     let recorder = MemoryRecorder::new();
     let unknown = RunId::from_raw(41);
 
@@ -177,14 +176,13 @@ async fn an_unknown_run_has_no_records_and_no_result() {
     assert_eq!(recorder.result(unknown), None);
 }
 
-#[tokio::test]
-async fn an_append_to_an_unknown_run_fails() {
+#[test]
+fn an_append_to_an_unknown_run_fails() {
     let recorder = MemoryRecorder::new();
-    recorder.begin_run(meta()).await.unwrap();
+    recorder.begin_run(meta()).unwrap();
 
     let error = recorder
-        .append(RunId::from_raw(99), record(RecordKind::Event, 0, "lost"))
-        .await
+        .append(RunId::from_raw(99), &record(RecordKind::Event, 0, "lost"))
         .expect_err("run 99 was never begun");
 
     assert_refused(&error, 99, "unknown_run");
@@ -195,13 +193,12 @@ async fn an_append_to_an_unknown_run_fails() {
     );
 }
 
-#[tokio::test]
-async fn ending_an_unknown_run_fails() {
+#[test]
+fn ending_an_unknown_run_fails() {
     let recorder = MemoryRecorder::new();
 
     let error = recorder
         .end_run(RunId::from_raw(5), canceled())
-        .await
         .expect_err("run 5 was never begun");
 
     assert_refused(&error, 5, "unknown_run");
@@ -212,19 +209,17 @@ async fn ending_an_unknown_run_fails() {
     );
 }
 
-#[tokio::test]
-async fn an_append_after_end_run_fails_and_changes_nothing() {
+#[test]
+fn an_append_after_end_run_fails_and_changes_nothing() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
     recorder
-        .append(run, record(RecordKind::Event, 0, "before"))
-        .await
+        .append(run, &record(RecordKind::Event, 0, "before"))
         .unwrap();
-    recorder.end_run(run, canceled()).await.unwrap();
+    recorder.end_run(run, canceled()).unwrap();
 
     let error = recorder
-        .append(run, record(RecordKind::Event, 1, "after"))
-        .await
+        .append(run, &record(RecordKind::Event, 1, "after"))
         .expect_err("an ended run accepts no more records");
 
     assert_refused(&error, 1, "run_ended");
@@ -240,17 +235,16 @@ async fn an_append_after_end_run_fails_and_changes_nothing() {
     );
 }
 
-#[tokio::test]
-async fn a_second_end_run_fails_and_keeps_the_first_result() {
+#[test]
+fn a_second_end_run_fails_and_keeps_the_first_result() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
-    recorder.end_run(run, canceled()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
+    recorder.end_run(run, canceled()).unwrap();
 
     let code = ErrorCode::Internal;
     let second = runvil_types::Error::new(code, "a second end", code.prose());
     let error = recorder
         .end_run(run, Err(second))
-        .await
         .expect_err("a run ends exactly once");
 
     assert_refused(&error, 1, "run_ended");
@@ -266,20 +260,19 @@ async fn a_second_end_run_fails_and_keeps_the_first_result() {
     );
 }
 
-#[tokio::test]
-async fn an_arc_dyn_recorder_drives_a_whole_run() {
+#[test]
+fn an_arc_dyn_recorder_drives_a_whole_run() {
     let memory = Arc::new(MemoryRecorder::new());
     let recorder: Arc<dyn RunRecorder> = memory.clone();
 
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
     recorder
         .append(
             run,
-            record(RecordKind::Effect, 0, "through the trait object"),
+            &record(RecordKind::Effect, 0, "through the trait object"),
         )
-        .await
         .unwrap();
-    recorder.end_run(run, Ok("ok".to_owned())).await.unwrap();
+    recorder.end_run(run, Ok("ok".to_owned())).unwrap();
 
     assert_eq!(
         labels(&memory.records(run)),
@@ -289,10 +282,10 @@ async fn an_arc_dyn_recorder_drives_a_whole_run() {
     assert_eq!(memory.result(run), Some(Ok("ok".to_owned())));
 }
 
-#[tokio::test]
-async fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
+#[test]
+fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
     let recorder = MemoryRecorder::new();
-    let run = recorder.begin_run(meta()).await.unwrap();
+    let run = recorder.begin_run(meta()).unwrap();
     let first = StopAt {
         after: 1,
         check: 1,
@@ -309,18 +302,16 @@ async fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
     assert_eq!(recorder.stops(RunId::from_raw(99)), Vec::new());
     let unknown = recorder
         .record_stop(RunId::from_raw(99), first)
-        .await
         .expect_err("run 99 was never begun");
     assert_refused(&unknown, 99, "unknown_run");
 
-    recorder.record_stop(run, first).await.unwrap();
-    recorder.record_stop(run, second).await.unwrap();
+    recorder.record_stop(run, first).unwrap();
+    recorder.record_stop(run, second).unwrap();
     assert_eq!(recorder.stops(run), [first, second]);
 
-    recorder.end_run(run, Ok("done".to_owned())).await.unwrap();
+    recorder.end_run(run, Ok("done".to_owned())).unwrap();
     let ended = recorder
         .record_stop(run, first)
-        .await
         .expect_err("an ended run accepts no more stops");
     assert_refused(&ended, 1, "run_ended");
     assert_eq!(recorder.stops(run), [first, second]);

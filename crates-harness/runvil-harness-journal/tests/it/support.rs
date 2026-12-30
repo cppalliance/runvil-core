@@ -14,7 +14,7 @@ use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, Share
 use runvil_harness::harness::{DiscardRecorder, Record, RecordObserver, RunId, StopAt, Timer};
 use runvil_harness::vfs::{Op, Origin, Policy, Verdict, VfsPath, VfsRef};
 use runvil_harness::{Harness, Host, PromptFinder, RunControl, RunReport, RunSetup};
-use runvil_harness_journal::{Journal, Launch, Session};
+use runvil_harness_journal::{ForkPoint, Journal, Launch, RunInfo, RunStatus, Session};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{
     BlockContent, BoxFuture, ClientTimings, Error, ErrorCode, InferenceMetrics,
@@ -182,7 +182,7 @@ pub(crate) struct Outcome {
 
 pub(crate) struct Phase {
     control: RunControl,
-    session: Option<Session>,
+    fork: Option<(Journal, Session, RunInfo)>,
     task: JoinHandle<Result<RunReport, Error>>,
     tee: Arc<Tee>,
     script: Arc<Script>,
@@ -190,21 +190,20 @@ pub(crate) struct Phase {
 }
 
 impl Phase {
-    pub(crate) async fn journaled(path: &Path, source: &'static str, replies: &[Reply]) -> Phase {
+    pub(crate) fn journaled(path: &Path, source: &'static str, replies: &[Reply]) -> Phase {
         Phase::over(
             path,
             source,
             Script::new(replies, &[MODEL]),
             VfsRef::default(),
         )
-        .await
     }
 
-    pub(crate) async fn over_files(path: &Path, source: &'static str, files: VfsRef) -> Phase {
-        Phase::over(path, source, Script::new(&[], &[MODEL]), files).await
+    pub(crate) fn over_files(journal: Journal, source: &'static str, files: VfsRef) -> Phase {
+        Phase::start(journal, source, Script::new(&[], &[MODEL]), files)
     }
 
-    pub(crate) async fn listing(
+    pub(crate) fn listing(
         path: &Path,
         source: &'static str,
         replies: &[Reply],
@@ -216,19 +215,18 @@ impl Phase {
             Script::new(replies, models),
             VfsRef::default(),
         )
-        .await
     }
 
-    pub(crate) async fn unlisted(path: &Path, source: &'static str) -> Phase {
-        Phase::over(path, source, Script::new(&[], &[]), VfsRef::default()).await
+    pub(crate) fn unlisted(journal: Journal, source: &'static str) -> Phase {
+        Phase::start(journal, source, Script::new(&[], &[]), VfsRef::default())
     }
 
-    pub(crate) async fn slow(path: &Path, source: &'static str, listing: Duration) -> Phase {
+    pub(crate) fn slow(path: &Path, source: &'static str, listing: Duration) -> Phase {
         let script = Script {
             listing,
             ..Script::new(&[], &[MODEL])
         };
-        Phase::over(path, source, script, VfsRef::default()).await
+        Phase::over(path, source, script, VfsRef::default())
     }
 
     pub(crate) fn uninterrupted(source: &'static str, replies: &[Reply]) -> Phase {
@@ -247,7 +245,7 @@ impl Phase {
         let harness = Harness::new(host, prompt, setup);
         Phase {
             control: harness.control(),
-            session: None,
+            fork: None,
             task: tokio::spawn(harness.run()),
             tee,
             script,
@@ -256,13 +254,37 @@ impl Phase {
     }
 
     pub(crate) async fn caught_up(&self) -> bool {
-        self.session.as_ref().unwrap().replayed().await
+        let Some((journal, session, parent)) = &self.fork else {
+            panic!("expected a fork");
+        };
+        within(async {
+            loop {
+                if self.task.is_finished() {
+                    return false;
+                }
+                if !session.replaying()
+                    && let Some(id) = session.run_id()
+                {
+                    let child = journal.run_info(id).unwrap();
+                    if child.status != RunStatus::Running {
+                        return false;
+                    }
+                    assert_ne!(id, parent.id);
+                    assert_eq!(child.parent_run_id, Some(parent.id));
+                    assert_eq!(
+                        child.replayed_records,
+                        u64::try_from(parent.record_count).unwrap()
+                    );
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
     }
 
-    pub(crate) async fn replayed(&self) {
-        if let Some(session) = &self.session {
-            assert!(within(session.replayed()).await);
-        }
+    pub(crate) async fn wait_for_fork(&self) {
+        assert!(self.caught_up().await);
     }
 
     pub(crate) fn requests(&self) -> usize {
@@ -331,25 +353,48 @@ impl Phase {
     pub(crate) async fn cut(self) -> Outcome {
         self.task.abort();
         let _ = self.task.await;
+        if let Some((journal, _, parent)) = self.fork {
+            assert_eq!(journal.run_info(parent.id).unwrap(), parent);
+        }
         outcome(&self.tee, &self.script, &self.reads)
     }
 
     pub(crate) async fn ended(self) -> (Result<RunReport, Error>, Outcome) {
         let report = within(self.task).await.unwrap();
+        if let Some((journal, _, parent)) = self.fork {
+            assert_eq!(journal.run_info(parent.id).unwrap(), parent);
+        }
         (report, outcome(&self.tee, &self.script, &self.reads))
     }
 
-    async fn over(path: &Path, source: &'static str, script: Script, files: VfsRef) -> Phase {
-        let journal = Journal::open(path).await.unwrap();
-        let (session, now) = if let Some((run, _)) = journal.unfinished().await.unwrap() {
-            (journal.resume(run).await.unwrap(), LATER_START)
+    fn over(path: &Path, source: &'static str, script: Script, files: VfsRef) -> Phase {
+        Phase::start(Journal::open(path).unwrap(), source, script, files)
+    }
+
+    pub(crate) fn in_journal(journal: Journal, source: &'static str, replies: &[Reply]) -> Phase {
+        Phase::start(
+            journal,
+            source,
+            Script::new(replies, &[MODEL]),
+            VfsRef::default(),
+        )
+    }
+
+    fn start(journal: Journal, source: &'static str, script: Script, files: VfsRef) -> Phase {
+        // A crash leaves both the original and each interrupted child selectable.
+        // Continue the latest branch of this test's conversation.
+        let (session, now, fork) = if let Some(run) = latest_interruption(&journal) {
+            let parent = journal.run_info(run).unwrap();
+            let session = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap();
+            let fork = Some((journal, session.clone(), parent));
+            (session, LATER_START, fork)
         } else {
             let launch = Launch {
                 prompt: PROMPT.to_owned(),
                 args: "{}".to_owned(),
                 model: None,
             };
-            (journal.start(launch), FIRST_START)
+            (journal.start(launch), FIRST_START, None)
         };
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
@@ -361,7 +406,7 @@ impl Phase {
         let harness = Harness::new(host, prompt, setup);
         Phase {
             control: harness.control(),
-            session: Some(session),
+            fork,
             task: tokio::spawn(harness.run()),
             tee,
             script,
@@ -422,7 +467,7 @@ pub(crate) fn blocked_note() -> VfsRef {
 }
 
 pub(crate) async fn started(path: &Path, source: &'static str) -> Result<RunReport, Error> {
-    let journal = Journal::open(path).await.unwrap();
+    let journal = Journal::open(path).unwrap();
     let launch = Launch {
         prompt: PROMPT.to_owned(),
         args: "{}".to_owned(),
@@ -453,25 +498,30 @@ pub(crate) async fn uninterrupted(
     phase.cut().await
 }
 
-pub(crate) async fn journal(path: &Path) -> Vec<Shown> {
-    let journal = Journal::open(path).await.unwrap();
-    let (run, _) = journal.unfinished().await.unwrap().unwrap();
+fn latest_interruption(journal: &Journal) -> Option<RunId> {
+    journal.unfinished_runs().unwrap().pop().map(|(id, _)| id)
+}
+
+pub(crate) fn journal(path: &Path) -> Vec<Shown> {
+    let journal = Journal::open(path).unwrap();
+    interrupted_records(&journal)
+}
+
+pub(crate) fn interrupted_records(journal: &Journal) -> Vec<Shown> {
+    let Some(run) = latest_interruption(journal) else {
+        panic!("expected an interrupted run");
+    };
     journal
         .records(run)
-        .await
         .unwrap()
         .iter()
         .map(shown)
         .collect::<Vec<_>>()
 }
 
-pub(crate) async fn unfinished(path: &Path) -> Option<i64> {
-    let journal = Journal::open(path).await.unwrap();
-    journal
-        .unfinished()
-        .await
-        .unwrap()
-        .map(|(run, _)| run.get())
+pub(crate) fn unfinished(path: &Path) -> Option<i64> {
+    let journal = Journal::open(path).unwrap();
+    journal.unfinished().unwrap().map(|(run, _)| run.get())
 }
 
 pub(crate) fn journal_path(test: &str) -> PathBuf {

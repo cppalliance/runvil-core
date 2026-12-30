@@ -227,7 +227,7 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
 
 #[tokio::test]
 async fn a_file_step_waits_for_the_parent_then_runs_only_the_new_append() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let parent = start(&journal);
     parent.set_stop_condition(StopCondition::NextEffect { task_id: None });
     let original = VfsRef::default();
@@ -245,11 +245,11 @@ async fn a_file_step_waits_for_the_parent_then_runs_only_the_new_append() {
         "{}",
         hit.reason
     );
-    let info = journal.run_info(report.run_id).await.unwrap();
+    let info = journal.run_info(report.run_id).unwrap();
     assert_eq!(info.status, RunStatus::Paused);
     assert_eq!(info.paused_at_seq, Some(hit.pause_seq));
     let cut = usize::try_from(hit.pause_seq).unwrap();
-    let rows = journal.stored_records(report.run_id).await.unwrap();
+    let rows = journal.stored_records(report.run_id).unwrap();
     let prefix = &rows[..cut];
     let last = &prefix.last().unwrap().record;
     assert_eq!(last.kind, RecordKind::Answer);
@@ -286,13 +286,12 @@ async fn a_file_step_waits_for_the_parent_then_runs_only_the_new_append() {
         receipts[3].answer,
         Some(json!({"Ok":{"Bytes":{"contents_hex":"00feff00"}}}))
     );
-    let snapshot = journal.outputs(report.run_id).await.unwrap().unwrap();
+    let snapshot = journal.outputs(report.run_id).unwrap().unwrap();
     assert_eq!(snapshot.vfs["prefix.bin"], [0, 0xfe, 0xff, 0]);
     assert!(snapshot.stores.values().all(BTreeMap::is_empty));
 
     let next = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     assert_eq!(next.replayed_prefix_len(), cut);
     let current = VfsRef::default();
@@ -309,23 +308,19 @@ async fn a_file_step_waits_for_the_parent_then_runs_only_the_new_append() {
         .unwrap();
     assert!(!access.exists("/prefix.bin").unwrap());
     assert_eq!(access.read("/current.bin").unwrap(), [42, 0xff, 0]);
-    let trace = journal.stored_records(child.run_id).await.unwrap();
+    let trace = journal.stored_records(child.run_id).unwrap();
     assert_eq!(trace[..cut], *prefix);
-    assert_eq!(journal.stored_records(report.run_id).await.unwrap(), rows);
+    assert_eq!(journal.stored_records(report.run_id).unwrap(), rows);
 
     let replay = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let final_run = drive(&replay, VfsRef::default(), 0, &[]).await;
     assert_eq!(final_run.result.unwrap(), result);
+    assert_eq!(journal.stored_records(final_run.run_id).unwrap(), trace);
     assert_eq!(
-        journal.stored_records(final_run.run_id).await.unwrap(),
-        trace
-    );
-    assert_eq!(
-        journal.outputs(final_run.run_id).await.unwrap(),
-        journal.outputs(child.run_id).await.unwrap()
+        journal.outputs(final_run.run_id).unwrap(),
+        journal.outputs(child.run_id).unwrap()
     );
 }
 
@@ -481,16 +476,16 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
 async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_suffix() {
     let path = journal_path("signed_steps");
     let copy = journal_path("signed_copy");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let sources = json!({"archive.md": SIGNED, "draft.md": DRAFT});
     let session = start(&journal);
     let parent = run_signed(&session, &sources, &[OTHER_MODEL, OTHER_MODEL, MODEL]).await;
     assert_eq!(parent.result.unwrap(), "publish:draft:verified");
     let id = parent.run_id;
-    let manifest = journal.manifest(id).await.unwrap().unwrap();
+    let manifest = journal.manifest(id).unwrap().unwrap();
     assert_eq!(manifest["sources"], sources);
-    let trace = journal.stored_records(id).await.unwrap();
-    let outputs = journal.outputs(id).await.unwrap().unwrap();
+    let trace = journal.stored_records(id).unwrap();
+    let outputs = journal.outputs(id).unwrap().unwrap();
     assert_eq!(outputs.stores["0"]["final"], b"publish:draft:verified");
     assert_eq!(outputs.vfs["prefix.bin"], [0, 0xfe, 0xff, 0]);
     assert!(!session.checkpoint_pending());
@@ -499,11 +494,11 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     drop(journal);
     remove(&path);
 
-    let archive = Journal::open_read_only(&copy).await.unwrap().unwrap();
-    let saved = archive.manifest(id).await.unwrap().unwrap();
+    let archive = Journal::open_read_only(&copy).unwrap().unwrap();
+    let saved = archive.manifest(id).unwrap().unwrap();
     assert_eq!(saved, manifest);
     assert!(saved.get("models").is_none());
-    let rows = archive.stored_records(id).await.unwrap();
+    let rows = archive.stored_records(id).unwrap();
     assert_eq!(rows, trace);
     let chats = rows
         .iter()
@@ -527,17 +522,14 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     let blocks = &signed["output"][0]["blocks"];
     assert_eq!(blocks[0]["text"], "Checking the file.");
     assert_eq!(blocks[2]["text"], "One moment.");
-    assert_eq!(archive.outputs(id).await.unwrap().unwrap(), outputs);
+    assert_eq!(archive.outputs(id).unwrap().unwrap(), outputs);
     drop(archive);
 
-    let journal = Journal::open(&copy).await.unwrap();
-    let replay = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
+    let journal = Journal::open(&copy).unwrap();
+    let replay = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
     let identical = run_signed(&replay, &saved["sources"], &[]).await;
     assert_eq!(identical.result.unwrap(), "publish:draft:verified");
-    assert_eq!(
-        journal.stored_records(identical.run_id).await.unwrap(),
-        trace
-    );
+    assert_eq!(journal.stored_records(identical.run_id).unwrap(), trace);
     let fork = journal
         .fork(
             id,
@@ -548,38 +540,31 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
             },
             None,
         )
-        .await
         .unwrap();
     let mut edited = saved["sources"].clone();
     edited["archive.md"] = Value::from(SIGNED.replace("publish:", "edited:"));
     let child = run_signed(&fork, &edited, &[MODEL]).await;
     assert_eq!(child.result.unwrap(), "edited:draft:verified");
-    let child_source = journal.manifest(child.run_id).await.unwrap().unwrap();
+    let child_source = journal.manifest(child.run_id).unwrap().unwrap();
     assert_eq!(child_source["sources"], edited);
-    let child_rows = journal.stored_records(child.run_id).await.unwrap();
+    let child_rows = journal.stored_records(child.run_id).unwrap();
     let cut = fork.replayed_prefix_len();
     assert_eq!(child_rows[..cut], trace[..cut]);
     let grandchild = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let again = run_signed(&grandchild, &child_source["sources"], &[]).await;
     assert_eq!(again.result.unwrap(), "edited:draft:verified");
-    assert_eq!(
-        journal.stored_records(again.run_id).await.unwrap(),
-        child_rows
-    );
-    assert_eq!(journal.manifest(id).await.unwrap().unwrap(), manifest);
-    assert_eq!(journal.stored_records(id).await.unwrap(), trace);
+    assert_eq!(journal.stored_records(again.run_id).unwrap(), child_rows);
+    assert_eq!(journal.manifest(id).unwrap().unwrap(), manifest);
+    assert_eq!(journal.stored_records(id).unwrap(), trace);
     drop((grandchild, fork, replay, journal));
     remove(&copy);
 }
 
 #[tokio::test]
 async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state() {
-    let journal = Journal::open(std::path::Path::new(":memory:"))
-        .await
-        .unwrap();
+    let journal = Journal::open(std::path::Path::new(":memory:")).unwrap();
     let sources = json!({"archive.md": SIGNED, "draft.md": DRAFT});
     let parent = run_signed(
         &start(&journal),
@@ -597,7 +582,6 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
             },
             None,
         )
-        .await
         .unwrap();
     let mut finder = PromptSet::new();
     let edited = SIGNED.replace(
@@ -621,25 +605,30 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     assert_eq!(error.code, ErrorCode::ToolBackend);
     assert_eq!(error.facts[&ErrorFact::Reason], "replay_plugin_state");
     assert_eq!(
-        journal.run_info(report.run_id).await.unwrap().status,
+        journal.run_info(report.run_id).unwrap().status,
         RunStatus::Failed
     );
     assert!(
         error.message.contains("missing private render state"),
         "{error}"
     );
-    assert!(fork.replayed().await);
+    assert_eq!(
+        journal.run_info(report.run_id).unwrap().replayed_records,
+        u64::try_from(fork.replayed_prefix_len()).unwrap()
+    );
     assert_eq!(services.guards.load(Ordering::SeqCst), 1);
     let replay = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let again = Harness::new(host, prompt, services.setup(&replay))
         .run()
         .await
         .unwrap();
     assert_eq!(again.result.unwrap_err(), error);
-    assert!(replay.replayed().await);
+    assert_eq!(
+        journal.stored_records(again.run_id).unwrap(),
+        journal.stored_records(report.run_id).unwrap()
+    );
     assert_eq!(services.guards.load(Ordering::SeqCst), 1);
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
     assert_eq!(services.lookups.load(Ordering::SeqCst), 0);

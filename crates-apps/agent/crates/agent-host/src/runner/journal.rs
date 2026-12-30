@@ -1,12 +1,9 @@
 //! Single-open SQLite journal lifecycle, replay parent lookup, and store dumps.
 
-use std::io;
 use std::path::{Path, PathBuf};
 
 use runvil_harness::harness::RunId;
-use runvil_harness_journal::{
-    ForkPoint, Journal, JournalError, Launch, PreparedFork, Session, StopCondition,
-};
+use runvil_harness_journal::{ForkPoint, Journal, Launch, PreparedFork, Session, StopCondition};
 use runvil_types::{Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
 use serde_json::Value;
 
@@ -122,15 +119,14 @@ pub fn configured_journal_path(explicit: Option<&Path>) -> Option<PathBuf> {
 
 /// Opens an existing journal once on `replay` / `step` / `continue` and reads
 /// the parent run's launch metadata on that same SQLite connection.
-pub(super) async fn load_replay_preflight(
-    explicit_journal: Option<&Path>,
+pub(super) fn load_replay_preflight(
+    journal_path: &Path,
     spec: ReplaySpec,
     replacement: bool,
 ) -> Result<ReplayPreflight, HostError> {
-    let journal_path = resolve_journal_path(explicit_journal);
-    let journal = match Journal::open_existing(&journal_path).await {
+    let journal = match Journal::open_existing(journal_path) {
         Ok(Some(journal)) => journal,
-        Ok(None) => return Err(HostError::JournalNotFound(journal_path)),
+        Ok(None) => return Err(HostError::JournalNotFound(journal_path.to_path_buf())),
         Err(source) => {
             return Err(HostError::Journal {
                 code: "journal.open_failed",
@@ -140,7 +136,6 @@ pub(super) async fn load_replay_preflight(
     };
     let fork = journal
         .prepare_fork(spec.parent_run_id, spec.fork_point.clone())
-        .await
         .map_err(|source| HostError::Journal {
             code: "journal.fork_failed",
             source: Box::new(source),
@@ -188,7 +183,7 @@ fn archived_prompts(fork: &PreparedFork) -> Result<PromptDiscovery, Error> {
 
 /// Starts a fresh journal session or forks from an already-opened replay
 /// journal without re-opening SQLite.
-pub(super) async fn start_or_fork_session(
+pub(super) fn start_or_fork_session(
     jpath: &Path,
     replay: Option<ReplayPreflight>,
     launch: Launch,
@@ -213,24 +208,16 @@ pub(super) async fn start_or_fork_session(
         });
     }
 
-    let journal = open_journal_creating_dir(jpath).await?;
+    let journal = open_journal_creating_dir(jpath)?;
     let mut warnings = Vec::new();
-    if let Some((stale_id, _)) =
-        journal
-            .unfinished()
-            .await
-            .map_err(|source| HostError::Journal {
-                code: "journal.read_failed",
-                source: Box::new(source),
-            })?
-    {
-        match journal
-            .abandon_if_only(
-                stale_id,
-                "abandoned unfinished run from a prior interrupted invocation",
-            )
-            .await
-        {
+    if let Some((stale_id, _)) = journal.unfinished().map_err(|source| HostError::Journal {
+        code: "journal.read_failed",
+        source: Box::new(source),
+    })? {
+        match journal.abandon_if_only(
+            stale_id,
+            "abandoned unfinished run from a prior interrupted invocation",
+        ) {
             Ok(()) => warnings.push(format!(
                 "abandoned unfinished run {} from a prior interrupted invocation",
                 stale_id.get()
@@ -255,45 +242,33 @@ pub(super) async fn start_or_fork_session(
     })
 }
 
-async fn open_journal_creating_dir(path: &Path) -> Result<Journal, HostError> {
-    if path.as_os_str() != ":memory:" {
-        let owned = path.to_path_buf();
-        let dir_res = tokio::task::spawn_blocking(move || ensure_parent_dir(&owned))
-            .await
-            .map_err(|join_err| HostError::Journal {
-                code: "journal.io_error",
-                source: Box::new(JournalError::Io {
-                    context: String::from("join journal directory task"),
-                    source: io::Error::other(join_err.to_string()),
-                }),
-            })?;
-        if let Err((parent, error)) = dir_res {
-            let err = make_failure_error(
-                ErrorCode::Io,
-                format!(
-                    "cannot create journal directory {}: {error}",
-                    parent.display()
-                ),
-            );
-            let err = with_fact(err, ErrorFact::Path, parent.to_string_lossy().into_owned());
-            let err = with_fact(err, ErrorFact::Reason, "journal_dir");
-            return Err(HostError::Runtime {
-                error: Box::new(err),
-                notes: Vec::new(),
-                extra_facts: Vec::new(),
-            });
-        }
+fn open_journal_creating_dir(path: &Path) -> Result<Journal, HostError> {
+    if path.as_os_str() != ":memory:"
+        && let Err((parent, error)) = ensure_parent_dir(path)
+    {
+        let err = make_failure_error(
+            ErrorCode::Io,
+            format!(
+                "cannot create journal directory {}: {error}",
+                parent.display()
+            ),
+        );
+        let err = with_fact(err, ErrorFact::Path, parent.to_string_lossy().into_owned());
+        let err = with_fact(err, ErrorFact::Reason, "journal_dir");
+        return Err(HostError::Runtime {
+            error: Box::new(err),
+            notes: Vec::new(),
+            extra_facts: Vec::new(),
+        });
     }
-    Journal::open(path)
-        .await
-        .map_err(|source| HostError::Journal {
-            code: "journal.open_failed",
-            source: Box::new(source),
-        })
+    Journal::open(path).map_err(|source| HostError::Journal {
+        code: "journal.open_failed",
+        source: Box::new(source),
+    })
 }
 
-/// Materializes and exports store and VFS files on a blocking worker thread.
-pub(super) async fn maybe_dump_store(
+/// Materializes and exports store and VFS files on the run worker.
+pub(super) fn maybe_dump_store(
     journal: Option<&Journal>,
     run_id: RunId,
     cutoff: Option<usize>,
@@ -304,29 +279,13 @@ pub(super) async fn maybe_dump_store(
     };
     let files = journal
         .materialize(run_id, cutoff)
-        .await
         .map_err(|source| HostError::Journal {
             code: "journal.materialize_failed",
             source: Box::new(source),
         })?;
-    let target_dir = dir.to_path_buf();
-    let export_dir = target_dir.clone();
-    let exported = tokio::task::spawn_blocking(move || files.export(&export_dir))
-        .await
-        .map_err(|join_err| HostError::Journal {
-            code: "journal.export_failed",
-            source: Box::new(JournalError::Io {
-                context: String::from("join store export task"),
-                source: io::Error::other(join_err.to_string()),
-            }),
-        })?
-        .map_err(|source| HostError::Journal {
-            code: "journal.export_failed",
-            source: Box::new(source),
-        })?;
-    Ok((Some(target_dir), exported.len()))
-}
-
-pub(super) fn default_journal_path() -> PathBuf {
-    PathBuf::from(DEFAULT_JOURNAL_PATH)
+    let exported = files.export(dir).map_err(|source| HostError::Journal {
+        code: "journal.export_failed",
+        source: Box::new(source),
+    })?;
+    Ok((Some(dir.to_path_buf()), exported.len()))
 }

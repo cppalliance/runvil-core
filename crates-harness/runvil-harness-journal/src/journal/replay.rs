@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::db::{History, RunRow, Stored};
 use crate::debug::SafePause;
 use crate::error::JournalError;
-use crate::history_codec;
+use crate::history_codec::{self, Answers};
 use crate::inspect::RunInfo;
 
 /// Use the Engine's own traversal, including its handling of aliases, cycles
@@ -99,7 +99,6 @@ pub(super) fn validate_setup(
     Ok(())
 }
 
-// A resume can also have a prepared setup before its first record or stop.
 pub(crate) fn valid_prepared_setup(saved: &Value) -> bool {
     valid_config(&saved["config"])
         && saved.get("agent").is_some()
@@ -147,13 +146,14 @@ fn valid_config(config: &Value) -> bool {
 /// live dispatch, so check both identities before constructing the indexes.
 pub(super) fn validate_pairs(
     run: i64,
-    prefix: &[Stored],
+    prefix: &mut [Stored],
+    answers: &mut Answers,
     completed_end: bool,
 ) -> Result<(), JournalError> {
     let mut provenance = HashSet::new();
     // Keep settled ids as None to detect reuse, including after a drop.
-    let mut issued = HashMap::<u64, Option<usize>>::new();
-    for (position, stored) in prefix.iter().enumerate() {
+    let mut issued = HashMap::<u64, Option<(usize, &Record)>>::new();
+    for (position, stored) in prefix.iter_mut().enumerate() {
         let record = &stored.record;
         let invalid = |reason: &str| {
             JournalError::Corrupt(format!("run {run} at record {position}: {reason}"))
@@ -171,34 +171,50 @@ pub(super) fn validate_pairs(
             if expected_answer(&record.payload).is_none() {
                 return Err(invalid("invalid effect request"));
             }
-            if issued.insert(id, Some(position)).is_some() {
+            if issued
+                .insert(id, Some((position, &stored.record)))
+                .is_some()
+            {
                 return Err(invalid("duplicate effect id"));
             }
-            if !provenance.insert((&record.task_id, record.task_seq)) {
+            if !provenance.insert((&stored.record.task_id, record.task_seq)) {
                 return Err(invalid("duplicate effect task provenance"));
             }
             continue;
         }
-        let request = issued
+        let (_, request) = issued
             .get_mut(&id)
             .and_then(Option::take)
             .ok_or_else(|| invalid("answer without an outstanding effect"))?;
-        if !matches_request(&prefix[request].record, record) {
+        if !matches_request(request, record) {
             return Err(invalid("answer differs from its issued effect"));
         }
         // The cut check verifies receipts. Lua files are recomputed, and the
         // recorder compares drops (including stop-induced drops) in sequence.
-        if record.payload != "Dropped"
-            && record.payload.get("Vfs").is_none()
-            && record.payload.get("VfsReceipt").is_none()
-            && history_codec::restore(stored).is_err()
-        {
-            return Err(invalid("missing or inconsistent answer detail"));
+        if record.payload != "Dropped" && record.payload.get("Vfs").is_none() {
+            if let std::collections::hash_map::Entry::Vacant(slot) = answers.entry(position) {
+                slot.insert(
+                    history_codec::restore(stored)
+                        .map_err(|_| invalid("missing or inconsistent answer detail"))?,
+                );
+            }
+            // Keep file observations for the receipt check. Other projections
+            // can be reconstructed from the validated answer when dispatched.
+            if record.payload.get("VfsReceipt").is_none() {
+                stored.record.payload = Value::Null;
+                stored.answer = None;
+            }
         }
     }
     // Safe partial cuts can leave work for the child. The parent's later
     // answer belongs to the discarded suffix.
-    if completed_end && let Some(position) = issued.into_values().flatten().min() {
+    if completed_end
+        && let Some(position) = issued
+            .into_values()
+            .flatten()
+            .map(|(position, _)| position)
+            .min()
+    {
         return Err(JournalError::Corrupt(format!(
             "completed run {run} is missing an answer for the effect at record {position}"
         )));
@@ -241,6 +257,7 @@ fn matches_request(request: &Record, answer: &Record) -> bool {
 #[derive(Default)]
 pub(crate) struct CutSearch {
     cut: usize,
+    receipts: Answers,
     safe: SafePause,
     previous_drop: bool,
     earlier: usize,
@@ -285,13 +302,13 @@ impl CutSearch {
 
     pub(crate) fn observe(&mut self, pos: usize, stored: &Stored) -> bool {
         let record = &stored.record;
-        if record.kind == RecordKind::Answer
-            && record.payload.get("VfsReceipt").is_some()
-            && history_codec::restore(stored).is_err()
-        {
-            self.reason
-                .get_or_insert("missing or inconsistent file receipt detail");
-            return true;
+        if record.kind == RecordKind::Answer && record.payload.get("VfsReceipt").is_some() {
+            let Ok(answer) = history_codec::restore(stored) else {
+                self.reason
+                    .get_or_insert("missing or inconsistent file receipt detail");
+                return true;
+            };
+            self.receipts.insert(pos, answer);
         }
         let safe = self.safe.observe(record);
         if let Some(reason) = self.safe.invalid() {
@@ -310,7 +327,6 @@ impl CutSearch {
         &mut self,
         records: &[Stored],
         stops: &[StopAt],
-        resume: bool,
         history: Option<&History<'_>>,
         clean: usize,
     ) -> Result<(), JournalError> {
@@ -325,12 +341,6 @@ impl CutSearch {
             }
             if self.observe(pos, item) {
                 return Ok(());
-            }
-        }
-        // Resume includes terminal stops, while a fork cuts before them.
-        if resume {
-            for &stop in notes {
-                self.stop(stop);
             }
         }
         let pos = clean.min(records.len());
@@ -357,20 +367,19 @@ pub(super) fn validate_cut(
     row: &RunRow,
     records: &[Stored],
     stops: &[StopAt],
-    fork: Option<usize>,
+    cut: usize,
 ) -> Result<(), JournalError> {
-    check_cut(row, records, stops, fork, None)
+    check_cut(row, records, stops, cut, None).map(|_| ())
 }
 
-/// A fork cuts before stops at the boundary. Resume must account for notes
-/// committed immediately before an interruption, even after the last record.
+/// A fork cuts before all stops at the boundary.
 pub(crate) fn check_cut(
     row: &RunRow,
     records: &[Stored],
     stops: &[StopAt],
-    fork: Option<usize>,
+    cut: usize,
     tail: Option<(&History<'_>, usize)>,
-) -> Result<(), JournalError> {
+) -> Result<Answers, JournalError> {
     if let Some(stop) = stops.last()
         && usize::try_from(stop.after).map_or(true, |at| at > records.len())
     {
@@ -381,7 +390,6 @@ pub(crate) fn check_cut(
         )));
     }
 
-    let cut = fork.unwrap_or(records.len());
     let total = tail.map_or(records.len(), |(_, count)| count);
     let clean = row
         .paused_at_seq
@@ -399,15 +407,9 @@ pub(crate) fn check_cut(
         },
         ..CutSearch::default()
     };
-    search.scan(
-        records,
-        stops,
-        fork.is_none(),
-        tail.map(|(history, _)| history),
-        clean,
-    )?;
+    search.scan(records, stops, tail.map(|(history, _)| history), clean)?;
     let Some(reason) = search.reason else {
-        return Ok(());
+        return Ok(search.receipts);
     };
     let earlier = search.earlier;
     let later = search.later;
@@ -416,12 +418,8 @@ pub(crate) fn check_cut(
         |next| format!("nearest safe positions: {earlier} and {next}"),
     );
     let detail = format!("unsafe replay cutoff at record {cut}: {reason}; {nearest}");
-    if fork.is_some() {
-        Err(JournalError::ForkPointNotFound {
-            run: row.id,
-            detail,
-        })
-    } else {
-        Err(JournalError::Corrupt(format!("run {}: {detail}", row.id)))
-    }
+    Err(JournalError::ForkPointNotFound {
+        run: row.id,
+        detail,
+    })
 }

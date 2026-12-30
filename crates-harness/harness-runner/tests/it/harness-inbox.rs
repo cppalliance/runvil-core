@@ -3,12 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, Recording, RunId, RunRecorder};
-use harness_runner::{BrokerSource, Replay, RunControl, RunHistory, RunSetup};
+use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
 use runvil_context::{InferenceResponse, SharedItem};
-use runvil_engine::{Prompt, ids::Provenance, vfs::VfsOp};
 use runvil_plugin_sdk as sdk;
-use runvil_types::{BoxFuture, Error, ModelId, Timestamp};
 use runvil_types::{ErrorCode, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -513,60 +510,6 @@ async fn a_run_that_ends_with_messages_it_never_read_reports_them_unread_oldest_
     assert_eq!(messages(&records.records(report.run_id)), ["one", "two"]);
 }
 
-// SDK render is synchronous. In the single-section tests the first live
-// effect is Render. Hold it at its history gate so the inbox and render
-// become ready together, before the Engine resumes with its answer.
-#[derive(Default)]
-struct RenderGate {
-    entered: Notify,
-    release: Notify,
-    waits: std::sync::atomic::AtomicUsize,
-}
-
-impl RenderGate {
-    fn setup(self: &Arc<Self>, recorder: Arc<dyn RunRecorder>, broker: ScriptedBroker) -> RunSetup {
-        RunSetup::restored(
-            Recording::paired(recorder, self.clone()),
-            BrokerSource::Ready(Arc::new(broker)),
-            Arc::new(crate::support::PendingTimer::default()),
-        )
-        .selected_model(ModelId::new("test", MODEL).unwrap())
-    }
-    async fn deliver(&self, control: RunControl) {
-        self.entered.notified().await;
-        self.release.notify_one();
-        assert!(control.send("msg".to_owned()));
-    }
-}
-
-impl RunHistory for RenderGate {
-    fn start(
-        &self,
-        _: RunControl,
-        _: &Prompt,
-        _: &mut RunSetup,
-    ) -> Result<Option<Timestamp>, Error> {
-        Ok(None)
-    }
-    fn prepared(&self, _: RunId, _: serde_json::Value) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
-        Ok((Replay::Live, vec![]))
-    }
-    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
-        assert!(at.is_none());
-        Box::pin(async move {
-            // Wait 0 is the pre-round Effect::Models lookup; wait 1 is Effect::Render.
-            if self.waits.fetch_add(1, Ordering::SeqCst) == 1 {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-        })
-    }
-    fn unread(&self, _: &[String]) {}
-}
-
 // In sibling tests release the waiting inference as the render lands.
 #[derive(Clone)]
 struct RenderPack(Arc<dyn Fn() + Send + Sync>);
@@ -697,20 +640,17 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
     let rounds = broker.rounds();
     let records = Arc::new(MemoryRecorder::new());
     let (recorder, slot) = hooked_recorder(&records, |record, control| {
+        // The synchronous render and inbox become ready on the same poll.
+        if record.kind == RecordKind::Effect && record.payload.get("Render").is_some() {
+            assert!(control.send("msg".to_owned()));
+        }
         if is_event(record, "inbox_message") {
             control.stop_round();
         }
     });
-    let gate = Arc::new(RenderGate::default());
-    let harness = launch(
-        rendering(|| {}),
-        &deliver_prompt,
-        gate.setup(recorder, broker),
-    );
+    let harness = launch(rendering(|| {}), &deliver_prompt, setup(recorder, broker));
     slot.set(harness.control()).unwrap();
-    let report = run_beside(harness, |control| gate.deliver(control))
-        .await
-        .expect("the run is reported");
+    let report = harness.run().await.expect("the run is reported");
     assert_eq!(report.result, Ok("false:canceled|msg".to_owned()));
     assert_eq!(rounds.lock().unwrap().len(), 0);
 
@@ -790,21 +730,21 @@ async fn a_stop_raised_as_the_rendered_step_records_its_round_drops_it_after_the
 
     let records = Arc::new(MemoryRecorder::new());
     let (recorder, slot) = hooked_recorder(&records, |record, control| {
+        if record.kind == RecordKind::Effect && record.payload.get("Render").is_some() {
+            assert!(control.send("msg".to_owned()));
+        }
         if record.kind == RecordKind::Effect && record.payload.get("Chat").is_some() {
             control.stop_round();
         }
     });
-    let gate = Arc::new(RenderGate::default());
     let harness = launch(
         rendering(|| {}),
         prompt,
-        gate.setup(recorder, ScriptedBroker::replying()),
+        setup(recorder, ScriptedBroker::replying()),
     );
     slot.set(harness.control()).unwrap();
 
-    let report = run_beside(harness, |control| gate.deliver(control))
-        .await
-        .expect("the run is reported");
+    let report = harness.run().await.expect("the run is reported");
     let trail = records.records(report.run_id);
     let message = trail
         .iter()

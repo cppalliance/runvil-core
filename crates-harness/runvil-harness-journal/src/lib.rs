@@ -1,4 +1,4 @@
-//! Per-run journal and replay session over SQLite.
+//! Synchronous prompt recording, inspection and replay over a forkable archive.
 
 mod answer;
 mod db;

@@ -8,6 +8,7 @@ mod metadata;
 mod output;
 mod plugin_sets;
 mod rag;
+mod worker;
 mod workspace;
 pub use workspace::{FileGrants, Origin, Workspace, WorkspaceInfo};
 #[cfg(test)]
@@ -17,13 +18,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use runvil_harness::harness::{RecordObserver, RunId};
 use runvil_harness::vfs::{RealBackend, VfsRef};
-use runvil_harness::{Harness, Host, Prompt, RunControl, RunReport, RunSetup};
+use runvil_harness::{Harness, Host, Prompt, RunReport, RunSetup};
 use runvil_harness_journal::{BreakpointHit, Journal, JournalError, Launch, Session, TokenTotals};
 use runvil_host::client::{Broker, BrokerPool};
 use runvil_types::{Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
@@ -461,15 +461,15 @@ impl JournalState {
                 .is_some_and(Session::checkpoint_pending)
     }
 
-    async fn abandon(&mut self, reason: &str) {
+    fn abandon(&mut self, reason: &str) {
         if let (Some(journal), Some(id)) = (
             &self.handle,
             self.session.as_ref().and_then(Session::run_id),
         ) {
             // A forced close goes through Journal, not Session. The first
             // checkpoint can report busy even when abandon itself succeeds.
-            self.abandon_pending = match journal.abandon(id, reason).await {
-                Ok(()) => !matches!(journal.checkpoint().await, Ok(true)),
+            self.abandon_pending = match journal.abandon(id, reason) {
+                Ok(()) => !matches!(journal.checkpoint(), Ok(true)),
                 Err(JournalError::RunEnded(_)) => false,
                 Err(_) => true,
             };
@@ -663,10 +663,29 @@ pub async fn execute_shared(
 }
 
 async fn execute_with_hooks(
-    request: RunRequest,
+    mut request: RunRequest,
     hooks: SharedHooks,
 ) -> Result<RunOutcome, HostFailure> {
-    let (host, env) = prepare_host_and_env(request, hooks).await?;
+    let redactor = request_redactor(&request, &hooks);
+    // Resolve once so the worker decision and the actual open use the same path.
+    let journal = &mut request.journal;
+    if journal.replay.is_some() || journal.stop.is_some() || journal.dump_store.is_some() {
+        journal.journal = Some(resolve_journal_path(journal.journal.as_deref()));
+    } else if !request.check {
+        journal.journal = configured_journal_path(journal.journal.as_deref());
+    }
+    if journal.replay.is_some() || (!request.check && journal.journal.is_some()) {
+        return worker::execute(request, hooks, redactor).await;
+    }
+    execute_local(request, hooks, redactor).await
+}
+
+async fn execute_local(
+    request: RunRequest,
+    hooks: SharedHooks,
+    redactor: Redactor,
+) -> Result<RunOutcome, HostFailure> {
+    let (host, env) = prepare_host_and_env(request, hooks, redactor).await?;
     let mut guard = ExecutionHost(None);
     let (result, drop_mode) = execute_with_host(guard.0.insert(host), env).await;
     if let Some(task) = plugin_sets::retire(guard.0.take()) {
@@ -688,8 +707,8 @@ fn request_redactor(request: &RunRequest, hooks: &SharedHooks) -> Redactor {
     redactor
 }
 
-async fn replay_preflight(
-    request: &mut RunRequest,
+fn replay_preflight(
+    request: &RunRequest,
     runtime: &SharedRuntime,
 ) -> Result<Option<(journal::ReplayPreflight, JournalPathGuard)>, HostError> {
     let Some(spec) = request.journal.replay.clone() else {
@@ -702,21 +721,15 @@ async fn replay_preflight(
             code: "journal.in_use",
             source: Box::new(source),
         })?;
-    request.journal.journal = Some(path);
-    let preflight = journal::load_replay_preflight(
-        request.journal.journal.as_deref(),
-        spec,
-        request.prompt.is_some(),
-    )
-    .await?;
+    let preflight = journal::load_replay_preflight(&path, spec, request.prompt.is_some())?;
     Ok(Some((preflight, guard)))
 }
 
 async fn prepare_host_and_env(
     mut request: RunRequest,
     mut hooks: SharedHooks,
+    mut redactor: Redactor,
 ) -> Result<(Arc<Host>, ExecEnv), HostFailure> {
-    let mut redactor = request_redactor(&request, &hooks);
     let offline = request.model.offline;
     let initial_display = request
         .prompt
@@ -734,11 +747,10 @@ async fn prepare_host_and_env(
     {
         return Err(parse_failure(error, redactor, initial_display, offline));
     }
-    let (mut replay_preflight, replay_guard) =
-        match replay_preflight(&mut request, &hooks.runtime).await {
-            Ok(pair) => pair.unzip(),
-            Err(kind) => return Err(HostFailure::new(kind, redactor, initial_display, offline)),
-        };
+    let (mut replay_preflight, replay_guard) = match replay_preflight(&request, &hooks.runtime) {
+        Ok(pair) => pair.unzip(),
+        Err(kind) => return Err(HostFailure::new(kind, redactor, initial_display, offline)),
+    };
 
     let mut archived = replay_preflight
         .as_mut()
@@ -829,9 +841,7 @@ async fn assemble_host(
         replay.0,
         replay.1,
         &hooks.runtime,
-    )
-    .await
-    {
+    ) {
         Ok((state, j_warns)) => {
             warnings.extend(j_warns);
             state
@@ -999,7 +1009,7 @@ async fn discover_all(
     })?
 }
 
-async fn prepare_journal_state(
+fn prepare_journal_state(
     request: &RunRequest,
     discovery: &PromptDiscovery,
     raw_model: Option<&str>,
@@ -1007,37 +1017,20 @@ async fn prepare_journal_state(
     replay_guard: Option<JournalPathGuard>,
     runtime: &SharedRuntime,
 ) -> Result<(JournalState, Vec<String>), HostError> {
-    let explicit_journal = journal::configured_journal_path(request.journal.journal.as_deref());
-    let needs_journal = !request.check
-        && (explicit_journal.is_some()
-            || request.journal.stop.is_some()
-            || request.journal.dump_store.is_some()
-            || replay_preflight.is_some());
-    if !needs_journal {
+    let Some(jpath) = request
+        .journal
+        .journal
+        .as_deref()
+        .filter(|_| !request.check)
+    else {
         return Ok((JournalState::default(), Vec::new()));
-    }
-
-    let finder = Arc::clone(&discovery.finder);
-    let entry_name = discovery.entry_name.clone();
-    let pre_parsed = tokio::task::spawn_blocking(move || {
-        let prompt = Prompt::parse(&*finder, &entry_name)?;
-        prompt.check_version()?;
-        Ok(Arc::new(prompt))
-    })
-    .await
-    .map_err(|join_err| HostError::Runtime {
-        error: Box::new(with_fact(
-            make_failure_error(
-                ErrorCode::Internal,
-                format!("prompt parse task failed: {join_err}"),
-            ),
-            ErrorFact::Reason,
-            "host_parse",
-        )),
-        notes: Vec::new(),
-        extra_facts: Vec::new(),
-    })?
-    .map_err(|error| enrich_parse_error(error, discovery, &[], &[]))?;
+    };
+    let pre_parsed = Prompt::parse(&*discovery.finder, &discovery.entry_name)
+        .and_then(|prompt| {
+            prompt.check_version()?;
+            Ok(Arc::new(prompt))
+        })
+        .map_err(|error| enrich_parse_error(error, discovery, &[], &[]))?;
 
     let resolved_args = resolve_run_args(
         &pre_parsed,
@@ -1049,13 +1042,12 @@ async fn prepare_journal_state(
     )
     .map_err(|error| enrich_parse_error(error, discovery, &[], &[]))?;
 
-    let jpath = explicit_journal.unwrap_or_else(journal::default_journal_path);
     let path_guard = if replay_guard.is_some() {
         replay_guard
     } else {
         Some(
             runtime
-                .acquire_journal_path(&jpath)
+                .acquire_journal_path(jpath)
                 .map_err(|source| HostError::Journal {
                     code: "journal.in_use",
                     source: Box::new(source),
@@ -1069,16 +1061,15 @@ async fn prepare_journal_state(
         model: raw_model.map(str::to_owned),
     };
     let opened = journal::start_or_fork_session(
-        &jpath,
+        jpath,
         replay_preflight,
         launch,
         request.journal.stop.clone(),
-    )
-    .await?;
+    )?;
 
     Ok((
         JournalState {
-            durable_path: (jpath.as_os_str() != ":memory:").then_some(jpath),
+            durable_path: (jpath.as_os_str() != ":memory:").then(|| jpath.to_path_buf()),
             handle: Some(opened.journal),
             session: Some(opened.session),
             pinned: opened.pinned,
@@ -1330,28 +1321,24 @@ async fn drive_and_finalize(
     let harness = Harness::new(Arc::clone(host), parsed, setup);
     let control = harness.control();
 
-    let mut run_future = Box::pin(harness.run());
     let timeout = env
         .request
         .timeout
         .map(|secs| Duration::from_secs(secs.get()));
-    let external_cancel = env.hooks.cancel.clone();
     let report_result =
-        match drive_with_limits(&mut run_future, &control, timeout, external_cancel.as_ref()).await
-        {
-            Ok(res) => res,
-            Err(cause) => {
-                return handle_cancel(cause, run_future, trace_recorder.as_ref(), env).await;
+        match worker::drive(harness.run(), control, timeout, env.hooks.cancel.take()).await {
+            Ok(result) => result,
+            Err((cause, grace)) => {
+                return handle_cancel(cause, grace.as_ref(), trace_recorder.as_ref(), env);
             }
         };
-    drop(run_future);
 
     let report = match report_result {
         Ok(report) => report,
         Err(error) => {
             if recording_interrupted(&error) {
                 let reason = env.redactor.redact_str(&error.message);
-                env.jstate.abandon(&reason).await;
+                env.jstate.abandon(&reason);
             }
             let kind = enrich_runtime_error(error, host, &env.assets);
             return (
@@ -1378,19 +1365,14 @@ fn recording_interrupted(error: &Error) -> bool {
     error.code == ErrorCode::RecorderFailed && error.facts.contains_key(&ErrorFact::Run)
 }
 
-async fn handle_cancel<F>(
+fn handle_cancel(
     cause: CancelCause,
-    mut run_future: Pin<Box<F>>,
+    grace: Option<&Result<RunReport, Error>>,
     trace_recorder: Option<&Arc<TraceRecorder>>,
     mut env: ExecEnv,
-) -> (Result<RunOutcome, HostFailure>, HostDropMode)
-where
-    F: std::future::Future<Output = Result<RunReport, Error>>,
-{
+) -> (Result<RunOutcome, HostFailure>, HostDropMode) {
     let prompt_display = env.assets.discovery.prompt_display;
     let offline = env.request.model.offline;
-    let grace = tokio::time::timeout(CANCEL_GRACE_WINDOW, &mut run_future).await;
-    drop(run_future);
     if let Some(recorder) = trace_recorder {
         let reason = match cause {
             CancelCause::Timeout(_) => "timeout",
@@ -1408,10 +1390,10 @@ where
             format!("run canceled by {signal}"),
         ),
     };
-    if grace.is_err() || matches!(&grace, Ok(Err(error)) if recording_interrupted(error)) {
-        env.jstate.abandon(&abandon_msg).await;
+    if grace.is_none() || matches!(grace, Some(Err(error)) if recording_interrupted(error)) {
+        env.jstate.abandon(&abandon_msg);
     }
-    let drop_mode = if grace.is_ok() {
+    let drop_mode = if grace.is_some() {
         HostDropMode::WaitGracefully
     } else {
         HostDropMode::BoundedTimeout
@@ -1440,22 +1422,19 @@ async fn finalize_report(
     {
         let run_id = report.run_id;
         let pause_cutoff = usize::try_from(hit.pause_seq).ok();
-        let dump_fut = journal::maybe_dump_store(
+        let (dumped_dir, dumped_files) = journal::maybe_dump_store(
             jstate.handle.as_ref(),
             run_id,
             pause_cutoff,
             request.journal.dump_store.as_deref(),
-        );
-        let info_fut = async {
-            match jstate.handle.as_ref() {
-                Some(journal) => journal.run_info(run_id).await.map_or((None, 0), |info| {
-                    (info.parent_run_id, info.replayed_records)
-                }),
-                None => (None, 0),
-            }
-        };
-        let (dumped_res, (parent_run_id, replayed_records)) = tokio::join!(dump_fut, info_fut);
-        let (dumped_dir, dumped_files) = dumped_res?;
+        )?;
+        let (parent_run_id, replayed_records) = jstate
+            .handle
+            .as_ref()
+            .and_then(|journal| journal.run_info(run_id).ok())
+            .map_or((None, 0), |info| {
+                (info.parent_run_id, info.replayed_records)
+            });
         return Ok(RunOutcome::Paused {
             run_id,
             parent_run_id,
@@ -1479,39 +1458,28 @@ async fn finalize_report(
                     run_id,
                     None,
                     request.journal.dump_store.as_deref(),
-                )
-                .await;
+                );
             }
             return Err(enrich_runtime_error(error, host, &assets));
         }
     };
 
-    let dump_fut = async {
-        match recorded_run_id {
-            Some(run_id) => {
-                journal::maybe_dump_store(
-                    jstate.handle.as_ref(),
-                    run_id,
-                    None,
-                    request.journal.dump_store.as_deref(),
-                )
-                .await
-            }
-            None => Ok((None, 0)),
-        }
-    };
-    let usage_fut = async {
-        match (jstate.handle.as_ref(), recorded_run_id) {
-            (Some(journal), Some(run_id)) => journal
+    let (dumped_dir, dumped_files, usage) =
+        if let (Some(journal), Some(run_id)) = (jstate.handle.as_ref(), recorded_run_id) {
+            let (dir, files) = journal::maybe_dump_store(
+                Some(journal),
+                run_id,
+                None,
+                request.journal.dump_store.as_deref(),
+            )?;
+            let usage = journal
                 .usage_report(run_id, None, None)
-                .await
                 .ok()
-                .map(|rep| rep.totals),
-            _ => None,
-        }
-    };
-    let (dumped_res, usage) = tokio::join!(dump_fut, usage_fut);
-    let (dumped_dir, dumped_files) = dumped_res?;
+                .map(|rep| rep.totals);
+            (dir, files, usage)
+        } else {
+            (None, 0, None)
+        };
 
     let output = if let Some(output_path) = &request.output {
         output::write_output_atomic_async(output_path.clone(), output)
@@ -1752,52 +1720,6 @@ fn build_vfs(workdir: &Path) -> Result<VfsRef, Error> {
     Ok(VfsRef::builder().mount("/", backend).build())
 }
 
-async fn drive_with_limits<F, T>(
-    run_future: &mut Pin<Box<F>>,
-    control: &RunControl,
-    timeout: Option<Duration>,
-    external_cancel: Option<&RunCancel>,
-) -> Result<T, CancelCause>
-where
-    F: std::future::Future<Output = T>,
-{
-    let timeout_secs = timeout.map_or(0, |duration| duration.as_secs());
-    let sleep = async {
-        match timeout {
-            Some(duration) => tokio::time::sleep(duration).await,
-            None => std::future::pending::<()>().await,
-        }
-    };
-
-    if let Some(cancel) = external_cancel {
-        tokio::select! {
-            biased;
-            result = &mut *run_future => Ok(result),
-            () = cancel.canceled() => {
-                control.cancel();
-                Err(CancelCause::Signal("CANCEL"))
-            }
-            () = sleep => {
-                control.cancel();
-                Err(CancelCause::Timeout(timeout_secs))
-            }
-        }
-    } else {
-        tokio::select! {
-            biased;
-            result = &mut *run_future => Ok(result),
-            () = sleep => {
-                control.cancel();
-                Err(CancelCause::Timeout(timeout_secs))
-            }
-            signal = sys::shutdown_signal() => {
-                control.cancel();
-                Err(CancelCause::Signal(signal))
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1846,7 +1768,10 @@ mod tests {
             cancel: None,
             progress: None,
         };
-        let (host, mut env) = prepare_host_and_env(request, hooks).await.unwrap();
+        let redactor = request_redactor(&request, &hooks);
+        let (host, mut env) = prepare_host_and_env(request, hooks, redactor)
+            .await
+            .unwrap();
         let original = Arc::clone(&env.jstate.prepared.as_ref().unwrap().0);
         fs::write(&prompt, "changed after argument validation").unwrap();
         let (parsed, _) = prepare_prompt(&host, &mut env).await.unwrap();
@@ -1870,7 +1795,10 @@ mod tests {
             cancel: None,
             progress: None,
         };
-        let (host, env) = prepare_host_and_env(request, hooks).await.unwrap();
+        let redactor = request_redactor(&request, &hooks);
+        let (host, env) = prepare_host_and_env(request, hooks, redactor)
+            .await
+            .unwrap();
         let error = Error::specific(ErrorCode::UnboundTool, "missing tool");
         let kind = enrich_runtime_error(error, &host, &env.assets);
         let failure = HostFailure::new(kind, env.redactor, "test.md".into(), true);
@@ -2369,13 +2297,13 @@ mod tests {
         else {
             panic!("expected recording");
         };
-        let metadata = async |run| {
-            let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-            let manifest = journal.manifest(run).await.unwrap().unwrap();
+        let metadata = |run| {
+            let journal = Journal::open_existing(&path).unwrap().unwrap();
+            let manifest = journal.manifest(run).unwrap().unwrap();
             assert_eq!(manifest["config"]["vfs"], "memory");
             manifest["agent"].clone()
         };
-        let parent = metadata(id).await;
+        let parent = metadata(id);
         for text in [
             parent.to_string(),
             fs::read_to_string(trace).unwrap(),
@@ -2402,7 +2330,7 @@ mod tests {
         else {
             panic!("expected replay");
         };
-        assert_eq!(metadata(child).await, parent);
+        assert_eq!(metadata(child), parent);
         req.model.model = None;
         req.model
             .role_models
@@ -2411,8 +2339,8 @@ mod tests {
         req.model.role_models.clear();
         req.model.model = Some("openai/selected".into());
         execute(req).await.unwrap();
-        let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-        let child = journal.run_info(child).await.unwrap();
+        let journal = Journal::open_existing(&path).unwrap().unwrap();
+        let child = journal.run_info(child).unwrap();
         assert_eq!(child.launch.model.as_deref(), Some("gemini/test"));
     }
 
@@ -2672,9 +2600,9 @@ mod tests {
             panic!("expected a recorded search");
         };
         {
-            let journal = Journal::open_existing(&path).await.unwrap().unwrap();
+            let journal = Journal::open_existing(&path).unwrap().unwrap();
             assert_eq!(
-                journal.manifest(id).await.unwrap().unwrap()["config"]["vfs"],
+                journal.manifest(id).unwrap().unwrap()["config"]["vfs"],
                 "external"
             );
         }
@@ -2695,8 +2623,8 @@ mod tests {
                 .unwrap()
                 .contains("files searched")
         );
-        let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-        for record in journal.records(id).await.unwrap() {
+        let journal = Journal::open_existing(&path).unwrap().unwrap();
+        for record in journal.records(id).unwrap() {
             assert!(!record.payload.to_string().contains("files searched"));
         }
         drop(journal);
@@ -2843,8 +2771,8 @@ mod tests {
             else {
                 panic!("expected a recording");
             };
-            let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-            let manifest = journal.manifest(id).await.unwrap().unwrap();
+            let journal = Journal::open_existing(&path).unwrap().unwrap();
+            let manifest = journal.manifest(id).unwrap().unwrap();
             (id, manifest["agent"]["plugins"]["policy"].clone())
         };
         let (id, policy) = record(&runtime, req.clone()).await;

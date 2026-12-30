@@ -18,7 +18,7 @@ For replay, `models.available`, `models.get`, `models.use`, `models.current` and
 
 Option validation, prompt role requirements, context admission and compaction budgets run deterministically inside the Engine over the returned `ModelDescriptor`. Because `Effect::Models` carries the target, requested options and role requirements, adding, removing or changing a query inside the recorded prefix fails replay matching immediately - even when Lua catches a refusal with `pcall`.
 
-Only after the prefix and its stops match can the Harness perform new work, including an unanswered request at the cutoff. It resolves relative choices such as `highest` against the current deployment. Corrupt recorded `EffectAnswer::Models` answers fail journal validation before replay begins. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+After the prefix and its stops match, the Harness [prepares live models](harness-and-host.md#prepare-the-broker-and-catalog-before-model-dispatch) only if a render or round needs one. It resolves relative choices such as `highest` against the prepared deployment, including for an unanswered request at the cutoff. Broker or catalog setup failure ends the run in `RunReport::result` before dispatch, outside Lua. An inference failure answers the individual round. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## Selection belongs to a chain
 

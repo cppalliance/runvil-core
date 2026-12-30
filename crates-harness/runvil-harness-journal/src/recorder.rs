@@ -1,18 +1,16 @@
-//! `RunRecorder` implementation backed by a [`crate::Session`].
+//! Synchronous recording and verified publication for one session.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
     CancelAt, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
 };
-use runvil_types::{BoxFuture, Error};
+use runvil_types::Error;
 use serde_json::Value;
-use tokio::runtime::Handle;
-use tokio::task::consume_budget;
 
 use crate::answer;
-use crate::db::Db;
+use crate::db::DbWriter;
 use crate::debug::BreakpointHit;
 use crate::error::JournalError;
 use crate::session::{Observed, Shared};
@@ -22,310 +20,224 @@ mod tests;
 
 pub(crate) struct JournalRecorder {
     shared: Arc<Shared>,
-    writer: Mutex<Option<(RunId, Writer)>>,
+    // Several setups can reference a session. Only the one that actually
+    // started the run owns its lease.
+    run: OnceLock<RunId>,
 }
 
-// Finalization takes this guard from the recorder. A dropped caller cannot
-// release it early, and a retained recorder cannot keep it after an error.
-struct Writer {
-    shared: Arc<Shared>,
-}
-
-impl Drop for Writer {
+impl Drop for JournalRecorder {
     fn drop(&mut self) {
-        self.shared.leave();
+        if self.run.get().is_some() {
+            self.shared.release();
+        }
     }
 }
 
 impl JournalRecorder {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        JournalRecorder {
+        Self {
             shared,
-            writer: Mutex::new(None),
+            run: OnceLock::new(),
         }
     }
 
-    fn writer(&self) -> MutexGuard<'_, Option<(RunId, Writer)>> {
-        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn check_run(&self, run: RunId) -> Result<(), Error> {
-        if self.writer().as_ref().is_some_and(|(id, _)| *id == run) {
+        if self.run.get() == Some(&run) {
             Ok(())
         } else {
             Err(make_recorder_error(JournalError::UnknownRun(run.get())))
         }
     }
 
-    async fn record_entry(
+    fn record_entry(
         &self,
         run: RunId,
-        record: Record,
+        record: &Record,
         event: Option<&Event>,
         detail: Option<Value>,
     ) -> Result<(), Error> {
         self.check_run(run)?;
-        match self.shared.observe(&record, detail) {
-            Observed::Replayed => {
-                self.publish_if_matched(run).await?;
-                consume_budget().await;
-                Ok(())
-            }
-            Observed::Diverged(reason) => Err(self.diverged(run, reason).await),
+        match self.shared.observe(record, detail) {
+            Observed::Replayed => self.publish_if_matched(run),
+            Observed::Diverged(reason) => Err(self.shared.diverged(run, reason)),
             Observed::Live { seq, answer } => {
-                {
-                    let mut db = self.shared.db.lock().await;
-                    db.append(run.get(), seq, &record, answer.as_ref())
-                        .map_err(make_recorder_error)?;
-                }
-                self.shared.check_breakpoint(seq, &record, event);
+                self.shared
+                    .write(run, |writer| writer.append(seq, record, answer.as_ref()))
+                    .map_err(make_recorder_error)?;
+                self.shared.check_breakpoint(seq, record, event);
                 Ok(())
             }
         }
     }
 
-    async fn publish_if_matched(&self, run: RunId) -> Result<(), Error> {
-        if let Err(reason) = self.shared.publish_if_matched(run).await {
-            return Err(self.diverged(run, reason).await);
+    fn publish_if_matched(&self, run: RunId) -> Result<(), Error> {
+        if let Err(error) = self.shared.publish_if_matched(run) {
+            let reason = format!("could not publish replay of run {}: {error}", run.get());
+            if matches!(
+                error,
+                JournalError::Database {
+                    source: runvil_journal::Error::CommitUnknown { .. }
+                }
+            ) {
+                self.shared.release();
+                return Err(make_recorder_error(reason));
+            }
+            return Err(self.shared.diverged(run, reason));
         }
         Ok(())
     }
 }
 
-impl RunRecorder for JournalRecorder {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
-        Box::pin(async move {
-            if self.shared.claim() {
-                return Err(make_recorder_error(JournalError::Begun));
-            }
-            let writer = Writer {
-                shared: Arc::clone(&self.shared),
-            };
-            let begun = self.begun(&meta).await;
-            match &begun {
-                Ok(run) => {
-                    *self.writer() = Some((*run, writer));
-                }
-                Err(_) => self.shared.refuse().await,
-            }
-            begun
-        })
-    }
-
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move { self.record_entry(run, record, None, None).await })
-    }
-
-    fn append_event<'a>(
-        &'a self,
-        run: RunId,
-        record: Record,
-        event: &'a Event,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        Box::pin(async move { self.record_entry(run, record, Some(event), None).await })
-    }
-
-    fn append_detailed<'a>(
-        &'a self,
-        run: RunId,
-        record: Record,
-        detail: RecordDetail<'a>,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        Box::pin(async move {
-            self.check_run(run)?;
-            let event = match detail {
-                RecordDetail::Inbox { event, .. } => Some(event),
-                _ => None,
-            };
-            let value = self.shared.encode(&record, detail)?;
-            self.record_entry(run, record, event, value).await
-        })
-    }
-
-    fn record_cancel(&self, run: RunId, point: CancelAt) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.check_run(run)?;
-            // A new cancellation during comparison interrupts the replay;
-            // never overwrite an unfinished parent's control history.
-            if !self.shared.prefix_complete() && !self.shared.is_fork() {
-                return Ok(());
-            }
-            let mut db = self.shared.db.lock().await;
-            let mut manifest = self
-                .shared
-                .manifest
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let mut updated = manifest.clone();
-            updated["cancel"] = serde_json::json!({"after":point.after,"checks_done":point.checks_done,"at":point.at.as_str()});
-            db.set_manifest(run.get(), &updated)
-                .map_err(make_recorder_error)?;
-            *manifest = updated;
-            Ok(())
-        })
-    }
-
-    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.check_run(run)?;
-            let live_stop = match self.shared.stopped(stop) {
-                Ok(live_stop) => live_stop,
-                Err(reason) => return Err(self.diverged(run, reason).await),
-            };
-            if live_stop {
-                let mut db = self.shared.db.lock().await;
-                db.stop(run.get(), stop).map_err(make_recorder_error)?;
-            } else {
-                self.publish_if_matched(run).await?;
-            }
-            Ok(())
-        })
-    }
-
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.check_run(run)?;
-            if let Err(reason) = self.shared.ending(&result) {
-                return Err(self.diverged(run, reason).await);
-            }
-            self.finalize(run, result, self.shared.breakpoint_hit())
-                .await
-        })
-    }
-}
-
-impl JournalRecorder {
-    async fn diverged(&self, run: RunId, reason: String) -> Error {
+impl Shared {
+    pub(crate) fn diverged(&self, run: RunId, reason: String) -> Error {
         let error = make_recorder_error(reason);
-        if self.shared.is_fork() {
-            if let Err(write) = self.finalize(run, Err(error.clone()), None).await {
-                return write.with_cause(&error);
-            }
-        } else {
-            // A failed comparison leaves the existing run open for retry.
-            self.writer().take();
+        if let Err(write) = self.finalize(run, &Err(error.clone()), None) {
+            return write.with_cause(&error);
         }
         error
     }
 
-    async fn finalize(
+    fn finalize(
         &self,
         run: RunId,
-        result: Result<String, Error>,
+        result: &Result<String, Error>,
         pause: Option<BreakpointHit>,
     ) -> Result<(), Error> {
-        let (_, writer) = self
-            .writer()
-            .take_if(|(id, _)| *id == run)
-            .ok_or_else(|| make_recorder_error(JournalError::UnknownRun(run.get())))?;
-        let finish = async move {
-            // Release the connection and the blocking worker before checkpoint
-            // requests another worker, even when the pool has only one thread.
-            let (writer, result) = tokio::task::spawn_blocking(move || {
-                persist(&writer.shared, run, &result, pause)?;
-                writer.shared.mark_ended();
-                Ok::<_, Error>((writer, result))
-            })
-            .await
-            .map_err(make_recorder_error)??;
-            writer.shared.checkpoint().await;
-            writer.shared.notify_run_end(run, &result);
-            Ok(())
-        };
-        if let Ok(runtime) = Handle::try_current() {
-            runtime.spawn(finish).await.map_err(make_recorder_error)?
-        } else {
-            // A live run can be driven by a non-Tokio executor.
-            let (send, receive) = tokio::sync::oneshot::channel();
-            std::thread::Builder::new()
-                .spawn(move || {
-                    let outcome = tokio::runtime::Builder::new_current_thread()
-                        .build()
-                        .map_err(make_recorder_error)
-                        .and_then(|runtime| runtime.block_on(finish));
-                    let _ = send.send(outcome);
-                })
-                .map_err(make_recorder_error)?;
-            receive.await.map_err(make_recorder_error)?
-        }
+        let unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved = self.write(run, |writer| persist(writer, result, pause, &unread));
+        drop(unread);
+        self.release();
+        saved.map_err(make_recorder_error)?;
+        self.checkpoint();
+        self.notify_run_end(run, result);
+        Ok(())
     }
+}
 
-    async fn begun(&self, meta: &RunMeta) -> Result<RunId, Error> {
-        self.shared.own().await.map_err(make_recorder_error)?;
-        let run = if let Some(run) = self.shared.resumed_run() {
-            run
-        } else {
-            let mut db = self.shared.db.lock().await;
-            self.insert(&mut db, meta)
-                .map(RunId::from_raw)
-                .map_err(make_recorder_error)?
-        };
-        self.shared.begin(run).map_err(make_recorder_error)?;
+impl RunRecorder for JournalRecorder {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
+        if self.shared.claim() {
+            return Err(make_recorder_error(JournalError::Begun));
+        }
+        let run = self
+            .shared
+            .begin(&meta)
+            .inspect_err(|_| self.shared.release())
+            .map_err(make_recorder_error)?;
+        self.run
+            .set(run)
+            .map_err(|_| make_recorder_error(JournalError::Begun))?;
+        self.publish_if_matched(run)?;
         Ok(run)
     }
 
-    fn insert(&self, db: &mut Db, meta: &RunMeta) -> Result<i64, JournalError> {
-        let parent = self.shared.fork_parent();
-        let manifest = self
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        self.record_entry(run, record, None, None)
+    }
+
+    fn append_event(&self, run: RunId, record: &Record, event: &Event) -> Result<(), Error> {
+        self.record_entry(run, record, Some(event), None)
+    }
+
+    fn append_events(&self, run: RunId, events: &[(Record, &Event)]) -> Result<(), Error> {
+        self.check_run(run)?;
+        if events.len() > 1
+            && self
+                .shared
+                .try_event_batch(run, events)
+                .map_err(make_recorder_error)?
+        {
+            return Ok(());
+        }
+        for (record, event) in events {
+            self.append_event(run, record, event)?;
+        }
+        Ok(())
+    }
+
+    fn append_detailed(
+        &self,
+        run: RunId,
+        record: &Record,
+        detail: RecordDetail<'_>,
+    ) -> Result<(), Error> {
+        self.check_run(run)?;
+        let event = match detail {
+            RecordDetail::Inbox { event, .. } => Some(event),
+            _ => None,
+        };
+        let value = self.shared.encode(record, detail)?;
+        self.record_entry(run, record, event, value)
+    }
+
+    fn record_cancel(&self, run: RunId, point: CancelAt) -> Result<(), Error> {
+        self.check_run(run)?;
+        let mut manifest = self
             .shared
             .manifest
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        #[cfg(test)]
-        if manifest.is_null() {
-            return db.begin(&self.shared.launch, meta.seed, meta.started_at, parent);
+        manifest["cancel"] = serde_json::json!({
+            "after":point.after,"checks_done":point.checks_done,"at":point.at.as_str()
+        });
+        self.shared
+            .write(run, |writer| writer.set_metadata(&manifest))
+            .map_err(make_recorder_error)
+    }
+
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+        self.check_run(run)?;
+        match self.shared.stopped(stop) {
+            Ok(true) => self
+                .shared
+                .write(run, |writer| writer.stop(stop))
+                .map_err(make_recorder_error),
+            Ok(false) => self.publish_if_matched(run),
+            Err(reason) => Err(self.shared.diverged(run, reason)),
         }
-        db.begin_archive(
-            &self.shared.launch,
-            meta.seed,
-            meta.started_at,
-            parent,
-            &manifest,
-        )
+    }
+
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
+        self.check_run(run)?;
+        if let Err(reason) = self.shared.ending(&result) {
+            return Err(self.shared.diverged(run, reason));
+        }
+        self.shared
+            .finalize(run, &result, self.shared.breakpoint_hit())
     }
 }
 
 fn persist(
-    shared: &Shared,
-    run: RunId,
+    writer: &mut DbWriter,
     result: &Result<String, Error>,
     pause: Option<BreakpointHit>,
-) -> Result<(), Error> {
-    let mut db = shared.db.blocking_lock();
-    let unread = shared.unread.lock().unwrap_or_else(PoisonError::into_inner);
-    let run = run.get();
+    unread: &[String],
+) -> Result<(), JournalError> {
     if let Some(hit) = pause {
-        let cutoff = usize::try_from(hit.pause_seq).map_err(make_recorder_error)?;
-        return db
-            .end_archive(run, "paused", &hit.reason, Some(cutoff), &unread, None)
-            .map_err(make_recorder_error);
+        let cutoff = usize::try_from(hit.pause_seq)
+            .map_err(|_| JournalError::Corrupt("invalid pause cutoff".into()))?;
+        return writer.end_archive("paused", &hit.reason, Some(cutoff), unread, None);
     }
     match result {
-        Ok(text) => db.end_archive(run, "completed", text, None, &unread, None),
+        Ok(text) => writer.end_archive("completed", text, None, unread, None),
         Err(error) => {
             let status = if error.is_canceled() {
                 "canceled"
             } else {
                 "failed"
             };
-            // Use the same structured error as an individual effect failure.
-            let encoded = answer::of_tool(&Err(error.clone()))?;
+            let encoded = answer::of_tool(&Err(error.clone()))
+                .map_err(|e| JournalError::Corrupt(e.located_message()))?;
             let failure = encoded
                 .get("Err")
-                .ok_or_else(|| make_recorder_error("missing recorded failure"))?;
-            db.end_archive(
-                run,
+                .ok_or_else(|| JournalError::Corrupt("missing recorded failure".into()))?;
+            writer.end_archive(
                 status,
                 &error.located_message(),
                 None,
-                &unread,
+                unread,
                 Some(failure),
             )
         }
     }
-    .map_err(make_recorder_error)
 }

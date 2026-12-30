@@ -19,11 +19,10 @@
 //! nothing inline. Vfs operations run one at a time in issue order,
 //! whichever chain or tool call asked for each.
 //!
-//! A history can supply an answer instead of polling the performer. Its
-//! future still occupies the same slot, waits for the answer's turn, and
-//! can be aborted. A replayed tool asks for its recorded file operations
-//! through its desk, so the run sees the same child effects and receipts
-//! without touching the Host's filesystem. Lua stores always run inline.
+//! During replay the driver holds requests as data, applies answers and
+//! nested file operations at their recorded positions, and rebuilds Lua
+//! stores inline. Only a verified prefix can release outstanding work to
+//! live performers. New Host messages stay in their queue until then.
 //!
 //! The prompt's Lua asks for a Vfs effect with a `store` call, and the
 //! operation works on a store of the run. A run has the store it starts
@@ -51,7 +50,7 @@
 //! file request has no stop check, and a cancel answers that step's
 //! effects before it drops the call.
 //!
-//! While the recorder answers at once, the loop performs a request and
+//! The recorder runs inline. The loop performs a request and
 //! wakes its call without returning to its executor, so it makes that
 //! return itself. After a set number of requests, and before it reports
 //! the next one, the run's future wakes itself and returns pending once.
@@ -126,26 +125,29 @@
 //! main chain waits for input, which the loop leaves waiting for a send
 //! or a cancel.
 
-use std::collections::{BTreeMap, VecDeque};
+mod commit_log;
+mod prepare;
+mod replay;
+
+use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{pending, poll_fn};
+use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll};
 
-use futures_util::future::{AbortHandle, Abortable, Aborted, FutureExt as _};
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use futures_util::FutureExt as _;
 use futures_util::task::AtomicWaker;
 use runvil_context::InferenceRequest;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
-use runvil_engine::event::Event;
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Run, Step};
+use runvil_scheduler::{Completion, Lane, Scheduler};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRoundOrigin, StreamEvent, StreamEventSink,
     ToolId,
@@ -157,11 +159,11 @@ use crate::history::Replay;
 use crate::models::{LiveModels, check_context};
 use crate::packs::RunPacks;
 use crate::performers::panic_message;
-use crate::recorder::{
-    CancelAt, FileObservation, Record, RecordDetail, RecordKind, RunId, StopAt, StopCheck,
-    make_recorder_error, refused,
-};
+use crate::recorder::{FileObservation, StopAt, StopCheck, make_recorder_error, refused};
 use crate::tool_files::{Asked, CallDesk};
+pub(crate) use commit_log::CommitLog;
+use prepare::check_render;
+use replay::ReplayDriver;
 
 /// The message of the failure a stalled run ends with.
 const STALLED: &str = "the effect loop has nothing to await for a pending run";
@@ -414,80 +416,41 @@ impl StopSignal {
 #[derive(Debug)]
 pub(crate) enum DriveError {
     Recorder(Error),
+    Diverged(Error),
     StopsDiffer(Error),
 }
 
-/// Ends `run_id` at `recorder` with `result` and returns the [`RunReport`],
-/// or a [`refused`] `RecorderFailed` error when the recorder refuses `end_run`.
-pub(crate) async fn finish_run(
-    setup: &RunSetup,
-    run_id: RunId,
-    unread: Vec<String>,
-    result: Result<String, Error>,
-) -> Result<RunReport, Error> {
-    setup
-        .recorder
-        .end_run(run_id, result.clone())
-        .await
-        .map_err(|error| refused(run_id, error))?;
-    setup.notify(|o| o.on_run_end(run_id, &result));
-    Ok(RunReport {
-        run_id,
-        result,
-        unread,
-    })
-}
-
 /// Drives `run` to its end under `control`, recording events, effects,
-/// answers, and the final result at `setup.recorder` under `run_id`.
+/// answers, and the final result in `log`.
 pub(crate) async fn drive(
     run: Run,
-    setup: &RunSetup,
+    log: CommitLog<'_>,
     packs: RunPacks,
     models: LiveModels,
-    run_id: RunId,
     control: &RunControl,
 ) -> Result<RunReport, DriveError> {
     let mut driver = Driver {
         run,
-        setup,
+        flights: Flights::new(log.setup.max_tool_calls_in_flight),
+        replay: ReplayDriver::new(log.setup),
+        log,
         packs: Arc::new(packs),
         models,
-        run_id,
+        guarded: None,
         control,
-        flights: Flights::new(setup.max_tool_calls_in_flight),
         observers: BTreeMap::new(),
         asked: Arc::new(Asked::default()),
         pending_sends: Vec::new(),
         sent_after: 0,
-        cancel_seen: false,
         rendered_tasks: Vec::new(),
         render_failed: false,
         carried: Vec::new(),
-        appended: 0,
-        checks: 0,
-        checked_after: 0,
-        stops: setup.stops.iter().copied().collect(),
         requested: false,
     };
-    Box::pin(driver.drive()).await
-}
-
-pub(crate) fn unreached(
-    next: Option<StopAt>,
-    canceled: bool,
-    ended: Option<&Error>,
-) -> Result<(), DriveError> {
-    match next {
-        Some(note) if !canceled => {
-            let refusal = differs_error(note, "the run ended");
-            Err(DriveError::StopsDiffer(match ended {
-                Some(error) => refusal.with_cause(error),
-                None => refusal,
-            }))
-        }
-        _ => Ok(()),
-    }
+    Box::pin(driver.drive()).await.map_err(|error| {
+        driver.pending_sends.extend(control.sends.end());
+        driver.log.close_mismatch(error, driver.pending_sends)
+    })
 }
 
 /// Retained only after matching a replay request for an opted-in tool.
@@ -502,10 +465,12 @@ struct Observation {
 /// One run being driven.
 struct Driver<'a> {
     run: Run,
-    setup: &'a RunSetup,
+    log: CommitLog<'a>,
+    replay: Option<ReplayDriver>,
     packs: Arc<RunPacks>,
     models: LiveModels,
-    run_id: RunId,
+    /// The render that passed its guard before an interruptible live setup.
+    guarded: Option<EffectId>,
     control: &'a RunControl,
     /// The chat, render, tool-call, and timer effects in flight and the
     /// tool calls waiting for a slot. Dropping the driver drops their futures, so
@@ -520,7 +485,6 @@ struct Driver<'a> {
     pending_sends: Vec<String>,
     /// Where the loop accepted the batch, even if a render defers delivery.
     sent_after: u64,
-    cancel_seen: bool,
     /// Tasks whose `EffectAnswer::Render(_)` resumed `Run` since the
     /// previous step completed, except those a before-step stop moved to
     /// `carried`.
@@ -529,10 +493,6 @@ struct Driver<'a> {
     /// Even effects already issued by that step must now be dropped.
     render_failed: bool,
     carried: Vec<TaskId>,
-    appended: u64,
-    checks: u32,
-    checked_after: u64,
-    stops: VecDeque<StopAt>,
     requested: bool,
 }
 
@@ -546,6 +506,8 @@ enum Woken {
     Sent(Vec<String>),
     /// This tool call asked for a file operation.
     Asked(EffectId),
+    /// The next historical request belongs to a recorded tool call.
+    RecordedFile(EffectId, VfsOp),
     /// An effect's future landed with its answer.
     Landed(EffectId, Provenance, EffectAnswer),
 }
@@ -553,11 +515,15 @@ enum Woken {
 impl Driver<'_> {
     /// Drives the run to its end.
     async fn drive(&mut self) -> Result<RunReport, DriveError> {
-        let early = self.control.sends.take();
+        let early = if self.replay.is_some() {
+            self.replay_inbox()
+        } else {
+            self.control.sends.take()
+        };
         if self.control.cancel.is_canceled() {
             self.pending_sends = early;
         } else {
-            self.deliver(early).await?;
+            self.deliver(early)?;
         }
         loop {
             // Reconcile control signals in `cancel > stop` order before
@@ -567,16 +533,14 @@ impl Driver<'_> {
             // The step after a file request has no stop check, and the loop
             // notes each stop to the recorder before it drops anything.
             let requested = std::mem::take(&mut self.requested);
-            let mut stopped = if self.canceled(StopCheck::BeforeStep).await? {
+            let mut stopped = if self.canceled(StopCheck::BeforeStep)? {
                 self.rendered_tasks.clear();
                 self.carried.clear();
                 Vec::new()
             } else if requested {
                 Vec::new()
             } else if let Some((stop, expected)) = self.stop_due(StopCheck::BeforeStep)? {
-                let answered = self
-                    .act_on_stop(Reach::AllButSurvivors, stop, expected)
-                    .await?;
+                let answered = self.act_on_stop(Reach::AllButSurvivors, stop, expected)?;
                 self.carried.append(&mut self.rendered_tasks);
                 if answered {
                     continue;
@@ -591,18 +555,17 @@ impl Driver<'_> {
                     events,
                     mut unread,
                 } => {
-                    unreached(
-                        self.stops.front().copied(),
+                    self.log.unreached(
                         self.control.cancel.is_canceled()
                             && result.as_ref().is_err_and(Error::is_canceled),
                         result.as_ref().err(),
                     )?;
                     unread.extend(std::mem::take(&mut self.pending_sends));
                     unread.extend(self.control.sends.end());
-                    self.commit_events(events).await?;
+                    self.log.events(events)?;
                     // `Done` is returned only once every effect is
                     // answered, so nothing is in flight.
-                    return self.finish(unread, result).await;
+                    return self.log.finish(unread, result);
                 }
                 Step::Pending {
                     effects,
@@ -615,9 +578,9 @@ impl Driver<'_> {
                             || self.control.cancel.is_canceled()
                             || (events.is_empty() && withdrawn.is_empty() && effects.len() == 1)
                     );
-                    self.commit_events(events).await?;
-                    if self.canceled(StopCheck::AfterStep).await? {
-                        self.drop_step_effects(effects).await?;
+                    self.log.events(events)?;
+                    if self.canceled(StopCheck::AfterStep)? {
+                        self.drop_step_effects(effects)?;
                         continue;
                     }
                     let due = if requested {
@@ -640,44 +603,43 @@ impl Driver<'_> {
                         } else {
                             Reach::StopOrWithdrawn(&withdrawn)
                         };
-                        self.act_on_stop(reach, stop, expected).await?
+                        self.act_on_stop(reach, stop, expected)?
                     } else {
                         self.rendered_tasks.clear();
                         if withdrawn.is_empty() {
                             false
                         } else {
-                            self.drop_in_flight(Reach::Withdrawn(&withdrawn)).await?;
+                            self.drop_in_flight(Reach::Withdrawn(&withdrawn))?;
                             true
                         }
                     };
-                    if self.canceled(StopCheck::AfterStep).await? {
-                        self.drop_step_effects(effects).await?;
+                    if self.canceled(StopCheck::AfterStep)? {
+                        self.drop_step_effects(effects)?;
                         continue;
                     }
                     for issued in effects {
-                        let dispatch = self.commit_effect(&issued).await?;
+                        let dispatch = self.commit_effect(&issued)?;
                         let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
                             && stopped.contains(&issued.provenance.task);
                         if self.render_failed
                             || reissued
                             || withdrawn.binary_search(&issued.id).is_ok()
                         {
-                            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
-                                .await?;
+                            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)?;
                             answered = true;
                             continue;
                         }
-                        if self.perform(issued, dispatch).await? {
+                        if self.perform(issued, dispatch)? {
                             answered = true;
                         }
                     }
                     if !self.pending_sends.is_empty() {
-                        if self.canceled(StopCheck::AfterStep).await? {
-                            self.drop_in_flight(Reach::All).await?;
+                        if self.canceled(StopCheck::AfterStep)? {
+                            self.drop_in_flight(Reach::All)?;
                             continue;
                         }
                         let texts = std::mem::take(&mut self.pending_sends);
-                        self.deliver(texts).await?;
+                        self.deliver(texts)?;
                         continue;
                     }
                     if answered {
@@ -686,146 +648,125 @@ impl Driver<'_> {
                     if self.flights.is_empty() && !waiting_for_input {
                         let stalled =
                             Error::new(ErrorCode::Internal, STALLED, ErrorCode::Internal.prose());
-                        unreached(self.stops.front().copied(), false, Some(&stalled))?;
+                        self.log.unreached(false, Some(&stalled))?;
                         self.flights.clear();
                         let mut unread = std::mem::take(&mut self.pending_sends);
                         unread.extend(self.control.sends.end());
-                        return self.finish(unread, Err(stalled)).await;
+                        return self.log.finish(unread, Err(stalled));
                     }
-                    self.await_answer().await?;
+                    let Some(waiting) = self.begin_wait()? else {
+                        continue;
+                    };
+                    self.handoff()?;
+                    if self.replay.is_none()
+                        && self.models.ready().is_none()
+                        && let Some(id) = self.flights.first_pending()
+                        && let Err(error) = self.prepare_models(id).await
+                    {
+                        // Setup failed before any provider attempt. Settle the
+                        // committed requests and end outside the prompt's pcall.
+                        self.log.unreached(false, Some(&error))?;
+                        self.drop_in_flight(Reach::All)?;
+                        let mut unread = std::mem::take(&mut self.pending_sends);
+                        unread.extend(self.control.sends.end());
+                        return self.log.finish(unread, Err(error));
+                    }
+                    self.await_answer(waiting).await?;
                 }
             }
         }
     }
 
-    /// Use the existing stop counter without adding a stop check. A
-    /// cancellation while waiting can be the only input that wakes a run.
-    async fn canceled(&mut self, at: StopCheck) -> Result<bool, DriveError> {
-        let canceled = self.control.cancel.is_canceled();
-        if self.cancel_seen {
-            return Ok(true);
-        }
-        let point = CancelAt {
-            after: self.appended,
-            checks_done: if self.checked_after == self.appended {
-                self.checks
-            } else {
-                0
-            },
-            at,
-        };
-        let replay = self
-            .setup
-            .history
-            .as_ref()
-            .is_some_and(|history| history.cancel_at(point, canceled));
-        if canceled || replay {
-            self.control.cancel();
-            self.setup
-                .recorder
-                .record_cancel(self.run_id, point)
-                .await
-                .map_err(|e| DriveError::Recorder(refused(self.run_id, e)))?;
-            self.cancel_seen = true;
-        }
-        Ok(self.cancel_seen)
-    }
-
-    async fn finish(
-        &mut self,
-        unread: Vec<String>,
-        result: Result<String, Error>,
-    ) -> Result<RunReport, DriveError> {
-        if let Some(history) = &self.setup.history {
-            history.unread(&unread);
-        }
-        finish_run(self.setup, self.run_id, unread, result)
-            .await
-            .map_err(DriveError::Recorder)
+    fn canceled(&mut self, at: StopCheck) -> Result<bool, DriveError> {
+        self.log.canceled(self.control, at)
     }
 
     /// Commits and answers `Dropped` for every effect of a canceled step,
     /// then drops everything still in flight.
-    async fn drop_step_effects(&mut self, effects: Vec<IssuedEffect>) -> Result<(), DriveError> {
+    fn drop_step_effects(&mut self, effects: Vec<IssuedEffect>) -> Result<(), DriveError> {
         self.rendered_tasks.clear();
         for issued in effects {
-            self.commit_effect(&issued).await?;
-            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
-                .await?;
+            self.commit_effect(&issued)?;
+            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)?;
         }
-        self.drop_in_flight(Reach::All).await
+        self.drop_in_flight(Reach::All)
     }
 
-    /// Waits for the next thing that lets the run go on. At entry, unless
-    /// the run is canceled, it acts on a replayed note due at this wait
-    /// before anything is polled, and refuses the run when the next note
-    /// sits at this record with a later check. A stop seen with no cancel
-    /// as it takes messages or a file request puts them back and ends the
-    /// wait with the stop noted; any other request taken goes to the run,
-    /// and stale requests are skipped.
-    ///
-    /// Before a delivery, a stop raised before the messages were sent is
-    /// handled, so a Host that stops and then sends gets the stop, and
-    /// every effect already landed is answered, so the next step finds a
-    /// round whose answer arrived answered and does not withdraw it for the
-    /// message.
-    async fn await_answer(&mut self) -> Result<(), DriveError> {
-        let waiting = self.checkpoint(StopCheck::Waiting);
+    /// Honor recorded controls before preparing or polling any live work.
+    fn begin_wait(&mut self) -> Result<Option<StopAt>, DriveError> {
+        let waiting = self.log.checkpoint(StopCheck::Waiting);
         if !self.control.cancel.is_canceled()
-            && let Some(expected) = self.replayed(waiting)?
+            && let Some(expected) = self.log.replayed(waiting)?
         {
-            return self
-                .act_on_stop(Reach::AllButSurvivors, waiting, Some(expected))
-                .await
-                .map(drop);
+            self.act_on_stop(Reach::AllButSurvivors, waiting, Some(expected))?;
+            return Ok(None);
         }
-        if let Some(&next) = self.stops.front()
+        if let Some(next) = self.log.next_stop()
             && next.after == waiting.after
             && !self.control.cancel.is_canceled()
         {
             return Err(differs(next, &place(waiting)));
         }
-        if self.canceled(StopCheck::Waiting).await? {
-            return self.drop_in_flight(Reach::All).await;
+        if self.canceled(StopCheck::Waiting)? {
+            self.drop_in_flight(Reach::All)?;
+            return Ok(None);
         }
+        Ok(Some(waiting))
+    }
+
+    /// Process a stop before an accompanying send, and accept already-ready
+    /// answers before delivering a message that could withdraw those rounds.
+    async fn await_answer(&mut self, waiting: StopAt) -> Result<(), DriveError> {
         loop {
-            match self.wake().await {
+            let wake = if self.replay.is_some() {
+                self.replay_wake()?
+            } else {
+                self.wake().await
+            };
+            match wake {
                 Woken::Cancel => {
-                    self.canceled(StopCheck::Waiting).await?;
-                    return self.drop_in_flight(Reach::All).await;
+                    self.canceled(StopCheck::Waiting)?;
+                    return self.drop_in_flight(Reach::All);
                 }
                 Woken::Stop => {
-                    return if self.canceled(StopCheck::Waiting).await? {
-                        self.drop_in_flight(Reach::All).await
+                    return if self.canceled(StopCheck::Waiting)? {
+                        self.drop_in_flight(Reach::All)
                     } else {
                         self.act_on_stop(Reach::AllButSurvivors, waiting, None)
-                            .await
                             .map(drop)
                     };
                 }
                 Woken::Sent(texts) => {
-                    if self.canceled(StopCheck::Waiting).await? {
+                    if self.canceled(StopCheck::Waiting)? {
                         self.pending_sends.extend(texts);
-                        return self.drop_in_flight(Reach::All).await;
+                        return self.drop_in_flight(Reach::All);
                     }
                     if self.control.stop.is_raised() {
                         self.control.sends.prepend(texts);
                         return self
                             .act_on_stop(Reach::AllButSurvivors, waiting, None)
-                            .await
                             .map(drop);
                     }
-                    self.sent_after = self.appended;
+                    self.sent_after = self.log.position();
                     self.pending_sends.extend(texts);
-                    self.answer_landed().await?;
-                    if self.canceled(StopCheck::BeforeStep).await? {
-                        return self.drop_in_flight(Reach::All).await;
+                    self.answer_landed()?;
+                    if self.canceled(StopCheck::BeforeStep)? {
+                        return self.drop_in_flight(Reach::All);
                     }
                     if self.rendered_tasks.contains(&TaskId::from(ChainId::root())) {
                         return Ok(());
                     }
                     let texts = std::mem::take(&mut self.pending_sends);
-                    return self.deliver(texts).await;
+                    return self.deliver(texts);
+                }
+                Woken::RecordedFile(call, op) => {
+                    if !matches!(self.run.request_file(call, op), Ok(Some(_))) {
+                        return Err(
+                            self.invalid_history("the Engine refused a recorded file request")
+                        );
+                    }
+                    self.requested = true;
+                    return Ok(());
                 }
                 Woken::Asked(call) => {
                     // Every Vfs effect is answered before the loop waits, so
@@ -840,41 +781,34 @@ impl Driver<'_> {
                         self.asked.put_back(call, turned);
                         return self
                             .act_on_stop(Reach::AllButSurvivors, waiting, None)
-                            .await
                             .map(drop);
                     }
-                    if let Some((ticket, op)) = self
-                        .flights
-                        .desk(call)
-                        .and_then(|desk| desk.files.next_request())
+                    if let Some((ticket, op)) =
+                        self.flights.desk(call).and_then(|desk| desk.next_request())
                     {
                         match self.run.request_file(call, op) {
                             Ok(Some(effect_id)) => {
                                 if let Some(desk) = self.flights.desk(call) {
-                                    desk.files.bind(effect_id, ticket);
+                                    desk.bind(effect_id, ticket);
                                 }
                                 self.requested = true;
                                 return Ok(());
                             }
                             Ok(None) => {
                                 if let Some(desk) = self.flights.desk(call) {
-                                    if desk.replaying {
-                                        desk.files.clear_ticket(ticket);
-                                    } else {
-                                        desk.files.deliver_ticket(
-                                            ticket,
-                                            Err(VfsError::ScopeEnded {
-                                                path: String::new(),
-                                            }),
-                                        );
-                                    }
+                                    desk.deliver_ticket(
+                                        ticket,
+                                        Err(VfsError::ScopeEnded {
+                                            path: String::new(),
+                                        }),
+                                    );
                                 }
                                 self.requested = true;
                                 return Ok(());
                             }
                             Err(error) => {
                                 if let Some(desk) = self.flights.desk(call) {
-                                    desk.files.deliver_ticket(ticket, Err(error));
+                                    desk.deliver_ticket(ticket, Err(error));
                                 }
                                 return Ok(());
                             }
@@ -882,8 +816,8 @@ impl Driver<'_> {
                     }
                 }
                 Woken::Landed(id, provenance, answer) => {
-                    self.answer(id, provenance, answer, None).await?;
-                    return self.answer_landed().await;
+                    self.answer(id, provenance, answer, None)?;
+                    return self.answer_landed();
                 }
             }
         }
@@ -896,7 +830,7 @@ impl Driver<'_> {
     /// arrived meanwhile, everything else after those. Returns whether it
     /// answered any effect, since each answer resumes a chain the run must
     /// step.
-    async fn act_on_stop(
+    fn act_on_stop(
         &mut self,
         reach: Reach<'_>,
         stop: StopAt,
@@ -913,54 +847,21 @@ impl Driver<'_> {
             return Err(differs(note, &format!("the stop reached {reached}")));
         }
         self.control.stop.lower();
-        self.setup
-            .recorder
-            .record_stop(self.run_id, stop)
-            .await
-            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        self.setup.notify(|o| o.on_stop(self.run_id, stop));
+        self.log.stop(stop)?;
         let owed = self.flights.len();
-        let aborted = if self.canceled(stop.at).await? {
+        let aborted = if self.canceled(stop.at)? {
             self.flights.abort_all_from(reach)
         } else {
             self.flights.abort(reach)
         };
-        self.drop_aborted(aborted).await?;
+        self.drop_aborted(aborted)?;
         Ok(self.flights.len() < owed)
     }
 
     fn stop_due(&mut self, at: StopCheck) -> Result<Option<(StopAt, Option<StopAt>)>, DriveError> {
-        let here = self.checkpoint(at);
-        let expected = self.replayed(here)?;
+        let here = self.log.checkpoint(at);
+        let expected = self.log.replayed(here)?;
         Ok((expected.is_some() || self.control.stop.is_raised()).then_some((here, expected)))
-    }
-
-    fn checkpoint(&mut self, at: StopCheck) -> StopAt {
-        if self.checked_after != self.appended {
-            self.checked_after = self.appended;
-            self.checks = 0;
-        }
-        self.checks += 1;
-        StopAt {
-            after: self.appended,
-            check: self.checks,
-            at,
-            reached: 0,
-        }
-    }
-
-    fn replayed(&mut self, here: StopAt) -> Result<Option<StopAt>, DriveError> {
-        let Some(&next) = self.stops.front() else {
-            return Ok(None);
-        };
-        if (next.after, next.check) > (here.after, here.check) {
-            return Ok(None);
-        }
-        if (next.after, next.check, next.at) != (here.after, here.check, here.at) {
-            return Err(differs(next, &place(here)));
-        }
-        self.stops.pop_front();
-        Ok(Some(next))
     }
 
     /// Waits for the cancel flag, a raised stop, a sent message, a tool
@@ -999,11 +900,17 @@ impl Driver<'_> {
     }
 
     /// Answers every effect that has already landed, without waiting.
-    async fn answer_landed(&mut self) -> Result<(), DriveError> {
-        while !self.render_failed
-            && let Some((id, provenance, answer)) = self.flights.landed_now()
-        {
-            self.answer(id, provenance, answer, None).await?;
+    fn answer_landed(&mut self) -> Result<(), DriveError> {
+        while !self.render_failed {
+            let next = if self.replay.is_some() {
+                self.recorded_answer()?
+            } else {
+                self.flights.landed_now()
+            };
+            let Some((id, provenance, answer)) = next else {
+                break;
+            };
+            self.answer(id, provenance, answer, None)?;
         }
         Ok(())
     }
@@ -1012,24 +919,23 @@ impl Driver<'_> {
     /// flight that `reach` takes. The aborted futures are then torn down,
     /// so whatever a dropped performer held is gone before the run steps
     /// on; an effect `reach` spared that landed meanwhile is answered too.
-    async fn drop_in_flight(&mut self, reach: Reach<'_>) -> Result<(), DriveError> {
+    fn drop_in_flight(&mut self, reach: Reach<'_>) -> Result<(), DriveError> {
         let aborted = self.flights.abort(reach);
-        self.drop_aborted(aborted).await
+        self.drop_aborted(aborted)
     }
 
-    async fn drop_aborted(
-        &mut self,
-        aborted: Vec<(EffectId, Provenance)>,
-    ) -> Result<(), DriveError> {
+    fn drop_aborted(&mut self, aborted: Vec<(EffectId, Provenance)>) -> Result<(), DriveError> {
         for (id, provenance) in aborted {
-            self.answer(id, provenance, EffectAnswer::Dropped, None)
-                .await?;
+            if let Some(replay) = &mut self.replay {
+                replay.withdrawn(self.log.position(), id);
+            }
+            self.answer(id, provenance, EffectAnswer::Dropped, None)?;
         }
-        self.answer_landed().await
+        self.answer_landed()
     }
 
     /// Records one answer and resumes the run with it.
-    async fn answer(
+    fn answer(
         &mut self,
         id: EffectId,
         provenance: Provenance,
@@ -1037,20 +943,7 @@ impl Driver<'_> {
         file: Option<FileObservation<'_>>,
     ) -> Result<(), DriveError> {
         let rendered = matches!(answer, EffectAnswer::Render(_));
-        self.append(
-            record(
-                &provenance,
-                RecordKind::Answer,
-                Some(id.get()),
-                answer.record(),
-            ),
-            RecordDetail::Answer {
-                id,
-                answer: &answer,
-                file,
-            },
-        )
-        .await?;
+        self.log.answer(id, &provenance, &answer, file)?;
         if let Some(pending) = self.observers.remove(&id) {
             let result = match &answer {
                 EffectAnswer::ToolCall(result) => Some(result),
@@ -1097,21 +990,35 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// Puts the future of a chat, render, tool-call, or timer effect in
-    /// flight (where a tool call may wait for a slot) and returns `Ok(false)`,
-    /// or performs a Vfs effect inline and returns `Ok(true)`.
-    async fn perform(
-        &mut self,
-        issued: IssuedEffect,
-        dispatch: Dispatch,
-    ) -> Result<bool, DriveError> {
-        let IssuedEffect {
-            id,
-            provenance,
-            effect,
-            ..
-        } = issued;
-        let (target, live): (Target, BoxFuture<'static, EffectAnswer>) = match effect {
+    /// Files settle inline. Other requests are either held for replay or
+    /// submitted to the live scheduler, never both.
+    fn perform(&mut self, issued: IssuedEffect, dispatch: Dispatch) -> Result<bool, DriveError> {
+        if let Effect::Vfs { asker, access, op } = issued.effect {
+            self.file(
+                issued.id,
+                issued.provenance,
+                &asker,
+                &access,
+                &op,
+                dispatch.replay,
+            )?;
+            return Ok(true);
+        }
+        if let Some(replay) = &mut self.replay {
+            let (id, slot) = replay
+                .hold(issued, dispatch)
+                .map_err(|reason| self.invalid_history(reason))?;
+            self.flights.slots.insert(id, slot);
+        } else {
+            self.admit_live(issued.id, issued.provenance, issued.effect);
+        }
+        Ok(false)
+    }
+
+    fn perform_live(&mut self, id: EffectId, provenance: Provenance, effect: Effect) {
+        let setup = self.log.setup;
+        let is_round = matches!(effect, Effect::Chat { .. });
+        let live: BoxFuture<'static, EffectAnswer> = match effect {
             Effect::Chat {
                 binding,
                 messages,
@@ -1119,12 +1026,13 @@ impl Driver<'_> {
                 round,
                 ..
             } => {
-                let models = self.models.clone();
-                let history = self.setup.history.clone();
+                let Some(models) = self.models.ready().cloned() else {
+                    unreachable!("model dispatch requires a prepared broker")
+                };
+                let history = setup.history.clone();
                 let cancel = self.control.cancel.clone();
                 // An Infer round uses only the finished reply, so it gets None.
-                let on_event: Option<StreamEventSink> = match (&self.setup.streaming, round.origin)
-                {
+                let on_event: Option<StreamEventSink> = match (&setup.streaming, round.origin) {
                     (Some(host), InferenceRoundOrigin::Chat) => {
                         let host = Arc::clone(host);
                         Some(Arc::new(move |event: StreamEvent| {
@@ -1135,24 +1043,22 @@ impl Driver<'_> {
                     }
                     _ => None,
                 };
-                // Dispatch polls this only after history releases the round.
                 let chat = async move {
-                    let recheck = matches!(models, LiveModels::Resumed { .. })
-                        && round.origin == InferenceRoundOrigin::Chat;
-                    let resolved = models.bind(binding).await;
-                    // Lookup or discovery can cancel in the same poll that returns a result.
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let (broker, binding) = match resolved {
-                        Ok(resolved) => resolved,
+                    let binding = match models.bind(binding) {
+                        Ok(binding) => binding,
                         Err(error) => return EffectAnswer::Chat(Err(error)),
                     };
                     let request = match InferenceRequest::from_binding(&binding, messages, &tools) {
                         Ok(request) => request,
                         Err(error) => return EffectAnswer::Chat(Err(error)),
                     };
-                    if recheck && let Err(error) = check_context(&binding, &request) {
+                    if models.resumed()
+                        && round.origin == InferenceRoundOrigin::Chat
+                        && let Err(error) = check_context(&binding, &request)
+                    {
                         return EffectAnswer::Chat(Err(error));
                     }
                     if cancel.is_canceled() {
@@ -1163,60 +1069,45 @@ impl Driver<'_> {
                     }
                     let dispatch_model = Box::new(binding.render_info());
                     EffectAnswer::Chat(
-                        broker
+                        models
+                            .broker()
                             .infer(request, on_event)
                             .await
                             .map(|response| (Box::new(response), dispatch_model)),
                     )
                 };
-                (Target::Chat, Box::pin(chat))
+                Box::pin(chat)
             }
             Effect::Render {
                 entry,
                 binding,
                 offered,
             } => {
-                let services = self.setup.tool_services().cloned();
-                let models = self.models.clone();
+                let services = if self.guarded == Some(id) {
+                    self.guarded = None;
+                    None
+                } else {
+                    setup.tool_services().cloned()
+                };
+                let Some(models) = self.models.ready().cloned() else {
+                    unreachable!("render dispatch requires a prepared broker")
+                };
                 let cancel = self.control.cancel.clone();
                 let packs = Arc::clone(&self.packs);
-                // Dispatch polls this only after history releases live work.
                 let render = async move {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    if let Some(services) = services {
-                        let ids = offered
-                            .iter()
-                            .filter(|sets| {
-                                !sets.static_set.is_empty() || !sets.dynamic_set.is_empty()
-                            })
-                            .map(|sets| sets.pack.clone())
-                            .collect::<Vec<_>>();
-                        let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                            services.prepare_render(&ids)
-                        }));
-                        match prepared {
-                            Ok(Ok(())) => {}
-                            Ok(Err(error)) => return EffectAnswer::RenderFailed(error),
-                            Err(panic) => {
-                                tracing::error!(effect = %id, panic = panic_message(&*panic), "render preparation panicked");
-                                return EffectAnswer::RenderFailed(Error::from_text(
-                                    ErrorCode::Internal,
-                                    "render preparation panicked",
-                                ));
-                            }
-                        }
-                        if cancel.is_canceled() {
-                            return EffectAnswer::Dropped;
-                        }
+                    if let Some(services) = services
+                        && let Err(error) = check_render(id, services.as_ref(), &offered)
+                    {
+                        return EffectAnswer::RenderFailed(error);
                     }
-                    let resolved = models.bind(binding).await;
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let (_, binding) = match resolved {
-                        Ok(resolved) => resolved,
+                    let binding = match models.bind(binding) {
+                        Ok(binding) => binding,
                         Err(error) => return EffectAnswer::RenderFailed(error),
                     };
                     match packs.render(entry, binding.render_info(), offered).await {
@@ -1230,7 +1121,7 @@ impl Driver<'_> {
                         }
                     }
                 };
-                (Target::Other, Box::pin(render))
+                Box::pin(render)
             }
             Effect::ToolCall {
                 tool,
@@ -1240,11 +1131,8 @@ impl Driver<'_> {
                 model,
                 survives_stop,
             } => {
-                let desk = ToolDesk {
-                    files: CallDesk::open(id, &self.asked),
-                    replaying: !matches!(dispatch.replay, Replay::Live),
-                };
-                let target = Target::Tool(tool.clone(), Arc::clone(&desk.files));
+                let desk = CallDesk::open(id, &self.asked);
+                let prepare = setup.tool_services().map(|s| (s.clone(), tool.clone()));
                 let call = self
                     .packs
                     .call(
@@ -1253,66 +1141,63 @@ impl Driver<'_> {
                         origin,
                         model,
                         args,
-                        desk.files.clone(),
-                        Some((id, self.setup)),
+                        desk.clone(),
+                        Some((id, setup)),
                     )
                     .map(EffectAnswer::ToolCall);
-                let answer = dispatch.future(self.setup, target, Box::pin(call));
+                let answer = Box::pin(async move {
+                    if let Some((services, tool)) = prepare
+                        && let Err(error) = services.prepare_tool(&tool).await
+                    {
+                        return EffectAnswer::ToolCall(Err(error));
+                    }
+                    call.await
+                });
                 self.flights
                     .queue(id, provenance, survives_stop, desk, answer);
-                return Ok(false);
+                return;
             }
-            Effect::Vfs { asker, access, op } => {
-                self.file(id, provenance, asker, &access, &op, dispatch.replay)
-                    .await?;
-                return Ok(true);
-            }
+            Effect::Vfs { .. } => unreachable!("file operations settle inline"),
             Effect::Timer { duration } => {
-                let timer = Arc::clone(&self.setup.timer);
+                let timer = Arc::clone(&setup.timer);
                 let sleep = async move {
                     timer.sleep(duration).await;
                     EffectAnswer::Timer
                 };
-                (Target::Other, Box::pin(sleep))
+                Box::pin(sleep)
             }
             Effect::Models(query) => {
-                let models = self.models.clone();
-                let lookup = async move { EffectAnswer::Models(models.query(&query)) };
-                let answer = dispatch.future(self.setup, Target::Other, Box::pin(lookup));
+                let lookup =
+                    std::future::ready(EffectAnswer::Models(self.models.local.query(&query)));
                 self.flights
-                    .start_with_stop(id, provenance, false, true, answer);
-                return Ok(false);
+                    .start_with_stop(id, provenance, false, true, Box::pin(lookup));
+                return;
             }
         };
-        let is_round = matches!(target, Target::Chat);
-        let answer = dispatch.future(self.setup, target, live);
-        self.flights.start(id, provenance, is_round, answer);
-        Ok(false)
+        self.flights.start(id, provenance, is_round, live);
     }
 
     /// A file answer is always the very next record. Waiting for a later
     /// turn here would block the only task that can advance the history.
-    async fn file(
+    fn file(
         &mut self,
         id: EffectId,
         provenance: Provenance,
-        asker: VfsAsker,
+        asker: &VfsAsker,
         access: &Access,
         op: &VfsOp,
         replay: Replay,
     ) -> Result<(), DriveError> {
         let recorded = match replay {
             Replay::Live => None,
-            Replay::Recorded { at, answer } if u64::try_from(at) == Ok(self.appended) => {
+            Replay::Recorded { at, answer } if u64::try_from(at) == Ok(self.log.position()) => {
                 Some((at, answer))
             }
             _ => return Err(self.invalid_history("the file answer is not the next record")),
         };
         let VfsAsker::Tool { call } = asker else {
             if let Some((_, EffectAnswer::Dropped)) = recorded {
-                return self
-                    .answer(id, provenance, EffectAnswer::Dropped, None)
-                    .await;
+                return self.answer(id, provenance, EffectAnswer::Dropped, None);
             }
             // Rebuild the private store for later Lua calls, including a live suffix.
             let outcome = access.perform(op);
@@ -1323,32 +1208,24 @@ impl Driver<'_> {
                     self.invalid_history("the Lua store outcome differs from its recording")
                 );
             }
-            return self
-                .answer(id, provenance, EffectAnswer::Vfs(outcome), None)
-                .await;
-        };
-        let Some(desk) = self.flights.desk(call) else {
-            return self
-                .answer(id, provenance, EffectAnswer::Dropped, None)
-                .await;
+            return self.answer(id, provenance, EffectAnswer::Vfs(outcome), None);
         };
         // A missing child of a recorded call must never fall back to live I/O.
-        if desk.replaying != recorded.is_some() {
+        if self.flights.recorded_tool(*call) != recorded.is_some() {
             return Err(self.invalid_history("the file and its tool call disagree about replay"));
         }
-        let files = Arc::clone(&desk.files);
         if let Some((at, answer)) = recorded {
             if !matches!(answer, EffectAnswer::VfsReceipt(_) | EffectAnswer::Dropped) {
                 return Err(self.invalid_history("expected a tool file receipt or drop"));
             }
-            // History keeps the original observation. The Engine consumes
-            // its receipt and only the replay scheduler needs to wake up.
+            // History keeps the original observation. The Engine consumes its receipt.
             let evidence = matches!(answer, EffectAnswer::VfsReceipt(_))
                 .then_some(FileObservation::Recorded(at));
-            self.answer(id, provenance, answer, evidence).await?;
-            files.acknowledge(id);
-            return Ok(());
+            return self.answer(id, provenance, answer, evidence);
         }
+        let Some(files) = self.flights.desk(*call).cloned() else {
+            return self.answer(id, provenance, EffectAnswer::Dropped, None);
+        };
         let outcome = perform_contained(access, op);
         let receipt = outcome.as_ref().map(VfsReceipt::of).map_err(Clone::clone);
         self.answer(
@@ -1356,8 +1233,7 @@ impl Driver<'_> {
             provenance,
             EffectAnswer::VfsReceipt(receipt),
             Some(FileObservation::Live(&outcome)),
-        )
-        .await?;
+        )?;
         files.deliver(id, outcome);
         Ok(())
     }
@@ -1366,66 +1242,27 @@ impl Driver<'_> {
     /// for the next step to apply, and records the events each delivery
     /// returns, in order, as it is made: those of the answers resumed
     /// since the last step, then the message's `InboxMessage` event.
-    async fn deliver(&mut self, texts: Vec<String>) -> Result<(), DriveError> {
+    fn deliver(&mut self, texts: Vec<String>) -> Result<(), DriveError> {
         for text in texts {
             // Run::deliver separates events buffered by prior resume calls
             // from the accepted InboxMessage event.
             let (events, message) = self.run.deliver(text);
-            self.commit_events(events).await?;
+            self.log.events(events)?;
             let Some(message) = message else {
                 // Out of stamps. The Engine returns the text unread and
                 // reports the failure through the ordinary step loop.
                 continue;
             };
-            self.commit_event(&message, Some(self.sent_after)).await?;
+            self.log.event(&message, Some(self.sent_after))?;
         }
-        Ok(())
-    }
-
-    /// Appends one step's events to the recorder.
-    async fn commit_events(&mut self, events: Vec<Event>) -> Result<(), DriveError> {
-        for event in events {
-            self.commit_event(&event, None).await?;
-        }
-        Ok(())
-    }
-
-    async fn commit_event(&mut self, event: &Event, after: Option<u64>) -> Result<(), DriveError> {
-        let payload = serde_json::to_value(event).map_err(|error| {
-            DriveError::Recorder(refused(self.run_id, make_recorder_error(error)))
-        })?;
-        let event_record = record(event.provenance(), RecordKind::Event, None, payload);
-        if let Some(after) = after {
-            return self
-                .append(event_record, RecordDetail::Inbox { event, after })
-                .await;
-        }
-        let observed = self.setup.observer.as_ref().map(|_| event_record.clone());
-        self.setup
-            .recorder
-            .append_event(self.run_id, event_record, event)
-            .await
-            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        self.accepted(observed.as_ref(), Some(event));
         Ok(())
     }
 
     /// Decide replay only after the request and its detail are accepted.
-    async fn commit_effect(&mut self, issued: &IssuedEffect) -> Result<Dispatch, DriveError> {
-        self.append(
-            record(
-                &issued.provenance,
-                RecordKind::Effect,
-                Some(issued.id.get()),
-                issued.effect.record(),
-            ),
-            RecordDetail::Effect {
-                id: issued.id,
-                effect: &issued.effect,
-            },
-        )
-        .await?;
-        let Some(history) = &self.setup.history else {
+    fn commit_effect(&mut self, issued: &IssuedEffect) -> Result<Dispatch, DriveError> {
+        self.handoff()?;
+        self.log.effect(issued)?;
+        let (Some(_), Some(history)) = (&self.replay, &self.log.setup.history) else {
             return Ok(Dispatch {
                 replay: Replay::Live,
                 files: Vec::new(),
@@ -1433,13 +1270,17 @@ impl Driver<'_> {
         };
         let (replay, files) = history
             .replay(&issued.provenance)
-            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+            .map_err(|error| DriveError::Diverged(refused(self.log.run_id, error)))?;
+        if matches!(replay, Replay::Recorded { at, .. } if u64::try_from(at).is_ok_and(|at| at < self.log.position()))
+        {
+            return Err(self.invalid_history("the answer precedes its request"));
+        }
         if !files.is_empty()
             && (!matches!(issued.effect, Effect::ToolCall { .. }) || matches!(replay, Replay::Live))
         {
             return Err(self.invalid_history("only a replayed tool call may have recorded files"));
         }
-        let mut first = usize::try_from(self.appended).unwrap_or(usize::MAX);
+        let mut first = usize::try_from(self.log.position()).unwrap_or(usize::MAX);
         for (turn, _) in &files {
             // A nested request and its inline answer occupy two positions.
             if *turn < first
@@ -1491,99 +1332,18 @@ impl Driver<'_> {
     }
 
     fn invalid_history(&self, reason: &str) -> DriveError {
-        let message = format!("invalid history at record {}: {reason}", self.appended);
-        DriveError::Recorder(refused(self.run_id, make_recorder_error(message)))
+        let message = format!(
+            "invalid history at record {}: {reason}",
+            self.log.position()
+        );
+        DriveError::Diverged(refused(self.log.run_id, make_recorder_error(message)))
     }
-
-    fn accepted(&mut self, record: Option<&Record>, event: Option<&Event>) {
-        if let Some(record) = record {
-            let replayed = self
-                .setup
-                .history
-                .as_ref()
-                .is_some_and(|h| self.appended < h.replayed_prefix_len());
-            self.setup
-                .notify(|o| o.on_record(self.run_id, self.appended, record, event, replayed));
-        }
-        self.appended += 1;
-    }
-
-    async fn append(&mut self, record: Record, detail: RecordDetail<'_>) -> Result<(), DriveError> {
-        let event = match detail {
-            RecordDetail::Inbox { event, .. } => Some(event),
-            _ => None,
-        };
-        let observed = self.setup.observer.as_ref().map(|_| record.clone());
-        self.setup
-            .recorder
-            .append_detailed(self.run_id, record, detail)
-            .await
-            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-        self.accepted(observed.as_ref(), event);
-        Ok(())
-    }
-}
-
-/// The only live effects that need Host resources are model requests
-/// and tool calls. A tool's replay uses the same desk as its live call.
-enum Target {
-    Chat,
-    Tool(ToolId, Arc<CallDesk>),
-    Other,
 }
 
 struct Dispatch {
     replay: Replay,
     files: Vec<(usize, VfsOp)>,
 }
-
-impl Dispatch {
-    /// Keep all waits, preparation and performer polling in the one
-    /// abortable future, behind the ordinary tool concurrency cap.
-    fn future(
-        self,
-        setup: &RunSetup,
-        target: Target,
-        live: BoxFuture<'static, EffectAnswer>,
-    ) -> BoxFuture<'static, EffectAnswer> {
-        let history = setup.history.clone();
-        let services = match &target {
-            Target::Tool(..) => setup.tool_services().cloned(),
-            _ => None,
-        };
-        if history.is_none() && services.is_none() {
-            return live;
-        }
-        Box::pin(async move {
-            if let Some(history) = &history {
-                if let Target::Tool(_, files) = &target {
-                    for (turn, op) in self.files {
-                        history.wait(Some(turn)).await;
-                        files.replay(op).await;
-                    }
-                }
-                match self.replay {
-                    Replay::Recorded { at, answer } => {
-                        history.wait(Some(at)).await;
-                        return answer;
-                    }
-                    Replay::Stopped => return pending().await,
-                    Replay::Live => history.wait(None).await,
-                }
-            }
-            if let (Some(services), Target::Tool(tool, _)) = (services, &target)
-                && let Err(error) = services.prepare_tool(tool).await
-            {
-                return EffectAnswer::ToolCall(Err(error));
-            }
-            live.await
-        })
-    }
-}
-
-/// How one future in flight ended: its answer or its panic's payload, or
-/// the abort the loop applied.
-type Landing = (EffectId, Result<std::thread::Result<EffectAnswer>, Aborted>);
 
 /// Which held effects an abort reaches.
 #[derive(Clone, Copy, Debug)]
@@ -1596,7 +1356,7 @@ enum Reach<'a> {
     /// withdrew, in effect order.
     Withdrawn(&'a [EffectId]),
     /// Every effect a stop drops plus every effect a step withdrew, taken
-    /// together before `fill_slots` frees slots for waiting calls.
+    /// together before the scheduler admits waiting calls.
     StopOrWithdrawn(&'a [EffectId]),
 }
 
@@ -1613,151 +1373,72 @@ impl Reach<'_> {
     }
 }
 
-/// Pin the source of a nested file answer to its parent call.
-struct ToolDesk {
-    files: Arc<CallDesk>,
-    replaying: bool,
-}
-
-/// State of an effect tracked in [`Flights`].
-enum FlightState {
+/// The effect determines its lane and how to answer a performer panic.
+enum FlightKind {
     /// A model round in flight, which a message can withdraw for the run to reissue.
-    Round(AbortHandle),
-    /// A render or timer in flight.
-    Other(AbortHandle),
-    /// A tool call in flight, counting toward the concurrency cap.
-    RunningTool { abort: AbortHandle, desk: ToolDesk },
-    /// The unpolled call and desk are in `ToolSlots::waiting` until admission.
-    WaitingTool,
+    Round,
+    Other,
+    Tool(Arc<CallDesk>),
+    /// A request awaiting the cutoff or a prepared model view.
+    Pending(Box<Effect>),
+    /// A historical request awaiting a recorded answer, withdrawal or stop.
+    Recorded {
+        round: bool,
+        tool: bool,
+    },
 }
 
 /// One effect tracked in [`Flights`], either running or waiting for a tool-call slot.
 struct Flight {
     /// The provenance the effect was issued under, for its answer record.
     provenance: Provenance,
-    /// Whether the effect is a tool call that survives stops.
+    /// Whether the effect survives stops.
     survives_stop: bool,
-    state: FlightState,
+    kind: FlightKind,
 }
 
-/// Records whether `FuturesUnordered` self-woke during a non-blocking
-/// `landed_now` poll (e.g. after cooperative yielding or `Dequeue::Inconsistent`).
-#[derive(Default)]
-struct WakeFlag(AtomicBool);
-
-impl Wake for WakeFlag {
-    fn wake(self: Arc<Self>) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
-/// Track every effect in `slots` for ordered cancellation. Only calls
-/// waiting for admission also appear in `tools.waiting`.
-///
-/// Every future in flight sits in one `FuturesUnordered` as an `Abortable`
-/// future under `catch_unwind`. An aborted future leaves `slots` at
-/// once, since the loop answers its effect as it aborts it, and is torn
-/// down the next time the set is polled; whatever it yields then is
-/// discarded, so the run never sees two answers for one effect.
+/// The scheduler owns the futures. Keep their metadata here in effect
+/// order so a stop or withdrawal can select a whole group before refill.
 struct Flights {
-    futures: FuturesUnordered<BoxFuture<'static, Landing>>,
+    scheduler: Scheduler<EffectId, EffectAnswer>,
     slots: BTreeMap<EffectId, Flight>,
-    tools: ToolSlots,
-    probe_flag: Arc<WakeFlag>,
-    probe_waker: Waker,
 }
 
-/// Keep the admission order independent of the number of unrelated effects.
-/// A withdrawal can remove any waiting call before a slot opens.
-struct ToolSlots {
-    cap: NonZeroUsize,
-    running: usize,
-    waiting: BTreeMap<EffectId, (ToolDesk, BoxFuture<'static, EffectAnswer>)>,
-}
-
-/// Puts `answer`, the performer future of effect `id`, in flight inside
-/// `futures` under a span that records the effect id, the task path, and
-/// the task-local sequence, returning its [`AbortHandle`].
-fn launch_future(
-    futures: &FuturesUnordered<BoxFuture<'static, Landing>>,
-    id: EffectId,
-    provenance: &Provenance,
-    answer: BoxFuture<'static, EffectAnswer>,
-) -> AbortHandle {
-    let span = tracing::info_span!(
-        "effect",
-        effect = %id,
-        task = %provenance.task,
-        seq = provenance.seq
-    );
-    let (abort, registration) = AbortHandle::new_pair();
-    let caught = AssertUnwindSafe(answer.instrument(span)).catch_unwind();
-    let landing = Abortable::new(caught, registration).map(move |landed| (id, landed));
-    futures.push(Box::pin(landing));
-    abort
-}
-
-impl ToolSlots {
-    fn fill_slots(
-        &mut self,
-        futures: &FuturesUnordered<BoxFuture<'static, Landing>>,
-        slots: &mut BTreeMap<EffectId, Flight>,
-    ) {
-        while self.running < self.cap.get() {
-            let Some((id, (desk, answer))) = self.waiting.pop_first() else {
-                break;
-            };
-            let Some(flight) = slots.get_mut(&id) else {
-                unreachable!("a queued call leaves the queue when its flight is withdrawn")
-            };
-            let abort = launch_future(futures, id, &flight.provenance, answer);
-            flight.state = FlightState::RunningTool { abort, desk };
-            self.running += 1;
-        }
-    }
-}
-
-/// The answer for a future in `state` that panicked while polled.
-fn panicked_answer(state: &FlightState) -> EffectAnswer {
-    match state {
-        FlightState::Round(_) => {
+/// The answer for a performer that panicked while polled.
+fn panicked_answer(kind: &FlightKind) -> EffectAnswer {
+    match kind {
+        FlightKind::Round => {
             EffectAnswer::Chat(Err(Error::from_text(ErrorCode::Internal, ROUND_PANICKED)))
         }
-        FlightState::RunningTool { .. } => {
+        FlightKind::Tool(_) => {
             EffectAnswer::ToolCall(Err(Error::from_text(ErrorCode::Internal, TOOL_PANICKED)))
         }
-        // Pack render and timer panics are drops. Waiting tools are never polled.
-        FlightState::Other(_) | FlightState::WaitingTool => EffectAnswer::Dropped,
+        FlightKind::Other => EffectAnswer::Dropped,
+        FlightKind::Pending(_) | FlightKind::Recorded { .. } => {
+            unreachable!("replay never polls performers")
+        }
     }
 }
 
-/// Polls `futures` for the next effect that landed and removes its entry
-/// from `slots`, refilling waiting tool calls when a running tool call lands.
-fn poll_landed_inner(
-    futures: &mut FuturesUnordered<BoxFuture<'static, Landing>>,
-    slots: &mut BTreeMap<EffectId, Flight>,
-    tools: &mut ToolSlots,
-    cx: &mut Context<'_>,
-) -> Poll<(EffectId, Provenance, EffectAnswer)> {
-    loop {
-        let Poll::Ready(Some((id, landed))) = futures.poll_next_unpin(cx) else {
-            return Poll::Pending;
-        };
-        let Some(flight) = slots.remove(&id) else {
-            continue;
-        };
-        if matches!(flight.state, FlightState::RunningTool { .. }) {
-            tools.running -= 1;
-            tools.fill_slots(futures, slots);
+impl Flights {
+    fn new(cap: NonZeroUsize) -> Self {
+        Self {
+            scheduler: Scheduler::new(cap),
+            slots: BTreeMap::new(),
         }
-        let answer = match landed {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(panic)) => {
-                let answer = panicked_answer(&flight.state);
+    }
+
+    fn landed(
+        &mut self,
+        (id, result): Completion<EffectId, EffectAnswer>,
+    ) -> (EffectId, Provenance, EffectAnswer) {
+        let Some(flight) = self.slots.remove(&id) else {
+            unreachable!("every completed effect is owed an answer")
+        };
+        let answer = match result {
+            Ok(answer) => answer,
+            Err(panic) => {
+                let answer = panicked_answer(&flight.kind);
                 let message = if matches!(answer, EffectAnswer::Dropped) {
                     "a performer panicked; its effect is dropped"
                 } else {
@@ -1771,29 +1452,8 @@ fn poll_landed_inner(
                 );
                 answer
             }
-            // Only an aborted effect's future yields `Aborted`, and an
-            // aborted effect left `slots` as it was aborted.
-            Err(Aborted) => EffectAnswer::Dropped,
         };
-        return Poll::Ready((id, flight.provenance, answer));
-    }
-}
-
-impl Flights {
-    fn new(cap: NonZeroUsize) -> Self {
-        let probe_flag = Arc::new(WakeFlag::default());
-        let probe_waker = Waker::from(Arc::clone(&probe_flag));
-        Self {
-            futures: FuturesUnordered::new(),
-            slots: BTreeMap::new(),
-            tools: ToolSlots {
-                cap,
-                running: 0,
-                waiting: BTreeMap::new(),
-            },
-            probe_flag,
-            probe_waker,
-        }
+        (id, flight.provenance, answer)
     }
 
     /// Whether no effect is owed an answer.
@@ -1809,10 +1469,9 @@ impl Flights {
     /// Tears down every future the set holds, aborted ones not yet polled
     /// included, and every waiting call, with no answer for any of them.
     fn clear(&mut self) {
-        self.futures.clear();
-        self.slots.clear();
-        self.tools.waiting.clear();
-        self.tools.running = 0;
+        self.abort(Reach::All);
+        // Reclaim even aborted futures before the stalled run finishes.
+        let _ = self.scheduler.try_next();
     }
 
     /// Puts `answer`, the future of chat, render, or timer effect `id`, in
@@ -1836,20 +1495,12 @@ impl Flights {
         survives_stop: bool,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
-        let abort = launch_future(&self.futures, id, &provenance, answer);
-        let state = if is_round {
-            FlightState::Round(abort)
+        let kind = if is_round {
+            FlightKind::Round
         } else {
-            FlightState::Other(abort)
+            FlightKind::Other
         };
-        self.slots.insert(
-            id,
-            Flight {
-                provenance,
-                survives_stop,
-                state,
-            },
-        );
+        self.submit(id, provenance, survives_stop, kind, answer);
     }
 
     /// Queues `answer`, the performer future of tool call `id`, under
@@ -1861,35 +1512,67 @@ impl Flights {
         id: EffectId,
         provenance: Provenance,
         survives_stop: bool,
-        desk: ToolDesk,
+        desk: Arc<CallDesk>,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
-        let state = if self.tools.running < self.tools.cap.get() {
-            debug_assert!(self.tools.waiting.is_empty());
-            self.tools.running += 1;
-            let abort = launch_future(&self.futures, id, &provenance, answer);
-            FlightState::RunningTool { abort, desk }
+        self.submit(
+            id,
+            provenance,
+            survives_stop,
+            FlightKind::Tool(desk),
+            answer,
+        );
+    }
+
+    fn submit(
+        &mut self,
+        id: EffectId,
+        provenance: Provenance,
+        survives_stop: bool,
+        kind: FlightKind,
+        answer: BoxFuture<'static, EffectAnswer>,
+    ) {
+        let lane = if matches!(kind, FlightKind::Tool(_)) {
+            Lane::Capped
         } else {
-            self.tools.waiting.insert(id, (desk, answer));
-            FlightState::WaitingTool
+            Lane::Immediate
         };
+        let span = tracing::info_span!(
+            "effect",
+            effect = %id,
+            task = %provenance.task,
+            seq = provenance.seq
+        );
+        if self
+            .scheduler
+            .submit(id, lane, answer.instrument(span))
+            .is_err()
+        {
+            unreachable!("the Engine issues each effect id once")
+        }
         self.slots.insert(
             id,
             Flight {
                 provenance,
                 survives_stop,
-                state,
+                kind,
             },
         );
     }
 
-    /// The desk of tool call `call`, while the call is in flight. A call
-    /// that waits for a slot has not started, so it has asked for nothing.
-    fn desk(&self, call: EffectId) -> Option<&ToolDesk> {
-        match &self.slots.get(&call)?.state {
-            FlightState::RunningTool { desk, .. } => Some(desk),
+    /// Only a polled tool can have asked for a file operation.
+    fn desk(&self, call: EffectId) -> Option<&Arc<CallDesk>> {
+        match &self.slots.get(&call)?.kind {
+            FlightKind::Tool(desk) => Some(desk),
             _ => None,
         }
+    }
+
+    fn recorded_tool(&self, call: EffectId) -> bool {
+        matches!(
+            self.slots.get(&call).map(|flight| &flight.kind),
+            Some(FlightKind::Recorded { tool: true, .. })
+        )
     }
 
     /// The task of each model round in flight among `ids`, the effects a
@@ -1897,7 +1580,11 @@ impl Flights {
     fn round_tasks(&self, ids: &[EffectId]) -> Vec<TaskId> {
         ids.iter()
             .filter_map(|id| self.slots.get(id))
-            .filter(|flight| matches!(flight.state, FlightState::Round(_)))
+            .filter(|flight| match &flight.kind {
+                FlightKind::Recorded { round, .. } => *round,
+                FlightKind::Pending(effect) => matches!(**effect, Effect::Chat { .. }),
+                kind => matches!(kind, FlightKind::Round),
+            })
             .map(|flight| flight.provenance.task.clone())
             .collect()
     }
@@ -1905,35 +1592,17 @@ impl Flights {
     /// Polls for the next effect whose future landed, with its provenance
     /// and answer.
     fn poll_landed(&mut self, cx: &mut Context<'_>) -> Poll<(EffectId, Provenance, EffectAnswer)> {
-        poll_landed_inner(&mut self.futures, &mut self.slots, &mut self.tools, cx)
+        match self.scheduler.poll_next(cx) {
+            Poll::Ready(Some(completion)) => Poll::Ready(self.landed(completion)),
+            // An empty set can still be waiting on the Host's inbox.
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
     }
 
-    /// The next effect that has already landed, without waiting. Polling
-    /// also tears down every aborted future the set still holds. Uses a
-    /// wake-detecting `Waker` so `FuturesUnordered` early cooperative yields
-    /// do not hide ready answers behind yielding futures.
+    /// Drain ready answers before a message can withdraw their rounds.
     fn landed_now(&mut self) -> Option<(EffectId, Provenance, EffectAnswer)> {
-        let Self {
-            futures,
-            slots,
-            tools,
-            probe_flag,
-            probe_waker,
-        } = self;
-        let max_passes = futures.len().div_ceil(2).saturating_add(4);
-        let mut cx = Context::from_waker(probe_waker);
-        for _ in 0..max_passes {
-            probe_flag.0.store(false, Ordering::Relaxed);
-            match poll_landed_inner(futures, slots, tools, &mut cx) {
-                Poll::Ready(landed) => return Some(landed),
-                Poll::Pending => {
-                    if !probe_flag.0.swap(false, Ordering::Acquire) {
-                        return None;
-                    }
-                }
-            }
-        }
-        None
+        let completion = self.scheduler.try_next()?;
+        Some(self.landed(completion))
     }
 
     fn reached(&self, reach: Reach<'_>) -> u32 {
@@ -1952,33 +1621,31 @@ impl Flights {
     /// slots it freed, so it never starts a call the same reach takes.
     fn abort(&mut self, reach: Reach<'_>) -> Vec<(EffectId, Provenance)> {
         let aborted = self.extract(reach);
-        self.tools.fill_slots(&self.futures, &mut self.slots);
+        self.cancel_group(&aborted);
         aborted
     }
 
     fn abort_all_from(&mut self, first: Reach<'_>) -> Vec<(EffectId, Provenance)> {
         let mut aborted = self.extract(first);
         aborted.extend(self.extract(Reach::All));
+        self.cancel_group(&aborted);
         aborted
     }
 
     fn extract(&mut self, reach: Reach<'_>) -> Vec<(EffectId, Provenance)> {
         self.slots
             .extract_if(.., |id, flight| reach.takes(*id, flight.survives_stop))
-            .map(|(id, flight)| {
-                match flight.state {
-                    FlightState::Round(abort) | FlightState::Other(abort) => abort.abort(),
-                    FlightState::RunningTool { abort, .. } => {
-                        self.tools.running -= 1;
-                        abort.abort();
-                    }
-                    FlightState::WaitingTool => {
-                        self.tools.waiting.remove(&id);
-                    }
-                }
-                (id, flight.provenance)
-            })
+            .map(|(id, flight)| (id, flight.provenance))
             .collect()
+    }
+
+    fn cancel_group(&mut self, aborted: &[(EffectId, Provenance)]) {
+        if self.scheduler.is_empty() {
+            return;
+        }
+        let keys: Vec<_> = aborted.iter().map(|&(id, _)| id).collect();
+        // Some selected requests may still be waiting for model preparation.
+        self.scheduler.cancel(&keys);
     }
 }
 
@@ -2011,22 +1678,6 @@ fn perform_contained(access: &Access, op: &VfsOp) -> Result<VfsOutcome, VfsError
             message: "the file operation panicked".to_owned(),
         })
     })
-}
-
-/// One record under `provenance`.
-fn record(
-    provenance: &Provenance,
-    kind: RecordKind,
-    effect_id: Option<u64>,
-    payload: serde_json::Value,
-) -> Record {
-    Record {
-        task_id: provenance.task.to_string(),
-        task_seq: provenance.seq,
-        kind,
-        effect_id,
-        payload,
-    }
 }
 
 fn effect_count(count: u32) -> String {

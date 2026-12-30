@@ -1,109 +1,29 @@
-//! SQLite archive, recovery, timing and connection tests.
+//! Prompt archive codecs, replay boundaries, finalization and export.
 
 use std::env;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use runvil_context::InferenceResponse;
-use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
+use runvil_harness::harness::{Record, RecordKind, RunId, StopAt, StopCheck};
+use runvil_journal::{
+    AbandonGuard, ArchiveBatch, ArchiveInfo, ArchiveReader, ArchiveView, ArchiveWriter, Attachment,
+    Batch, Entry, ForkJournal, Head, Journal as Backend, Note, Origin, Position, Prefix,
+    Result as BackendResult, RunId as StorageId, RunView, RunWriter, SqliteJournal,
+};
 use runvil_types::Timestamp;
-use rusqlite::{Connection, MAIN_DB, backup::NO_PROGRESS};
 use serde_json::{Value, json};
 
-use super::{Db, JournalError, Launch, RunSeed};
+use super::{Db, DbWriter, JournalError, Launch, RunSeed};
 use crate::inspect::{MaterializedFiles, RunStatus};
-
-#[path = "db/fork_tests.rs"]
-mod forks;
-
-#[test]
-fn inspection_times_a_fork_separately_from_its_replay_clock() {
-    let mut db = Db::open(std::path::Path::new(":memory:")).unwrap();
-    let launch = super::Launch {
-        prompt: "clock.md".to_owned(),
-        args: "{}".to_owned(),
-        model: None,
-    };
-    let seed = super::RunSeed::from_bytes([0; 32]);
-    let logical = Timestamp::from_unix_millis(1_000);
-    let parent = db.begin(&launch, seed, logical, None).unwrap();
-    let before = super::now_ms();
-    let child = db.begin(&launch, seed, logical, Some(parent)).unwrap();
-    let after = super::now_ms();
-    let wall = db.run_info(child).unwrap().started_at;
-    assert!((before..=after).contains(&wall.unix_millis()), "{wall:?}");
-    assert_eq!(db.list_runs().unwrap().last().unwrap().started_at, wall);
-    assert_eq!(db.run(child).unwrap().started_at, logical);
-    assert_eq!(db.latest().unwrap().unwrap().started_at, logical);
-}
+use crate::{ForkPoint, Journal};
 
 struct TempDir(PathBuf);
-
-#[test]
-fn only_creation_initializes_an_empty_unmarked_schema() {
-    let dir = TempDir::new("format");
-    let path = dir.db_path();
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch("VACUUM")
-        .unwrap();
-    let before = fs::read(&path).unwrap();
-    assert!(!before.is_empty());
-    assert!(Db::open_read_only(&path).unwrap().is_none());
-    assert!(Db::open_existing(&path).unwrap().is_none());
-    assert_eq!(fs::read(&path).unwrap(), before);
-    drop(Db::open(&path).unwrap());
-    let reader = Db::open_read_only(&path).unwrap().unwrap();
-    let conn = reader.lock_conn();
-    let app: i32 = conn
-        .query_row("PRAGMA application_id", [], |r| r.get(0))
-        .unwrap();
-    let version: i32 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!((app, version), (0x5256_484A, 2));
-}
-
-#[test]
-fn marked_or_nonempty_databases_are_never_initialized() {
-    for sql in [
-        "PRAGMA application_id = 0x5256484A",
-        "PRAGMA user_version = 2",
-        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 2",
-        "CREATE VIEW other AS SELECT 1",
-    ] {
-        let dir = TempDir::new("marked");
-        let path = dir.db_path();
-        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
-        let before = fs::read(&path).unwrap();
-        assert!(Db::open_read_only(&path).is_err(), "{sql}");
-        assert!(Db::open_existing(&path).is_err(), "{sql}");
-        assert!(Db::open(&path).is_err(), "{sql}");
-        assert_eq!(fs::read(&path).unwrap(), before, "{sql}");
-    }
-}
-
-#[test]
-fn secondary_writer_rechecks_the_file_format() {
-    let dir = TempDir::new("secondary");
-    let db = Db::open(&dir.db_path()).unwrap();
-    for sql in [
-        "PRAGMA application_id = 0",
-        "PRAGMA application_id = 0x5256484A; PRAGMA user_version = 0",
-        "PRAGMA user_version = 1",
-        "PRAGMA user_version = 3",
-        "PRAGMA user_version = 2; ALTER TABLE runs DROP COLUMN wall_started_at",
-    ] {
-        db.lock_conn().execute_batch(sql).unwrap();
-        assert!(
-            matches!(db.connect(), Err(JournalError::Corrupt(_))),
-            "{sql}"
-        );
-    }
-}
 
 impl TempDir {
     fn new(label: &str) -> Self {
@@ -128,46 +48,6 @@ impl Drop for TempDir {
     }
 }
 
-fn connection_pragmas(db: &Db) -> (i64, String, i64) {
-    let conn = db.lock_conn();
-    let synchronous: i64 = conn
-        .query_row("PRAGMA synchronous", [], |row| row.get(0))
-        .expect("PRAGMA synchronous returns a row");
-    let journal_mode: String = conn
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .expect("PRAGMA journal_mode returns a row");
-    let foreign_keys: i64 = conn
-        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
-        .expect("PRAGMA foreign_keys returns a row");
-    (synchronous, journal_mode, foreign_keys)
-}
-
-#[test]
-fn file_connections_use_wal_mode_and_full_synchronous() {
-    let dir = TempDir::new("pragmas");
-    let path = dir.db_path();
-
-    {
-        let reader = Db::open(&path).expect("file-backed db opens");
-        let writer = reader.connect().expect("writer connection opens");
-
-        assert_eq!(connection_pragmas(&reader), (2, String::from("wal"), 1));
-        assert_eq!(connection_pragmas(&writer), (2, String::from("wal"), 1));
-    }
-
-    {
-        let reader = Db::open_existing(&path)
-            .expect("existing file-backed db opens")
-            .expect("journal schema exists");
-        let writer = reader
-            .connect()
-            .expect("writer connection opens on existing db");
-
-        assert_eq!(connection_pragmas(&reader), (2, String::from("wal"), 1));
-        assert_eq!(connection_pragmas(&writer), (2, String::from("wal"), 1));
-    }
-}
-
 fn manifest() -> Value {
     json!({
         "version": 1, "entry": "entry.md", "ready": false,
@@ -181,7 +61,7 @@ fn manifest() -> Value {
     })
 }
 
-fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, JournalError> {
+fn start(db: &Db, archive: &Value, origin: Origin) -> Result<DbWriter, JournalError> {
     db.begin_archive(
         &Launch {
             prompt: "display-only.md".to_owned(),
@@ -190,9 +70,46 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
         },
         RunSeed::from_bytes([7; 32]),
         Timestamp::from_unix_millis(123),
-        parent,
+        origin,
         archive,
     )
+}
+
+fn fork(db: &Db, run: i64, count: u64) -> Origin {
+    Origin::Fork(Prefix {
+        parent: run.try_into().unwrap(),
+        end: Position(count),
+        revision: db.view(run).unwrap().info().revision.clone(),
+    })
+}
+
+#[test]
+fn inspection_times_a_fork_separately_from_its_replay_clock() {
+    let db = Db::memory();
+    let parent = start(&db, &manifest(), Origin::Root).unwrap().id();
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(0);
+    let before = super::now_ms();
+    let mut writer = start(&db, &saved, fork(&db, parent, 0)).unwrap();
+    let after = super::now_ms();
+    writer.publish_fork(0).unwrap();
+    let child = writer.id();
+    let wall = db.run_info(child).unwrap().started_at;
+    assert!((before..=after).contains(&wall.unix_millis()), "{wall:?}");
+    let selected = db.select_replay(child, &ForkPoint::PauseOrEnd).unwrap();
+    assert_eq!(selected.row.started_at, Timestamp::from_unix_millis(123));
+    assert_eq!(db.list_runs().unwrap().last().unwrap().started_at, wall);
+}
+
+#[test]
+fn invalid_harness_run_ids_are_rejected_before_archive_access() {
+    let db = Db::memory();
+    let run = start(&db, &manifest(), Origin::Root).unwrap().id();
+    for invalid in [i64::MIN, -1, 0] {
+        assert!(matches!(db.view(invalid), Err(JournalError::UnknownRun(id)) if id == invalid));
+        assert!(matches!(db.run_info(invalid), Err(JournalError::UnknownRun(id)) if id == invalid));
+    }
+    assert_eq!(db.run_info(run).unwrap().id.get(), run);
 }
 
 fn chat_record(reply: InferenceResponse) -> (Record, Value) {
@@ -245,21 +162,25 @@ fn reopening_derives_chat_summaries_from_one_ordered_answer() {
     ] {
         let dir = TempDir::new("chat");
         let path = dir.db_path();
-        let mut db = Db::open(&path).unwrap();
-        let run = start(&mut db, &manifest(), None).unwrap();
         let (record, detail) = chat_record(reply);
-        db.append(run, 0, &record, Some(&detail)).unwrap();
-        drop(db);
+        let run = {
+            let db = Db::open(&path).unwrap();
+            let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+            writer.append(0, &record, Some(&detail)).unwrap();
+            writer.id()
+        };
 
         let db = Db::open_read_only(&path).unwrap().unwrap();
-        let (payload, answer): (String, String) = db
-            .lock_conn()
-            .query_row("SELECT payload, answer FROM records", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let entries = db
+            .view(run)
+            .unwrap()
+            .entries(Position(0)..Position(1))
             .unwrap();
-        assert_eq!(payload, r#"{"Chat":{"Ok":null}}"#);
-        assert_eq!(answer.matches(unique).count(), 1);
+        assert_eq!(entries, [super::encode(&record, Some(&detail)).unwrap()]);
+        let body: Value = serde_json::from_str(&entries[0].body).unwrap();
+        assert_eq!(body["payload"], json!({"Chat":{"Ok":null}}));
+        assert_eq!(body["answer"], detail);
+        assert_eq!(entries[0].body.matches(unique).count(), 1);
         let restored = db.records(run).unwrap().remove(0);
         assert_eq!(restored.record.payload, record.payload);
         assert_eq!(restored.answer, Some(detail));
@@ -272,29 +193,22 @@ fn reopening_derives_chat_summaries_from_one_ordered_answer() {
 
 #[test]
 fn a_valid_changed_reply_and_label_determine_the_read_summary() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
     let (record, detail) = chat_record(InferenceResponse::text("test", "$500").unwrap());
-    db.append(run, 0, &record, Some(&detail)).unwrap();
-    db.lock_conn()
-        .execute(
-            "UPDATE records SET answer = json_replace(answer,
-             '$.Ok.output[0].blocks[0].text', '$501', '$.Ok.model', 'renamed')",
-            [],
-        )
-        .unwrap();
-    let (expected, detail) = chat_record(InferenceResponse::text("renamed", "$501").unwrap());
-    let restored = db.records(run).unwrap().remove(0);
+    let mut entry = super::encode(&record, Some(&detail)).unwrap();
+    let (expected, changed) = chat_record(InferenceResponse::text("renamed", "$501").unwrap());
+    let mut body: Value = serde_json::from_str(&entry.body).unwrap();
+    body["answer"]["Ok"]["output"][0]["blocks"][0]["text"] = json!("$501");
+    body["answer"]["Ok"]["model"] = json!("renamed");
+    entry.body = body.to_string();
+    let restored = super::decode(&entry, 0).unwrap();
     assert_eq!(restored.record.payload, expected.payload);
-    assert_eq!(restored.answer, Some(detail));
+    assert_eq!(restored.answer, Some(changed));
 }
 
 #[test]
 fn chat_success_requires_the_exact_marker_and_a_typed_success() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
     let (record, detail) = chat_record(InferenceResponse::text("test", "ok").unwrap());
-    db.append(run, 0, &record, Some(&detail)).unwrap();
+    let entry = super::encode(&record, Some(&detail)).unwrap();
     let marker = json!({"Chat":{"Ok":null}});
     let mut malformed = detail.clone();
     malformed["Ok"]["output"] = json!([]);
@@ -305,26 +219,27 @@ fn chat_success_requires_the_exact_marker_and_a_typed_success() {
     )))
     .unwrap();
     for (payload, answer) in [
-        (&record.payload, Some(&detail)),
-        (&json!({"Chat":{"Ok":null,"Err":null}}), Some(&detail)),
-        (&marker, None),
-        (&marker, Some(&malformed)),
-        (&marker, Some(&json!({"Ok":"Unit"}))),
-        (&marker, Some(&failure)),
+        (&record.payload, &detail),
+        (&json!({"Chat":{"Ok":null,"Err":null}}), &detail),
+        (&marker, &Value::Null),
+        (&marker, &malformed),
+        (&marker, &json!({"Ok":"Unit"})),
+        (&marker, &failure),
     ] {
-        db.lock_conn()
-            .execute(
-                "UPDATE records SET payload = ?1, answer = ?2",
-                [Some(payload.to_string()), answer.map(Value::to_string)],
-            )
-            .unwrap();
-        assert!(matches!(db.records(run), Err(JournalError::Corrupt(_))));
+        let mut bad = entry.clone();
+        let mut body: Value = serde_json::from_str(&entry.body).unwrap();
+        body["payload"] = payload.clone();
+        body["answer"] = answer.clone();
+        bad.body = body.to_string();
+        assert!(matches!(
+            super::decode(&bad, 0),
+            Err(JournalError::Corrupt(_))
+        ));
     }
 }
 
-fn file_pair(db: &mut Db, run: i64, store: Option<&str>, op: &Value) {
-    let seq = u64::try_from(db.count(run).unwrap().0).unwrap();
-    let mut record = Record {
+fn file_records(seq: u64, store: Option<&str>, op: &Value) -> [(Record, Value); 2] {
+    let request = Record {
         task_id: "0".to_owned(),
         task_seq: u32::try_from(seq).unwrap(),
         kind: RecordKind::Effect,
@@ -335,34 +250,41 @@ fn file_pair(db: &mut Db, run: i64, store: Option<&str>, op: &Value) {
             json!({"Vfs":{"call":91, "op":op}})
         },
     };
-    db.append(run, seq, &record, Some(&json!({"request":seq})))
-        .unwrap();
-    record.kind = RecordKind::Answer;
-    record.payload = if store.is_some() {
-        json!({"Vfs":{"Ok":"Unit"}})
-    } else {
-        json!({"VfsReceipt":{"Ok":"Done"}})
+    let answer = Record {
+        kind: RecordKind::Answer,
+        payload: if store.is_some() {
+            json!({"Vfs":{"Ok":"Unit"}})
+        } else {
+            json!({"VfsReceipt":{"Ok":"Done"}})
+        },
+        ..request.clone()
     };
     let detail = if store.is_some() {
         json!({"answer":seq})
     } else {
         json!({"Ok":"Unit"})
     };
-    db.append(run, seq + 1, &record, Some(&detail)).unwrap();
+    [(request, json!({"request":seq})), (answer, detail)]
 }
 
-fn write(db: &mut Db, run: i64, chain: &str, path: &str, contents: &str) {
+fn file_pair(writer: &mut DbWriter, seq: u64, store: Option<&str>, op: &Value) {
+    for (index, (record, detail)) in (seq..).zip(file_records(seq, store, op)) {
+        writer.append(index, &record, Some(&detail)).unwrap();
+    }
+}
+
+fn write(writer: &mut DbWriter, seq: u64, chain: &str, path: &str, contents: &str) {
     file_pair(
-        db,
-        run,
+        writer,
+        seq,
         Some(chain),
         &json!({"Write":{ "path":path, "contents":contents }}),
     );
 }
 
 #[test]
-fn launch_and_indexed_graph_commit_together_and_setup_preserves_sources() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
+fn invalid_graph_rejects_admission_and_setup_preserves_original_sources() {
+    let db = Db::memory();
     let mut initial = manifest();
     for (field, bad) in [
         ("version", json!(2)),
@@ -373,52 +295,45 @@ fn launch_and_indexed_graph_commit_together_and_setup_preserves_sources() {
         let mut invalid = initial.clone();
         invalid[field] = bad;
         assert!(matches!(
-            start(&mut db, &invalid, None),
+            start(&db, &invalid, Origin::Root),
             Err(JournalError::Corrupt(_))
         ));
     }
-    db.lock_conn()
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_link BEFORE INSERT ON run_sources WHEN NEW.name = 'unused.md'
-         BEGIN SELECT RAISE(ABORT, 'simulated failed source insert'); END;",
-        )
-        .unwrap();
-    assert!(start(&mut db, &initial, None).is_err());
     assert!(db.list_runs().unwrap().is_empty());
-    db.lock_conn()
-        .execute_batch("DROP TRIGGER fail_link")
-        .unwrap();
-    let run = start(&mut db, &initial, None).unwrap();
+    let mut writer = start(&db, &initial, Origin::Root).unwrap();
+    let run = writer.id();
+    assert_eq!(db.run_info(run).unwrap().launch.prompt, "display-only.md");
     assert_eq!(db.manifest(run).unwrap().unwrap(), initial);
     assert!(db.outputs(run).unwrap().is_none());
-    let metadata: String = db
-        .lock_conn()
-        .query_row(
-            "SELECT metadata FROM run_manifests WHERE run_id = ?1",
-            [run],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        serde_json::from_str::<Value>(&metadata)
-            .unwrap()
-            .get("sources")
-            .is_none()
-    );
+    let sources = {
+        let view = db.view(run).unwrap();
+        let metadata: Value = serde_json::from_str(view.head().state.as_ref().unwrap()).unwrap();
+        assert!(metadata["fields"].get("sources").is_none());
+        view.attachments("sources").unwrap()
+    };
+    assert_eq!(sources.len(), 3);
     initial["ready"] = json!(true);
     initial["packs"] = json!({"plugins": [], "roster": [], "preludes": [], "tools": []});
-    db.set_manifest(run, &initial).unwrap();
+    let mut fields = initial.clone();
+    fields.as_object_mut().unwrap().remove("sources");
+    writer.set_metadata(&fields).unwrap();
     assert_eq!(db.manifest(run).unwrap().unwrap(), initial);
+    assert_eq!(
+        db.view(run).unwrap().attachments("sources").unwrap(),
+        sources
+    );
     let mut replacement = initial.clone();
     replacement["sources"]["entry.md"] = json!("replacement");
     assert!(matches!(
-        db.set_manifest(run, &replacement),
-        Err(JournalError::Changed(_))
+        writer.set_metadata(&replacement),
+        Err(JournalError::Corrupt(_))
     ));
-    let child = start(&mut db, &replacement, Some(run)).unwrap();
+    drop(writer);
+    replacement["actual_cutoff"] = json!(0);
+    let child = start(&db, &replacement, fork(&db, run, 0)).unwrap().id();
     assert_eq!(db.manifest(child).unwrap().unwrap(), replacement);
     assert_eq!(db.manifest(run).unwrap().unwrap(), initial);
-    assert!(db.checkpoint().unwrap());
+    assert_eq!(db.list_runs().unwrap().len(), 2);
 }
 
 #[test]
@@ -426,6 +341,7 @@ fn read_only_handles_missing_empty_invalid_and_current_files_without_writes() {
     let dir = TempDir::new("readonly");
     let path = dir.0.join("journal #1 %20.db");
     assert!(Db::open_read_only(&path).unwrap().is_none());
+    assert!(Db::open_existing(&path).unwrap().is_none());
     assert!(!path.exists());
     assert!(Db::open_read_only(Path::new(":memory:")).unwrap().is_none());
     fs::write(&path, []).unwrap();
@@ -434,38 +350,32 @@ fn read_only_handles_missing_empty_invalid_and_current_files_without_writes() {
     let bad = dir.0.join("invalid.db");
     fs::write(&bad, b"invalid sqlite").unwrap();
     assert!(Db::open_read_only(&bad).is_err());
-    {
-        let mut db = Db::open(&path).unwrap();
-        let run = start(&mut db, &manifest(), None).unwrap();
-        write(&mut db, run, "0", "note", "saved");
-        db.end(run, "completed", "ok", None).unwrap();
-    }
+    assert!(Db::open_existing(&bad).is_err());
+    assert!(Db::open(&bad).is_err());
+    assert_eq!(fs::read(&bad).unwrap(), b"invalid sqlite");
+    let run = {
+        let db = Db::open(&path).unwrap();
+        let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+        write(&mut writer, 0, "0", "note", "saved");
+        writer
+            .end_archive("completed", "ok", None, &[], None)
+            .unwrap();
+        writer.id()
+    };
     let before = fs::read(&path).unwrap();
     let files = fs::read_dir(&dir.0).unwrap().count();
     {
-        let mut db = Db::open_read_only(&path).unwrap().unwrap();
-        assert!(db.lock_conn().is_readonly(MAIN_DB).unwrap());
-        assert!(
-            db.connect()
-                .unwrap()
-                .lock_conn()
-                .is_readonly(MAIN_DB)
-                .unwrap()
-        );
-        assert_eq!(db.list_runs().unwrap()[0].record_count, 2);
-        assert_eq!(db.records(1).unwrap().len(), 2);
-        assert_eq!(db.manifest(1).unwrap().unwrap()["entry"], "entry.md");
+        let db = Db::open_read_only(&path).unwrap().unwrap();
+        assert!(start(&db, &manifest(), Origin::Root).is_err());
+        assert_eq!(db.run_info(run).unwrap().record_count, 2);
+        assert_eq!(db.records(run).unwrap().len(), 2);
+        assert_eq!(db.manifest(run).unwrap().unwrap()["entry"], "entry.md");
         assert_eq!(
-            db.outputs(1).unwrap().unwrap().stores["0"]["note"],
+            db.outputs(run).unwrap().unwrap().stores["0"]["note"],
             b"saved"
         );
         assert!(matches!(db.manifest(99), Err(JournalError::UnknownRun(99))));
         assert!(matches!(db.outputs(99), Err(JournalError::UnknownRun(99))));
-        assert!(
-            db.lock_conn()
-                .execute_batch("CREATE TABLE bad (id INTEGER)")
-                .is_err()
-        );
     }
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), files);
@@ -473,39 +383,48 @@ fn read_only_handles_missing_empty_invalid_and_current_files_without_writes() {
 
 #[test]
 fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "out/empty", "");
-    write(&mut db, run, "0.0", "same", "child one");
-    write(&mut db, run, "0.1", "same", "child two");
-    write(&mut db, run, "0", "gone", "deleted");
-    file_pair(&mut db, run, Some("0"), &json!({"Delete":{"path":"gone"}}));
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "out/empty", "");
+    write(&mut writer, 2, "0.0", "same", "child one");
+    write(&mut writer, 4, "0.1", "same", "child two");
+    write(&mut writer, 6, "0", "gone", "deleted");
     file_pair(
-        &mut db,
-        run,
+        &mut writer,
+        8,
+        Some("0"),
+        &json!({"Delete":{"path":"gone"}}),
+    );
+    file_pair(
+        &mut writer,
+        10,
         Some("0.1"),
         &json!({"Append":{"path":"same","contents_hex":"ff00"}}),
     );
-    write(&mut db, run, "0", "tail", "canceled");
-    db.stop(
-        run,
-        StopAt {
-            after: 13,
-            check: 1,
-            at: StopCheck::Waiting,
-            reached: 0,
-        },
-    )
-    .unwrap();
-    db.end_archive(
-        run,
-        "paused",
-        "breakpoint",
-        Some(12),
-        &["unread".to_owned()],
-        None,
-    )
-    .unwrap();
+    let [(request, input), (answer, output)] = file_records(
+        12,
+        Some("0"),
+        &json!({"Write":{"path":"tail","contents":"canceled"}}),
+    );
+    writer.append(12, &request, Some(&input)).unwrap();
+    let stop = StopAt {
+        after: 13,
+        check: 1,
+        at: StopCheck::Waiting,
+        reached: 0,
+    };
+    writer.stop(stop).unwrap();
+    writer.append(13, &answer, Some(&output)).unwrap();
+    writer
+        .end_archive(
+            "paused",
+            "breakpoint",
+            Some(12),
+            &["unread".to_owned()],
+            None,
+        )
+        .unwrap();
     let info = db.run_info(run).unwrap();
     assert_eq!(info.status, RunStatus::Paused);
     assert_eq!(info.record_count, 14);
@@ -536,78 +455,175 @@ fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() 
         json!(["unread"])
     );
     assert!(matches!(
-        db.end(run, "failed", "late", None),
+        writer.end_archive("failed", "late", None, &[], None),
+        Err(JournalError::RunEnded(_))
+    ));
+    let mut fields = manifest();
+    fields.as_object_mut().unwrap().remove("sources");
+    assert!(matches!(
+        writer.set_metadata(&fields),
         Err(JournalError::RunEnded(_))
     ));
     assert!(matches!(
-        db.set_manifest(run, &manifest()),
+        writer.append(14, &records[0], None),
         Err(JournalError::RunEnded(_))
     ));
-    let mut late_writer = db.connect().unwrap();
-    assert!(matches!(
-        late_writer.append(run, 14, &records[0], None),
-        Err(JournalError::RunEnded(_))
-    ));
-    let stop = StopAt {
+    let late_stop = StopAt {
         after: 14,
         check: 1,
         at: StopCheck::AfterStep,
         reached: 0,
     };
     assert!(matches!(
-        late_writer.stop(run, stop),
+        writer.stop(late_stop),
         Err(JournalError::RunEnded(_))
     ));
-    assert_eq!(db.count(run).unwrap(), (14, 1));
+    assert_eq!(db.records(run).unwrap().len(), 14);
+    assert_eq!(db.stops(run).unwrap(), [stop]);
     assert_eq!(db.outputs(run).unwrap().unwrap(), outputs);
-    db.lock_conn()
-        .execute("DELETE FROM stops WHERE run_id = ?1", [run])
-        .unwrap();
-    // The missing stop at 13 is outside the clean pause at 12.
-    let selected = db.replay_history(run).unwrap();
+    let selected = db.select_replay(run, &ForkPoint::PauseOrEnd).unwrap();
     assert_eq!(selected.records.len(), 12);
     assert!(selected.stops.is_empty());
 }
 
 #[test]
-fn full_selection_checks_terminal_stops_before_the_fork_excludes_them() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "saved", "bytes");
-    for check in 1..=2 {
-        db.stop(
-            run,
-            StopAt {
-                after: 2,
-                check,
-                at: StopCheck::Waiting,
-                reached: 0,
-            },
-        )
-        .unwrap();
+fn terminal_stops_are_ordered_notes_and_excluded_from_the_published_prefix() {
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "saved", "bytes");
+    let stops = [1, 2].map(|check| StopAt {
+        after: 2,
+        check,
+        at: StopCheck::Waiting,
+        reached: 0,
+    });
+    for stop in stops {
+        writer.stop(stop).unwrap();
     }
-    db.end(run, "completed", "ok", None).unwrap();
-    assert_eq!(db.replay_history(run).unwrap().stops.len(), 2);
-    db.lock_conn()
-        .execute("DELETE FROM stops WHERE run_id=?1 AND ordinal=2", [run])
+    writer
+        .end_archive("completed", "ok", None, &[], None)
         .unwrap();
+    drop(writer);
+    assert_eq!(db.stops(run).unwrap(), stops);
+    let notes = db
+        .view(run)
+        .unwrap()
+        .notes(Position(2)..Position(3))
+        .unwrap();
+    assert_eq!(notes.len(), 2);
+    for (ordinal, note) in notes.iter().enumerate() {
+        assert_eq!(note.at, Position(2));
+        assert_eq!(note.ordinal, u64::try_from(ordinal).unwrap());
+        assert_eq!(super::decode_stop(note).unwrap(), stops[ordinal]);
+    }
+    let mut bad = notes[0].clone();
+    bad.body = "not-json".into();
+    assert!(super::decode_stop(&bad).is_err());
+    for (field, value) in [
+        ("check", json!(0)),
+        ("at", json!("unknown")),
+        ("reached", json!(-1)),
+    ] {
+        let mut body: Value = serde_json::from_str(&notes[0].body).unwrap();
+        body[field] = value;
+        bad.body = body.to_string();
+        assert!(matches!(
+            super::decode_stop(&bad),
+            Err(JournalError::Corrupt(_))
+        ));
+    }
     assert!(
-        matches!(db.replay_history(run), Err(JournalError::Corrupt(message))
-        if message.contains("expected 2 stops, found 1"))
+        db.select_replay(run, &ForkPoint::PauseOrEnd)
+            .unwrap()
+            .stops
+            .is_empty()
     );
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(2);
+    let mut child = start(&db, &saved, fork(&db, run, 2)).unwrap();
+    child.publish_fork(2).unwrap();
+    assert_eq!(db.records(child.id()).unwrap().len(), 2);
+    assert!(db.stops(child.id()).unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
+// Preserve the published length while simulating a backend that returns only
+// a prefix. The adapter must reject this before replay or finalization.
+struct ShortRead<T> {
+    inner: T,
+    keep: u64,
+}
+
+impl Backend for ShortRead<SqliteJournal> {
+    fn start(&self, input: &str) -> BackendResult<Box<dyn RunWriter>> {
+        self.inner.start(input)
+    }
+
+    fn snapshot(&self, run: StorageId) -> BackendResult<Box<dyn RunView + '_>> {
+        self.inner.snapshot(run)
+    }
+}
+
+impl ForkJournal for ShortRead<SqliteJournal> {
+    fn begin_archive(&self, origin: Origin, input: &str) -> BackendResult<Box<dyn ArchiveWriter>> {
+        self.inner.begin_archive(origin, input)
+    }
+
+    fn abandon(&self, run: StorageId, guard: AbandonGuard, outcome: &str) -> BackendResult<()> {
+        self.inner.abandon(run, guard, outcome)
+    }
+}
+
+impl<T: ArchiveReader> ArchiveReader for ShortRead<T> {
+    fn runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        self.inner.runs()
+    }
+
+    fn archive(&self, run: StorageId) -> BackendResult<Box<dyn ArchiveView + '_>> {
+        Ok(Box::new(ShortRead {
+            inner: self.inner.archive(run)?,
+            keep: self.keep,
+        }))
+    }
+}
+
+impl RunView for ShortRead<Box<dyn ArchiveView + '_>> {
+    fn head(&self) -> &Head {
+        self.inner.head()
+    }
+
+    fn entries(&self, range: Range<Position>) -> BackendResult<Vec<Entry>> {
+        let available = self.keep.saturating_sub(range.start.0);
+        let mut entries = self.inner.entries(range)?;
+        entries.truncate(usize::try_from(available).unwrap());
+        Ok(entries)
+    }
+}
+
+impl ArchiveView for ShortRead<Box<dyn ArchiveView + '_>> {
+    fn info(&self) -> &ArchiveInfo {
+        self.inner.info()
+    }
+
+    fn notes(&self, range: Range<Position>) -> BackendResult<Vec<Note>> {
+        self.inner.notes(range)
+    }
+
+    fn attachments(&self, group: &str) -> BackendResult<Vec<Attachment>> {
+        self.inner.attachments(group)
+    }
+}
+
+#[test]
+fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     use runvil_harness::effect::EffectAnswer;
-    use runvil_harness::harness::RunId;
     use runvil_types::ToolOutput;
 
-    use crate::{ForkPoint, Journal, history_codec};
+    use crate::history_codec;
 
     let dir = TempDir::new("truncated_parent");
     let path = dir.db_path();
-    let mut db = Db::open(&path).unwrap();
+    let db = Db::open(&path).unwrap();
     let mut setup = manifest();
     setup["sources"] = json!({
         "entry.md": "---\nname: entry\ndescription: Append\nrunvil: 0\n---\n\n## Run\n\n```lua\nstore.write('private', 'saved')\nreturn 'ok'\n```\n"
@@ -622,8 +638,9 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
             "max_concurrency": 10, "max_idle_tasks": 20, "lua_memory_bytes": 1024}
     });
     setup["packs"] = json!({"plugins": [], "roster": [], "preludes": [], "tools": []});
-    let run = start(&mut db, &setup, None).unwrap();
-    write(&mut db, run, "0", "private", "saved");
+    let mut writer = start(&db, &setup, Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "private", "saved");
     let mut call = Record {
         task_id: "0".to_owned(),
         task_seq: 2,
@@ -631,83 +648,80 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
         effect_id: Some(91),
         payload: json!({"ToolCall":{"tool":"append","args":{}}}),
     };
-    db.append(run, 2, &call, None).unwrap();
+    writer.append(2, &call, None).unwrap();
     file_pair(
-        &mut db,
-        run,
+        &mut writer,
+        3,
         None,
         &json!({"Append":{"path":"external.log","contents":"!"}}),
     );
     let result = EffectAnswer::ToolCall(Ok(ToolOutput::trusted("appended")));
     call.kind = RecordKind::Answer;
     call.payload = result.record();
-    db.append(
-        run,
-        5,
-        &call,
-        history_codec::answer(&result, None).unwrap().as_ref(),
-    )
-    .unwrap();
-    db.end(run, "completed", "ok", None).unwrap();
+    writer
+        .append(
+            5,
+            &call,
+            history_codec::answer(&result, None).unwrap().as_ref(),
+        )
+        .unwrap();
+    writer
+        .end_archive("completed", "ok", None, &[], None)
+        .unwrap();
+    drop(writer);
 
     let parent = RunId::from_raw(run);
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let intact = journal
-        .fork(parent, ForkPoint::PauseOrEnd, None)
-        .await
-        .unwrap();
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let (entry, _) = journal.prompt_sources(parent).unwrap().unwrap();
+    assert_eq!(entry, "entry.md");
+    let intact = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
     assert_eq!(intact.replayed_prefix_len(), 6);
     drop(intact);
     let archive = db.manifest(run).unwrap().unwrap();
+    assert_eq!(archive["sources"], setup["sources"]);
     assert!(archive.get("record_count").is_none());
     assert!(archive.get("stop_count").is_none());
 
     // A full replay must not treat a truncated parent as a shorter run.
     // An explicit restart intentionally excludes every saved answer.
-    for keep in [2_usize, 0] {
-        db.lock_conn()
-            .execute(
-                "DELETE FROM records WHERE run_id = ?1 AND seq >= ?2",
-                [run, i64::try_from(keep).unwrap()],
-            )
-            .unwrap();
-        assert_eq!(db.count(run).unwrap().0, keep);
-        let error = journal
-            .fork(parent, ForkPoint::PauseOrEnd, None)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, JournalError::Corrupt(ref message)
-            if message.contains(&format!("expected 6 records, found {keep}"))),
-            "{error:?}"
-        );
-        let restart = journal
-            .fork(parent, ForkPoint::Record(0), None)
-            .await
-            .unwrap();
+    for keep in [2, 0] {
+        let damaged = Journal::from_backend(Arc::new(ShortRead {
+            inner: SqliteJournal::open_existing(&path).unwrap(),
+            keep,
+        }));
+        assert_eq!(damaged.run_info(parent).unwrap().record_count, 6);
+        assert!(matches!(
+            damaged.fork(parent, ForkPoint::PauseOrEnd, None),
+            Err(JournalError::Corrupt(_))
+        ));
+        let restart = damaged.fork(parent, ForkPoint::Record(0), None).unwrap();
         assert_eq!(restart.replayed_prefix_len(), 0);
-        assert_eq!(journal.runs().await.unwrap().len(), 1);
+        assert_eq!(damaged.runs().unwrap().len(), 1);
     }
     assert!(db.checkpoint().unwrap());
     let copy = dir.0.join("standalone.db");
     fs::copy(&path, &copy).unwrap();
-    let reader = Db::open_read_only(&copy).unwrap().unwrap();
+    let reader = Journal::from_reader(Arc::new(ShortRead {
+        inner: SqliteJournal::open_read_only(&copy).unwrap(),
+        keep: 0,
+    }));
     assert!(matches!(
-        reader.replay_history(run),
+        reader.records(parent),
         Err(JournalError::Corrupt(_))
     ));
     assert_eq!(
-        reader.outputs(run).unwrap().unwrap().stores["0"]["private"],
+        reader.outputs(parent).unwrap().unwrap().stores["0"]["private"],
         b"saved"
     );
 }
 
 #[test]
 fn tool_evidence_never_invents_a_baseline_or_leaks_into_stores() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "base", "private");
-    for op in [
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "base", "private");
+    for (seq, op) in (2..).step_by(2).zip([
         json!({"Append":{"path":"/base","contents":"suffix"}}),
         json!({"StrReplace":{"path":"alien","old":"x","new":"y"}}),
         json!({"Write":{"path":"known","contents":"a"}}),
@@ -718,10 +732,12 @@ fn tool_evidence_never_invents_a_baseline_or_leaks_into_stores() {
         json!({"Append":{"path":"removed","contents":"new"}}),
         json!({"Append":{"path":"overwritten","contents":"unknown"}}),
         json!({"Write":{"path":"./overwritten","contents":"exact"}}),
-    ] {
-        file_pair(&mut db, run, None, &op);
+    ]) {
+        file_pair(&mut writer, seq, None, &op);
     }
-    db.end(run, "canceled", "cancel", None).unwrap();
+    writer
+        .end_archive("canceled", "cancel", None, &[], None)
+        .unwrap();
     let files = db.outputs(run).unwrap().unwrap();
     assert_eq!(files.stores["0"]["base"], b"private");
     assert_eq!(files.vfs.len(), 3);
@@ -736,10 +752,11 @@ fn tool_evidence_never_invents_a_baseline_or_leaks_into_stores() {
 
 #[test]
 fn unknown_tool_files_and_changed_workdir_contents_do_not_block_finalization() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "saved", "private");
-    for op in [
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "saved", "private");
+    for (seq, op) in (2..).step_by(2).zip([
         json!({"Delete":{"path":"preexisting"}}),
         json!({"Remove":{"path":"preexisting-dir","recursive":true}}),
         json!({"Write":{"path":"target","contents":"stale"}}),
@@ -754,10 +771,12 @@ fn unknown_tool_files_and_changed_workdir_contents_do_not_block_finalization() {
         json!({"Write":{"path":"other","contents":"original file"}}),
         json!({"Write":{"path":"other/note","contents":"now a directory"}}),
         json!({"Remove":{"path":"other","recursive":true}}),
-    ] {
-        file_pair(&mut db, run, None, &op);
+    ]) {
+        file_pair(&mut writer, seq, None, &op);
     }
-    db.end(run, "completed", "returned", None).unwrap();
+    writer
+        .end_archive("completed", "returned", None, &[], None)
+        .unwrap();
     assert_eq!(db.run_info(run).unwrap().status, RunStatus::Completed);
     let files = db.outputs(run).unwrap().unwrap();
     assert_eq!(files.stores["0"]["saved"], b"private");
@@ -771,101 +790,198 @@ fn unknown_tool_files_and_changed_workdir_contents_do_not_block_finalization() {
 
 #[test]
 fn invalid_success_or_cutoff_rolls_back_status_and_snapshot() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let db = Db::memory();
     for op in [
         json!({"Write":{"path":"out","contents_hex":"ff0"}}),
         json!({"StrReplace":{"path":"absent","old":"x","new":"y"}}),
         json!({"Append":{"path":"../escape","contents":"bad"}}),
         json!({"Write":{"path":"x".repeat(1025),"contents":"bad"}}),
     ] {
-        let run = start(&mut db, &manifest(), None).unwrap();
-        file_pair(&mut db, run, Some("0"), &op);
+        let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+        let run = writer.id();
+        file_pair(&mut writer, 0, Some("0"), &op);
+        let before = db.view(run).unwrap().info().revision.clone();
         assert!(matches!(
-            db.end(run, "completed", "bad", None),
+            writer.end_archive("completed", "bad", None, &["unread".into()], None),
             Err(JournalError::Corrupt(_))
         ));
+        assert_eq!(db.view(run).unwrap().info().revision, before);
         assert_eq!(db.run_info(run).unwrap().status, RunStatus::Running);
         assert_eq!(db.manifest(run).unwrap().unwrap(), manifest());
         assert!(db.outputs(run).unwrap().is_none());
+        drop(writer);
+        db.abandon(run, AbandonGuard::Selected, "invalid mutation")
+            .unwrap();
     }
-    let run = start(&mut db, &manifest(), None).unwrap();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
     assert!(matches!(
-        db.end(run, "paused", "", Some(1)),
+        writer.end_archive("paused", "", Some(1), &[], None),
         Err(JournalError::Corrupt(_))
     ));
     assert!(db.run_info(run).unwrap().ended_at.is_none());
-    db.end(run, "paused", "before step", Some(0)).unwrap();
+    writer
+        .end_archive("paused", "before step", Some(0), &[], None)
+        .unwrap();
     assert_eq!(db.outputs(run).unwrap(), Some(MaterializedFiles::default()));
 }
 
-#[test]
-fn disk_full_during_output_insert_leaves_run_retriable() {
-    let dir = TempDir::new("disk_full");
-    let mut db = Db::open(&dir.db_path()).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "large", &"a".repeat(128 * 1024));
-    {
-        let conn = db.lock_conn();
-        let pages: i64 = conn
-            .query_row("PRAGMA page_count", [], |row| row.get(0))
-            .unwrap();
-        conn.execute_batch(&format!("PRAGMA max_page_count = {pages}"))
-            .unwrap();
+struct RejectFirstFinish {
+    inner: Box<dyn ArchiveWriter>,
+    rejected: bool,
+}
+
+impl RunWriter<ArchiveBatch> for RejectFirstFinish {
+    fn id(&self) -> StorageId {
+        self.inner.id()
     }
-    let error = db.end(run, "completed", "result", None).unwrap_err();
-    assert!(
-        matches!(error, JournalError::Database { ref source }
-        if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)),
-        "{error:?}"
-    );
+
+    fn commit(&mut self, batch: &ArchiveBatch) -> BackendResult<Position> {
+        if !self.rejected {
+            assert!(batch.changes.terminal.is_some());
+            assert!(batch.summary.is_some());
+            assert!(batch.attachments.iter().any(|file| file.group == "outputs"));
+            assert!(batch.attachments.iter().any(|file| file.group == "final"));
+            self.rejected = true;
+            return Err(runvil_journal::Error::Storage {
+                run: Some(self.id()),
+                source: Box::new(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            });
+        }
+        self.inner.commit(batch)
+    }
+}
+
+impl ArchiveWriter for RejectFirstFinish {
+    fn publish_prefix(&mut self) -> BackendResult<Position> {
+        self.inner.publish_prefix()
+    }
+}
+
+#[test]
+fn rejected_terminal_batch_leaves_the_whole_finish_retriable() {
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    write(&mut writer, 0, "0", "large", &"a".repeat(128 * 1024));
+    let mut writer = DbWriter {
+        writer: Box::new(RejectFirstFinish {
+            inner: writer.writer,
+            rejected: false,
+        }),
+        ..writer
+    };
+    let finish = |writer: &mut DbWriter| {
+        writer.end_archive(
+            "failed",
+            "result",
+            None,
+            &["later".into()],
+            Some(&json!({"tag":"failed"})),
+        )
+    };
+    assert!(matches!(
+        finish(&mut writer),
+        Err(JournalError::Database {
+            source: runvil_journal::Error::Storage { .. }
+        })
+    ));
     assert_eq!(db.run_info(run).unwrap().status, RunStatus::Running);
+    assert_eq!(db.manifest(run).unwrap().unwrap(), manifest());
     assert!(db.outputs(run).unwrap().is_none());
-    db.lock_conn()
-        .execute_batch("PRAGMA max_page_count = 100000")
-        .unwrap();
-    db.end(run, "completed", "result", None).unwrap();
+    finish(&mut writer).unwrap();
+    let report = db.read_report(run, None, true, true).unwrap();
+    assert_eq!(report.info.status, RunStatus::Failed);
+    let saved = report.manifest.unwrap();
+    assert_eq!(saved["unread"], json!(["later"]));
+    assert_eq!(saved["failure"], json!({"tag":"failed"}));
     assert_eq!(
-        db.outputs(run).unwrap().unwrap().stores["0"]["large"].len(),
+        report.outputs.unwrap().stores["0"]["large"].len(),
         128 * 1024
     );
 }
 
 #[test]
-fn corrupt_or_missing_archive_data_is_distinct_from_a_legacy_row() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, run, "0", "file", "saved");
-    db.end(run, "completed", "result", None).unwrap();
-    db.lock_conn()
-        .execute_batch("DELETE FROM run_sources WHERE name = 'unused.md'")
+fn corrupt_attachments_are_distinct_from_an_interrupted_setup() {
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    write(&mut writer, 0, "0", "file", "saved");
+    writer
+        .end_archive("completed", "result", None, &[], None)
         .unwrap();
-    assert!(matches!(db.manifest(run), Err(JournalError::Corrupt(_))));
-    db.lock_conn()
-        .execute_batch("DELETE FROM run_outputs")
+    let view = db.view(writer.id()).unwrap();
+    let saved = ArchiveBatch {
+        changes: Batch {
+            entries: view.entries(Position(0)..view.head().end).unwrap(),
+            state: view.head().state.clone(),
+            terminal: view.head().terminal.clone(),
+        },
+        summary: Some(view.info().summary.clone()),
+        attachments: ["sources", "outputs", "final"]
+            .into_iter()
+            .flat_map(|group| view.attachments(group).unwrap())
+            .collect(),
+        ..ArchiveBatch::default()
+    };
+    let input = view.head().input.clone();
+    drop(view);
+    let backend = Arc::new(SqliteJournal::memory().unwrap());
+    let reader = Journal::from_reader(backend.clone());
+    let restore = |batch: &ArchiveBatch| {
+        let mut raw = backend.begin_archive(Origin::Root, &input).unwrap();
+        raw.commit(batch).unwrap();
+        RunId::from_raw(raw.id().get())
+    };
+    let interrupted = backend.begin_archive(Origin::Root, &input).unwrap().id();
+    let interrupted = RunId::from_raw(interrupted.get());
+    assert!(reader.manifest(interrupted).unwrap().is_none());
+    assert!(reader.outputs(interrupted).unwrap().is_none());
+    assert!(reader.abandon(interrupted, "read-only").is_err());
+    Journal::from_backend(backend.clone())
+        .abandon(interrupted, "interrupted")
         .unwrap();
-    assert!(matches!(db.outputs(run), Err(JournalError::Corrupt(_))));
-    let second = start(&mut db, &manifest(), None).unwrap();
-    db.end(second, "completed", "result", None).unwrap();
-    db.lock_conn()
-        .execute("DELETE FROM run_snapshots WHERE run_id = ?1", [second])
-        .unwrap();
-    assert!(matches!(db.manifest(second), Err(JournalError::Corrupt(_))));
-    assert!(matches!(db.outputs(second), Err(JournalError::Corrupt(_))));
-    db.lock_conn()
-        .execute(
-            "UPDATE run_manifests SET metadata = 'not-json' WHERE run_id = ?1",
-            [second],
-        )
-        .unwrap();
+    let intact = restore(&saved);
+    assert_eq!(
+        reader.outputs(intact).unwrap().unwrap().stores["0"]["file"],
+        b"saved"
+    );
+    assert_eq!(
+        reader.manifest(intact).unwrap().unwrap()["sources"],
+        manifest()["sources"]
+    );
+
+    let mut broken = saved.clone();
+    broken.attachments.retain(|file| file.name != "unused.md");
+    let missing_source = restore(&broken);
     assert!(matches!(
-        db.manifest(second),
+        reader.manifest(missing_source),
+        Err(JournalError::Corrupt(_))
+    ));
+    let mut broken = saved.clone();
+    broken.attachments.retain(|file| file.group != "outputs");
+    assert!(matches!(
+        reader.outputs(restore(&broken)),
+        Err(JournalError::Corrupt(_))
+    ));
+    let mut broken = saved.clone();
+    broken.attachments.retain(|file| file.group != "final");
+    let missing_final = restore(&broken);
+    assert!(matches!(
+        reader.manifest(missing_final),
+        Err(JournalError::Corrupt(_))
+    ));
+    assert!(matches!(
+        reader.outputs(missing_final),
+        Err(JournalError::Corrupt(_))
+    ));
+    let mut broken = saved;
+    broken.changes.state = Some("not-json".into());
+    let malformed = restore(&broken);
+    assert!(matches!(
+        reader.manifest(malformed),
         Err(JournalError::Payload { .. })
     ));
-    db.lock_conn()
-        .execute_batch("DROP TABLE run_outputs")
-        .unwrap();
-    assert!(matches!(db.manifest(run), Err(JournalError::Corrupt(_))));
-    assert_eq!(db.records(run).unwrap().len(), 2);
+    assert_eq!(reader.records(malformed).unwrap().len(), 2);
 }
 
 #[test]
@@ -876,41 +992,50 @@ fn interrupted_fork_retains_its_own_graph_but_exposes_no_unmatched_rows() {
     copy["actual_cutoff"] = json!(2);
     copy["sources"]["entry.md"] = json!("fork");
     copy["requested_cutoff"] = json!({"kind":"record","count":2});
-    let child = {
-        let mut db = Db::open(&path).unwrap();
-        let run = start(&mut db, &manifest(), None).unwrap();
-        write(&mut db, run, "0", "from_parent", "saved");
-        db.end(run, "completed", "parent", None).unwrap();
-        start(&mut db, &copy, Some(run)).unwrap()
+    let (run, child) = {
+        let db = Db::open(&path).unwrap();
+        let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+        let run = writer.id();
+        write(&mut writer, 0, "0", "from_parent", "saved");
+        writer
+            .end_archive("completed", "parent", None, &[], None)
+            .unwrap();
+        drop(writer);
+        let child = start(&db, &copy, fork(&db, run, 2)).unwrap();
+        (run, child.id())
     };
-    let mut db = Db::open_existing(&path).unwrap().unwrap();
+    let db = Db::open_existing(&path).unwrap().unwrap();
     assert_eq!(db.manifest(child).unwrap().unwrap(), copy);
-    assert_eq!(db.count(child).unwrap(), (0, 0));
+    assert_eq!(db.run_info(child).unwrap().replayed_records, 0);
     assert!(db.records(child).unwrap().is_empty());
+    assert!(db.stops(child).unwrap().is_empty());
     assert!(db.outputs(child).unwrap().is_none());
-    db.end(child, "failed", "interrupted", None).unwrap();
+    db.abandon(child, AbandonGuard::OnlyUnfinished, "interrupted")
+        .unwrap();
     assert_eq!(db.manifest(child).unwrap().unwrap()["actual_cutoff"], 2);
-    assert!(db.publish_fork(child, 2).is_err());
+    assert_eq!(db.run_info(child).unwrap().status, RunStatus::Failed);
+    assert!(matches!(
+        db.select_replay(child, &ForkPoint::Record(0)),
+        Err(JournalError::Corrupt(_))
+    ));
     assert!(db.outputs(child).unwrap().unwrap().stores.is_empty());
     assert_eq!(
-        db.outputs(1).unwrap().unwrap().stores["0"]["from_parent"],
+        db.outputs(run).unwrap().unwrap().stores["0"]["from_parent"],
         b"saved"
     );
 }
 
-fn verify_copy(path: &Path, child: i64, stop: StopAt) {
-    let mut db = Db::open_read_only(path).unwrap().unwrap();
-    let integrity: String = db
-        .lock_conn()
-        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(integrity, "ok");
+fn verify_copy(path: &Path, parent: i64, child: i64, stop: StopAt) {
+    let db = Db::open_read_only(path).unwrap().unwrap();
     let info = db.run_info(child).unwrap();
-    assert_eq!(info.parent_run_id.unwrap().get(), 1);
+    assert_eq!(info.parent_run_id.unwrap().get(), parent);
     assert_eq!(info.replayed_records, 2);
     assert_eq!(info.status, RunStatus::Failed);
     assert_eq!(info.result.as_deref(), Some("failure"));
-    assert_eq!(db.run(child).unwrap().started_at.unix_millis(), 123);
+    let selected = db.select_replay(child, &ForkPoint::PauseOrEnd).unwrap();
+    assert_eq!(selected.row.started_at.unix_millis(), 123);
+    assert_eq!(selected.records.len(), 2);
+    assert!(selected.stops.is_empty());
     let archive = db.manifest(child).unwrap().unwrap();
     assert_eq!(archive["sources"], manifest()["sources"]);
     assert_eq!(archive["catalog"], manifest()["catalog"]);
@@ -925,244 +1050,195 @@ fn verify_copy(path: &Path, child: i64, stop: StopAt) {
         db.outputs(child).unwrap().unwrap().stores["0"]["saved"],
         b"bytes"
     );
-    assert!(db.lock_conn().is_readonly(MAIN_DB).unwrap());
+    assert!(db.require_writer().is_err());
+}
+
+struct PublishOnRead {
+    reader: runvil_journal::SqliteReader,
+    writer: std::sync::Mutex<Option<DbWriter>>,
+}
+
+impl ArchiveReader for PublishOnRead {
+    fn runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        self.reader.runs()
+    }
+
+    fn archive(&self, run: StorageId) -> BackendResult<Box<dyn ArchiveView + '_>> {
+        let pinned = self.reader.archive(run)?;
+        if let Some(mut writer) = self.writer.lock().unwrap().take() {
+            assert_eq!(writer.id(), run.get());
+            writer.publish_fork(2).unwrap();
+            assert!(writer.publish_fork(2).is_err());
+        }
+        Ok(pinned)
+    }
 }
 
 #[test]
 fn publication_between_report_queries_cannot_bill_inherited_work_as_live() {
     let dir = TempDir::new("publish_snapshot");
     let path = dir.db_path();
-    let mut db = Db::open(&path).unwrap();
-    let parent = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, parent, "0", "file", "saved");
-    let mut fork = manifest();
-    fork["actual_cutoff"] = json!(2);
-    let child = start(&mut db, &fork, Some(parent)).unwrap();
-    let reader = db.connect().unwrap();
-    {
-        let mut conn = reader.lock_conn();
-        let tx = conn.transaction().unwrap();
-        let info = super::run_info(&tx, child).unwrap();
-        assert_eq!(info.replayed_records, 0);
-        assert!(db.publish_fork(child, 1).is_err());
-        db.publish_fork(child, 2).unwrap();
-        assert!(db.publish_fork(child, 2).is_err());
-        let before = Db::report_in(&tx, info, None, true, true).unwrap();
-        assert!(before.records.is_empty());
-        assert_eq!(before.manifest.unwrap()["actual_cutoff"], 2);
-        assert!(before.outputs.is_none());
-    }
-    write(&mut db, parent, "0", "later", "parent only");
-    drop(reader);
-    drop(db);
-    let mut db = Db::open_existing(&path).unwrap().unwrap();
-    let after = db.read_report(child, None, true, true).unwrap();
+    let db = Db::open(&path).unwrap();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let parent = writer.id();
+    write(&mut writer, 0, "0", "file", "saved");
+    write(&mut writer, 2, "0", "later", "parent only");
+    drop(writer);
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(2);
+    let writer = start(&db, &saved, fork(&db, parent, 2)).unwrap();
+    let child = writer.id();
+    let reader = Db::from_reader(Arc::new(PublishOnRead {
+        reader: SqliteJournal::open_read_only(&path).unwrap(),
+        writer: std::sync::Mutex::new(Some(writer)),
+    }));
+    let before = reader.read_report(child, None, true, true).unwrap();
+    assert_eq!(before.info.replayed_records, 0);
+    assert!(before.records.is_empty());
+    assert_eq!(before.manifest.unwrap()["actual_cutoff"], 2);
+    assert!(before.outputs.is_none());
+    let after = reader.read_report(child, None, true, true).unwrap();
     assert_eq!(after.info.replayed_records, 2);
     assert_eq!(after.records.len(), 2);
     assert_eq!(after.materialize().unwrap().stores["0"].len(), 1);
     assert_eq!(db.records(parent).unwrap().len(), 4);
-    assert_eq!(db.count(child).unwrap(), (0, 0));
+    assert_eq!(after.records, db.records(parent).unwrap()[..2]);
 }
 
 #[test]
-fn finalization_requires_the_published_range_even_with_an_empty_suffix() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    assert_eq!(db.first_event(42, "0", "sample").unwrap(), None);
-    let root = start(&mut db, &manifest(), None).unwrap();
-    write(&mut db, root, "0", "file", "saved");
-    let mut fork = manifest();
-    fork["actual_cutoff"] = json!(2);
-    let child = start(&mut db, &fork, Some(root)).unwrap();
-    db.publish_fork(child, 2).unwrap();
-    db.lock_conn()
-        .execute("DELETE FROM records WHERE run_id = ?1", [root])
-        .unwrap();
+fn mismatched_replay_count_must_not_publish_the_selected_prefix() {
+    let db = Db::memory();
+    let mut root = start(&db, &manifest(), Origin::Root).unwrap();
+    write(&mut root, 0, "0", "file", "saved");
+    let origin = fork(&db, root.id(), 2);
+    drop(root);
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(2);
+    let mut child = start(&db, &saved, origin).unwrap();
+    assert!(child.publish_fork(1).is_err());
+    assert!(db.records(child.id()).unwrap().is_empty());
+    child.publish_fork(2).unwrap();
+    assert_eq!(db.run_info(child.id()).unwrap().replayed_records, 2);
+}
+
+#[test]
+fn finalization_uses_the_verified_file_projection_without_rereading_history() {
+    let storage = SqliteJournal::memory().unwrap();
+    let db = Db::from_backend(Arc::new(storage.clone()));
+    let mut root = start(&db, &manifest(), Origin::Root).unwrap();
+    write(&mut root, 0, "0", "file", "saved");
+    let origin = fork(&db, root.id(), 2);
+    let verified = db.records(root.id()).unwrap();
+    drop(root);
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(2);
+    let damaged = Db::from_backend(Arc::new(ShortRead {
+        inner: storage,
+        keep: 0,
+    }));
+    let mut child = start(&damaged, &saved, origin).unwrap();
     assert!(matches!(
-        db.end(child, "completed", "", None),
+        child.publish_fork(2),
         Err(JournalError::Corrupt(_))
     ));
-    assert_eq!(db.run_info(child).unwrap().status, RunStatus::Running);
+    assert_eq!(db.run_info(child.id()).unwrap().replayed_records, 0);
+    assert_eq!(db.run_info(child.id()).unwrap().status, RunStatus::Running);
+    assert!(db.outputs(child.id()).unwrap().is_none());
+    child.publish_verified(verified).unwrap();
+    write(&mut child, 2, "0", "local", "suffix");
+    child
+        .end_archive("completed", "ok", None, &[], None)
+        .unwrap();
+    let info = db.read_report(child.id(), None, false, true).unwrap();
+    assert_eq!(info.materialize().unwrap(), info.outputs.unwrap());
 }
 
 #[test]
-fn history_visits_each_ancestor_and_selected_row_once() {
-    use super::history::{VISITS, Visits};
-    for (depth, rows, bytes, stops) in [
-        (16, 32, 128, 4),
-        (32, 32, 128, 4),
-        (16, 64, 128, 4),
-        (16, 32, 256, 4),
-        (16, 32, 128, 8),
-    ] {
-        let mut db = Db::open(Path::new(":memory:")).unwrap();
-        let root = start(&mut db, &manifest(), None).unwrap();
-        let event = Record {
-            task_id: "0".into(),
-            task_seq: 0,
-            kind: RecordKind::Event,
-            effect_id: None,
-            payload: json!({"kind":"sample","data":"x".repeat(bytes)}),
-        };
-        for seq in 0..rows {
-            db.append(root, u64::try_from(seq).unwrap(), &event, None)
-                .unwrap();
-        }
-        for pos in 0..stops {
-            db.stop(
-                root,
-                StopAt {
-                    after: u64::try_from(pos).unwrap(),
+fn deep_forks_keep_absolute_record_and_stop_positions_across_pages() {
+    let db = Db::memory();
+    assert_eq!(
+        db.find_event(42, "0", "sample", |v| Some(v.clone()))
+            .unwrap(),
+        None
+    );
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let root = writer.id();
+    let boundaries = [0, 63, 127, 128, 129];
+    for seq in 0..130 {
+        if boundaries.contains(&seq) {
+            writer
+                .stop(StopAt {
+                    after: seq,
                     check: 1,
                     at: StopCheck::Waiting,
                     reached: 0,
-                },
-            )
-            .unwrap();
-        }
-        let mut fork = manifest();
-        fork["actual_cutoff"] = json!(rows);
-        let mut parent = root;
-        for _ in 1..depth {
-            parent = start(&mut db, &fork, Some(parent)).unwrap();
-            db.publish_fork(parent, u64::try_from(rows).unwrap())
+                })
                 .unwrap();
         }
-        VISITS.take();
-        let history = db.replay_history(parent).unwrap();
-        assert_eq!(history.records.len(), rows);
-        assert_eq!(history.stops.len(), stops);
-        let visits = VISITS.take();
-        assert!(visits.metadata_bytes > 0);
-        assert_eq!(
-            visits,
-            Visits {
-                ancestors: depth,
-                records: rows,
-                stops,
-                bytes: rows * event.payload.to_string().len(),
-                metadata_bytes: visits.metadata_bytes,
-                ..Visits::default()
-            }
-        );
-        history.snapshot.validate(&db, false).unwrap();
-        assert_eq!(
-            VISITS.take(),
-            Visits {
-                freshness_checks: 1,
-                ..Visits::default()
-            }
-        );
-        assert_eq!(db.count(parent).unwrap(), (0, 0));
-        assert_eq!(
-            db.first_event(parent, "0", "sample").unwrap(),
-            Some(event.payload)
-        );
+        let event = Record {
+            task_id: "0".into(),
+            task_seq: u32::try_from(seq).unwrap(),
+            kind: RecordKind::Event,
+            effect_id: None,
+            payload: json!({"kind":"sample","data":seq}),
+        };
+        writer.append(seq, &event, None).unwrap();
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn writer_bootstrap_excludes_inspection_without_locking_sqlites_inode() {
-    let dir = TempDir::new("writer_bootstrap");
-    let path = dir.db_path();
-    drop(Db::open(&path).unwrap());
-    let opening = super::archive::guard_writer_open(path.to_str().unwrap(), false)
-        .unwrap()
-        .unwrap();
-    let probe = fs::File::open(&path).unwrap();
-    probe.try_lock_shared().unwrap();
-    drop(probe);
-    assert!(matches!(
-        Db::open_read_only(&path),
-        Err(JournalError::InUse)
-    ));
-    let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
-    drop(conn);
-    drop(opening);
-    assert!(Db::open_read_only(&path).unwrap().is_some());
-}
-
-#[test]
-fn standalone_guard_lasts_through_reader_clones_and_live_readers_see_new_commits() {
-    let source = TempDir::new("standalone_source");
-    let dir = TempDir::new("standalone_guard");
-    let path = dir.db_path();
-    {
-        let mut db = Db::open(&source.db_path()).unwrap();
-        let run = start(&mut db, &manifest(), None).unwrap();
-        db.end(run, "completed", "first", None).unwrap();
-        assert!(db.checkpoint().unwrap());
-        fs::copy(source.db_path(), &path).unwrap();
+    drop(writer);
+    let mut saved = manifest();
+    saved["actual_cutoff"] = json!(130);
+    let mut parent = root;
+    for _ in 1..16 {
+        let mut child = start(&db, &saved, fork(&db, parent, 130)).unwrap();
+        child.publish_fork(130).unwrap();
+        parent = child.id();
     }
-    let reader = Db::open_read_only(&path).unwrap().unwrap();
-    let mut clone = reader.connect().unwrap();
-    drop(reader);
-    assert!(Db::open_existing(&path).is_err());
-    assert_eq!(clone.list_runs().unwrap().len(), 1);
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
-    drop(clone);
-    let mut writer = Db::open_existing(&path).unwrap().unwrap();
-    let mut live = Db::open_read_only(&path).unwrap().unwrap();
-    assert!(live.lock_conn().is_readonly(MAIN_DB).unwrap());
-    assert_eq!(live.list_runs().unwrap().len(), 1);
-    let run = start(&mut writer, &manifest(), Some(1)).unwrap();
-    assert_eq!(live.run_info(run).unwrap().status, RunStatus::Running);
-    writer.end(run, "completed", "second", None).unwrap();
-    assert_eq!(live.run_info(run).unwrap().status, RunStatus::Completed);
-    assert!(writer.checkpoint().unwrap());
-    assert_eq!(live.list_runs().unwrap().len(), 2);
-}
-
-#[test]
-fn orphaned_wal_is_neither_ignored_nor_recovered_by_inspection() {
-    let dir = TempDir::new("orphan_wal");
-    let path = dir.db_path();
-    let mut db = Db::open(&path).unwrap();
-    let run = start(&mut db, &manifest(), None).unwrap();
-    assert!(db.checkpoint().unwrap());
-    db.end(run, "completed", "in WAL", None).unwrap();
-    let copy = TempDir::new("orphan_copy");
-    fs::copy(&path, copy.db_path()).unwrap();
-    fs::copy(dir.0.join("journal.db-wal"), copy.0.join("journal.db-wal")).unwrap();
-    assert!(Db::open_read_only(&copy.db_path()).is_err());
-    assert_eq!(fs::read_dir(&copy.0).unwrap().count(), 2);
-    let mut recovered = Db::open_existing(&copy.db_path()).unwrap().unwrap();
+    let selected = db.select_replay(parent, &ForkPoint::PauseOrEnd).unwrap();
+    assert_eq!(selected.records, db.records(root).unwrap());
     assert_eq!(
-        recovered.run_info(run).unwrap().status,
-        RunStatus::Completed
+        selected.stops.iter().map(|s| s.after).collect::<Vec<_>>(),
+        boundaries
+    );
+    let early = db.select_replay(parent, &ForkPoint::Record(128)).unwrap();
+    assert_eq!(early.records, selected.records[..128]);
+    assert_eq!(early.stops, selected.stops[..3]);
+    assert_eq!(
+        db.find_event(parent, "0", "sample", |v| v["data"].as_u64())
+            .unwrap(),
+        Some(0)
     );
 }
 
 #[test]
-fn wal_reader_pins_committed_snapshot_backup_works_then_truncate_retries() {
+fn pinned_reader_delays_checkpoint_but_preserves_the_committed_archive() {
     let source = TempDir::new("pinned");
-    let backup = TempDir::new("backup");
     let standalone = TempDir::new("standalone");
     let path = source.db_path();
-    let mut writer = Db::open(&path).unwrap();
-    let parent = start(&mut writer, &manifest(), None).unwrap();
-    write(&mut writer, parent, "0", "saved", "bytes");
-    writer.end(parent, "completed", "ok", None).unwrap();
-    assert!(writer.checkpoint().unwrap());
-    let mut reader = Db::open_read_only(&path).unwrap().unwrap();
-    reader.lock_conn().execute_batch("BEGIN").unwrap();
-    assert_eq!(reader.list_runs().unwrap().len(), 1);
+    let db = Db::open(&path).unwrap();
+    let mut root = start(&db, &manifest(), Origin::Root).unwrap();
+    let parent = root.id();
+    write(&mut root, 0, "0", "saved", "bytes");
+    root.end_archive("completed", "ok", None, &[], None)
+        .unwrap();
+    drop(root);
+    assert!(db.checkpoint().unwrap());
     let mut saved = manifest();
     saved["actual_cutoff"] = json!(2);
-    let child = start(&mut writer, &saved, Some(parent)).unwrap();
-    writer.publish_fork(child, 2).unwrap();
-    assert_eq!(writer.count(child).unwrap(), (0, 0));
+    let mut writer = start(&db, &saved, fork(&db, parent, 2)).unwrap();
+    let child = writer.id();
+    writer.publish_fork(2).unwrap();
+    let reader = Db::open_read_only(&path).unwrap().unwrap();
+    let before = reader.view(child).unwrap();
+    assert_eq!(before.head().end, Position(2));
     let stop = StopAt {
         after: 2,
         check: 1,
         at: StopCheck::Waiting,
         reached: 0,
     };
-    writer.stop(child, stop).unwrap();
+    writer.stop(stop).unwrap();
     writer
         .end_archive(
-            child,
             "failed",
             "failure",
             None,
@@ -1170,29 +1246,21 @@ fn wal_reader_pins_committed_snapshot_backup_works_then_truncate_retries() {
             Some(&json!({"tag":"failed","data":[1,2,3]})),
         )
         .unwrap();
-    let wal = source.0.join("journal.db-wal");
-    assert!(fs::metadata(&wal).unwrap().len() > 0);
-    writer
-        .lock_conn()
-        .busy_timeout(Duration::from_millis(10))
-        .unwrap();
-    assert!(!writer.checkpoint().unwrap());
-    assert_eq!(reader.list_runs().unwrap().len(), 1);
-    verify_copy(&path, child, stop);
-    writer
-        .lock_conn()
-        .backup(MAIN_DB, backup.db_path(), NO_PROGRESS)
-        .unwrap();
-    verify_copy(&backup.db_path(), child, stop);
-    reader.lock_conn().execute_batch("ROLLBACK").unwrap();
-    assert!(writer.checkpoint().unwrap());
-    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+    drop(writer);
+    assert!(!db.checkpoint().unwrap());
+    assert!(!before.info().finished);
+    assert!(before.notes(Position(0)..Position(3)).unwrap().is_empty());
+    assert!(before.attachments("outputs").unwrap().is_empty());
+    assert!(before.attachments("final").unwrap().is_empty());
+    verify_copy(&path, parent, child, stop);
+    drop(before);
+    assert!(db.checkpoint().unwrap());
     fs::copy(&path, standalone.db_path()).unwrap();
     drop(reader);
-    drop(writer);
+    drop(db);
     drop(source);
     let before = fs::read(standalone.db_path()).unwrap();
-    verify_copy(&standalone.db_path(), child, stop);
+    verify_copy(&standalone.db_path(), parent, child, stop);
     assert_eq!(fs::read(standalone.db_path()).unwrap(), before);
     assert_eq!(fs::read_dir(&standalone.0).unwrap().count(), 1);
 }
@@ -1201,10 +1269,12 @@ fn wal_reader_pins_committed_snapshot_backup_works_then_truncate_retries() {
 fn process_exit_before_checkpoint_recovers_from_wal() {
     const CHILD_PATH: &str = "RUNVIL_JOURNAL_TEST_EXIT_BEFORE_CHECKPOINT";
     if let Some(path) = env::var_os(CHILD_PATH) {
-        let mut db = Db::open(Path::new(&path)).unwrap();
-        let run = start(&mut db, &manifest(), None).unwrap();
-        write(&mut db, run, "0", "saved", "committed");
-        db.end(run, "completed", "ok", None).unwrap();
+        let db = Db::open(Path::new(&path)).unwrap();
+        let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+        write(&mut writer, 0, "0", "saved", "committed");
+        writer
+            .end_archive("completed", "ok", None, &[], None)
+            .unwrap();
         // Leave SQLite open until the isolated test process exits, so the
         // normal last-connection close cannot checkpoint on our behalf.
         std::mem::forget(db);
@@ -1222,13 +1292,15 @@ fn process_exit_before_checkpoint_recovers_from_wal() {
         .unwrap();
     assert!(status.success());
     assert!(fs::metadata(dir.0.join("journal.db-wal")).unwrap().len() > 0);
-    let mut writer = Db::open_existing(&path).unwrap().unwrap();
-    assert_eq!(writer.run_info(1).unwrap().status, RunStatus::Completed);
+    let db = Db::open_existing(&path).unwrap().unwrap();
+    let runs = db.list_runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Completed);
     assert_eq!(
-        writer.outputs(1).unwrap().unwrap().stores["0"]["saved"],
+        db.outputs(runs[0].id.get()).unwrap().unwrap().stores["0"]["saved"],
         b"committed"
     );
-    assert!(writer.checkpoint().unwrap());
+    assert!(db.checkpoint().unwrap());
 }
 
 #[test]

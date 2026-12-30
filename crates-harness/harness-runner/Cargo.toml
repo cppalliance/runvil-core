@@ -7,10 +7,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# Runtime-agnostic async: the effect loop's in-flight set
-# (`FuturesUnordered` of `Abortable` futures under `catch_unwind`), the
-# stop flag's `AtomicWaker`, and the race between a model listing and
-# the run's cancel.
+# Drive effects inside the run's own task, with a cap on tool calls.
+runvil-scheduler = { path = "../../crates/runvil-scheduler" }
+# Control signals, future adapters and the race between a model listing
+# and cancellation.
 futures-util.workspace = true
 # Shared model, tool, streaming, and error types.
 runvil-context.workspace = true

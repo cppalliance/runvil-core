@@ -74,9 +74,10 @@ pub mod harness {
     //! a timer, recorder, and broker. For prompts that run without a model,
     //! use [`runvil_context::OfflineBroker`].
     //!
-    //! The recorder receives every effect, answer, and event, each stop
-    //! the loop acts on, and the final result. [`MemoryRecorder`] keeps
-    //! these in memory.
+    //! [`RunRecorder`] receives borrowed records for effects, answers and events,
+    //! each stop the loop acts on, and the final result. [`MemoryRecorder`] keeps
+    //! these in memory. Recording and [`RunHistory::prepared`] run synchronously
+    //! on the thread driving the Harness. The Host chooses that thread.
     //! The loop hands the recorder the note of each stop through
     //! `RunRecorder::record_stop` as a [`StopAt`], whose [`StopCheck`]
     //! says where the loop acted, and a Host that resumes a run passes the
@@ -90,8 +91,10 @@ pub mod harness {
     //! Use [`crate::RunSetup::observe`] to display accepted records and borrowed
     //! events, with [`DiscardRecorder`] when the Host needs only notifications.
     //! [`CancelAt`] counts completed checks, including zero, separately from stops.
-    //! With [`BrokerSource::Deferred`], the Harness asks [`LiveServices`]
-    //! for the saved model's broker only when a round needs live inference.
+    //! With [`BrokerSource::Deferred`], the Harness prepares one broker and
+    //! catalog after replay, before dispatching live model work. Runs that
+    //! only replay or use local tools skip discovery. A setup failure ends
+    //! the run before inference and appears in [`crate::RunReport::result`].
     //! A streaming broker sends [`runvil_types::StreamEvent`] previews to the
     //! [`runvil_types::StreamEventSink`] passed to [`runvil_context::InferenceBroker::infer`].
     //! A Host that sets [`crate::RunSetup::streaming`] receives each displayable

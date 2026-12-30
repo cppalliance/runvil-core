@@ -24,9 +24,9 @@ The workspace is grouped into five flat top-level directories with directory-sco
 |---|---|
 | `crates-host/` (`runvil-host`, `host-plugins`, `host-plugin-loader`, `host-resources`, `host-providers`, `host-client`, `host-keys`, `host-mcp-registry`) | Engine-independent Host services behind the `runvil-host` facade: `PluginSet` installation, `AttachedPlugins` and `PluginRun` scopes, `Client` and `Model` for Anthropic, Google Gemini, and OpenAI-compatible endpoints, `Broker`, `KeyStore`, `RegistryClient`, `provide_web_search`, and `vfs` / `plugin` re-exports. |
 | `crates-engine/` (`runvil-engine`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine`. |
-| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [SQLite prompt recording and replay](crates-harness/runvil-harness-journal/README.md). A prompt Host imports `runvil-harness`. The journal adapter uses Tokio. |
+| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [prompt recording and replay](crates-harness/runvil-harness-journal/README.md). Recording runs synchronously on the thread polling the Harness. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `journal-storage`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, [independent Host journal](crates/runvil-journal/README.md), internal SQLite mechanics, the `lexical` Plugin and workspace structural checks. |
+| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-journal`, `runvil-scheduler`, `plugin-lexical`, `build-xtask`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, [memory and SQLite journals](crates/runvil-journal/README.md), [keyed future scheduling](crates/runvil-scheduler/README.md), the `lexical` Plugin and workspace structural checks. |
 
 ## Using `runvil-host` in an application
 
@@ -80,7 +80,9 @@ let report = Harness::new(host, prompt, setup).run().await?;
 let text = report.result?;
 ```
 
-`run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_context::OfflineBroker)`. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` postpones broker lookup until live work needs a model; see [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+`run().await?` checks the prompt version and whether the recorder and history accepted the run. `report.result?` checks how the run ended, including model setup failures and cancellation. For multiple models and roles, pass a configured `runvil_host::client::Broker`. For offline work, pass `Arc::new(runvil_context::OfflineBroker)`.
+
+To continue an interrupted prompt, fork the recording into a child. When `session.replay_ready()?` is true, `session.setup_deferred(services, Arc::new(tokio::time::sleep))?` lets the Harness verify the prefix offline and prepare the broker only if live work needs a model. See [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 All installed Plugins follow [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), pinned here as `runvil-plugin-sys`. Because `runvil-plugin-sys` sets `links`, a Host or Plugin crate that also names `runvil-plugin-sdk` pins that same commit.
 

@@ -177,7 +177,7 @@ async fn observed_answers_rebuild_once_per_fork_and_never_replace_a_read() {
         let setup = session.setup(CountingBroker::new().0, Arc::new(FixedTimer));
         Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup).run()
     };
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let first = run(&journal.start(echo_launch(""))).await.unwrap();
     assert_eq!(first.result.unwrap(), "A-0|AB-1");
     assert!(counts.restored.lock().unwrap().is_empty());
@@ -194,7 +194,6 @@ async fn observed_answers_rebuild_once_per_fork_and_never_replace_a_read() {
                 },
                 None,
             )
-            .await
             .unwrap();
         let result = run(&session).await;
         if fail == 0 {
@@ -213,7 +212,7 @@ async fn observed_answers_rebuild_once_per_fork_and_never_replace_a_read() {
     // The journal refuses a cut between B's request and its answer.
     // Cut just before B so only the two earlier writes are observed.
     counts.fail.store(0, Ordering::SeqCst);
-    let records = journal.records(first.run_id).await.unwrap();
+    let records = journal.records(first.run_id).unwrap();
     let cut = records
         .iter()
         .enumerate()
@@ -222,14 +221,11 @@ async fn observed_answers_rebuild_once_per_fork_and_never_replace_a_read() {
         .unwrap()
         .0;
     assert!(matches!(
-        journal
-            .fork(first.run_id, ForkPoint::Record(cut + 1), None)
-            .await,
+        journal.fork(first.run_id, ForkPoint::Record(cut + 1), None),
         Err(JournalError::ForkPointNotFound { .. })
     ));
     let session = journal
         .fork(first.run_id, ForkPoint::Record(cut), None)
-        .await
         .unwrap();
     assert_eq!(session.replayed_prefix_len(), cut);
     let child = run(&session).await.unwrap();
@@ -270,7 +266,7 @@ return tostring(ok)
             .max_tool_calls_in_flight(std::num::NonZeroUsize::MIN);
         Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup)
     };
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let session = journal.start(echo_launch(""));
     session.set_observer(counts.clone());
     let first = harness(&session);
@@ -287,7 +283,7 @@ return tostring(ok)
     .await
     .unwrap();
     assert_eq!(report.result.unwrap(), "-0");
-    let records = journal.records(report.run_id).await.unwrap();
+    let records = journal.records(report.run_id).unwrap();
     let drops: Vec<_> = records
         .iter()
         .enumerate()
@@ -302,7 +298,6 @@ return tostring(ok)
     let cut = drops[1] + 1;
     let fork = journal
         .fork(report.run_id, ForkPoint::Record(cut), None)
-        .await
         .unwrap();
     let child = timeout(Duration::from_secs(10), harness(&fork).run())
         .await
@@ -314,7 +309,7 @@ return tostring(ok)
     assert_eq!(observed, ["one", "two"]);
     assert_eq!(counts.writes.load(Ordering::SeqCst), 1);
     assert_eq!(
-        journal.records(child.run_id).await.unwrap()[..cut],
+        journal.records(child.run_id).unwrap()[..cut],
         records[..cut]
     );
 }

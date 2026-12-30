@@ -99,7 +99,7 @@ impl LiveServices for Resolver {
     fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            // Let parallel rounds join the pending lookup.
+            // Exercise the asynchronous preparation boundary before dispatch.
             tokio::task::yield_now().await;
             if self.refuse {
                 return Err(Error::unavailable());
@@ -159,7 +159,7 @@ impl InferenceBroker for SharedBroker {
 
 #[tokio::test]
 async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_models() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
     assert!(
         journal
@@ -192,7 +192,7 @@ async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_mo
 
 #[tokio::test]
 async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_precedence() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
     let session = journal.start(Launch {
         model: Some("alternate".into()),
@@ -202,7 +202,7 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
     assert_eq!(setup.selected_model, Some(id(PRO)));
     let report = roles(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
-    let saved = journal.run_info(report.run_id).await.unwrap();
+    let saved = journal.run_info(report.run_id).unwrap();
     assert_eq!(saved.launch.model.as_deref(), Some("alternate"));
 
     let ordinary = || {
@@ -239,7 +239,7 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
 
 #[tokio::test]
 async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_replay_offline() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
     let alternate = ModelId::new("test", "alternate").unwrap();
     for (explicit, selected, expected) in [
@@ -259,7 +259,6 @@ async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_re
         assert_eq!(report.result.unwrap(), text);
         let fork = journal
             .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let offline = Resolver::new(&broker, true);
         let setup = fork
@@ -275,14 +274,14 @@ async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_re
 
 #[tokio::test]
 async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let parent = journal.start(launch());
     let setup = parent
         .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
         .max_tool_calls_in_flight(NonZeroUsize::MIN);
     let report = roles(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
-    let saved = journal.manifest(report.run_id).await.unwrap().unwrap();
+    let saved = journal.manifest(report.run_id).unwrap().unwrap();
     assert!(saved.get("models").is_none());
     assert!(saved["config"].get("selected_model").is_none());
     assert!(saved["config"].get("role_models").is_none());
@@ -304,7 +303,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
             .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .unwrap()
     };
-    let mismatched = fork().await.unwrap();
+    let mismatched = fork().unwrap();
     let error = roles(setup(&mismatched).args(r#"{"changed":true}"#))
         .run()
         .await
@@ -319,7 +318,6 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
     let full = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let ready = full.setup(live.clone(), Arc::new(FixedTimer));
     assert_eq!(ready.selected_model, Some(id(FLASH)));
@@ -329,7 +327,6 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     );
     let full = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     assert_eq!(
         roles(setup(&full)).run().await.unwrap().result.unwrap(),
@@ -339,45 +336,60 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
         ROLES.replace("'draft'", "'changed'"),
         ROLES.replace("infer('draft')", "infer(models.get('strong'), 'draft')"),
     ] {
-        let divergent = fork().await.unwrap();
+        let divergent = fork().unwrap();
         let error = program("roles.md", &edited, setup(&divergent))
             .run()
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::RecorderFailed);
         assert!(error.message.contains("replay diverged"), "{error}");
-        assert!(!divergent.replayed().await);
+        let child = journal.run_info(divergent.run_id().unwrap()).unwrap();
+        assert_eq!((child.record_count, child.replayed_records), (0, 0));
     }
     assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
     assert_eq!(live.selections.load(Ordering::SeqCst), 1);
     assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
     assert!(live.calls.lock().unwrap().is_empty());
 
-    let refused = fork().await.unwrap();
+    let refused = fork().unwrap();
     let refusal = Resolver::new(&live, true);
     let options = refused
         .setup_deferred(refusal.clone(), Arc::new(FixedTimer))
         .unwrap();
     let failed = roles(options).run().await.unwrap();
-    assert!(failed.result.is_err());
+    let failure = failed.result.unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Unavailable);
+    let info = journal.run_info(failed.run_id).unwrap();
+    assert_eq!(info.status, runvil_harness_journal::RunStatus::Failed);
+    assert_eq!(info.result, Some(failure.located_message()));
     assert_eq!(refusal.lookups.load(Ordering::SeqCst), 1);
     assert_eq!(live.selections.load(Ordering::SeqCst), 1);
     assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
     assert!(live.calls.lock().unwrap().is_empty());
-    assert!(
+    // The inherited round stays intact. Setup fails before a live attempt,
+    // so the child closes the new request with a drop, not a provider error.
+    let rows = journal.stored_records(failed.run_id).unwrap();
+    let live_rows = &rows[refused.replayed_prefix_len()..];
+    let [.., request, answer] = live_rows else {
+        panic!("missing live request")
+    };
+    assert_eq!(request.record.kind, RecordKind::Effect);
+    assert!(request.record.payload.get("Chat").is_some());
+    assert_eq!(answer.record.kind, RecordKind::Answer);
+    assert_eq!(answer.record.effect_id, request.record.effect_id);
+    assert_eq!(answer.record.payload, "Dropped");
+    assert_eq!(
         journal
-            .stored_records(failed.run_id)
-            .await
+            .usage_report(failed.run_id, None, None)
             .unwrap()
-            .iter()
-            .any(|row| row.record.payload.pointer("/Chat/Err").is_some()
-                && row.answer.as_ref().unwrap()["Err"]["code"] == ErrorCode::Unavailable.tag())
+            .live_calls,
+        0
     );
 
-    let child = fork().await.unwrap();
+    let child = fork().unwrap();
     let continued = roles(setup(&child).has_user(true)).run().await.unwrap();
     assert_eq!(continued.result.unwrap(), format!("{PRO}:{PRO}"));
-    let copy = journal.manifest(continued.run_id).await.unwrap().unwrap();
+    let copy = journal.manifest(continued.run_id).unwrap().unwrap();
     assert_eq!(copy["config"], saved["config"]);
     assert!(copy.get("models").is_none());
     assert_eq!(live.selections.load(Ordering::SeqCst), 2);
@@ -386,7 +398,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     assert_eq!(*live.calls.lock().unwrap(), [id(PRO)]);
 
     let alternate = ModelId::new("test", "alternate").unwrap();
-    let child = fork().await.unwrap();
+    let child = fork().unwrap();
     let selected = setup(&child).selected_model(alternate.clone());
     let default_check = ROLES.replace("models.get('fast'), ", "");
     let continued = program("roles.md", &default_check, selected)
@@ -395,7 +407,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
         .unwrap();
     assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
 
-    let child = fork().await.unwrap();
+    let child = fork().unwrap();
     let explicit = setup(&child).role_models(BTreeMap::from([
         (ModelRole::Fast, alternate.clone()),
         (ModelRole::Strong, id("missing")),
@@ -411,7 +423,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     );
 
     for (replace, expected) in [(false, PRO), (true, FLASH)] {
-        let child = fork().await.unwrap();
+        let child = fork().unwrap();
         let mut options = setup(&child).role_model(ModelRole::Strong, id("missing"));
         if replace {
             options = options.role_models(BTreeMap::new());
@@ -422,7 +434,6 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
     let zero = journal
         .fork(report.run_id, ForkPoint::Record(0), None)
-        .await
         .unwrap();
     assert!(!zero.replay_ready().unwrap());
     assert!(
@@ -442,7 +453,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
 #[tokio::test]
 async fn lua_replays_recorded_catalog_and_reads_current_catalog_after_fork() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let source = "---\nname: roles\ndescription: Use the first local model\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
         var.count = #models.available()\n\
@@ -472,7 +483,6 @@ async fn lua_replays_recorded_catalog_and_reads_current_catalog_after_fork() {
                 },
                 None,
             )
-            .await
             .unwrap();
         let broker = SharedBroker::new(FLASH, PRO);
         let mut services = Resolver::new(&broker, !available);
@@ -597,7 +607,7 @@ async fn failed_changes_keep_the_selection_and_issue_no_effects() {
            local ok, err = pcall(models.use, review, { thinking = false })\n\
            assert(not ok)\n\
            return err.reason .. ':' .. models.current().effort\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
@@ -605,7 +615,7 @@ async fn failed_changes_keep_the_selection_and_issue_no_effects() {
     let report = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "requirement_conflict:high");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
-    let records = journal.stored_records(report.run_id).await.unwrap();
+    let records = journal.stored_records(report.run_id).unwrap();
     assert!(records.iter().all(|row| {
         row.record.kind != RecordKind::Effect || row.record.payload.get("Models").is_some()
     }));
@@ -618,7 +628,7 @@ async fn authored_tool_exchanges_are_rejected_before_recording_chat() {
            local ok = pcall(function() context:assistant('', { { id = 'c1', name = 'read', arguments = { path = 'a' } } }) end)
            assert(not ok and context.tool == nil)
            return 'rejected'\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
@@ -626,7 +636,7 @@ async fn authored_tool_exchanges_are_rejected_before_recording_chat() {
     let report = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "rejected");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
-    let records = journal.stored_records(report.run_id).await.unwrap();
+    let records = journal.stored_records(report.run_id).unwrap();
     assert!(
         records
             .iter()
@@ -649,7 +659,7 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
     }
     .host("roles.md", &source);
     let prompt = host.parse("roles.md").unwrap();
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     for (support, expected, chats) in [
         (
             ModelControlSupport::WithoutThinking,
@@ -669,7 +679,7 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
             .unwrap();
         assert_eq!(report.result.unwrap(), expected);
         assert_eq!(broker.dispatched.load(Ordering::SeqCst), chats);
-        let records = journal.stored_records(report.run_id).await.unwrap();
+        let records = journal.stored_records(report.run_id).unwrap();
         let details: Vec<_> = records
             .iter()
             .filter(|row| {
@@ -692,7 +702,7 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
 #[tokio::test]
 async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_level() {
     let source = REVIEW_HEADER.to_owned() + REVIEW;
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
@@ -700,7 +710,7 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
     let parent = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "high:512");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 2);
-    let records = journal.stored_records(parent.run_id).await.unwrap();
+    let records = journal.stored_records(parent.run_id).unwrap();
     let bindings: Vec<_> = records
         .iter()
         .filter_map(|row| row.answer.as_ref()?.pointer("/Chat/binding"))
@@ -735,7 +745,7 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         source.replace("'highest'", "'high'"),
         source.replace("models:\n  default:\n    thinking: true\n", ""),
     ] {
-        let child = prefix().await.unwrap();
+        let child = prefix().unwrap();
         let setup = child
             .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .unwrap();
@@ -750,18 +760,14 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
     let changed = ProfileBroker::new(1024);
     let full = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let setup = full.setup(changed.clone(), Arc::new(FixedTimer));
     let replayed = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(replayed.result.unwrap(), "high:512");
-    assert_eq!(
-        journal.stored_records(replayed.run_id).await.unwrap(),
-        records
-    );
+    assert_eq!(journal.stored_records(replayed.run_id).unwrap(), records);
     assert_eq!(changed.catalogs.load(Ordering::SeqCst), 0);
     assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
-    let child = prefix().await.unwrap();
+    let child = prefix().unwrap();
     let setup = child.setup(changed.clone(), Arc::new(FixedTimer));
     let continued = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(continued.result.unwrap(), "high:512");
@@ -778,7 +784,6 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         .unwrap();
     let pending = journal
         .fork(parent.run_id, ForkPoint::Record(cut), None)
-        .await
         .unwrap();
     let mut incompatible = ProfileBroker::new(1024);
     Arc::get_mut(&mut incompatible).unwrap().info.thinking = Some(ThinkingSupport::Never);
@@ -786,14 +791,17 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
     let failed = program("roles.md", &source, setup).run().await.unwrap();
     let failure = failed.result.unwrap_err();
     assert_eq!(failure.facts[&ErrorFact::Reason], "requirement_conflict");
-    assert!(pending.replayed().await);
+    assert_eq!(
+        journal.run_info(failed.run_id).unwrap().replayed_records,
+        u64::try_from(cut).unwrap()
+    );
     assert_eq!(incompatible.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(incompatible.dispatched.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let source = "---\nname: roles\ndescription: Concurrent lookups\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
         ## Check\n\n```lua\nlocal r = tasks.fanout('../Worker', {'a', 'b'})\nreturn r[1].text .. ':' .. r[2].text\n```\n\n\
@@ -813,7 +821,6 @@ async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
             },
             None,
         )
-        .await
         .unwrap();
     let broker = SharedBroker::new(FLASH, PRO);
     let resolver = Resolver::new(&broker, false);
@@ -836,9 +843,9 @@ async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
 
 #[tokio::test]
 async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_prefix() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let first = journal.start(launch());
-    assert!(first.replayed().await);
+    assert!(!first.replaying());
     assert!(first.run_id().is_none());
     let mut original = SharedBroker::new(PRO, FLASH);
     let paused = Arc::new(tokio::sync::Notify::new());
@@ -852,71 +859,62 @@ async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_p
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(original.catalogs.load(Ordering::SeqCst), 0);
 
-    let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
-    assert!(resume.replayed().await);
-    assert!(!resume.replay_ready().unwrap());
+    let parent = journal.run_info(first.run_id().unwrap()).unwrap();
+    assert_eq!(parent.record_count, 0);
+    let fork = journal
+        .fork(parent.id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    assert!(!fork.replay_ready().unwrap());
     let live = SharedBroker::new(FLASH, PRO);
     assert!(
-        resume
-            .setup_deferred(Resolver::new(&live, false), Arc::new(FixedTimer))
+        fork.setup_deferred(Resolver::new(&live, false), Arc::new(FixedTimer))
             .is_err()
     );
-    let ready = resume.setup(live.clone(), Arc::new(FixedTimer));
-    assert_eq!(
-        roles(ready).run().await.unwrap().result.unwrap(),
-        format!("{FLASH}:{PRO}")
-    );
+    let ready = fork.setup(live.clone(), Arc::new(FixedTimer));
+    let report = roles(ready).run().await.unwrap();
+    assert_ne!(report.run_id, parent.id);
+    assert_eq!(journal.run_info(parent.id).unwrap(), parent);
+    assert_eq!(journal.unfinished().unwrap().unwrap().0, parent.id);
+    assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
     assert_eq!(live.selections.load(Ordering::SeqCst), 1);
     assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
 }
 
 #[tokio::test]
-async fn a_prepared_resume_before_record_zero_uses_current_roles_even_with_a_stop() {
+async fn a_fork_at_record_zero_excludes_the_stop_and_uses_current_roles() {
     for stop in [true, false] {
-        let path = super::journal_path("before-first-record");
-        let journal = Journal::open(&path).await.unwrap();
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'interrupted'); END").unwrap();
-        let first = journal.start(launch());
+        let capture = crate::common::Capture::new();
+        let first = capture.journal().start(launch());
         let setup = first.setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
         let harness = roles(setup);
         if stop {
             harness.control().stop_round();
         }
-        assert!(
-            harness
-                .run()
-                .await
-                .unwrap_err()
-                .message
-                .contains("interrupted")
+        let parent = harness.run().await.unwrap().run_id;
+        let recording = capture.recording();
+        assert_eq!(
+            recording
+                .batches
+                .iter()
+                .map(|b| b.notes.len())
+                .sum::<usize>(),
+            usize::from(stop)
         );
-
-        db.execute_batch("DROP TRIGGER interrupt").unwrap();
-        drop(db);
-        let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
-        assert_eq!(resume.replayed_prefix_len(), 0);
-        assert_eq!(resume.replaying(), stop);
-        assert!(resume.replay_ready().unwrap());
-        if !stop {
-            assert!(resume.replayed().await);
-        }
+        let journal = recording.interrupted(0);
+        let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+        assert_eq!(fork.replayed_prefix_len(), 0);
+        assert!(!fork.replay_ready().unwrap());
         let live = SharedBroker::new(FLASH, PRO);
-        let resolver = Resolver::new(&live, false);
-        let setup = resume
-            .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
-            .unwrap();
-        assert_eq!(setup.stops.len(), usize::from(stop));
-        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
+        let setup = fork.setup(live.clone(), Arc::new(FixedTimer));
+        assert!(setup.stops.is_empty());
         let report = roles(setup).run().await.unwrap();
-        assert!(resume.replayed().await);
+        assert_ne!(report.run_id, parent);
+        assert_eq!(journal.unfinished().unwrap().unwrap().0, parent);
+        assert_eq!(journal.run_info(parent).unwrap().record_count, 0);
         assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
         assert_eq!(live.selections.load(Ordering::SeqCst), 1);
         assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
-        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
         assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
-        drop((first, resume, journal));
-        super::remove(&path);
     }
 }

@@ -1,7 +1,6 @@
 //! Match each effect using the provenance supplied by the Harness. The
 //! journal never needs to infer identity from tool arguments or durations.
 
-use std::future::pending;
 use std::sync::PoisonError;
 
 use runvil_harness::effect::{EffectAnswer, EffectId};
@@ -12,7 +11,7 @@ use runvil_harness::harness::{
 use runvil_harness::ids::Provenance;
 use runvil_harness::vfs::VfsOp;
 use runvil_harness::{Prompt, RunControl, RunSetup};
-use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, Timestamp};
+use runvil_types::{Error, InferenceRoundId, ModelBinding, Timestamp};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -23,8 +22,8 @@ impl RunHistory for Shared {
     fn refused_before_start(&self) {
         // Serialize with start_program: another setup may already own this session.
         let mut state = self.state();
-        if state.control.is_none() && !state.begun && self.completion.borrow().is_none() {
-            self.fail_replay(&mut state);
+        if state.control.is_none() && state.run.is_none() {
+            state.failed = true;
         }
     }
 
@@ -41,8 +40,8 @@ impl RunHistory for Shared {
         self.saved_packs()
     }
 
-    fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.prepare_program(run, packs))
+    fn prepared(&self, run: RunId, packs: Value) -> Result<(), Error> {
+        self.prepare_program(run, packs)
     }
 
     fn dispatched(&self, id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
@@ -54,7 +53,7 @@ impl RunHistory for Shared {
     }
 
     fn replay(&self, provenance: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
-        let state = self.state();
+        let mut state = self.state();
         let key = (provenance.task.to_string(), provenance.seq);
         let Some(&at) = state.answers.get(&key) else {
             return Ok((Replay::Live, Vec::new()));
@@ -68,10 +67,29 @@ impl RunHistory for Shared {
         let replay = if state.stopped.contains(&at) {
             Replay::Stopped
         } else {
-            Replay::Recorded {
-                at,
-                answer: history_codec::restore(row)?,
-            }
+            let answer = if row.record.payload == "Dropped" {
+                history_codec::restore(row)?
+            } else {
+                let answer = state.typed.remove(&at).ok_or_else(|| {
+                    make_recorder_error(format!("missing or reused replay answer at record {at}"))
+                })?;
+                // Only outstanding answers need both representations: the
+                // driver takes the typed value and the recorder checks it.
+                if !matches!(answer, EffectAnswer::VfsReceipt(_)) {
+                    let row = &mut state.old[at];
+                    row.record.payload = answer.record();
+                    if matches!(
+                        answer,
+                        EffectAnswer::Chat(_)
+                            | EffectAnswer::ToolCall(_)
+                            | EffectAnswer::RenderFailed(_)
+                    ) {
+                        row.answer = history_codec::answer(&answer, None)?;
+                    }
+                }
+                answer
+            };
+            Replay::Recorded { at, answer }
         };
         let mut files = Vec::new();
         if let Some(children) = state.files.get(&key) {
@@ -84,19 +102,8 @@ impl RunHistory for Shared {
         Ok((replay, files))
     }
 
-    fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let allowed = if let Some(turn) = at {
-                self.turn(turn).await;
-                !self.diverged()
-            } else {
-                self.replayed().await
-            };
-            if !allowed {
-                // The driver cancels outstanding futures on divergence.
-                pending::<()>().await;
-            }
-        })
+    fn take_inbox(&self) -> Vec<String> {
+        Shared::take_inbox(self)
     }
 
     fn cancel_at(&self, point: CancelAt, canceled: bool) -> bool {

@@ -25,12 +25,12 @@ use runvil_types::{
 use serde_json::Value;
 
 use crate::LiveServices;
-use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
+use crate::effect_loop::{CommitLog, DriveError, RunControl, SendQueue, drive};
 use crate::host::Host;
 use crate::models::{LiveModels, LocalModels};
 use crate::packs::RunPacks;
 use crate::performers::{Timer, panic_message};
-use crate::recorder::{RecordObserver, Recording, RunId, RunMeta, RunRecorder, StopAt};
+use crate::recorder::{RecordObserver, Recording, RunId, RunMeta, RunRecorder, StopAt, StopCheck};
 
 type ResolvedModels = (BTreeMap<ModelRole, ModelDescriptor>, ModelCatalog);
 
@@ -80,7 +80,7 @@ pub type HostSink = Arc<dyn Fn(InferenceRound, StreamDelta) + Send + Sync>;
 pub enum BrokerSource {
     /// A configured broker, also used to discover models on fresh runs.
     Ready(Arc<dyn InferenceBroker>),
-    /// Resolve the current broker when replay reaches live model work.
+    /// Prepare the current broker once before admitting live model work.
     /// These services also prepare live tools and renders by default.
     Deferred(Arc<dyn LiveServices>),
 }
@@ -529,7 +529,7 @@ pub struct RunReport {
 fn unrecorded(run: Option<RunId>, refusal: &DriveError) -> Error {
     let code = ErrorCode::RecorderFailed;
     let (refusal, prose) = match refusal {
-        DriveError::Recorder(refusal) => (refusal, code.prose()),
+        DriveError::Recorder(refusal) | DriveError::Diverged(refusal) => (refusal, code.prose()),
         DriveError::StopsDiffer(refusal) => (refusal, refusal.prose.as_str()),
     };
     let mut error = Error::new(code, "the run could not be recorded", prose).with_cause(refusal);
@@ -585,6 +585,9 @@ impl Harness {
     }
 
     /// Runs the prompt to its end and reports how it ended.
+    /// A broker or catalog setup failure ends the run as an error in
+    /// [`RunReport::result`], before a provider attempt. A replay or
+    /// continuation without live model work skips that preparation.
     ///
     /// # Errors
     /// A raw prompt bypassing [`Host::parse`] can fail [`Prompt::check_version`]
@@ -594,7 +597,7 @@ impl Harness {
     /// when a resumed run's stops differ from [`RunSetup::stops`]; a run
     /// its Host canceled that ends with the `canceled` error is not refused
     /// for the notes it left. Either way the code is `RecorderFailed`, and
-    /// the run is not recorded to its end. Its message holds the refusal
+    /// a stop mismatch is recorded as a failure. The message holds the refusal
     /// after `the run could not be recorded: `. The `Run` fact appears
     /// only after the recorder issues an id. History can refuse startup
     /// before the Harness even asks the recorder to begin.
@@ -639,48 +642,24 @@ impl Harness {
             .seed
             .unwrap_or_else(|| RunSeed::from_bytes(rand::random()));
         let started_at = restored_start.unwrap_or_else(|| setup.timer.now());
-        let run_id = setup
-            .recorder
-            .begin_run(RunMeta { seed, started_at })
-            .await
-            .map_err(before_start)?;
-        setup.notify(|o| o.on_run_start(run_id, &RunMeta { seed, started_at }));
+        let mut log =
+            CommitLog::begin(&setup, &RunMeta { seed, started_at }).map_err(before_start)?;
+        let run_id = log.run_id;
         let params = RunParams::new(seed, started_at);
         let recorded = |refusal: DriveError| unrecorded(Some(run_id), &refusal);
         let refused = |error| recorded(DriveError::Recorder(error));
-        let finish = async |error: Error| {
-            unreached(
-                setup.stops.first().copied(),
-                control.cancel.is_canceled() && error.is_canceled(),
-                Some(&error),
-            )
-            .map_err(recorded)?;
-            if control.cancel.is_canceled() && error.is_canceled() {
-                let point = crate::recorder::CancelAt {
-                    after: 0,
-                    checks_done: 0,
-                    at: crate::recorder::StopCheck::BeforeStep,
-                };
-                setup
-                    .recorder
-                    .record_cancel(run_id, point)
-                    .await
-                    .map_err(refused)?;
+        let initial = log.cancel_point(StopCheck::BeforeStep);
+        let mut finish = |error: Error| {
+            let canceled = control.cancel.is_canceled() && error.is_canceled();
+            log.unreached(canceled, Some(&error))
+                .map_err(|e| recorded(log.close_mismatch(e, control.sends.end())))?;
+            if canceled {
+                log.record_cancel(initial).map_err(recorded)?;
             }
-            let unread = control.sends.end();
-            if let Some(history) = &setup.history {
-                history.unread(&unread);
-            }
-            finish_run(&setup, run_id, unread, Err(error))
-                .await
-                .map_err(refused)
+            log.finish(control.sends.end(), Err(error))
+                .map_err(recorded)
         };
 
-        let initial = crate::recorder::CancelAt {
-            after: 0,
-            checks_done: 0,
-            at: crate::recorder::StopCheck::BeforeStep,
-        };
         if setup
             .history
             .as_ref()
@@ -689,15 +668,12 @@ impl Harness {
             control.cancel();
         }
         if control.cancel.is_canceled() {
-            return finish(Error::canceled()).await;
+            return finish(Error::canceled());
         }
         let (roles, live) = if saved.is_some() {
             let local = setup.local_models();
             let roles = local.resolved_roles();
-            (
-                roles,
-                LiveModels::resumed(&setup, local, control.cancel.clone()),
-            )
+            (roles, LiveModels::resumed(local))
         } else {
             let BrokerSource::Ready(broker) = &setup.broker else {
                 unreachable!("deferred readiness was checked before opening the recording");
@@ -708,8 +684,8 @@ impl Harness {
                 broker.as_ref()
             ));
             match select(control.cancel.canceled(), resolving).await {
-                Either::Left(((), _)) => return finish(Error::canceled()).await,
-                Either::Right((Err(error), _)) => return finish(error).await,
+                Either::Left(((), _)) => return finish(Error::canceled()),
+                Either::Right((Err(error), _)) => return finish(error),
                 Either::Right((Ok((roles, catalog)), _)) => {
                     let local = LocalModels::from_resolved(&roles, catalog);
                     (roles, LiveModels::fresh(Arc::clone(broker), local))
@@ -734,10 +710,10 @@ impl Harness {
         .await
         .map_err(refused)?
         else {
-            return finish(Error::canceled()).await;
+            return finish(Error::canceled());
         };
 
-        drive(run, &setup, packs, live, run_id, &control)
+        drive(run, log, packs, live, &control)
             .await
             .map_err(recorded)
     }
@@ -861,7 +837,7 @@ async fn prepare(
     };
     if let Some(history) = &setup.history {
         let manifest = packs.manifest(host.attached.plugin_set())?;
-        history.prepared(run_id, manifest).await?;
+        history.prepared(run_id, manifest)?;
         if cancel.is_canceled() {
             return Ok(None);
         }
@@ -945,25 +921,19 @@ mod startup_tests {
             Ok(Some(serde_json::json!({})))
         }
 
-        fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {
-            Box::pin(async move {
-                let meta = self.recorder.meta(run).unwrap();
-                assert_eq!(meta.seed, SEED);
-                assert_eq!(meta.started_at, Timestamp::UNIX_EPOCH);
-                assert!(self.recorder.records(run).is_empty());
-                self.prepared.set(packs).unwrap();
-                if matches!(self.reject, Some(RefuseAt::Prepared)) {
-                    return Err(Error::from_text(ErrorCode::RecorderFailed, "Pack mismatch"));
-                }
-                Ok(())
-            })
+        fn prepared(&self, run: RunId, packs: Value) -> Result<(), Error> {
+            let meta = self.recorder.meta(run).unwrap();
+            assert_eq!(meta.seed, SEED);
+            assert_eq!(meta.started_at, Timestamp::UNIX_EPOCH);
+            assert!(self.recorder.records(run).is_empty());
+            self.prepared.set(packs).unwrap();
+            if matches!(self.reject, Some(RefuseAt::Prepared)) {
+                return Err(Error::from_text(ErrorCode::RecorderFailed, "Pack mismatch"));
+            }
+            Ok(())
         }
 
         fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
-            unreachable!()
-        }
-
-        fn wait(&self, _: Option<usize>) -> BoxFuture<'_, ()> {
             unreachable!()
         }
 

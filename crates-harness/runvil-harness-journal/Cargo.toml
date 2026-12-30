@@ -8,18 +8,17 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-journal-storage = { path = "../../crates/journal-storage" }
+runvil-journal = { path = "../../crates/runvil-journal" }
 runvil-harness.workspace = true
 runvil-context.workspace = true
 runvil-types.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 axum.workspace = true
+tempfile.workspace = true
 runvil-host.workspace = true
 runvil-plugin-sdk.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }

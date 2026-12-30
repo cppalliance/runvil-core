@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use runvil_types::{BoxFuture, Error, ErrorCode};
+use runvil_types::{Error, ErrorCode};
 use serde_json::json;
 
 use crate::support::{
@@ -310,23 +310,17 @@ async fn a_refused_recorder_write_returns_the_recorder_error_and_aborts_the_park
 struct EndedOnBegin(Arc<MemoryRecorder>);
 
 impl RunRecorder for EndedOnBegin {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
-        Box::pin(async move {
-            let run_id = self.0.begin_run(meta).await?;
-            self.0.end_run(run_id, Err(Error::canceled())).await?;
-            Ok(run_id)
-        })
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
+        let run_id = self.0.begin_run(meta)?;
+        self.0.end_run(run_id, Err(Error::canceled()))?;
+        Ok(run_id)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         self.0.append(run, record)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.0.end_run(run, result)
     }
 }

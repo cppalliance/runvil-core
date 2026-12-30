@@ -1,20 +1,21 @@
-use runvil_harness::harness::RunRecorder;
 use std::env;
 use std::fs;
-use std::path::Path;
 use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use runvil_context::OfflineBroker;
-use runvil_harness::harness::{Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer};
+use runvil_harness::harness::{
+    Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
+};
 use runvil_harness::{PromptFinder, RunSeed};
+use runvil_journal::{Origin, Position, Prefix};
 use runvil_types::{BoxFuture, Timestamp};
 use serde_json::{Value, json};
 
 use super::{ForkPoint, Journal, Launch, lineage, replay};
-use crate::db::{Db, Stored};
+use crate::db::{Db, DbWriter, RunRow, Stored};
 use crate::debug::SafePause;
 use crate::error::JournalError;
 use crate::inspect::RunStatus;
@@ -48,15 +49,32 @@ fn setup() -> Value {
     })
 }
 
-fn begin(db: &mut Db) -> i64 {
+fn begin(db: &Db) -> DbWriter {
     db.begin_archive(
         &launch(),
         RunSeed::from_bytes([1; 32]),
         Timestamp::from_unix_millis(10),
-        None,
+        Origin::Root,
         &setup(),
     )
     .unwrap()
+}
+
+fn empty_row() -> RunRow {
+    RunRow {
+        id: 1,
+        started_at: Timestamp::UNIX_EPOCH,
+        paused_at_seq: None,
+        seed: RunSeed::from_bytes([1; 32]),
+    }
+}
+
+fn fork_origin(db: &Db, parent: i64, count: u64) -> Origin {
+    Origin::Fork(Prefix {
+        parent: parent.try_into().unwrap(),
+        end: Position(count),
+        revision: db.view(parent).unwrap().info().revision.clone(),
+    })
 }
 
 fn effect(id: u32, payload: Value) -> Stored {
@@ -84,16 +102,31 @@ fn timer(id: u32) -> Stored {
     stored
 }
 
-fn append(db: &mut Db, run: i64, records: &[Stored]) {
+fn append(writer: &mut DbWriter, records: &[Stored]) {
     for (index, stored) in records.iter().enumerate() {
-        db.append(
-            run,
-            u64::try_from(index).unwrap(),
-            &stored.record,
-            stored.answer.as_ref(),
-        )
-        .unwrap();
+        writer
+            .append(
+                u64::try_from(index).unwrap(),
+                &stored.record,
+                stored.answer.as_ref(),
+            )
+            .unwrap();
     }
+}
+
+fn interrupted(db: &Db, records: &[Stored]) -> RunId {
+    let mut writer = begin(db);
+    append(&mut writer, records);
+    RunId::from_raw(writer.id())
+}
+
+fn finished(db: &Db, records: &[Stored], status: &str, pause: Option<usize>) -> RunId {
+    let mut writer = begin(db);
+    append(&mut writer, records);
+    writer
+        .end_archive(status, "result", pause, &[], None)
+        .unwrap();
+    RunId::from_raw(writer.id())
 }
 
 fn calls() -> Vec<Stored> {
@@ -115,31 +148,27 @@ fn calls() -> Vec<Stored> {
 
 #[test]
 fn live_and_historical_cuts_wait_for_every_tool_but_not_for_inference() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let id = begin(&mut db);
-    let row = db.run(id).unwrap();
+    let row = empty_row();
     let records = calls();
     let mut pause = SafePause::default();
     for (index, stored) in records.iter().enumerate() {
         let cut = index + 1;
         let allowed = cut == 1 || cut == records.len();
         assert_eq!(pause.observe(&stored.record), allowed);
-        let result = replay::validate_cut(&row, &records, &[], Some(cut));
+        let result = replay::validate_cut(&row, &records, &[], cut);
         if allowed {
             result.unwrap();
         } else {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("nearest safe positions: 1 and 7"), "{error}");
-            assert!(replay::validate_cut(&row, &records[..cut], &[], None).is_err());
+            assert!(replay::validate_cut(&row, &records[..cut], &[], cut).is_err());
         }
     }
 }
 
 #[test]
 fn a_missing_or_uncertain_child_cannot_be_repaired_by_a_parent_answer() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let id = begin(&mut db);
-    let row = db.run(id).unwrap();
+    let row = empty_row();
     for case in 0..6 {
         let mut records = calls();
         match case {
@@ -152,16 +181,14 @@ fn a_missing_or_uncertain_child_cannot_be_repaired_by_a_parent_answer() {
                 records.remove(4);
             }
         }
-        let error = replay::validate_cut(&row, &records, &[], None).unwrap_err();
+        let error = replay::validate_cut(&row, &records, &[], records.len()).unwrap_err();
         assert!(error.to_string().contains("nearest safe position: 1"));
     }
 }
 
 #[test]
 fn a_stop_can_be_excluded_or_replayed_whole() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let id = begin(&mut db);
-    let row = db.run(id).unwrap();
+    let row = empty_row();
     let records = [
         effect(1, json!({"Chat":{}})),
         effect(2, json!({"Chat":{}})),
@@ -174,89 +201,68 @@ fn a_stop_can_be_excluded_or_replayed_whole() {
         at: StopCheck::Waiting,
         reached: 2,
     }];
-    replay::validate_cut(&row, &records, &stops, Some(2)).unwrap();
-    replay::validate_cut(&row, &records, &stops, None).unwrap();
-    assert!(replay::validate_cut(&row, &records, &[], Some(3)).is_err());
-    let error = replay::validate_cut(&row, &records, &stops, Some(3)).unwrap_err();
+    replay::validate_cut(&row, &records, &stops, 2).unwrap();
+    replay::validate_cut(&row, &records, &stops, records.len()).unwrap();
+    assert!(replay::validate_cut(&row, &records, &[], 3).is_err());
+    let error = replay::validate_cut(&row, &records, &stops, 3).unwrap_err();
     assert!(
         error
             .to_string()
             .contains("nearest safe positions: 2 and 4")
     );
-    for end in [2, 3] {
-        assert!(replay::validate_cut(&row, &records[..end], &stops, None).is_err());
-    }
+    // An interruption right after the stop can still fork before the
+    // note. After one drop the group has started and must finish.
+    replay::validate_cut(&row, &records[..2], &stops, 2).unwrap();
+    assert!(replay::validate_cut(&row, &records[..3], &stops, 3).is_err());
 }
 
-#[tokio::test]
-async fn only_a_completed_end_requires_answers_to_every_timer() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn only_a_completed_end_requires_answers_to_every_timer() {
+    let journal = Journal::from_db(Db::memory());
     let records = [
         timer(1),
         timer(2),
         answer(2, json!("Timer")),
         answer(1, json!("Timer")),
     ];
-    let (intact, truncated) = {
-        let mut db = journal.writer.lock().await;
-        let mut record = |rows: &[Stored]| {
-            let id = begin(&mut db);
-            append(&mut db, id, rows);
-            db.end(id, "completed", "ok", None).unwrap();
-            RunId::from_raw(id)
-        };
-        (record(&records), record(&records[..3]))
-    };
+    let intact = finished(&journal.db, &records, "completed", None);
+    let truncated = finished(&journal.db, &records[..3], "completed", None);
     for cut in 0..=records.len() {
-        let fork = journal
-            .fork(intact, ForkPoint::Record(cut), None)
-            .await
-            .unwrap();
+        let fork = journal.fork(intact, ForkPoint::Record(cut), None).unwrap();
         assert_eq!(fork.replayed_prefix_len(), cut);
     }
-    let pending = journal
-        .fork(truncated, ForkPoint::Record(1), None)
-        .await
-        .unwrap();
+    let pending = journal.fork(truncated, ForkPoint::Record(1), None).unwrap();
     assert_eq!(pending.replayed_prefix_len(), 1);
     for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(3)] {
-        let error = journal.fork(truncated, point, None).await.unwrap_err();
+        let error = journal.fork(truncated, point, None).unwrap_err();
         assert!(
             matches!(error, JournalError::Corrupt(ref text) if text.contains("missing an answer"))
         );
     }
-    assert_eq!(journal.runs().await.unwrap().len(), 2);
+    assert_eq!(journal.runs().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn pauses_cancellation_and_interrupted_rounds_allow_pending_retriable_work() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let (paused, canceled, interrupted) = {
-        let mut db = journal.writer.lock().await;
-        let paused = begin(&mut db);
-        append(&mut db, paused, &[timer(1), answer(1, json!("Dropped"))]);
-        db.end(paused, "paused", "pause", Some(1)).unwrap();
-        let canceled = begin(&mut db);
-        append(&mut db, canceled, &[timer(1)]);
-        db.end(canceled, "canceled", "cancel", None).unwrap();
-        let interrupted = begin(&mut db);
-        append(&mut db, interrupted, &[effect(1, json!({"Chat":{}}))]);
-        (paused, canceled, interrupted)
-    };
-    for id in [paused, canceled] {
-        let fork = journal
-            .fork(RunId::from_raw(id), ForkPoint::PauseOrEnd, None)
-            .await
-            .unwrap();
+#[test]
+fn pauses_cancellation_and_interrupted_rounds_allow_pending_retriable_work() {
+    let journal = Journal::from_db(Db::memory());
+    let paused = finished(
+        &journal.db,
+        &[timer(1), answer(1, json!("Dropped"))],
+        "paused",
+        Some(1),
+    );
+    let canceled = finished(&journal.db, &[timer(1)], "canceled", None);
+    let pending = interrupted(&journal.db, &[effect(1, json!({"Chat":{}}))]);
+    for id in [paused, canceled, pending] {
+        let fork = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
         assert_eq!(fork.replayed_prefix_len(), 1);
+        assert!(fork.replaying());
     }
-    let resume = journal.resume(RunId::from_raw(interrupted)).await.unwrap();
-    assert_eq!(resume.replayed_prefix_len(), 1);
+    assert_eq!(journal.unfinished().unwrap(), Some((pending, launch())));
 }
 
-#[tokio::test]
-async fn malformed_pairings_fail_before_creating_a_session() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn malformed_pairings_fail_before_creating_a_session() {
     let tick = || answer(1, json!("Timer"));
     let mut wrong_task = tick();
     wrong_task.record.task_id = "0.1".to_owned();
@@ -281,23 +287,16 @@ async fn malformed_pairings_fail_before_creating_a_session() {
             answer(1, json!({"Chat":{"Ok":{}}})),
         ],
     ] {
-        let run = {
-            let mut db = journal.writer.lock().await;
-            let id = begin(&mut db);
-            append(&mut db, id, &rows);
-            RunId::from_raw(id)
-        };
-        assert!(
-            matches!(journal.resume(run).await, Err(JournalError::Corrupt(_))),
-            "{rows:?}"
-        );
+        let journal = Journal::from_db(Db::memory());
+        let run = interrupted(&journal.db, &rows);
         assert!(
             matches!(
-                journal.fork(run, ForkPoint::PauseOrEnd, None).await,
+                journal.fork(run, ForkPoint::PauseOrEnd, None),
                 Err(JournalError::Corrupt(_))
             ),
             "{rows:?}"
         );
+        assert_eq!(journal.runs().unwrap().len(), 1);
     }
 }
 
@@ -354,45 +353,43 @@ fn a_nonempty_prefix_requires_complete_configuration_and_packs() {
     replay::validate_setup(1, Some(&saved), false).unwrap();
 }
 
-#[tokio::test]
-async fn an_interrupted_comparison_cannot_become_a_fresh_run() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn an_interrupted_comparison_cannot_become_a_fresh_run() {
+    let journal = Journal::from_db(Db::memory());
+    let parent = interrupted(&journal.db, &[timer(1), timer(2)]);
     let child = {
-        let mut db = journal.writer.lock().await;
-        let parent = begin(&mut db);
-        let mut manifest = setup();
-        manifest["actual_cutoff"] = json!(2);
-        RunId::from_raw(
-            db.begin_archive(
+        let manifest = lineage::for_fork(Some(setup()), ForkPoint::PauseOrEnd, 2);
+        let writer = journal
+            .db
+            .begin_archive(
                 &launch(),
                 RunSeed::from_bytes([1; 32]),
                 Timestamp::UNIX_EPOCH,
-                Some(parent),
+                fork_origin(&journal.db, parent.get(), 2),
                 &manifest,
             )
-            .unwrap(),
-        )
+            .unwrap();
+        RunId::from_raw(writer.id())
     };
-    assert!(journal.records(child).await.unwrap().is_empty());
-    assert!(journal.resume(child).await.is_err());
-    assert!(
-        journal
-            .fork(child, ForkPoint::Record(0), None)
-            .await
-            .is_err()
-    );
-    journal.abandon(child, "interrupted").await.unwrap();
-    assert!(
-        journal
-            .fork(child, ForkPoint::PauseOrEnd, None)
-            .await
-            .is_err()
-    );
+    assert_ne!(child, parent);
+    assert!(journal.records(child).unwrap().is_empty());
+    assert!(journal.fork(child, ForkPoint::PauseOrEnd, None).is_err());
+    assert!(journal.fork(child, ForkPoint::Record(0), None).is_err());
+    assert!(matches!(
+        journal.abandon_if_only(parent, "ambiguous"),
+        Err(JournalError::Ambiguous(ids)) if ids == [parent.get(), child.get()]
+    ));
+    journal.abandon(child, "interrupted").unwrap();
+    assert!(journal.fork(child, ForkPoint::PauseOrEnd, None).is_err());
+    assert_eq!(journal.unfinished().unwrap(), Some((parent, launch())));
+    assert_eq!(journal.records(parent).unwrap().len(), 2);
+    journal.abandon_if_only(parent, "interrupted").unwrap();
+    assert_eq!(journal.unfinished().unwrap(), None);
 }
 
-#[tokio::test]
-async fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
+    let journal = Journal::from_db(Db::memory());
     let stop = StopAt {
         after: 0,
         check: 1,
@@ -404,109 +401,109 @@ async fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
         "after":stop.after,"checks_done":stop.check,"at":stop.at.as_str()
     });
     let run = {
-        let mut db = journal.writer.lock().await;
-        let id = begin(&mut db);
-        db.stop(id, stop).unwrap();
-        db.set_manifest(id, &saved).unwrap();
-        RunId::from_raw(id)
+        let mut writer = begin(&journal.db);
+        writer.stop(stop).unwrap();
+        saved.as_object_mut().unwrap().remove("sources");
+        writer.set_metadata(&saved).unwrap();
+        RunId::from_raw(writer.id())
     };
-    let end = journal
-        .prepare_fork(run, ForkPoint::PauseOrEnd)
-        .await
-        .unwrap();
-    assert!(end.resumed.stops.is_empty());
-    assert_eq!(end.resumed.manifest.unwrap()["cancel"], saved["cancel"]);
-    let fresh = journal
-        .prepare_fork(run, ForkPoint::Record(0))
-        .await
-        .unwrap();
-    assert!(fresh.resumed.stops.is_empty());
-    assert!(fresh.resumed.manifest.unwrap().get("cancel").is_none());
-    let resume = journal.resume(run).await.unwrap();
-    assert_eq!(
-        resume
-            .setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
-            .stops,
-        [stop]
-    );
+    let end = journal.prepare_fork(run, ForkPoint::PauseOrEnd).unwrap();
+    assert!(end.selection.stops.is_empty());
+    assert_eq!(end.selection.manifest.unwrap()["cancel"], saved["cancel"]);
+    let fresh = journal.prepare_fork(run, ForkPoint::Record(0)).unwrap();
+    assert!(fresh.selection.stops.is_empty());
+    assert!(fresh.selection.manifest.unwrap().get("cancel").is_none());
+    assert_eq!(journal.db.stops(run.get()).unwrap(), [stop]);
 }
 
-#[tokio::test]
-async fn a_stop_before_the_first_record_requires_prepared_packs_on_resume() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let mut broken = setup();
-    broken["packs"]["roster"] = Value::Null;
-    let run = {
-        let mut db = journal.writer.lock().await;
-        let id = begin(&mut db);
-        db.set_manifest(id, &broken).unwrap();
-        RunId::from_raw(id)
-    };
-    assert!(journal.resume(run).await.unwrap().replay_ready().is_err());
-
-    let stop = StopAt {
+#[test]
+fn a_fork_inherits_ordered_stops_strictly_before_its_cut() {
+    let journal = Journal::from_db(Db::memory());
+    let first = StopAt {
         after: 0,
         check: 1,
         at: StopCheck::BeforeStep,
         reached: 0,
     };
-    journal.writer.lock().await.stop(run.get(), stop).unwrap();
-    assert!(matches!(
-        journal.resume(run).await,
-        Err(JournalError::Corrupt(_))
-    ));
-
-    let mut saved = setup();
-    saved["ready"] = json!(false);
-    journal
-        .writer
-        .lock()
-        .await
-        .set_manifest(run.get(), &saved)
-        .unwrap();
-    assert!(matches!(
-        journal.resume(run).await,
-        Err(JournalError::Corrupt(_))
-    ));
-
-    saved["ready"] = json!(true);
-    journal
-        .writer
-        .lock()
-        .await
-        .set_manifest(run.get(), &saved)
-        .unwrap();
-    let resume = journal.resume(run).await.unwrap();
-    assert_eq!(resume.replayed_prefix_len(), 0);
-    assert!(resume.replay_ready().unwrap());
-    let options = resume.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
-    assert_eq!(options.stops, [stop]);
-    let restart = journal.fork(run, ForkPoint::Record(0), None).await.unwrap();
-    assert!(!restart.replay_ready().unwrap());
+    let second = StopAt { check: 2, ..first };
+    let terminal = StopAt { after: 1, ..first };
+    let run = {
+        let mut writer = begin(&journal.db);
+        writer.stop(first).unwrap();
+        writer.stop(second).unwrap();
+        append(&mut writer, &[timer(1)]);
+        writer.stop(terminal).unwrap();
+        RunId::from_raw(writer.id())
+    };
+    let restart = journal.fork(run, ForkPoint::Record(0), None).unwrap();
+    let options = restart.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+    assert!(options.stops.is_empty());
+    for point in [ForkPoint::Record(1), ForkPoint::PauseOrEnd] {
+        let fork = journal.fork(run, point, None).unwrap();
+        assert_eq!(fork.replayed_prefix_len(), 1);
+        let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+        assert_eq!(options.stops, [first, second]);
+    }
+    assert_eq!(
+        journal.db.stops(run.get()).unwrap(),
+        [first, second, terminal]
+    );
 }
 
-#[tokio::test]
-async fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn replaying_a_stop_and_its_following_record_requires_prepared_packs() {
+    let mut broken = setup();
+    broken["packs"]["roster"] = Value::Null;
+    let mut unready = setup();
+    unready["ready"] = json!(false);
+    for mut saved in [broken, unready] {
+        let journal = Journal::from_db(Db::memory());
+        let run = {
+            let mut writer = begin(&journal.db);
+            saved.as_object_mut().unwrap().remove("sources");
+            writer.set_metadata(&saved).unwrap();
+            writer
+                .stop(StopAt {
+                    after: 0,
+                    check: 1,
+                    at: StopCheck::BeforeStep,
+                    reached: 0,
+                })
+                .unwrap();
+            append(&mut writer, &[timer(1)]);
+            RunId::from_raw(writer.id())
+        };
+        assert!(matches!(
+            journal.fork(run, ForkPoint::PauseOrEnd, None),
+            Err(JournalError::Corrupt(_))
+        ));
+        let restart = journal.fork(run, ForkPoint::Record(0), None).unwrap();
+        assert!(!restart.replay_ready().unwrap());
+    }
+}
+
+#[test]
+fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
+    let journal = Journal::from_db(Db::memory());
     let mut parent = launch();
     parent.model = Some("original".to_owned());
     let run = {
-        let mut db = journal.writer.lock().await;
-        let id = db
+        let mut writer = journal
+            .db
             .begin_archive(
                 &parent,
                 RunSeed::from_bytes([1; 32]),
                 Timestamp::UNIX_EPOCH,
-                None,
+                Origin::Root,
                 &setup(),
             )
             .unwrap();
-        append(&mut db, id, &[timer(1)]);
-        RunId::from_raw(id)
+        append(&mut writer, &[timer(1)]);
+        RunId::from_raw(writer.id())
     };
     for count in [0, 1] {
         let point = ForkPoint::Record(count);
-        let inherited = journal.fork(run, point.clone(), None).await.unwrap();
+        let inherited = journal.fork(run, point.clone(), None).unwrap();
         assert_eq!(inherited.launch(), &parent);
         for model in [Some("new".to_owned()), None] {
             let edited = Launch {
@@ -516,7 +513,6 @@ async fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
             };
             let fork = journal
                 .fork(run, point.clone(), Some(edited.clone()))
-                .await
                 .unwrap();
             assert_eq!(fork.launch(), &edited);
             assert_eq!(fork.replay_ready().unwrap(), count != 0);
@@ -528,41 +524,63 @@ async fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
 
 #[test]
 fn fork_records_the_request_and_rechecks_even_a_same_size_change() {
-    let mut db = Db::open(Path::new(":memory:")).unwrap();
-    let id = begin(&mut db);
+    let journal = Journal::from_db(Db::memory());
+    let mut writer = begin(&journal.db);
+    let run = RunId::from_raw(writer.id());
     let point = ForkPoint::BeforeSection {
         section: "Review".into(),
         task_id: Some("0.1".into()),
         occurrence: 2,
     };
-    let manifest = db.manifest(id).unwrap();
-    let snapshot = db.select_replay(id, None).unwrap().snapshot;
-    let child = lineage::for_fork(manifest, &point, 0);
+    let manifest = journal.manifest(run).unwrap();
+    let select = || {
+        journal
+            .prepare_fork(run, ForkPoint::Record(0))
+            .unwrap()
+            .selection
+            .prefix
+    };
+    let before_setup_change = select();
+    let child = lineage::for_fork(manifest, point, 0);
     assert_eq!(child["actual_cutoff"], 0);
     assert_eq!(
         child["requested_cutoff"],
         json!({"kind":"before_section","section":"Review","task_id":"0.1","occurrence":2})
     );
-    snapshot.validate(&db, false).unwrap();
     let mut changed = setup();
     changed["agent"] = json!({"updated": true});
-    db.set_manifest(id, &changed).unwrap();
-    assert!(matches!(
-        snapshot.validate(&db, false),
-        Err(JournalError::Changed(_))
-    ));
+    changed.as_object_mut().unwrap().remove("sources");
+    writer.set_metadata(&changed).unwrap();
+    let before_stop = select();
+    assert_ne!(before_setup_change.revision, before_stop.revision);
+    writer
+        .stop(StopAt {
+            after: 0,
+            check: 1,
+            at: StopCheck::BeforeStep,
+            reached: 0,
+        })
+        .unwrap();
+    drop(writer);
+    for prefix in [before_setup_change, before_stop] {
+        assert!(matches!(
+            journal.db.begin_archive(
+                &launch(),
+                RunSeed::from_bytes([1; 32]),
+                Timestamp::UNIX_EPOCH,
+                Origin::Fork(prefix),
+                &child,
+            ),
+            Err(JournalError::Changed(id)) if id == run.get()
+        ));
+    }
+    assert_eq!(journal.runs().unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn a_historical_pause_inside_a_tool_or_its_cancellation_tail_is_unsafe() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let run = {
-        let mut db = journal.writer.lock().await;
-        let id = begin(&mut db);
-        append(&mut db, id, &calls());
-        db.end(id, "paused", "old pause", Some(5)).unwrap();
-        RunId::from_raw(id)
-    };
+#[test]
+fn a_historical_pause_inside_a_tool_or_its_cancellation_tail_is_unsafe() {
+    let journal = Journal::from_db(Db::memory());
+    let run = finished(&journal.db, &calls(), "paused", Some(5));
     for (point, reason) in [
         (
             ForkPoint::PauseOrEnd,
@@ -571,51 +589,44 @@ async fn a_historical_pause_inside_a_tool_or_its_cancellation_tail_is_unsafe() {
         (ForkPoint::Record(7), "breakpoint cancellation tail"),
         (ForkPoint::Record(8), "cutoff beyond recorded history"),
     ] {
-        let error = journal.fork(run, point, None).await.unwrap_err();
+        let error = journal.fork(run, point, None).unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
         assert!(error.to_string().contains("nearest safe position: 1"));
     }
-    assert_eq!(journal.records(run).await.unwrap().len(), 7);
-    assert!(journal.checkpoint().await.unwrap());
+    assert_eq!(journal.records(run).unwrap().len(), 7);
+    assert!(journal.checkpoint().unwrap());
 }
 
-#[tokio::test]
-async fn an_inconsistent_pause_never_defaults_to_replaying_the_cancellation_tail() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn an_inconsistent_pause_never_defaults_to_replaying_the_cancellation_tail() {
+    let journal = Journal::from_db(Db::memory());
     for (status, marker) in [("paused", None), ("completed", Some(1))] {
-        let run = {
-            let mut db = journal.writer.lock().await;
-            let id = begin(&mut db);
-            append(&mut db, id, &[timer(1), answer(1, json!("Dropped"))]);
-            db.end(id, status, "old pause", marker).unwrap();
-            RunId::from_raw(id)
-        };
+        let run = finished(
+            &journal.db,
+            &[timer(1), answer(1, json!("Dropped"))],
+            status,
+            marker,
+        );
         for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(2)] {
-            let error = journal.fork(run, point, None).await.unwrap_err();
+            let error = journal.fork(run, point, None).unwrap_err();
             assert!(error.to_string().contains("invalid pause cutoff"));
         }
-        let restart = journal.fork(run, ForkPoint::Record(0), None).await.unwrap();
+        let restart = journal.fork(run, ForkPoint::Record(0), None).unwrap();
         assert_eq!(restart.replayed_prefix_len(), 0);
-        assert_eq!(journal.records(run).await.unwrap().len(), 2);
+        assert_eq!(journal.records(run).unwrap().len(), 2);
     }
 }
 
-#[tokio::test]
-async fn invalid_file_operations_fail_materialization_and_resume() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
-    let run = {
-        let mut db = journal.writer.lock().await;
-        let id = begin(&mut db);
-        append(
-            &mut db,
-            id,
-            &[effect(1, json!({"Vfs":{"store":"0","op":{"Unknown":{}}}}))],
-        );
-        RunId::from_raw(id)
-    };
-    assert!(journal.materialize(run, Some(0)).await.is_ok());
-    assert!(journal.materialize(run, None).await.is_err());
-    assert!(journal.resume(run).await.is_err());
+#[test]
+fn invalid_file_operations_fail_materialization_and_replay() {
+    let journal = Journal::from_db(Db::memory());
+    let run = interrupted(
+        &journal.db,
+        &[effect(1, json!({"Vfs":{"store":"0","op":{"Unknown":{}}}}))],
+    );
+    assert!(journal.materialize(run, Some(0)).is_ok());
+    assert!(journal.materialize(run, None).is_err());
+    assert!(journal.fork(run, ForkPoint::PauseOrEnd, None).is_err());
 }
 
 struct NoTimer;
@@ -637,61 +648,52 @@ fn temp_dir() -> std::path::PathBuf {
     dir
 }
 
-#[tokio::test]
-async fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecars() {
+#[test]
+fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecars() {
     let dir = temp_dir();
     let standalone = dir.join("standalone");
     fs::create_dir_all(&standalone).unwrap();
     let path = dir.join("journal.db");
     let copy = standalone.join("archive.db");
-    assert!(Journal::open_read_only(&copy).await.unwrap().is_none());
+    assert!(Journal::open_read_only(&copy).unwrap().is_none());
     assert!(!copy.exists());
-    let writer = Journal::open(&path).await.unwrap();
-    let run = {
-        let mut db = writer.writer.lock().await;
-        let id = begin(&mut db);
-        append(
-            &mut db,
-            id,
-            &[
-                effect(
-                    1,
-                    json!({"Vfs":{"store":"0","op":{"Write":{"path":"CONIN$.txt","contents":"ok"}}}}),
-                ),
-                answer(1, json!({"Vfs":{"Ok":"Unit"}})),
-            ],
-        );
-        RunId::from_raw(id)
-    };
-    writer.abandon(run, "interrupted").await.unwrap();
+    let writer = Journal::open(&path).unwrap();
+    let run = interrupted(
+        &writer.db,
+        &[
+            effect(
+                1,
+                json!({"Vfs":{"store":"0","op":{"Write":{"path":"CONIN$.txt","contents":"ok"}}}}),
+            ),
+            answer(1, json!({"Vfs":{"Ok":"Unit"}})),
+        ],
+    );
+    writer.abandon(run, "interrupted").unwrap();
     fs::copy(&path, &copy).unwrap();
-    assert!(writer.checkpoint().await.unwrap());
+    assert!(writer.checkpoint().unwrap());
     drop(writer);
     let before = fs::read(&copy).unwrap();
     {
-        let reader = Journal::open_read_only(&copy).await.unwrap().unwrap();
-        assert_eq!(
-            reader.run_info(run).await.unwrap().status,
-            RunStatus::Failed
-        );
-        let saved = reader.manifest(run).await.unwrap().unwrap();
+        let reader = Journal::open_read_only(&copy).unwrap().unwrap();
+        assert_eq!(reader.run_info(run).unwrap().status, RunStatus::Failed);
+        let saved = reader.manifest(run).unwrap().unwrap();
         assert_eq!(saved["sources"], setup()["sources"]);
-        let (entry, sources) = reader.prompt_sources(run).await.unwrap().unwrap();
+        let (entry, sources) = reader.prompt_sources(run).unwrap().unwrap();
         assert_eq!(entry, "entry.md");
         assert_eq!(sources.find(&entry).unwrap(), ARCHIVED);
-        let files = reader.outputs(run).await.unwrap().unwrap();
+        let files = reader.outputs(run).unwrap().unwrap();
         assert_eq!(files.stores["0"]["CONIN$.txt"], b"ok");
-        assert!(reader.abandon(run, "again").await.is_err());
-        assert!(reader.checkpoint().await.is_err());
-        assert!(reader.resume(run).await.is_err());
-        assert!(reader.fork(run, ForkPoint::Record(0), None).await.is_err());
+        assert!(reader.abandon(run, "again").is_err());
+        assert!(reader.checkpoint().is_err());
+        assert!(reader.fork(run, ForkPoint::PauseOrEnd, None).is_err());
+        assert!(reader.fork(run, ForkPoint::Record(0), None).is_err());
         let session = reader.start(launch());
         let meta = RunMeta {
             seed: RunSeed::from_bytes([0; 32]),
             started_at: Timestamp::from_unix_millis(50),
         };
-        assert!(session.test_recorder().begin_run(meta).await.is_err());
-        assert_eq!(reader.runs().await.unwrap().len(), 1);
+        assert!(session.test_recorder().begin_run(meta).is_err());
+        assert_eq!(reader.runs().unwrap().len(), 1);
         assert_eq!(fs::read_dir(&standalone).unwrap().count(), 1);
     }
     assert_eq!(fs::read(&copy).unwrap(), before);

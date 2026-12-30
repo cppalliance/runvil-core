@@ -420,21 +420,22 @@ pub fn runvil_harness::harness::RunHandle::new_pack_with(self: &alloc::sync::Arc
 pub fn runvil_harness::harness::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::cancel_at(&self, _point: runvil_harness::harness::CancelAt, canceled: bool) -> bool { .. }
 pub fn runvil_harness::harness::RunHistory::dispatched(&self, _id: runvil_harness::effect::EffectId, _round: runvil_types::InferenceRoundId, _binding: &runvil_types::ModelBinding) { .. }
-pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
+pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::recorded_packs(&self) -> core::result::Result<core::option::Option<serde_json::value::Value>, runvil_types::Error> { .. }
 pub fn runvil_harness::harness::RunHistory::refused_before_start(&self) { .. }
 pub fn runvil_harness::harness::RunHistory::replay(&self, provenance: &runvil_harness::ids::Provenance) -> core::result::Result<(runvil_harness::harness::Replay, alloc::vec::Vec<(usize, runvil_harness::vfs::VfsOp)>), runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::replayed_prefix_len(&self) -> u64 { .. }
 pub fn runvil_harness::harness::RunHistory::start(&self, control: runvil_harness::RunControl, prompt: &runvil_harness::Prompt, setup: &mut runvil_harness::RunSetup) -> core::result::Result<core::option::Option<runvil_types::Timestamp>, runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::take_inbox(&self) -> alloc::vec::Vec<alloc::string::String> { .. }
 pub fn runvil_harness::harness::RunHistory::unread(&self, texts: &[alloc::string::String])
-pub fn runvil_harness::harness::RunHistory::wait(&self, at: core::option::Option<usize>) -> runvil_types::BoxFuture<'_, ()>
-pub fn runvil_harness::harness::RunRecorder::append(&self, run: runvil_harness::harness::RunId, record: runvil_harness::harness::Record) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
-pub fn runvil_harness::harness::RunRecorder::append_detailed<'a>(&'a self, run: runvil_harness::harness::RunId, record: runvil_harness::harness::Record, detail: runvil_harness::harness::RecordDetail<'a>) -> runvil_types::BoxFuture<'a, core::result::Result<(), runvil_types::Error>> { .. }
-pub fn runvil_harness::harness::RunRecorder::append_event<'a>(&'a self, run: runvil_harness::harness::RunId, record: runvil_harness::harness::Record, _event: &'a runvil_harness::event::Event) -> runvil_types::BoxFuture<'a, core::result::Result<(), runvil_types::Error>> { .. }
-pub fn runvil_harness::harness::RunRecorder::begin_run(&self, meta: runvil_harness::harness::RunMeta) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::harness::RunId, runvil_types::Error>>
-pub fn runvil_harness::harness::RunRecorder::end_run(&self, run: runvil_harness::harness::RunId, result: core::result::Result<alloc::string::String, runvil_types::Error>) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
-pub fn runvil_harness::harness::RunRecorder::record_cancel(&self, _run: runvil_harness::harness::RunId, _point: runvil_harness::harness::CancelAt) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
-pub fn runvil_harness::harness::RunRecorder::record_stop(&self, _run: runvil_harness::harness::RunId, _stop: runvil_harness::harness::StopAt) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_harness::harness::RunRecorder::append(&self, run: runvil_harness::harness::RunId, record: &runvil_harness::harness::Record) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::RunRecorder::append_detailed(&self, run: runvil_harness::harness::RunId, record: &runvil_harness::harness::Record, detail: runvil_harness::harness::RecordDetail<'_>) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunRecorder::append_event(&self, run: runvil_harness::harness::RunId, record: &runvil_harness::harness::Record, _event: &runvil_harness::event::Event) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunRecorder::append_events(&self, run: runvil_harness::harness::RunId, events: &[(runvil_harness::harness::Record, &runvil_harness::event::Event)]) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunRecorder::begin_run(&self, meta: runvil_harness::harness::RunMeta) -> core::result::Result<runvil_harness::harness::RunId, runvil_types::Error>
+pub fn runvil_harness::harness::RunRecorder::end_run(&self, run: runvil_harness::harness::RunId, result: core::result::Result<alloc::string::String, runvil_types::Error>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::RunRecorder::record_cancel(&self, _run: runvil_harness::harness::RunId, _point: runvil_harness::harness::CancelAt) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunRecorder::record_stop(&self, _run: runvil_harness::harness::RunId, _stop: runvil_harness::harness::StopAt) -> core::result::Result<(), runvil_types::Error> { .. }
 pub fn runvil_harness::harness::StopCheck::parse(text: &str) -> core::option::Option<Self>
 pub fn runvil_harness::harness::Timer::now(&self) -> runvil_types::Timestamp { .. }
 pub fn runvil_harness::harness::Timer::sleep(&self, duration: core::time::Duration) -> runvil_types::BoxFuture<'static, ()>

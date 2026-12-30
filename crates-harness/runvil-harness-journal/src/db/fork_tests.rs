@@ -1,346 +1,418 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use runvil_context::OfflineBroker;
-use runvil_harness::event::Event;
-use runvil_harness::harness::{PromptSet, Record, RunId, RunMeta, Timer};
-use runvil_harness::{Harness, Host};
-use runvil_types::BoxFuture;
-use rusqlite::Connection;
-
-use super::TempDir;
-use crate::db::history::{
-    DIAGNOSTIC_RECORDS, LAST_STOP, RANGE_STOPS, RECORDS, SECTION_EVENTS, VISITS, Visits,
+use runvil_journal::{
+    Attachment, Head, Prefix, Result as BackendResult, RunId as ArchiveId, RunView,
 };
-use crate::{ForkPoint, Journal, RecordObserver};
 
-struct Clock;
+use super::*;
+use crate::ForkPoint;
 
-impl Timer for Clock {
-    fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-        unreachable!()
+// Fail on the request itself: decoding only the prefix of an unbounded read
+// would otherwise pass the same assertions about the selected records.
+struct Limited<T> {
+    source: T,
+    end: Position,
+    reads: Arc<AtomicUsize>,
+}
+
+fn bounded(db: &Db, end: u64) -> Db {
+    Db::from_reader(Arc::new(Limited {
+        source: db.clone(),
+        end: Position(end),
+        reads: Arc::default(),
+    }))
+}
+
+impl ArchiveReader for Limited<Db> {
+    fn runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        unreachable!("selecting a run must not enumerate all runs")
+    }
+
+    fn archive(&self, run: ArchiveId) -> BackendResult<Box<dyn ArchiveView + '_>> {
+        Ok(Box::new(Limited {
+            source: self.source.reader().archive(run)?,
+            end: self.end,
+            reads: self.reads.clone(),
+        }))
     }
 }
 
-#[derive(Default)]
-struct AtBegin(Mutex<Option<Visits>>);
-
-impl RecordObserver for AtBegin {
-    fn on_run_start(&self, _: RunId, _: &RunMeta) {
-        *self.0.lock().unwrap() = Some(VISITS.take());
+impl RunView for Limited<Box<dyn ArchiveView + '_>> {
+    fn head(&self) -> &Head {
+        self.source.head()
     }
 
-    fn on_record(&self, _: RunId, _: u64, _: &Record, _: Option<&Event>, _: bool) {}
+    fn entries(&self, range: Range<Position>) -> BackendResult<Vec<Entry>> {
+        assert!(range.end <= self.end, "read beyond cutoff: {range:?}");
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.source.entries(range)
+    }
 }
 
-// Run 2 inherits the first ten rows of run 1. Grow only the discarded suffix.
-fn fixture(dir: &TempDir, length: usize) -> Connection {
-    let db = Connection::open(dir.db_path()).unwrap();
-    db.execute_batch(include_str!("../../tests/archive-baseline.sql"))
-        .unwrap();
-    db.execute_batch(&format!(
-        "WITH RECURSIVE tail(n) AS (
-            VALUES(17) UNION ALL SELECT n+1 FROM tail WHERE n+1 < {length}
-         )
-         INSERT INTO records SELECT 2,n,'0',n,'event',NULL,'{{\"kind\":\"sample\"}}',NULL FROM tail;
-         UPDATE records SET kind='answer', effect_id=100, payload='\"Dropped\"',
-              answer=json_object('padding',hex(zeroblob(65536))) WHERE run_id=2 AND seq={length}-1;
-         UPDATE run_snapshots SET record_count={length}, unread=json_array(hex(zeroblob(65536))),
-              vfs_unavailable=json_array(hex(zeroblob(65536))) WHERE run_id=2;"
-    ))
-    .unwrap();
-    db
+impl ArchiveView for Limited<Box<dyn ArchiveView + '_>> {
+    fn info(&self) -> &ArchiveInfo {
+        self.source.info()
+    }
+
+    fn notes(&self, range: Range<Position>) -> BackendResult<Vec<Note>> {
+        assert!(range.end <= self.end, "read beyond cutoff: {range:?}");
+        self.source.notes(range)
+    }
+
+    fn attachments(&self, group: &str) -> BackendResult<Vec<Attachment>> {
+        self.source.attachments(group)
+    }
+}
+
+fn begin(db: &Db, origin: Origin) -> DbWriter {
+    let launch = Launch {
+        prompt: "entry.md".into(),
+        args: "{}".into(),
+        model: None,
+    };
+    let mut manifest = json!({
+        "version": 1, "entry": "entry.md", "ready": true,
+        "sources": {"entry.md": "## Save"}
+    });
+    if let Origin::Fork(prefix) = &origin {
+        manifest["actual_cutoff"] = json!(prefix.end.0);
+    }
+    db.begin_archive(
+        &launch,
+        RunSeed::from_bytes([4; 32]),
+        Timestamp::from_unix_millis(10),
+        origin,
+        &manifest,
+    )
+    .unwrap()
+}
+
+fn child(db: &Db, parent: i64, count: usize) -> DbWriter {
+    let selected = db.select_replay(parent, &ForkPoint::Record(count)).unwrap();
+    let prefix = Prefix {
+        parent: parent.try_into().unwrap(),
+        revision: selected.snapshot.revision,
+        end: Position(selected.records.len() as u64),
+    };
+    begin(db, Origin::Fork(prefix))
+}
+
+fn event(task: &str, kind: &str) -> Record {
+    Record {
+        task_id: task.into(),
+        task_seq: 0,
+        kind: RecordKind::Event,
+        effect_id: None,
+        payload: json!({"kind": kind, "section": "Save"}),
+    }
+}
+
+fn record(kind: RecordKind, id: u32, payload: Value) -> Record {
+    Record {
+        task_id: "0".into(),
+        task_seq: id,
+        kind,
+        effect_id: Some(u64::from(id)),
+        payload,
+    }
+}
+
+fn stop(after: u64, check: u32, reached: u32) -> StopAt {
+    StopAt {
+        after,
+        check,
+        at: StopCheck::Waiting,
+        reached,
+    }
+}
+
+fn rejected(db: &Db, run: i64, cut: usize) -> String {
+    match db.select_replay(run, &ForkPoint::Record(cut)) {
+        Err(JournalError::ForkPointNotFound { detail, .. }) => detail,
+        Err(error) => panic!("unexpected error for cut {cut}: {error}"),
+        Ok(_) => panic!("accepted unsafe cut {cut}"),
+    }
 }
 
 #[test]
-fn selection_queries_seek_to_the_requested_run_without_sorting() {
-    let dir = TempDir::new("fork_queries");
-    let conn = fixture(&dir, 100);
-    for sql in [
-        RECORDS,
-        DIAGNOSTIC_RECORDS,
-        RANGE_STOPS,
-        SECTION_EVENTS,
-        LAST_STOP,
-        crate::db::SELECT_ONE_RUN_INFO,
-    ] {
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let args = vec![1_i64; stmt.parameter_count()];
-        let plan = stmt
-            .query_map(rusqlite::params_from_iter(args), |row| {
-                row.get::<_, String>(3)
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .join("; ");
-        eprintln!("{plan}");
-        assert!(plan.contains("SEARCH"), "{plan}");
-        assert!(
-            !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
-            "{plan}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn early_fork_reads_only_the_selected_records() {
-    for (length, open) in [(100_000, false), (100, false), (100_000, true)] {
-        let dir = TempDir::new("early_fork");
-        let db = fixture(&dir, length);
-        if open {
-            db.execute_batch(
-                "DELETE FROM run_outputs WHERE run_id=2;
-                 DELETE FROM run_snapshots WHERE run_id=2;
-                 UPDATE runs SET ended_at=NULL, status=NULL, result=NULL WHERE run_id=2;
-                 INSERT INTO stops VALUES(2,100000,1,'waiting',0);",
-            )
-            .unwrap();
-        }
-        let prefix_bytes: i64 = db.query_row(
-            "SELECT sum(length(payload) + ifnull(length(answer),0)) FROM records WHERE run_id=1 AND seq<10",
-            [], |row| row.get(0),
-        ).unwrap();
-        drop(db);
-        let journal = Journal::open_existing(&dir.db_path())
-            .await
-            .unwrap()
-            .unwrap();
-        for cut in [10, 0] {
-            VISITS.take();
-            let fork = journal
-                .prepare_fork(RunId::from_raw(2), ForkPoint::Record(cut))
-                .await
-                .unwrap();
-            let selected = VISITS.take();
-            assert_eq!(fork.parent().record_count, length);
-            let (entry, graph) = fork.sources().unwrap();
-            let mut sources = PromptSet::new();
-            for (name, source) in graph {
-                sources.insert(name, source);
-            }
-            let host = Host::builder(Arc::new(sources)).build();
-            let prompt = host.parse(&entry).unwrap();
-            let session = fork.session(None);
-            let observer = Arc::new(AtBegin::default());
-            session.set_observer(observer.clone());
-            let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
-            VISITS.take();
-            let result = Harness::new(host, prompt, setup).run().await.unwrap();
-            assert_eq!(result.result.unwrap(), "done");
-            let begin = observer.0.lock().unwrap().unwrap();
-            eprintln!(
-                "parent={length} open={open} cut={cut}: selection={selected:?} begin={begin:?}"
-            );
-            assert_eq!(selected.records, cut);
-            assert_eq!(selected.ancestors, if cut == 0 { 0 } else { 2 });
-            assert_eq!(selected.stops, 0);
-            assert_eq!(selected.final_bytes, 0);
-            assert_eq!(selected.boundary_probes, 0);
-            assert_eq!(selected.diagnostic_rows, 0);
-            assert!(selected.metadata_bytes > 0);
-            assert_eq!(
-                selected.bytes,
-                if cut == 0 {
-                    0
-                } else {
-                    usize::try_from(prefix_bytes).unwrap()
-                }
-            );
-            assert_eq!(
-                begin,
-                Visits {
-                    freshness_checks: usize::from(open),
-                    ..Visits::default()
-                }
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn named_cuts_and_unsafe_write_diagnostics_stop_at_the_relevant_position() {
-    for length in [100, 100_000] {
-        let dir = TempDir::new("early_boundary");
-        let db = fixture(&dir, length);
-        db.execute_batch(
-            "UPDATE records SET payload=json_set(payload,'$.section','Save')
-             WHERE run_id=2 AND seq=15;",
-        )
+fn named_and_numeric_cuts_read_only_the_relevant_prefix() {
+    let db = Db::memory();
+    let mut root = begin(&db, Origin::Root);
+    let finish = event("0", "section_finished");
+    root.append(0, &finish, None).unwrap();
+    root.stop(stop(1, 1, 0)).unwrap();
+    root.end_archive("completed", "done", None, &[], None)
         .unwrap();
-        drop(db);
-        let journal = Journal::open_existing(&dir.db_path())
-            .await
-            .unwrap()
-            .unwrap();
-        let parent = RunId::from_raw(2);
-        for (occurrence, expected) in [(1, 10), (2, 16)] {
-            VISITS.take();
-            let point = ForkPoint::AfterSection {
-                section: "Save".into(),
-                task_id: Some("0".into()),
-                occurrence,
-            };
-            let fork = journal.prepare_fork(parent, point).await.unwrap();
-            let reads = VISITS.take();
-            assert_eq!(fork.session(None).replayed_prefix_len(), expected);
-            assert_eq!(reads.section_events, expected - 2);
-            assert_eq!(reads.records, expected);
-            assert_eq!(reads.final_bytes, 0);
-        }
-        VISITS.take();
-        let error = journal
-            .prepare_fork(parent, ForkPoint::Record(4))
-            .await
-            .unwrap_err();
-        let diagnostic = VISITS.take();
-        eprintln!("parent={length} cut=4: {error}; {diagnostic:?}");
-        assert!(
-            error
-                .to_string()
-                .contains("nearest safe positions: 3 and 5")
-        );
-        assert_eq!(diagnostic.records, 4);
-        assert_eq!(diagnostic.diagnostic_rows, 1);
-        assert_eq!(diagnostic.final_bytes, 0);
+    let mut writer = child(&db, root.id(), 1);
+    writer.publish_fork(1).unwrap();
+    let id = writer.id();
+    writer
+        .append(1, &event("0.1", "section_finished"), None)
+        .unwrap();
+    writer
+        .append(2, &event("0", "section_started"), None)
+        .unwrap();
+    writer.append(3, &finish, None).unwrap();
+    writer.stop(stop(4, 1, 0)).unwrap();
+    for seq in 4..131 {
+        writer.append(seq, &event("0", "sample"), None).unwrap();
+    }
 
-        VISITS.take();
-        let missing = ForkPoint::BeforeSection {
-            section: "unknown".into(),
-            task_id: None,
-            occurrence: 1,
+    // A named cut may fetch the rest of its last search page. A numeric
+    // cut below must never fetch an entry at or beyond its exact end.
+    for (occurrence, end, page_end) in [(0, 1, 1), (2, 4, 7)] {
+        let point = ForkPoint::AfterSection {
+            section: "Save".into(),
+            task_id: Some("0".into()),
+            occurrence,
         };
-        assert!(journal.prepare_fork(parent, missing).await.is_err());
-        let search = VISITS.take();
-        assert_eq!(search.section_events, length - 3);
-        assert_eq!(search.records, 0);
-        assert_eq!(search.bytes, 0);
+        let selected = bounded(&db, page_end).select_replay(id, &point).unwrap();
+        assert_eq!(selected.records.len() as u64, end);
+        assert!(selected.stops.is_empty());
     }
-}
+    let before = ForkPoint::BeforeSection {
+        section: "Save".into(),
+        task_id: None,
+        occurrence: 1,
+    };
+    let selected = bounded(&db, 3).select_replay(id, &before).unwrap();
+    assert_eq!(selected.records.len(), 2);
+    let missing = ForkPoint::BeforeSection {
+        section: "unknown".into(),
+        task_id: None,
+        occurrence: 1,
+    };
+    assert!(matches!(
+        db.select_replay(id, &missing),
+        Err(JournalError::ForkPointNotFound { .. })
+    ));
 
-#[tokio::test]
-async fn diagnostics_ignore_unreached_stops_and_stop_at_permanent_errors() {
-    let dir = TempDir::new("bounded_diagnostic");
-    let conn = fixture(&dir, 100_000);
-    // The inherited write ends at 5. A malformed stop far beyond that
-    // point must not replace the useful error for a cut at 4.
-    conn.execute_batch(
-        "INSERT INTO stops VALUES(1, 9, 1, 'invalid', 0);
-         INSERT INTO stops VALUES(2, 99990, 1, 'invalid', 0);
-         UPDATE run_snapshots SET stop_count=2 WHERE run_id=2;",
-    )
-    .unwrap();
-    let journal = Journal::open_existing(&dir.db_path())
-        .await
-        .unwrap()
-        .unwrap();
-    let parent = RunId::from_raw(2);
-    VISITS.take();
-    let reason = journal
-        .prepare_fork(parent, ForkPoint::Record(4))
-        .await
-        .unwrap_err();
-    assert!(
-        reason
-            .to_string()
-            .contains("nearest safe positions: 3 and 5"),
-        "{reason}"
-    );
-    assert_eq!(VISITS.take().diagnostic_rows, 1);
-
-    // A dropped nested write is uncertain forever. Searching the remainder
-    // of the recording cannot make that write safe to repeat.
-    conn.execute_batch(
-        "DELETE FROM stops WHERE run_id=1;
-         UPDATE records SET kind='effect', effect_id=1, payload='{\"ToolCall\":{}}'
-             WHERE run_id=1 AND seq=9;
-         UPDATE records SET kind='effect', effect_id=2,
-             payload='{\"Vfs\":{\"call\":1,\"op\":{\"Append\":{\"path\":\"x\",\"contents\":\"!\"}}}}'
-             WHERE run_id=2 AND seq=10;
-         UPDATE records SET kind='answer', effect_id=2, task_seq=9, payload='\"Dropped\"'
-             WHERE run_id=2 AND seq=11;"
-    ).unwrap();
-    for (cut, extra) in [(10, 2), (11, 1), (12, 0)] {
-        VISITS.take();
-        let error = journal
-            .prepare_fork(parent, ForkPoint::Record(cut))
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().ends_with("nearest safe position: 9"),
-            "{error}"
-        );
-        if cut == 12 {
-            assert!(
-                error.to_string().contains("uncertain file mutation"),
-                "{error}"
-            );
+    for finished in [false, true] {
+        if finished {
+            writer
+                .end_archive("completed", "done", None, &["mail".into()], None)
+                .unwrap();
         }
-        let visits = VISITS.take();
-        assert_eq!(visits.records, cut);
-        assert_eq!(visits.diagnostic_rows, extra);
+        for cut in [0, 1, 130] {
+            let selected = bounded(&db, cut as u64)
+                .select_replay(id, &ForkPoint::Record(cut))
+                .unwrap();
+            assert_eq!(selected.records.len(), cut);
+            assert_eq!(selected.snapshot.info.record_count, 131);
+            assert_eq!(selected.snapshot.info.replayed_records, 1);
+            assert_eq!(selected.stops.len(), usize::from(cut > 4));
+            let setup = selected.manifest.unwrap();
+            assert_eq!(setup["sources"]["entry.md"], "## Save");
+            assert!(setup.get("unread").is_none());
+        }
     }
 }
 
-#[tokio::test]
-async fn drop_boundary_probe_crosses_from_inherited_to_local_rows() {
-    let dir = TempDir::new("drop_boundary");
-    let conn = fixture(&dir, 100);
-    // An unmarked pair of drops straddles the two owners. A stop at the
-    // boundary separates the groups but is not inherited by the new fork.
-    conn.execute_batch(
-        "UPDATE records SET kind='effect', effect_id=1, task_seq=6,
-             payload='{\"Timer\":{\"seconds\":1.0}}', answer='{\"Timer\":{\"secs\":1,\"nanos\":0}}'
-             WHERE run_id=1 AND seq=7;
-         UPDATE records SET kind='effect', effect_id=2, task_seq=7,
-             payload='{\"Timer\":{\"seconds\":1.0}}', answer='{\"Timer\":{\"secs\":1,\"nanos\":0}}'
-             WHERE run_id=1 AND seq=8;
-         UPDATE records SET kind='answer', effect_id=1, task_seq=6, payload='\"Dropped\"'
-             WHERE run_id=1 AND seq=9;
-         UPDATE records SET kind='answer', effect_id=2, task_seq=7, payload=' \"Dropped\" '
-             WHERE run_id=2 AND seq=10;",
-    )
-    .unwrap();
-    let journal = Journal::open_existing(&dir.db_path())
-        .await
-        .unwrap()
+#[test]
+fn section_selection_reuses_pages_and_early_event_search_releases_the_snapshot() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    let id = writer.id();
+    for seq in 0..256 {
+        let kind = if seq == 166 {
+            "section_started"
+        } else {
+            "sample"
+        };
+        writer.append(seq, &event("0", kind), None).unwrap();
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let paged = Db::from_reader(Arc::new(Limited {
+        source: db.clone(),
+        end: Position(191),
+        reads: reads.clone(),
+    }));
+    let point = ForkPoint::BeforeSection {
+        section: "Save".into(),
+        task_id: None,
+        occurrence: 1,
+    };
+    let selected = paged.select_replay(id, &point).unwrap();
+    assert_eq!(selected.records.len(), 166);
+    assert_eq!(reads.load(Ordering::Relaxed), 8);
+    let first = bounded(&db, 1)
+        .find_event(id, "0", "sample", |_| {
+            writer.append(256, &event("0", "later"), None).unwrap();
+            Some(42)
+        })
         .unwrap();
-    let parent = RunId::from_raw(2);
-    // A lookahead after the final drop needs only the next record's kind.
-    // Its receipt belongs to the unselected tail.
-    conn.execute_batch(
-        "UPDATE records SET kind='answer', payload='{\"VfsReceipt\":{\"Ok\":\"Done\"}}',
-             answer='not json' WHERE run_id=2 AND seq=11;",
-    )
-    .unwrap();
-    VISITS.take();
-    let error = journal
-        .prepare_fork(parent, ForkPoint::Record(10))
-        .await
-        .unwrap_err();
-    let visits = VISITS.take();
-    assert!(
-        error
-            .to_string()
-            .contains("nearest safe positions: 9 and 11"),
-        "{error}"
+    assert_eq!(first, Some(42));
+    assert_eq!(db.run_info(id).unwrap().record_count, 257);
+}
+
+#[test]
+fn unsafe_write_diagnostics_end_at_the_answer_and_reports_keep_details() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    let id = writer.id();
+    let write = record(
+        RecordKind::Effect,
+        1,
+        json!({"Vfs":{"store":"0","op":{"Write":{"path":"note.md","contents":"memo"}}}}),
     );
-    assert_eq!(visits.boundary_probes, 1);
-    assert_eq!(visits.records, 10);
-    assert_eq!(visits.diagnostic_rows, 2);
-    conn.execute_batch(
-        "INSERT INTO stops VALUES(2,10,1,'waiting',1);
-         UPDATE run_snapshots SET stop_count=1 WHERE run_id=2;",
-    )
-    .unwrap();
-    VISITS.take();
-    let fork = journal
-        .prepare_fork(parent, ForkPoint::Record(10))
-        .await
+    let detail = json!({"Vfs":"lua"});
+    let done = record(RecordKind::Answer, 1, json!({"Vfs":{"Ok":"Unit"}}));
+    writer.append(0, &write, Some(&detail)).unwrap();
+    writer.append(1, &done, None).unwrap();
+    writer.stop(stop(2, 1, 0)).unwrap();
+    writer.append(2, &event("0", "cleanup"), None).unwrap();
+    writer
+        .end_archive("paused", "break", Some(2), &["mail".into()], None)
         .unwrap();
-    let visits = VISITS.take();
-    assert_eq!(visits.boundary_probes, 1);
-    assert_eq!(visits.diagnostic_rows, 0);
-    assert_eq!(visits.stops, 0);
-    assert_eq!(fork.session(None).replayed_prefix_len(), 10);
+
+    let prefix = bounded(&db, 2);
+    assert!(rejected(&prefix, id, 1).ends_with("nearest safe positions: 0 and 2"));
+    assert!(rejected(&prefix, id, 3).contains("breakpoint cancellation tail"));
+    assert!(rejected(&prefix, id, 4).contains("cutoff beyond recorded history"));
+    let selected = prefix.select_replay(id, &ForkPoint::PauseOrEnd).unwrap();
+    assert_eq!(selected.records.len(), 2);
+    assert_eq!(selected.records[0].answer.as_ref(), Some(&detail));
+    assert!(selected.stops.is_empty());
+
+    let report = bounded(&db, 1)
+        .read_report(id, Some(1), true, true)
+        .unwrap();
+    assert_eq!(report.info, selected.snapshot.info);
+    assert_eq!(report.records, selected.records[..1]);
+    assert_eq!(report.manifest.unwrap()["unread"], json!(["mail"]));
+    assert_eq!(report.outputs.unwrap().stores["0"]["note.md"], b"memo");
+    let all = db.read_report(id, Some(usize::MAX), false, false).unwrap();
+    assert_eq!(all.records.len(), 3);
+    assert!(all.manifest.is_none() && all.outputs.is_none());
+}
+
+#[test]
+fn diagnostics_stop_at_permanent_errors() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    let call = record(RecordKind::Effect, 1, json!({"ToolCall":{}}));
+    let write = record(
+        RecordKind::Effect,
+        2,
+        json!({"Vfs":{"call":1,"op":{"Append":{"path":"x","contents":"!"}}}}),
+    );
+    let dropped = record(RecordKind::Answer, 2, json!("Dropped"));
+    writer.append(0, &call, None).unwrap();
+    writer.append(1, &write, None).unwrap();
+    writer.append(2, &dropped, None).unwrap();
+    writer.stop(stop(3, 1, 0)).unwrap();
+    writer.append(3, &event("0", "sample"), None).unwrap();
+    let prefix = bounded(&db, 3);
+    for cut in 1..=3 {
+        let reason = rejected(&prefix, writer.id(), cut);
+        assert!(reason.ends_with("nearest safe position: 0"), "{reason}");
+        if cut == 3 {
+            assert!(reason.contains("uncertain file mutation"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn drop_groups_cross_ancestry_unless_a_stop_separates_them() {
+    let db = Db::memory();
+    let mut root = begin(&db, Origin::Root);
+    for id in 1..=2 {
+        let timer = record(RecordKind::Effect, id, json!({"Timer":{"seconds":1.0}}));
+        root.append(u64::from(id - 1), &timer, None).unwrap();
+    }
+    let dropped = |id| record(RecordKind::Answer, id, json!("Dropped"));
+    root.append(2, &dropped(1), None).unwrap();
+    root.end_archive("canceled", "stop", None, &[], None)
+        .unwrap();
+
+    for separated in [false, true] {
+        let mut writer = child(&db, root.id(), 3);
+        writer.publish_fork(3).unwrap();
+        if separated {
+            writer.stop(stop(3, 1, 1)).unwrap();
+        }
+        writer.append(3, &dropped(2), None).unwrap();
+        // The probe at position 4 must stop before checking this receipt.
+        let receipt = record(RecordKind::Answer, 3, json!({"VfsReceipt":{"Ok":"Done"}}));
+        writer.append(4, &receipt, Some(&json!("invalid"))).unwrap();
+        if separated {
+            let selected = bounded(&db, 4)
+                .select_replay(writer.id(), &ForkPoint::Record(3))
+                .unwrap();
+            assert!(selected.stops.is_empty());
+        } else {
+            assert!(rejected(&db, writer.id(), 3).ends_with("nearest safe positions: 2 and 4"));
+        }
+    }
+}
+
+#[test]
+fn a_drop_probe_does_not_restore_the_next_model_answer() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    let timer = record(RecordKind::Effect, 1, json!({"Timer":{"seconds":1.0}}));
+    let chat = record(RecordKind::Effect, 2, json!({"Chat":{}}));
+    let dropped = record(RecordKind::Answer, 1, json!("Dropped"));
+    let incomplete = record(RecordKind::Answer, 2, json!({"Chat":{"Ok":null}}));
+    writer.append(0, &timer, None).unwrap();
+    writer.append(1, &chat, None).unwrap();
+    writer.append(2, &dropped, None).unwrap();
+    writer.append(3, &incomplete, None).unwrap();
+    let selected = db
+        .select_replay(writer.id(), &ForkPoint::Record(3))
+        .unwrap();
+    assert_eq!(selected.records.len(), 3);
+    assert!(matches!(
+        db.select_replay(writer.id(), &ForkPoint::PauseOrEnd),
+        Err(JournalError::Corrupt(reason)) if reason.contains("model answer at record 3")
+    ));
+}
+
+#[test]
+fn ordered_stops_change_the_revision_without_moving_the_cut() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    let id = writer.id();
+    let first = stop(0, 1, 0);
+    let second = stop(0, 3, 0);
+    writer.stop(first).unwrap();
+    writer.stop(second).unwrap();
+    writer.append(0, &event("0", "sample"), None).unwrap();
+    let before = db.select_replay(id, &ForkPoint::PauseOrEnd).unwrap();
+    writer.stop(stop(1, 1, 0)).unwrap();
+    let after = bounded(&db, 1)
+        .select_replay(id, &ForkPoint::Record(1))
+        .unwrap();
+    assert_eq!(after.records, before.records);
+    assert_eq!(after.stops, [first, second]);
+    assert_eq!(db.stops(id).unwrap(), [first, second, stop(1, 1, 0)]);
+    assert_ne!(after.snapshot.revision, before.snapshot.revision);
+}
+
+#[test]
+fn even_an_empty_fork_requires_publication_before_replay() {
+    let db = Db::memory();
+    let mut root = begin(&db, Origin::Root);
+    root.end_archive("completed", "done", None, &[], None)
+        .unwrap();
+    let mut writer = child(&db, root.id(), 0);
+    let id = writer.id();
+    assert!(matches!(
+        db.select_replay(id, &ForkPoint::Record(0)),
+        Err(JournalError::Corrupt(reason)) if reason.contains("incomplete fork")
+    ));
+    assert!(
+        db.read_report(id, None, false, false)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    writer.publish_fork(0).unwrap();
+    let selected = db.select_replay(id, &ForkPoint::Record(0)).unwrap();
+    assert!(selected.records.is_empty());
+    assert_eq!(
+        selected.snapshot.info.parent_run_id.unwrap().get(),
+        root.id()
+    );
 }

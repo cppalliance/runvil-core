@@ -122,7 +122,7 @@ pub async fn inspect_recording(
     if let Some(n) = number(args, "top")? {
         views.push(InspectKind::Top(n));
     }
-    Ok(query.report(&views, redactor).await?.into_json(redactor))
+    query.json_report(views, redactor).await
 }
 
 /// Exports unredacted store and VFS bytes and returns a redacted receipt.
@@ -140,29 +140,39 @@ pub async fn export_recording(
         .get("directory")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| required(args, "directory"))?;
-    let (path, journal) = query.open_recording().await?;
-    let files = query.snapshot(&journal).await?;
-    let paths = export_files(files, Path::new(dir)).await?;
-    Ok(redactor.redact_json(&json!({
-        "journal": path.to_string_lossy(),
-        "run_id": query.run_id.get(),
-        "at": query.at,
-        "directory": dir,
-        "file_count": paths.len(),
-        "files": paths,
-    })))
+        .ok_or_else(|| required(args, "directory"))?
+        .to_owned();
+    let redactor = redactor.clone();
+    export_on_worker(move || {
+        let (path, journal) = query.open_recording()?;
+        let files = query.snapshot(&journal)?;
+        drop(journal);
+        let paths = export_files(&files, Path::new(&dir))?;
+        Ok(redactor.redact_json(&json!({
+            "journal": path.to_string_lossy(),
+            "run_id": query.run_id.get(),
+            "at": query.at,
+            "directory": dir,
+            "file_count": paths.len(),
+            "files": paths,
+        })))
+    })
+    .await
 }
 
-pub(super) async fn export_files(
-    files: MaterializedFiles,
+pub(super) async fn export_on_worker<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Diagnostic> + Send + 'static,
+) -> Result<T, Diagnostic> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| export_error(&"export worker stopped before returning a result"))?
+}
+
+pub(super) fn export_files(
+    files: &MaterializedFiles,
     dir: &Path,
 ) -> Result<Vec<String>, Diagnostic> {
-    let target = dir.to_path_buf();
-    let exported = tokio::task::spawn_blocking(move || files.export(&target))
-        .await
-        .map_err(|err| export_error(&err))?
-        .map_err(|err| export_error(&err))?;
+    let exported = files.export(dir).map_err(|err| export_error(&err))?;
     Ok(exported
         .iter()
         .map(|path| path.to_string_lossy().into_owned())

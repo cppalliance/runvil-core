@@ -267,58 +267,42 @@ impl CallLog {
 }
 
 impl RunRecorder for CallLog {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.inner.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         self.log(Call::Append(record.kind));
         self.inner.append(run, record)
     }
 
-    fn append_detailed<'a>(
-        &'a self,
+    fn append_detailed(
+        &self,
         run: RunId,
-        record: Record,
-        detail: harness_runner::recorder::RecordDetail<'a>,
-    ) -> BoxFuture<'a, Result<(), Error>> {
+        record: &Record,
+        detail: harness_runner::recorder::RecordDetail<'_>,
+    ) -> Result<(), Error> {
         use harness_runner::recorder::RecordDetail;
-        Box::pin(async move {
-            tokio::task::yield_now().await;
-            let (id, payload) = match detail {
-                RecordDetail::Effect { id, effect } => (id, effect.record()),
-                RecordDetail::Answer { id, answer, .. } => (id, answer.record()),
-                RecordDetail::Inbox { event, .. } => {
-                    return self.append_event(run, record, event).await;
-                }
-            };
-            assert_eq!(record.effect_id, Some(id.get()));
-            assert_eq!(record.payload, payload);
-            self.append(run, record).await
-        })
+        let (id, payload) = match detail {
+            RecordDetail::Effect { id, effect } => (id, effect.record()),
+            RecordDetail::Answer { id, answer, .. } => (id, answer.record()),
+            RecordDetail::Inbox { event, .. } => return self.append_event(run, record, event),
+        };
+        assert_eq!(record.effect_id, Some(id.get()));
+        assert_eq!(record.payload, payload);
+        self.append(run, record)
     }
 
-    fn append_event<'a>(
-        &'a self,
-        run: RunId,
-        record: Record,
-        event: &'a Event,
-    ) -> BoxFuture<'a, Result<(), Error>> {
+    fn append_event(&self, run: RunId, record: &Record, event: &Event) -> Result<(), Error> {
         self.log(Call::AppendEvent(record.clone(), Box::new(event.clone())));
         if self.refusing_events {
             let code = ErrorCode::Io;
-            return Box::pin(async move {
-                Err(Error::new(code, "the event store is full", code.prose()))
-            });
+            return Err(Error::new(code, "the event store is full", code.prose()));
         }
         self.inner.append_event(run, record, event)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.log(Call::End);
         self.inner.end_run(run, result)
     }
@@ -326,16 +310,31 @@ impl RunRecorder for CallLog {
 
 #[tokio::test]
 async fn overlapping_runs_keep_details_with_their_own_records() {
+    // Leave both runs open between their file operations.
+    struct YieldAtTool;
+    impl harness_runner::LiveServices for YieldAtTool {
+        fn prepare_tool<'a>(
+            &'a self,
+            _: &'a runvil_types::ToolId,
+        ) -> BoxFuture<'a, Result<(), Error>> {
+            Box::pin(async {
+                tokio::task::yield_now().await;
+                Ok(())
+            })
+        }
+    }
     let recorder = CallLog::new(false);
     let observer = Arc::new(Accepted::default());
     let run = |text: &str| {
         let prompt = prompt_of(&format!(
-            "store.write('a', '{text}')\nreturn store.read('a')"
+            "store.write('a', '{text}')\ntools.call('runner/wait')\nreturn store.read('a')"
         ));
         drive_prompt(
             prompt,
-            loop_setup(recorder.clone()).observe(observer.clone()),
-            Unused,
+            loop_setup(recorder.clone())
+                .observe(observer.clone())
+                .live_services(Arc::new(YieldAtTool)),
+            TextTool("ok"),
         )
     };
     let (left, right) = tokio::join!(run("left"), run("right"));
@@ -350,7 +349,11 @@ async fn overlapping_runs_keep_details_with_their_own_records() {
         let actual: Vec<_> = seen
             .iter()
             .filter(|row| row.0 == id)
-            .map(|row| row.2.clone())
+            .enumerate()
+            .map(|(seq, row)| {
+                assert_eq!(row.1, u64::try_from(seq).unwrap());
+                row.2.clone()
+            })
             .collect();
         assert_eq!(actual, records);
         assert!(records.iter().any(|row| row.kind == RecordKind::Answer));

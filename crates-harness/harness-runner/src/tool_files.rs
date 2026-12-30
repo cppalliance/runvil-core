@@ -10,9 +10,7 @@
 //! effect whose asker is the call. The loop binds the returned
 //! `EffectId` to the request's ticket, performs that effect inline,
 //! records its answer, and hands the whole outcome to the desk for that
-//! `EffectId`, which wakes the request's future. Replay uses the same
-//! tickets and queue, but waits only for the driver to commit the recorded
-//! receipt.
+//! `EffectId`, which wakes the request's future. Only live calls need desks.
 //!
 //! A request whose future is dropped before the loop takes it is never
 //! reported. One dropped later stays reported, so the loop still performs
@@ -28,7 +26,7 @@
 //! executor's thread for as long as they ask.
 
 use std::collections::{HashMap, VecDeque};
-use std::future::{Future, poll_fn};
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -194,53 +192,6 @@ impl CallDesk {
             }
         };
         if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-
-    /// Drops an unissued replay or live ticket and wakes its waiter without
-    /// manufacturing a file outcome.
-    pub(crate) fn clear_ticket(&self, ticket: u64) {
-        let waiting = lock(&self.requests).waiting.remove(&ticket);
-        if let Some(Waiting::For(waker)) = waiting {
-            waker.wake();
-        }
-    }
-
-    /// A replayed call only schedules the file effect. Its ticket stays
-    /// outstanding through recorder backpressure, just like a live ticket.
-    pub(crate) async fn replay(&self, op: VfsOp) {
-        // Enqueue on the first poll. Keep the usual cancellation guard and
-        // register the current waker under the same lock as the ticket check.
-        let ticket = self.ask(op, Waker::noop());
-        let mut request = Request {
-            desk: self,
-            stage: Stage::Asked(ticket),
-        };
-        poll_fn(|cx| {
-            let mut requests = lock(&self.requests);
-            if let Some(Waiting::For(waker)) = requests.waiting.get_mut(&ticket) {
-                waker.clone_from(cx.waker());
-                Poll::Pending
-            } else {
-                request.stage = Stage::Done;
-                Poll::Ready(())
-            }
-        })
-        .await;
-    }
-
-    /// Settle the replay ticket bound to `effect_id` without manufacturing
-    /// a file outcome.
-    pub(crate) fn acknowledge(&self, effect_id: EffectId) {
-        let waiting = {
-            let mut requests = lock(&self.requests);
-            let Some(ticket) = requests.sent.remove(&effect_id) else {
-                return;
-            };
-            requests.waiting.remove(&ticket)
-        };
-        if let Some(Waiting::For(waker)) = waiting {
             waker.wake();
         }
     }

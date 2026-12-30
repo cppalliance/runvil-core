@@ -558,19 +558,22 @@ async fn a_run_that_misses_or_never_reaches_a_stop_it_was_given_is_refused_where
         .map(|report| report.map(drop).map_err(|error| error.message));
     let checked = passed.records(FIRST_RUN).len();
 
+    for recorder in [&missed, &unreached, &passed] {
+        let failure = recorder.result(FIRST_RUN).unwrap().unwrap_err();
+        assert_eq!(failure.code, ErrorCode::RecorderFailed);
+        assert_eq!(failure.facts[&ErrorFact::Reason], "stops_differ");
+    }
     assert_eq!(
         (
             missing,
             missed.records(FIRST_RUN),
             ending,
-            unreached.result(FIRST_RUN),
             passing
         ),
         (
             Ok(Err("the run could not be recorded: the run differs from the stop it was given at check 1 waiting after record 0, which reached 0 effects: the loop was at check 1 before_step after record 0".to_owned())),
             Vec::new(),
             Ok(Err("the run could not be recorded: the run differs from the stop it was given at check 1 before_step after record 10000, which reached 0 effects: the run ended".to_owned())),
-            None,
             Ok(Err(format!("the run could not be recorded: the run differs from the stop it was given at check 5 before_step after record 0, which reached 0 effects: the loop was at check 1 after_step after record {checked}")))
         )
     );
@@ -654,7 +657,11 @@ async fn a_resumed_run_that_waits_at_a_notes_record_or_fails_its_model_lookup_is
 
     assert_eq!(canceled_lookup, Ok(Err(ErrorCode::RecorderFailed)));
     assert_eq!(
-        (waiting, lookup, failed.result(FIRST_RUN)),
+        (
+            waiting,
+            lookup,
+            failed.result(FIRST_RUN).unwrap().unwrap_err().code
+        ),
         (
             Ok(Err((
                 format!(
@@ -665,7 +672,7 @@ async fn a_resumed_run_that_waits_at_a_notes_record_or_fails_its_model_lookup_is
             Ok(Err(format!(
                 "the run could not be recorded: the run differs from the stop it was given at check 5 waiting after record {waits_after}, which reached 0 effects: the run ended: the model catalog could not be fetched: model access is turned off or not configured"
             ))),
-            None
+            ErrorCode::RecorderFailed
         )
     );
 }
@@ -1363,11 +1370,11 @@ struct StopsAgainAsItNotes {
 }
 
 impl RunRecorder for StopsAgainAsItNotes {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.records.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         if record.kind == RecordKind::Event
             && let Some(control) = self.control.get()
             && !self.stopped.swap(true, Ordering::SeqCst)
@@ -1377,7 +1384,7 @@ impl RunRecorder for StopsAgainAsItNotes {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
         if let Some(control) = self.control.get()
             && !self.again.swap(true, Ordering::SeqCst)
         {
@@ -1386,11 +1393,7 @@ impl RunRecorder for StopsAgainAsItNotes {
         self.records.record_stop(run, stop)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.records.end_run(run, result)
     }
 }

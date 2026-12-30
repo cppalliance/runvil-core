@@ -1,5 +1,5 @@
 ---
-summary: Inspect a recording and resume from a chosen point after an edit.
+summary: Continue a paused or interrupted recording in a new child run, or replay to a cutoff before an edit. Use jobs to recover an existing reply.
 ---
 ## Pause, inspect and edit
 
@@ -31,4 +31,12 @@ Local shortcuts: `runvil continue 7`, `runvil step 7` and `runvil step 7 --effec
 - **Where saved answers end:** default to the parent's pause or end, or choose one of `until_before`, `until_after`, `until_record`. Section cutoffs accept `until_task` and a one-based `occurrence`. `until_record: 0` repeats everything, including writes.
 - **Where live work stops:** choose one of `stop_before`, `stop_after`, `step`. Optionally restrict the stop with `task`. Breakpoints wait for a safe point across tasks. Inspection can look inside a call even when replay cannot start there.
 
-Lua restarts, restoring recorded answers and checking the prefix. A mismatch stops replay. Pick a cutoff before the first changed request. Input defaults to the parent's input. Live calls, including unanswered requests at the cutoff, use current settings and can send prior conversation to today's provider. Repeat `workdir` for live disk access. Offline still permits writes. See `jobs` for retry keys and `cli` for Plugin and journal precautions.
+## Choose a safe cutoff
+
+Lua starts from the beginning with the parent's input by default. At `until_record: 30` the child checks records 0 through 29 across all tasks. A stop after exactly 30 records falls outside that selection. If the prompt changed, choose a cutoff before the first changed event or request. A mismatch stops replay before live work.
+
+For an interrupted run, inspect the last requests and check external effects before continuing. If the interruption left a tool call open, choose a safe position before the call. Repeating it can repeat a write. If a child stopped before verifying its history, retry from its parent.
+
+A saved model answer replays offline. An unanswered request at the cutoff can run against today's provider and send it prior conversation. For live inference, supply current model settings and omit `offline`. If model setup fails, correct the settings and replay from the same parent. See `manual/errors` for what Lua can catch.
+
+Repeat `workdir` for live disk access. Offline still permits writes. See `cli` for Plugin and journal precautions.

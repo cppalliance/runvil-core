@@ -1,48 +1,38 @@
+use super::{
+    Lease, Sql, SqliteJournal,
+    read::{Reader, Watermark},
+};
 use crate::{
-    Batch, BatchId, Cursor, Error, Journal, Receipt, Result, RunId, Stream, Submission,
-    database::Lease,
+    Admission, BatchId, Error, Receipt, Result, RunId, RunWriter, Status, Stream, StreamBatch,
+    StreamJournal, StreamReader, StreamWriter, Submission,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::sync::{Arc, Mutex};
 
-/// Admission is idempotent even after a run ends.
-#[derive(Debug)]
-pub enum Begin {
-    /// Newly admitted input, ready to record.
-    New(Writer),
-    /// Previously admitted input. Inspect before deciding how to reconcile.
-    Existing(RunId),
-}
-
-/// Exclusive recording handle. Dropping it leaves unfinished work recoverable.
-#[derive(Debug)]
-pub struct Writer {
-    journal: Journal,
+struct Writer {
+    journal: SqliteJournal,
     run: RunId,
     epoch: i64,
-    state: Arc<Mutex<State>>,
-}
-#[derive(Debug)]
-struct State {
     lease: Option<Lease>,
-    cursor: Cursor,
+    cursor: Watermark,
+    size: i64,
 }
 
-fn cursor(db: &Connection, stream: Stream) -> Result<Cursor> {
-    let (generation, position) = db.query_row(
-        "SELECT generation,head FROM streams WHERE name=?",
-        [&stream.0],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok(Cursor {
-        stream,
-        generation,
-        position,
-        until: None,
-    })
+struct Stored {
+    watermark: Watermark,
+    first: i64,
 }
 
-fn stored(db: &Connection, run: RunId, id: &BatchId) -> Result<Option<Receipt>> {
+impl Stored {
+    fn receipt(&self, run: RunId) -> Sql<Receipt> {
+        Ok(Receipt {
+            run,
+            first: self.watermark.token(self.first, 0)?,
+            last: self.watermark.token(self.watermark.position, 0)?,
+        })
+    }
+}
+
+fn stored(db: &Connection, run: RunId, id: &BatchId) -> Sql<Option<Stored>> {
     let row = db
         .query_row(
             "SELECT stream,generation,first,last,head,
@@ -50,13 +40,13 @@ fn stored(db: &Connection, run: RunId, id: &BatchId) -> Result<Option<Receipt>> 
                      AND f.run=batches.run AND f.pos BETWEEN batches.first AND batches.last)
              FROM batches JOIN runs ON runs.id=batches.run JOIN streams ON streams.name=runs.stream
              WHERE run=? AND token=?",
-            params![run.0.get(), id.0],
+            params![run.get(), id.as_ref()],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
                 ))
@@ -67,200 +57,192 @@ fn stored(db: &Connection, run: RunId, id: &BatchId) -> Result<Option<Receipt>> 
         return Ok(None);
     };
     if start < 1 || end < start || end > head || count != end - start + 1 {
-        return Err(Error::Corrupt("invalid batch range"));
+        return Err(Error::Corrupt(format!("invalid batch range for run {run:?}")).into());
     }
-    let first = Cursor {
-        stream: name.try_into()?,
-        generation,
-        position: start,
-        until: None,
-    };
-    Ok(Some(Receipt {
-        run,
-        last: Cursor {
+    Ok(Some(Stored {
+        watermark: Watermark {
+            stream: name.try_into()?,
+            generation,
             position: end,
-            ..first.clone()
         },
-        first,
+        first: start,
     }))
 }
 
-impl Journal {
-    /// Admit private input and acquire the stream in one transaction.
-    ///
-    /// # Errors
-    /// Changed retries conflict. A competing submission reports the unfinished run.
-    /// On ambiguous failure, look up the submission before dispatch.
-    pub async fn begin(
-        &self,
-        stream: Stream,
-        submission: Submission,
-        input: impl Into<String>,
-    ) -> Result<Begin> {
-        let input = input.into();
-        let journal = self.clone();
-        self.call(move |db| {
-            let tx = journal_storage::write(&mut db.db)?;
-            let prior = tx.query_row("SELECT id,input FROM runs WHERE stream=? AND submission=?", params![stream.0, submission.0], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()?;
+impl StreamJournal for SqliteJournal {
+    fn admit(&self, stream: &Stream, key: &Submission, input: &str) -> Result<Admission> {
+        self.write(None, |tx| {
+            let prior = tx.query_row("SELECT id,input FROM runs WHERE stream=? AND submission=?",
+                params![stream.as_ref(), key.as_ref()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()?;
             if let Some((id, original)) = prior {
                 let run = id.try_into()?;
                 if input != original {
-                    return Err(Error::Conflict(run));
+                    return Err(Error::Conflict(run).into());
                 }
-                return Ok(Begin::Existing(run));
+                return Ok(Admission::Existing(run));
             }
-            if let Some(id) = tx.query_row("SELECT id FROM runs WHERE stream=? AND terminal IS NULL", [&stream.0], |r| r.get::<_, i64>(0)).optional()? {
-                return Err(Error::Unfinished(id.try_into()?));
+            if let Some(id) = tx.query_row("SELECT id FROM runs WHERE stream=? AND terminal IS NULL", [stream.as_ref()], |r| r.get::<_, i64>(0)).optional()? {
+                return Err(Error::Unfinished(id.try_into()?).into());
             }
-            tx.execute("INSERT INTO streams(name,generation) VALUES(?,randomblob(16)) ON CONFLICT(name) DO NOTHING", [&stream.0])?;
-            tx.execute("INSERT INTO runs(stream,submission,input) VALUES(?,?,?)", params![stream.0, submission.0, input])?;
-            let run = tx.last_insert_rowid().try_into()?;
-            let lease = Some(db.locks.claim(run)?);
-            let cursor = cursor(&tx, stream)?;
-            tx.commit()?;
-            Ok(Begin::New(Writer {
-                journal,
+            tx.execute("INSERT INTO streams(name,generation) VALUES(?,randomblob(16)) ON CONFLICT(name) DO NOTHING", [stream.as_ref()])?;
+            tx.execute("INSERT INTO runs(stream,submission,input) VALUES(?,?,?)", params![stream.as_ref(), key.as_ref(), input])?;
+            let run = RunId::try_from(tx.last_insert_rowid())?;
+            Ok(Admission::New(Box::new(Writer {
+                journal: self.clone(),
                 run,
                 epoch: 1,
-                state: Arc::new(Mutex::new(State { lease, cursor })),
-            }))
+                size: 0,
+                lease: Some(self.lease(Some(run))?),
+                cursor: Watermark::load(tx,stream.clone())?,
+            })))
         })
-        .await
     }
 
-    /// Reacquire recording only. Reread committed state before continuing.
-    ///
-    /// # Errors
-    /// Returns [`Error::Ended`], [`Error::Unknown`] or [`Error::Busy`] if unavailable.
-    pub async fn resume(&self, run: RunId) -> Result<Writer> {
-        let journal = self.clone();
-        self.call(move |db| {
-            let tx = journal_storage::write(&mut db.db)?;
-            let (name, ended) = tx
+    fn resume(&self, run: RunId) -> Result<Box<StreamWriter>> {
+        self.write(Some(run), |tx| {
+            let (name, ended, size) = tx
                 .query_row(
-                    "SELECT stream,terminal IS NOT NULL FROM runs WHERE id=?",
-                    [run.0.get()],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                    "SELECT stream,terminal IS NOT NULL,size FROM runs WHERE id=? AND stream IS NOT NULL",
+                    [run.get()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get(2)?)),
                 )
                 .optional()?
                 .ok_or(Error::Unknown(run))?;
             if ended {
-                return Err(Error::Ended(run));
+                return Err(Error::Ended(run).into());
             }
-            let lease = Some(db.locks.claim(run)?);
-            let cursor = cursor(&tx, name.try_into()?)?;
+            let lease = Some(self.lease(Some(run))?);
+            let cursor = Watermark::load(tx, name.try_into()?)?;
             let epoch = tx.query_row(
                 "UPDATE runs SET epoch=epoch+1 WHERE id=? RETURNING epoch",
-                [run.0.get()],
+                [run.get()],
                 |r| r.get(0),
             )?;
-            tx.commit()?;
-            Ok(Writer {
-                journal,
-                run,
-                epoch,
-                state: Arc::new(Mutex::new(State { lease, cursor })),
-            })
+            Ok(Box::new(Writer {
+                journal: self.clone(), run, epoch, size, lease, cursor,
+            }) as Box<StreamWriter>)
         })
-        .await
+    }
+
+    fn status(&self, stream: &Stream, key: &Submission) -> Result<Option<Status>> {
+        self.read(None, |db| {
+            let result = db
+                .query_row(
+                    "SELECT id,terminal FROM runs WHERE stream=? AND submission=?",
+                    params![stream.as_ref(), key.as_ref()],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            result
+                .map(|(id, terminal)| {
+                    Ok(Status {
+                        run: id.try_into()?,
+                        terminal,
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    fn unfinished(&self, stream: &Stream) -> Result<Vec<RunId>> {
+        self.read(None, |db| {
+            let mut stmt =
+                db.prepare("SELECT id FROM runs WHERE stream=? AND terminal IS NULL ORDER BY id")?;
+            stmt.query_map([stream.as_ref()], |r| r.get::<_, i64>(0))?
+                .map(|id| Ok(RunId::try_from(id?)?))
+                .collect()
+        })
+    }
+
+    fn reader(&self, stream: &Stream) -> Result<Box<dyn StreamReader>> {
+        Ok(Box::new(Reader {
+            journal: self.clone(),
+            stream: stream.clone(),
+        }))
+    }
+
+    fn receipt(&self, run: RunId, id: &BatchId) -> Result<Option<Receipt>> {
+        self.read(Some(run), |db| {
+            stored(db, run, id)?.map(|s| s.receipt(run)).transpose()
+        })
     }
 }
 
-impl crate::Reader {
-    /// Resolve an acknowledgment, including after completion. Local handles
-    /// for the same file queue behind accepted writes.
-    ///
-    /// # Errors
-    /// Returns storage or invalid receipt errors.
-    pub async fn receipt(&self, run: RunId, id: BatchId) -> Result<Option<Receipt>> {
-        self.call(move |db| stored(&db.db, run, &id)).await
-    }
-}
-
-impl Writer {
-    /// The admitted run identity.
-    #[must_use]
-    pub fn run(&self) -> RunId {
+impl RunWriter<StreamBatch, Receipt> for Writer {
+    fn id(&self) -> RunId {
         self.run
     }
 
-    /// Commit one ordered barrier. Retry with identical content to recover its receipt.
-    /// A canceled await can still commit. The worker retains the lease and advances
-    /// this handle's position even if the caller drops the future.
-    ///
-    /// # Errors
-    /// Changed retries conflict. After [`Error::Stale`] drop and reacquire.
-    /// After storage errors, resolve the receipt before acting.
-    pub async fn commit(&mut self, batch: Batch) -> Result<Receipt> {
-        let state = self.state.clone();
+    fn commit(&mut self, batch: &StreamBatch) -> Result<Receipt> {
         let run = self.run;
-        let epoch = self.epoch;
-        self.journal
-            .call(move |db| {
-                let mut owner = state.lock().map_err(|_| Error::Stale(run))?;
-                let tx = journal_storage::write(&mut db.db)?;
-                if let Some(receipt) = stored(&tx, run, &batch.id)? {
-                    if receipt.first.generation != owner.cursor.generation || receipt.first.stream != owner.cursor.stream {
-                        return Err(Error::Stale(run));
-                    }
-                    let same: bool = tx.query_row(
-                        "SELECT private IS ? AND snapshot IS ? AND terminal IS ? FROM batches WHERE run=? AND token=?",
-                        params![batch.private, batch.snapshot, batch.terminal, run.0.get(), batch.id.0],
-                        |r| r.get(0),
-                    )?;
-                    let mut query = tx.prepare("SELECT value FROM facts WHERE stream=? AND run=? AND pos BETWEEN ? AND ? ORDER BY pos")?;
-                    let facts = query.query_map(params![receipt.first.stream.0, run.0.get(), receipt.first.position, receipt.last.position], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                    if !same || batch.facts != facts {
-                        return Err(Error::Conflict(run));
-                    }
-                    // A failed acknowledgment may have left the database one
-                    // batch ahead. An older retry must never rewind the writer.
-                    if owner.cursor.position.checked_add(1) == Some(receipt.first.position) {
-                        owner.cursor.position = receipt.last.position;
-                        if batch.terminal.is_some() {
-                            owner.lease = None;
-                        }
-                    }
-                    return Ok(receipt);
+        let head = &self.cursor;
+        let count = i64::try_from(batch.rest.len() + 1)
+            .map_err(|_| Error::Invalid("batch size overflow".into()))?;
+        let result = self.journal.write(Some(run), |tx| {
+            if let Some(prior) = stored(tx, run, &batch.id)? {
+                if prior.watermark.generation != head.generation || prior.watermark.stream != head.stream {
+                    return Err(Error::Changed(run).into());
                 }
-                if owner.lease.is_none() {
-                    return Err(Error::Ended(run));
-                }
-                let head = &owner.cursor;
-                let end = head.position.checked_add(i64::try_from(batch.facts.len()).map_err(|_| Error::Corrupt("batch too large"))?).ok_or(Error::Corrupt("stream position overflow"))?;
-                if tx.execute(
-                    "UPDATE streams SET head=? WHERE name=? AND generation=? AND head=? AND EXISTS(SELECT 1 FROM runs WHERE stream=streams.name AND id=? AND epoch=? AND terminal IS NULL)",
-                    params![end, head.stream.0, head.generation, head.position, run.0.get(), epoch],
-                )? != 1
-                {
-                    return Err(Error::Stale(run));
-                }
-                {
-                    let mut insert = tx.prepare("INSERT INTO facts(stream,pos,run,value) VALUES(?,?,?,?)")?;
-                    for (pos, value) in (head.position + 1..=end).zip(&batch.facts) {
-                        insert.execute(params![head.stream.0, pos, run.0.get(), value])?;
-                    }
-                }
-                tx.execute(
-                    "INSERT INTO batches(run,token,first,last,private,snapshot,terminal) VALUES(?,?,?,?,?,?,?)",
-                    params![run.0.get(), batch.id.0, head.position + 1, end, batch.private, batch.snapshot, batch.terminal],
+                let same: bool = tx.query_row(
+                    "SELECT private IS ? AND snapshot IS ? AND terminal IS ? FROM batches WHERE run=? AND token=?",
+                    params![batch.private,batch.snapshot,batch.terminal,run.get(),batch.id.as_ref()],
+                    |r| r.get(0),
                 )?;
-                if batch.terminal.is_some() {
-                    tx.execute("UPDATE runs SET terminal=? WHERE id=?", params![batch.terminal, run.0.get()])?;
+                if !same || prior.watermark.position - prior.first + 1 != count {
+                    return Err(Error::Conflict(run).into());
                 }
-                #[cfg(test)]
-                if let Some(fault) = db.commit_fault.take() {
-                    fault(tx)?;
-                    unreachable!("injected commit fault must return an error");
+                let mut query = tx.prepare(
+                    "SELECT value FROM facts WHERE stream=? AND run=? AND pos BETWEEN ? AND ? ORDER BY pos"
+                )?;
+                let mut facts = query.query(params![head.stream.as_ref(),run.get(),prior.first,prior.watermark.position])?;
+                for expected in std::iter::once(&batch.first).chain(&batch.rest) {
+                    let row = facts.next()?.ok_or(Error::Gap)?;
+                    if row.get_ref(0)? != rusqlite::types::ValueRef::Text(expected.as_bytes()) {
+                        return Err(Error::Conflict(run).into());
+                    }
                 }
-                tx.commit()?;
-                let first = Cursor { position: head.position + 1, ..head.clone() };
-                owner.cursor.position = end;
-                if batch.terminal.is_some() {
-                    owner.lease = None;
-                }
-                Ok(Receipt { run, first, last: owner.cursor.clone() })
-            })
-            .await
+                return Ok((prior.receipt(run)?, None));
+            }
+            if self.lease.is_none() {
+                return Err(Error::Ended(run).into());
+            }
+            let end = head.position.checked_add(count)
+                .ok_or_else(|| Error::Invalid("stream position overflow".into()))?;
+            let size = self.size.checked_add(count)
+                .ok_or_else(|| Error::Invalid("run position overflow".into()))?;
+            if tx.prepare_cached(
+                "UPDATE streams SET head=? WHERE name=? AND generation=? AND head=?"
+            )?.execute(params![end,head.stream.as_ref(),head.generation,head.position])? != 1
+                || tx.prepare_cached(
+                    "UPDATE runs SET size=?,state=coalesce(?,state),terminal=?
+                     WHERE id=? AND stream=? AND epoch=? AND size=? AND terminal IS NULL"
+                )?.execute(params![size,batch.private,batch.terminal,run.get(),head.stream.as_ref(),self.epoch,self.size])? != 1 {
+                return Err(Error::Changed(run).into());
+            }
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO facts(run,seq,kind,value,stream,pos) VALUES(?,?,'fact',?,?,?)"
+            )?;
+            for (offset, value) in (0..count).zip(std::iter::once(&batch.first).chain(&batch.rest)) {
+                insert.execute(params![run.get(),self.size+offset,value,head.stream.as_ref(),head.position+1+offset])?;
+            }
+            tx.prepare_cached(
+                "INSERT INTO batches(run,token,first,last,private,snapshot,terminal) VALUES(?,?,?,?,?,?,?)"
+            )?.execute(params![run.get(),batch.id.as_ref(),head.position+1,end,batch.private,batch.snapshot,batch.terminal])?;
+            let receipt = Receipt { run, first: head.token(head.position+1,0)?, last: head.token(end,0)? };
+            Ok((receipt,Some((end,size))))
+        });
+        if matches!(result, Err(Error::CommitUnknown { .. })) {
+            self.lease = None;
+        }
+        let (receipt, advance) = result?;
+        // Recovering an earlier receipt never rewinds the writer.
+        if let Some((end, size)) = advance {
+            self.cursor.position = end;
+            self.size = size;
+            if batch.terminal.is_some() {
+                self.lease = None;
+            }
+        }
+        Ok(receipt)
     }
 }

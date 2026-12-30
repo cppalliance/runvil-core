@@ -36,7 +36,7 @@ For lost replies generate and save a private random UUID **before** submission, 
 
 Use the returned IDs and paths. The daemon requires an explicit journal for `runs`, `inspect`, `replay` and `export`. Local commands default to `RUNVIL_JOURNAL`, then `.runvil/journal.db` when recording is required. An ordinary run records only when configured or requested. A `:memory:` journal lasts one execution.
 
-Runvil requires journal format 2, even for inspection. It leaves incompatible files unchanged. Use a matching Runvil binary to inspect a format 1 journal or choose a new journal path to start fresh.
+Runvil checks the journal's identity and format even for inspection. It leaves incompatible files unchanged. Use the Runvil build that wrote the file to inspect it, or choose a new journal path to start fresh.
 
 ```sh
 runvil hello.md --input Ada --offline --journal runs.db --stop-after Prepare
@@ -54,7 +54,7 @@ Replay forks a child in a writable journal. Omit `--prompt` to reuse archived so
 
 With `--until-record 16`, replay checks the cutoff and loads details only for records 0 through 15 if the cutoff is safe. The child shares those records and earlier stops. Inspection and usage include that history. The first new record is 16.
 
-Runvil checks for changes to an unfinished parent before creating a child. If it reports a change or replay stops before verifying the prefix, retry from the same parent ID.
+Runvil rechecks the parent before creating a child. Even a stop or a change of status can invalidate the selection without adding a record. If the parent changed, inspect it again before retrying. See `agent/replay` for interrupted runs and safe cutoffs.
 
 Local shortcuts `runvil continue 1`, `runvil step 1` and `runvil step 1 --effect` continue, step a section or step an effect. Repeat custom journal paths and follow each child ID. See `runvil doc replay` for named stops and task filters.
 
@@ -62,7 +62,7 @@ Use `run`, `replay` or `continue` for `--stop-before`, `--stop-after`, `--step`,
 
 Replay requires a complete setup and prefix. Resupply trusted Plugins for setup and preludes. Recorded replies restore memory filesystem writes. Replay uses saved tool answers without executing the tools again. Only tools marked `observe-replay` notify their Pack of the saved outcome. After the cutoff, any Pack can handle new calls and renders under the current permissions.
 
-If `fast` used A yesterday and uses B today, replay returns A's saved replies. New calls, including unanswered requests at the cutoff, use current settings and can send earlier messages and tool results to B. Providers may reject incompatible conversation data. `models.available()` returns the saved list inside the recorded prefix. The same query after the cutoff reads today's local catalog, which can be empty.
+If `fast` used A yesterday and uses B today, replay returns A's saved replies. After verification, Agent prepares current model settings once before the first live render or model round. A full replay or a continuation using only local queries and tools skips model setup. New calls can send earlier messages and tool results to B. See `reference/models` for local catalog queries and `manual/errors` for setup failures.
 
 ## Model Routing, Role Bindings, and `runvil models`
 
@@ -149,7 +149,7 @@ To use a mirror, pass its HTTPS root with `--url` or set `HF_ENDPOINT`. Without 
 
 ## Run-local retrieval
 
-Declare `uses: [rag]`. Use `runvil doc rag` for examples and `runvil doc rag/query` for filters and result fields. Index names are shared across sections and concurrent tasks in a single run. Replaying a query returns its saved answer. On resume, the linked Pack observes completed mutations and the first live search waits for reconstruction. Clearing an index leaves document text and search results in the journal.
+Declare `uses: [rag]`. Use `runvil doc rag` for examples and `runvil doc rag/query` for filters and result fields. Index names are shared across sections and concurrent tasks in a single run. Replaying a query returns its saved answer. In a fork, the linked Pack observes completed mutations and the first live search waits for reconstruction. Clearing an index leaves document text and search results in the journal.
 
 The default hybrid mode uses CPU inference. Agent looks for ONNX Runtime in `runvil-runtime/` beside its executable and stores verified BGE-small-en-v1.5 data under `~/.runvil/embeddings`. Set `RUNVIL_EMBEDDINGS_DIR` to an absolute cache path and `RUNVIL_ONNX_RUNTIME` to an absolute trusted library path to override these locations. Windows x64, Linux x64 and Apple silicon archives include the library. Other targets require a compatible library or lexical mode.
 

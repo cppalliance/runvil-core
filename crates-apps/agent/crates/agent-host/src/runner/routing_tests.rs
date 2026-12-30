@@ -447,8 +447,8 @@ async fn replay_validates_search_rps_without_credentials() {
     else {
         panic!("expected replay");
     };
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let manifest = journal.manifest(id).await.unwrap().unwrap();
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let manifest = journal.manifest(id).unwrap().unwrap();
     assert!(manifest["agent"].get("activation").is_none());
     assert_eq!(manifest["agent"]["plugins"]["policy"]["no_default"], true);
 }

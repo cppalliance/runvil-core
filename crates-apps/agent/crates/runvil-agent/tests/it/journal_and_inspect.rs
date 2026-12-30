@@ -497,8 +497,8 @@ fn assert_brave_requests(requests: &mpsc::Receiver<String>, expected: &[(&str, &
     }
 }
 
-#[tokio::test]
-async fn an_interrupted_inference_can_continue_to_a_new_search_after_offline_startup() {
+#[test]
+fn an_interrupted_inference_can_continue_to_a_new_search_after_offline_startup() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
     fs::write(
@@ -538,11 +538,10 @@ async fn an_interrupted_inference_can_continue_to_a_new_search_after_offline_sta
     stalled.stop();
     {
         let journal = Journal::open_existing(&dir.join("resume.db"))
-            .await
             .unwrap()
             .unwrap();
-        let (id, _) = journal.unfinished().await.unwrap().unwrap();
-        journal.abandon(id, "interrupted").await.unwrap();
+        let (id, _) = journal.unfinished().unwrap().unwrap();
+        journal.abandon(id, "interrupted").unwrap();
     }
     let model = MockOpenAi::start();
     let (tx, searches) = mpsc::channel();
@@ -574,8 +573,8 @@ async fn an_interrupted_inference_can_continue_to_a_new_search_after_offline_sta
     assert_brave_requests(&searches, &[]);
 }
 
-#[tokio::test]
-async fn direct_brave_replay_defers_credentials_and_uses_runtime_rate() {
+#[test]
+fn direct_brave_replay_defers_credentials_and_uses_runtime_rate() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
     fs::write(
@@ -644,11 +643,10 @@ async fn direct_brave_replay_defers_credentials_and_uses_runtime_rate() {
     assert_brave_requests(&requests, &[]);
 
     let journal = Journal::open_existing(&dir.join("brave.db"))
-        .await
         .unwrap()
         .unwrap();
-    for run in journal.runs().await.unwrap() {
-        let manifest = journal.manifest(run.id).await.unwrap().unwrap();
+    for run in journal.runs().unwrap() {
+        let manifest = journal.manifest(run.id).unwrap().unwrap();
         assert_brave_redacted(&manifest.to_string());
         assert_brave_redacted(run.result.as_deref().unwrap_or_default());
         let agent = manifest["agent"].as_object().unwrap();
@@ -1211,7 +1209,7 @@ fn park_unfinished_run(journal: &Path, ok_prompt: &Path) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let opened = Journal::open(journal).await.unwrap();
+        let opened = Journal::open(journal).unwrap();
         let session = opened.start(Launch {
             prompt: String::from("park.md"),
             args: String::from("{}"),

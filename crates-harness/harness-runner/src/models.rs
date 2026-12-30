@@ -1,10 +1,11 @@
-//! Bind live renders and model rounds after history releases them, and answer
-//! `Effect::Models` queries from the run's current local or startup model view.
+//! Freeze live routing once before admitting model work. Lua model queries
+//! use the separate local view, including on broker-free continuations.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use futures_util::future::{FutureExt as _, Shared};
+use futures_util::FutureExt as _;
 use runvil_context::{InferenceBroker, InferenceRequest};
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{ModelQuery, ModelQueryAnswer, ModelTarget};
@@ -94,86 +95,115 @@ impl LocalModels {
     }
 }
 
-/// Fresh runs already did discovery and validation before the first step.
-/// For replay, only the live performer futures poll the shared lookup.
-#[derive(Clone)]
-pub(crate) enum LiveModels {
-    Fresh {
-        broker: Arc<dyn InferenceBroker>,
-        local: Arc<LocalModels>,
-    },
-    Resumed {
-        lookup: Shared<BoxFuture<'static, Result<Arc<Current>, Error>>>,
-        local: Arc<LocalModels>,
-    },
+pub(crate) struct LiveModels {
+    pub(crate) local: LocalModels,
+    state: ModelState,
 }
 
-pub(crate) struct Current {
+enum ModelState {
+    Local,
+    // A stop can interrupt preparation. A later request can finish the same
+    // lookup without resolving credentials or listing deployments twice.
+    Preparing(BoxFuture<'static, Result<PreparedModels, Error>>),
+    Ready(Arc<PreparedModels>),
+}
+
+pub(crate) struct PreparedModels {
     broker: Arc<dyn InferenceBroker>,
+    current: Option<Current>,
+}
+
+struct Current {
     selection: ModelSelection,
     catalog: ModelCatalog,
 }
 
 impl LiveModels {
     pub(crate) fn fresh(broker: Arc<dyn InferenceBroker>, local: LocalModels) -> Self {
-        Self::Fresh {
-            broker,
-            local: Arc::new(local),
-        }
-    }
-
-    pub(crate) fn resumed(setup: &RunSetup, local: LocalModels, cancel: CancelHandle) -> Self {
-        let source = setup.broker.clone();
-        let resolve = setup.selection_resolver();
-        let lookup = async move {
-            if cancel.is_canceled() {
-                return Err(Error::canceled());
-            }
-            let (broker, selection) = match source {
-                BrokerSource::Ready(broker) => (broker, resolve(ModelSelection::default())),
-                BrokerSource::Deferred(services) => {
-                    let broker = services.resolve_broker().await?;
-                    if cancel.is_canceled() {
-                        return Err(Error::canceled());
-                    }
-                    let selection = resolve(broker.model_selection());
-                    (broker, selection)
-                }
-            };
-            if cancel.is_canceled() {
-                return Err(Error::canceled());
-            }
-            let catalog = list_models(broker.as_ref()).await?;
-            Ok(Arc::new(Current {
+        Self {
+            local,
+            state: ModelState::Ready(Arc::new(PreparedModels {
                 broker,
-                selection,
-                catalog,
-            }))
-        };
-        Self::Resumed {
-            lookup: lookup.boxed().shared(),
-            local: Arc::new(local),
+                current: None,
+            })),
         }
     }
 
-    pub(crate) fn query(&self, query: &ModelQuery) -> ModelQueryAnswer {
-        let local = match self {
-            Self::Fresh { local, .. } | Self::Resumed { local, .. } => local,
-        };
-        local.query(query)
+    pub(crate) fn resumed(local: LocalModels) -> Self {
+        Self {
+            local,
+            state: ModelState::Local,
+        }
     }
 
-    pub(crate) async fn bind(
-        self,
-        binding: ModelBinding,
-    ) -> Result<(Arc<dyn InferenceBroker>, ModelBinding), Error> {
-        match self {
-            Self::Fresh { broker, .. } => Ok((broker, binding)),
-            Self::Resumed { lookup, .. } => {
-                let current = lookup.await?;
-                let binding = current.rebind(&binding)?;
-                Ok((Arc::clone(&current.broker), binding))
-            }
+    pub(crate) fn ready(&self) -> Option<&Arc<PreparedModels>> {
+        match &self.state {
+            ModelState::Ready(models) => Some(models),
+            ModelState::Local | ModelState::Preparing(_) => None,
+        }
+    }
+
+    pub(crate) async fn prepare(
+        &mut self,
+        setup: &RunSetup,
+        cancel: &CancelHandle,
+    ) -> Result<(), Error> {
+        if matches!(self.state, ModelState::Local) {
+            let source = setup.broker.clone();
+            let resolve = setup.selection_resolver();
+            let cancel = cancel.clone();
+            self.state = ModelState::Preparing(Box::pin(async move {
+                if cancel.is_canceled() {
+                    return Err(Error::canceled());
+                }
+                let (broker, selection) = match source {
+                    BrokerSource::Ready(broker) => (broker, resolve(ModelSelection::default())),
+                    BrokerSource::Deferred(services) => {
+                        let broker = services.resolve_broker().await?;
+                        if cancel.is_canceled() {
+                            return Err(Error::canceled());
+                        }
+                        let selection = resolve(broker.model_selection());
+                        (broker, selection)
+                    }
+                };
+                if cancel.is_canceled() {
+                    return Err(Error::canceled());
+                }
+                let catalog = list_models(broker.as_ref()).await?;
+                Ok(PreparedModels {
+                    broker,
+                    current: Some(Current { selection, catalog }),
+                })
+            }));
+        }
+        let ModelState::Preparing(lookup) = &mut self.state else {
+            return Ok(());
+        };
+        let prepared = AssertUnwindSafe(lookup)
+            .catch_unwind()
+            .await
+            .map_err(|_| {
+                Error::from_text(ErrorCode::Internal, "live model preparation panicked")
+            })??;
+        self.state = ModelState::Ready(Arc::new(prepared));
+        Ok(())
+    }
+}
+
+impl PreparedModels {
+    pub(crate) fn broker(&self) -> &dyn InferenceBroker {
+        self.broker.as_ref()
+    }
+
+    pub(crate) fn resumed(&self) -> bool {
+        self.current.is_some()
+    }
+
+    pub(crate) fn bind(&self, binding: ModelBinding) -> Result<ModelBinding, Error> {
+        match &self.current {
+            None => Ok(binding),
+            Some(current) => current.rebind(&binding),
         }
     }
 }

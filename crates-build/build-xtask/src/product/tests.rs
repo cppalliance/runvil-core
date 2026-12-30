@@ -155,38 +155,47 @@ fn outside_crate_reaching_past_runvil_harness_into_harness_is_reported() {
     );
 }
 
+fn assert_edges(root: &Path, expected: &[&str]) {
+    let violations = product_boundary_violations(root);
+    assert_eq!(violations.len(), expected.len(), "{violations:?}");
+    for edge in expected {
+        assert!(
+            violations.iter().any(|v| v.starts_with(edge)),
+            "{violations:?}"
+        );
+    }
+}
+
 #[test]
-fn journal_storage_is_private_and_independent_of_prompt_execution() {
+fn only_the_adapter_uses_the_journal_within_the_harness() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = dir.path();
     write_crate_at(root, "crates-engine/runvil-engine", "runvil-engine", "");
     write_crate_at(root, "crates-host/runvil-host", HOST_FACADE, "");
+    write_crate(root, "runvil-types", "runvil-types", "");
     write_crate_at(
         root,
         "crates-harness/harness-runner",
         "harness-runner",
-        "[target.'cfg(windows)'.build-dependencies]\n\
+        "[dependencies]\nrunvil-journal.workspace = true\n\
+         [target.'cfg(windows)'.build-dependencies]\n\
          archive = { package = 'runvil-harness-journal', version = '1' }",
     );
     write_crate_at(
         root,
         "crates-harness/runvil-harness",
         HARNESS_FACADE,
-        "[dependencies]\nrunvil-harness-journal.workspace = true",
+        "[dependencies]\nrunvil-harness-journal.workspace = true\n\
+         [dev-dependencies]\nrunvil-journal.workspace = true",
     );
     write_crate_at(
         root,
         "crates-harness/runvil-harness-journal",
         JOURNAL_ADAPTER,
-        "[dependencies]\njournal-storage.workspace = true\nrunvil-harness.workspace = true\n\
+        "[dependencies]\nrunvil-harness.workspace = true\nrunvil-types.workspace = true\n\
+         storage = { package = 'journal-storage', version = '1' }\n\
          runvil-journal.workspace = true\nharness-runner.workspace = true\n\
          [dev-dependencies]\nrunvil-host.workspace = true",
-    );
-    write_crate(
-        root,
-        STORAGE,
-        STORAGE,
-        "[build-dependencies]\nrunvil-engine.workspace = true",
     );
     write_crate(
         root,
@@ -194,6 +203,7 @@ fn journal_storage_is_private_and_independent_of_prompt_execution() {
         JOURNAL,
         "[dependencies]\njournal-storage.workspace = true\n\
          prompt = { package = 'runvil-harness', version = '1', optional = true }\n\
+         [build-dependencies]\nrunvil-engine.workspace = true\nrunvil-types.workspace = true\n\
          [target.'cfg(unix)'.dev-dependencies]\nrunvil-harness-journal.workspace = true",
     );
     write_crate(
@@ -203,24 +213,75 @@ fn journal_storage_is_private_and_independent_of_prompt_execution() {
         "[dependencies]\nrunvil-journal.workspace = true\nrunvil-harness-journal.workspace = true\n\
          journal-storage.workspace = true",
     );
-    let violations = product_boundary_violations(root);
-    let expected = [
-        "harness-runner depends on runvil-harness-journal:",
-        "runvil-harness depends on runvil-harness-journal:",
-        "runvil-harness-journal depends on harness-runner:",
-        "runvil-harness-journal depends on runvil-journal:",
-        "journal-storage depends on runvil-engine:",
-        "runvil-journal depends on runvil-harness:",
-        "runvil-journal dev-depends on runvil-harness-journal:",
-        "outside-tool depends on journal-storage:",
-    ];
-    assert_eq!(violations.len(), expected.len(), "{violations:?}");
-    for edge in expected {
-        assert!(
-            violations.iter().any(|v| v.starts_with(edge)),
-            "{violations:?}"
-        );
-    }
+    assert_edges(
+        root,
+        &[
+            "harness-runner depends on runvil-harness-journal:",
+            "harness-runner depends on runvil-journal:",
+            "runvil-harness depends on runvil-harness-journal:",
+            "runvil-harness dev-depends on runvil-journal:",
+            "runvil-harness-journal depends on harness-runner:",
+            "runvil-harness-journal depends on journal-storage:",
+            "runvil-journal depends on journal-storage:",
+            "runvil-journal depends on runvil-engine:",
+            "runvil-journal depends on runvil-types:",
+            "runvil-journal depends on runvil-harness:",
+            "runvil-journal dev-depends on runvil-harness-journal:",
+            "outside-tool depends on journal-storage:",
+        ],
+    );
+}
+
+#[test]
+fn scheduler_uses_only_futures_util_and_only_the_runner_imports_it_in_the_harness() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace.dependencies]\njobs = { package = 'runvil-scheduler', version = '1' }\n\
+         futures = { package = 'futures-util', version = '0.3' }",
+    )
+    .expect("workspace");
+    let jobs = "[dependencies]\njobs.workspace = true";
+    write_crate_at(
+        root,
+        "crates-harness/harness-runner",
+        "harness-runner",
+        jobs,
+    );
+    write_crate_at(root, "crates-harness/runvil-harness", HARNESS_FACADE, jobs);
+    write_crate_at(
+        root,
+        "crates-harness/runvil-harness-journal",
+        JOURNAL_ADAPTER,
+        jobs,
+    );
+    write_crate_at(root, "crates-engine/runvil-engine", "runvil-engine", jobs);
+    write_crate(root, JOURNAL, JOURNAL, jobs);
+    write_crate(root, "outside-tool", "outside-tool", jobs);
+    write_crate(
+        root,
+        SCHEDULER,
+        SCHEDULER,
+        "[dependencies]\nfutures.workspace = true\nrunvil-engine.workspace = true\n\
+         async = { package = 'tokio', version = '1', optional = true }\n\
+         [target.'cfg(unix)'.build-dependencies]\nrunvil-journal.workspace = true\nserde = '1'\n\
+         [dev-dependencies]\nrunvil-harness.workspace = true",
+    );
+    assert_edges(
+        root,
+        &[
+            "runvil-harness depends on runvil-scheduler:",
+            "runvil-harness-journal depends on runvil-scheduler:",
+            "runvil-engine depends on runvil-scheduler:",
+            "runvil-journal depends on runvil-scheduler:",
+            "runvil-scheduler depends on runvil-engine:",
+            "runvil-scheduler depends on runvil-journal:",
+            "runvil-scheduler depends on tokio:",
+            "runvil-scheduler depends on serde:",
+            "runvil-scheduler dev-depends on runvil-harness:",
+        ],
+    );
 }
 
 #[test]

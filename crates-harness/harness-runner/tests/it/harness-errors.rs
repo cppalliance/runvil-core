@@ -295,43 +295,27 @@ struct FactRecorder {
 }
 
 impl harness_runner::recorder::RunRecorder for FactRecorder {
-    fn begin_run(
-        &self,
-        _meta: harness_runner::recorder::RunMeta,
-    ) -> runvil_types::BoxFuture<'_, Result<RunId, Error>> {
-        let fail_begin = self.fail_begin;
-        Box::pin(async move {
-            if fail_begin {
-                let mut error = Error::new(
-                    ErrorCode::RecorderFailed,
-                    "begin refused",
-                    ErrorCode::RecorderFailed.prose(),
-                );
-                error.facts.insert(ErrorFact::Run, 99.into());
-                return Err(error);
-            }
-            Ok(RunId::from_raw(7))
-        })
+    fn begin_run(&self, _meta: harness_runner::recorder::RunMeta) -> Result<RunId, Error> {
+        if self.fail_begin {
+            let mut error = Error::new(
+                ErrorCode::RecorderFailed,
+                "begin refused",
+                ErrorCode::RecorderFailed.prose(),
+            );
+            error.facts.insert(ErrorFact::Run, 99.into());
+            return Err(error);
+        }
+        Ok(RunId::from_raw(7))
     }
 
-    fn append(
-        &self,
-        _run: RunId,
-        _record: harness_runner::recorder::Record,
-    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async {
-            let mut error = Error::new(ErrorCode::Io, "disk full", ErrorCode::Io.prose());
-            error.facts.insert(ErrorFact::Path, "/var/runs.db".into());
-            Err(error)
-        })
+    fn append(&self, _run: RunId, _record: &harness_runner::recorder::Record) -> Result<(), Error> {
+        let mut error = Error::new(ErrorCode::Io, "disk full", ErrorCode::Io.prose());
+        error.facts.insert(ErrorFact::Path, "/var/runs.db".into());
+        Err(error)
     }
 
-    fn end_run(
-        &self,
-        _run: RunId,
-        _result: Result<String, Error>,
-    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { Ok(()) })
+    fn end_run(&self, _run: RunId, _result: Result<String, Error>) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -397,36 +381,23 @@ async fn recorder_refusal_with_stops_differ_reason_keeps_recorder_failed_prose()
 struct StopsDifferReasonRecorder;
 
 impl harness_runner::recorder::RunRecorder for StopsDifferReasonRecorder {
-    fn begin_run(
-        &self,
-        _meta: harness_runner::recorder::RunMeta,
-    ) -> runvil_types::BoxFuture<'_, Result<RunId, Error>> {
-        Box::pin(async { Ok(RunId::from_raw(1)) })
+    fn begin_run(&self, _meta: harness_runner::recorder::RunMeta) -> Result<RunId, Error> {
+        Ok(RunId::from_raw(1))
     }
 
-    fn append(
-        &self,
-        _run: RunId,
-        _record: harness_runner::recorder::Record,
-    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async {
-            let mut error = Error::new(
-                ErrorCode::RecorderFailed,
-                "custom refusal",
-                "custom recorder prose",
-            );
-            error
-                .facts
-                .insert(ErrorFact::Reason, serde_json::Value::from("stops_differ"));
-            Err(error)
-        })
+    fn append(&self, _run: RunId, _record: &harness_runner::recorder::Record) -> Result<(), Error> {
+        let mut error = Error::new(
+            ErrorCode::RecorderFailed,
+            "custom refusal",
+            "custom recorder prose",
+        );
+        error
+            .facts
+            .insert(ErrorFact::Reason, serde_json::Value::from("stops_differ"));
+        Err(error)
     }
 
-    fn end_run(
-        &self,
-        _run: RunId,
-        _result: Result<String, Error>,
-    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { Ok(()) })
+    fn end_run(&self, _run: RunId, _result: Result<String, Error>) -> Result<(), Error> {
+        Ok(())
     }
 }

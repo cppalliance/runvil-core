@@ -3,9 +3,10 @@ use serde_json::{Value, json};
 
 use super::ForkPoint;
 
-pub(super) fn for_fork(manifest: Option<Value>, point: &ForkPoint, cut: usize) -> Value {
+pub(super) fn for_fork(manifest: Option<Value>, point: ForkPoint, cut: usize) -> Value {
     let mut child = manifest.unwrap_or_else(|| json!({}));
     child["actual_cutoff"] = Value::from(cut);
+    let before = matches!(point, ForkPoint::BeforeSection { .. });
     child["requested_cutoff"] = match point {
         ForkPoint::PauseOrEnd => json!({"kind": "pause_or_end"}),
         ForkPoint::Record(count) => json!({"kind": "record", "count": count}),
@@ -19,17 +20,15 @@ pub(super) fn for_fork(manifest: Option<Value>, point: &ForkPoint, cut: usize) -
             task_id,
             occurrence,
         } => {
-            let kind = if matches!(point, ForkPoint::BeforeSection { .. }) {
+            let kind = if before {
                 "before_section"
             } else {
                 "after_section"
             };
-            json!({
-                "kind": kind,
-                "section": section,
-                "task_id": task_id,
-                "occurrence": occurrence,
-            })
+            let mut requested = json!({"kind":kind, "occurrence":occurrence});
+            requested["section"] = Value::String(section);
+            requested["task_id"] = Value::from(task_id);
+            requested
         }
     };
     child

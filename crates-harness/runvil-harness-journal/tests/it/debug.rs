@@ -15,6 +15,7 @@ use runvil_harness_journal::{
     ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session, StopCondition,
     section_timeline,
 };
+use runvil_journal::{ArchiveReader, Position, SqliteJournal};
 use runvil_plugin_sdk as sdk;
 use runvil_types::{
     BoxFuture, ClientTimings, Error, ErrorCode, InferenceMetrics, ModelCatalog, ModelDescriptor,
@@ -24,8 +25,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 use tokio::time::timeout;
 
+use crate::common::Capture;
+use crate::fixture::edit_json;
 use crate::support::{MODEL, OTHER_MODEL, journal_path, remove};
 
+mod baseline;
 mod files;
 mod observation;
 mod selection;
@@ -213,7 +217,7 @@ assert(tasks.join_any({child}, {timeout=1}) == nil)\n\
 tasks.cancel(child)\n\
 return 'done'\n```\n\n\
 ## Wait\n\n```lua\nreturn tasks.receive()\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let fired = Arc::new(AtomicUsize::new(0));
     let run = |session: Session| {
         let fired = fired.clone();
@@ -236,29 +240,27 @@ return 'done'\n```\n\n\
     .unwrap();
     assert_eq!(parent.result.unwrap(), "done");
     assert_eq!(fired.swap(0, Ordering::SeqCst), 1);
-    let rows = journal.records(parent.run_id).await.unwrap();
+    let rows = journal.records(parent.run_id).unwrap();
     let cut = rows
         .iter()
         .position(|r| r.kind == RecordKind::Answer && r.payload == "Timer")
         .unwrap();
     let child = journal
         .fork(parent.run_id, ForkPoint::Record(cut), None)
-        .await
         .unwrap();
     let result = run(child).run().await.unwrap();
     assert_eq!(result.result.unwrap(), "done");
     assert_eq!(fired.swap(0, Ordering::SeqCst), 1);
     let fork = journal
         .fork(result.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     assert_eq!(run(fork).run().await.unwrap().result.unwrap(), "done");
     assert_eq!(fired.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
-async fn a_launch_label_does_not_select_a_model_or_trigger_discovery() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+#[test]
+fn a_launch_label_does_not_select_a_model_or_trigger_discovery() {
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let (broker, _) = CountingBroker::new();
     let setup = |model| {
         journal
@@ -278,7 +280,7 @@ async fn a_launch_label_does_not_select_a_model_or_trigger_discovery() {
 }
 
 async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
-    let manifest = journal.manifest(parent).await.unwrap().unwrap();
+    let manifest = journal.manifest(parent).unwrap().unwrap();
     assert_eq!(manifest["ready"], true);
     let mut sources = PromptSet::new();
     for (name, text) in manifest["sources"].as_object().unwrap() {
@@ -286,10 +288,7 @@ async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
     }
     let host = Host::builder(Arc::new(sources)).build();
     let prompt = host.parse(manifest["entry"].as_str().unwrap()).unwrap();
-    let replay = journal
-        .fork(parent, ForkPoint::PauseOrEnd, None)
-        .await
-        .unwrap();
+    let replay = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
     let observer = Arc::new(RecordingObserver::default());
     let (broker, calls) = CountingBroker::new();
     let setup = replay
@@ -298,10 +297,10 @@ async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
     let report = Harness::new(host, prompt, setup).run().await.unwrap();
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let original = journal.run_info(parent).await.unwrap();
+    let original = journal.run_info(parent).unwrap();
     assert_eq!(Some(report.result.unwrap()), original.result);
     let child = report.run_id;
-    let info = journal.run_info(child).await.unwrap();
+    let info = journal.run_info(child).unwrap();
     assert_eq!(info.parent_run_id, Some(parent));
     assert_eq!(info.record_count, original.record_count);
     assert_eq!(
@@ -309,12 +308,12 @@ async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
         u64::try_from(original.record_count).unwrap()
     );
     assert_eq!(
-        journal.stored_records(child).await.unwrap(),
-        journal.stored_records(parent).await.unwrap()
+        journal.stored_records(child).unwrap(),
+        journal.stored_records(parent).unwrap()
     );
     assert_eq!(
-        journal.outputs(child).await.unwrap(),
-        journal.outputs(parent).await.unwrap()
+        journal.outputs(child).unwrap(),
+        journal.outputs(parent).unwrap()
     );
     let seen = observer.seen.lock().unwrap();
     assert_eq!(seen.len(), original.record_count);
@@ -428,7 +427,7 @@ return reply
 #[tokio::test]
 async fn stop_before_and_after_section_halt_before_next_llm_call() {
     let path = journal_path("debug_before_after");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     // Stop before Step3: Step1 and Step2 run (2 LLM calls), Step3 never hits broker.
     let first_session = journal.start(Launch {
@@ -493,7 +492,7 @@ async fn stop_before_and_after_section_halt_before_next_llm_call() {
 #[tokio::test]
 async fn fanout_task_filter_breakpoint_targets_specific_arm() {
     let path = journal_path("debug_fanout_task");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     let session = journal.start(Launch {
         prompt: String::from("fan.md"),
@@ -544,8 +543,8 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
         let setup = session.setup(CountingBroker::new().0, Arc::new(FixedTimer));
         Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup).run()
     };
-    let left = Journal::open(Path::new(":memory:")).await.unwrap();
-    let right = Journal::open(Path::new(":memory:")).await.unwrap();
+    let left = Journal::open(Path::new(":memory:")).unwrap();
+    let right = Journal::open(Path::new(":memory:")).unwrap();
     let a = left.start(echo_launch("left"));
     let b = right.start(echo_launch("right"));
     let (first, second) = timeout(Duration::from_secs(10), async {
@@ -559,7 +558,7 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
         let report = report.unwrap();
         let output = report.result.unwrap();
         assert_eq!(output, format!("echo-1:{text}"));
-        let records = journal.records(report.run_id).await.unwrap();
+        let records = journal.records(report.run_id).unwrap();
         let answers = records
             .iter()
             .filter(|r| r.kind == RecordKind::Answer)
@@ -568,7 +567,6 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
         assert_eq!(answers, [&json!(output)]);
         let replay = journal
             .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let replayed = timeout(Duration::from_secs(10), run(&replay))
             .await
@@ -625,7 +623,7 @@ return replies[1].text .. '|' .. replies[2].text .. '|' .. tostring(ok)
 return tools.call('echo/say', { v = item })
 ```
 ";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let session = journal.start(echo_launch("unused"));
     session.set_stop_condition(StopCondition::NextEffect { task_id: None });
     let second = Arc::new(SecondAnswer::default());
@@ -654,7 +652,7 @@ return tools.call('echo/say', { v = item })
     assert!(report.result.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let hit = session.breakpoint_hit().unwrap();
-    let records = journal.records(report.run_id).await.unwrap();
+    let records = journal.records(report.run_id).unwrap();
     let cut = usize::try_from(hit.pause_seq).unwrap();
     let tool_ids = |kind| {
         records[..cut]
@@ -673,7 +671,6 @@ return tools.call('echo/say', { v = item })
     );
     let fork = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     assert_eq!(fork.replayed_prefix_len(), cut);
     let guard = Arc::new(RefuseFreshCounter::default());
@@ -692,7 +689,7 @@ return tools.call('echo/say', { v = item })
     assert_eq!(chats.load(Ordering::SeqCst), 0);
     assert_eq!(guard.0.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let child = journal.records(replay.run_id).await.unwrap();
+    let child = journal.records(replay.run_id).unwrap();
     assert_eq!(child[..cut], records[..cut]);
     assert!(
         child[cut..]
@@ -704,7 +701,7 @@ return tools.call('echo/say', { v = item })
 #[tokio::test]
 async fn an_installed_pack_keeps_its_help_and_archives_its_catalog_and_calls() {
     let path = journal_path("debug_pack_catalog");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(echo_launch("hi"));
     let tool_calls = Arc::new(AtomicUsize::new(0));
     let host = Echo {
@@ -729,7 +726,7 @@ async fn an_installed_pack_keeps_its_help_and_archives_its_catalog_and_calls() {
     assert_eq!(report.result.unwrap(), "echo-1:hi");
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
 
-    let manifest = journal.manifest(report.run_id).await.unwrap().unwrap();
+    let manifest = journal.manifest(report.run_id).unwrap().unwrap();
     assert_eq!(manifest["sources"], json!({"tool.md": ECHO}));
     let pack = manifest["packs"]["roster"]
         .as_array()
@@ -749,7 +746,7 @@ async fn an_installed_pack_keeps_its_help_and_archives_its_catalog_and_calls() {
         .unwrap();
     assert_eq!(tool["description"], "Echo the input");
     assert_eq!(tool["input_schema"]["properties"]["v"]["type"], "string");
-    let records = journal.stored_records(report.run_id).await.unwrap();
+    let records = journal.stored_records(report.run_id).unwrap();
     let request = records
         .iter()
         .find(|r| r.record.kind == RecordKind::Effect && r.record.payload.get("ToolCall").is_some())
@@ -790,26 +787,25 @@ async fn historical_rust_binding_is_inspectable_but_cannot_use_a_same_named_plug
         )
         .run()
     };
-    let journal = Journal::open(&path).await.unwrap();
+    let capture = Capture::new();
+    let journal = capture.journal();
     let report = run(&journal.start(echo_launch("hi"))).await.unwrap();
     let id = report.run_id;
     assert_eq!(report.result.unwrap(), "echo-1:hi");
-    let records = journal.records(id).await.unwrap();
+    let records = journal.records(id).unwrap();
     drop(journal);
 
     // Keep the actual recorded tool schema and answers, changing just the
     // owner to the historical representation with no corresponding ABI load.
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        let metadata: String = db
-            .query_row(
-                "SELECT metadata FROM run_manifests WHERE run_id=?1",
-                [id.get()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let mut saved: Value = serde_json::from_str(&metadata).unwrap();
-        let packs = &mut saved["packs"];
+    let mut recording = capture.recording();
+    let metadata = recording
+        .batches
+        .iter_mut()
+        .rev()
+        .find_map(|batch| batch.changes.state.as_mut())
+        .unwrap();
+    edit_json(metadata, |saved| {
+        let packs = &mut saved["fields"]["packs"];
         packs["plugins"] = json!([]);
         let binding = packs["roster"]
             .as_array_mut()
@@ -819,20 +815,17 @@ async fn historical_rust_binding_is_inspectable_but_cannot_use_a_same_named_plug
             .unwrap();
         binding["kind"] = json!("rust");
         binding["plugin_slot"] = Value::Null;
-        db.execute(
-            "UPDATE run_manifests SET metadata=?1 WHERE run_id=?2",
-            rusqlite::params![saved.to_string(), id.get()],
-        )
-        .unwrap();
-    }
-    let reader = Journal::open_read_only(&path).await.unwrap().unwrap();
+    });
+    recording.restore_into(&SqliteJournal::open_or_create(&path).unwrap());
+    let reader = Journal::from_reader(Arc::new(SqliteJournal::open_read_only(&path).unwrap()));
+    assert!(reader.fork(id, ForkPoint::PauseOrEnd, None).is_err());
     assert_eq!(
-        reader.run_info(id).await.unwrap().result.as_deref(),
+        reader.run_info(id).unwrap().result.as_deref(),
         Some("echo-1:hi")
     );
-    assert_eq!(reader.records(id).await.unwrap(), records);
+    assert_eq!(reader.records(id).unwrap(), records);
     assert!(
-        reader.manifest(id).await.unwrap().unwrap()["packs"]["roster"]
+        reader.manifest(id).unwrap().unwrap()["packs"]["roster"]
             .as_array()
             .unwrap()
             .iter()
@@ -840,8 +833,8 @@ async fn historical_rust_binding_is_inspectable_but_cannot_use_a_same_named_plug
     );
     drop(reader);
 
-    let journal = Journal::open_existing(&path).await.unwrap().unwrap();
-    let fork = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
+    let journal = Journal::open_existing(&path).unwrap().unwrap();
+    let fork = journal.fork(id, ForkPoint::PauseOrEnd, None).unwrap();
     let error = run(&fork).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(
@@ -852,7 +845,7 @@ async fn historical_rust_binding_is_inspectable_but_cannot_use_a_same_named_plug
     );
     assert!(error.message.contains("acme/echo"));
     assert!(fork.run_id().is_none());
-    assert_eq!(journal.runs().await.unwrap().len(), 1);
+    assert_eq!(journal.runs().unwrap().len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(chats.load(Ordering::SeqCst), 0);
     drop(fork);
@@ -863,7 +856,7 @@ async fn historical_rust_binding_is_inspectable_but_cannot_use_a_same_named_plug
 #[tokio::test]
 async fn next_effect_identifies_a_prompt_store_write() {
     let path = journal_path("debug_store_effect");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: String::from("store.md"),
         args: String::from("{}"),
@@ -901,7 +894,7 @@ return "done"
 #[tokio::test]
 async fn next_effect_breakpoint_stops_after_first_live_answer() {
     let path = journal_path("debug_next_effect");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: String::from("pipe.md"),
         args: String::from("{}"),
@@ -925,7 +918,7 @@ async fn next_effect_breakpoint_stops_after_first_live_answer() {
 #[tokio::test]
 async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
     let path = journal_path("debug_fork_edit_step3");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     // Run 1: run the full 3-step pipeline (3 live LLM calls).
     let session1 = journal.start(Launch {
@@ -944,14 +937,14 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
     assert_eq!(broker1.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls1.load(Ordering::SeqCst), 3);
     assert!(out1.contains("s3:"), "{out1}");
-    let run1_records = journal.records(report1.run_id).await.unwrap();
-    let parent_manifest = journal.manifest(report1.run_id).await.unwrap().unwrap();
+    let run1_records = journal.records(report1.run_id).unwrap();
+    let parent_manifest = journal.manifest(report1.run_id).unwrap().unwrap();
     assert_eq!(
         parent_manifest["sources"],
         json!({"pipe.md": THREE_STEP_PIPELINE})
     );
     let replay = replay_complete(&journal, report1.run_id).await;
-    let usage = journal.usage_report(replay, None, None).await.unwrap();
+    let usage = journal.usage_report(replay, None, None).unwrap();
     assert_eq!((usage.replayed_calls, usage.live_calls), (3, 0));
 
     // Now edit Step3 so it reads both Step1 and Step2 store files and sends a new prompt.
@@ -1000,7 +993,6 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
             },
             None,
         )
-        .await
         .unwrap();
     let observer2 = Arc::new(RecordingObserver::default());
 
@@ -1019,25 +1011,25 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     assert_eq!(out2, "reply-1:s1|reply-2:s2:reply-1:s1|reply-1:EDITED-s3");
 
     // Run 1 stays immutable; Run 2 exposes the shared prefix and its own suffix.
-    assert_eq!(journal.records(report1.run_id).await.unwrap(), run1_records);
+    assert_eq!(journal.records(report1.run_id).unwrap(), run1_records);
     assert_eq!(
-        journal.manifest(report1.run_id).await.unwrap().unwrap(),
+        journal.manifest(report1.run_id).unwrap().unwrap(),
         parent_manifest
     );
-    let child_manifest = journal.manifest(report2.run_id).await.unwrap().unwrap();
+    let child_manifest = journal.manifest(report2.run_id).unwrap().unwrap();
     assert_eq!(
         child_manifest["sources"],
         json!({"pipe.md": edited_pipeline})
     );
     assert_eq!(child_manifest["packs"], parent_manifest["packs"]);
     assert!(child_manifest.get("models").is_none());
-    let run2_records = journal.records(report2.run_id).await.unwrap();
+    let run2_records = journal.records(report2.run_id).unwrap();
     let cut = session2.replayed_prefix_len();
     assert!(cut > 0 && cut < run2_records.len());
     observer2.assert_replay_boundary(cut, run2_records.len());
     assert_eq!(run2_records[..cut], run1_records[..cut]);
     assert_eq!(child_manifest["actual_cutoff"], cut);
-    let run2_info = journal.run_info(report2.run_id).await.unwrap();
+    let run2_info = journal.run_info(report2.run_id).unwrap();
     assert_eq!(run2_info.parent_run_id, Some(report1.run_id));
     assert_eq!(run2_info.replayed_records, u64::try_from(cut).unwrap());
     let full = replay_complete(&journal, report2.run_id).await;
@@ -1050,40 +1042,41 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
 }
 
 fn assert_local_suffix(path: &Path, run: RunId, cut: usize, total: usize) {
-    let db = rusqlite::Connection::open(path).unwrap();
-    let local: (i64, Option<i64>, i64) = db
-        .query_row(
-            "SELECT count(*), min(seq), (SELECT count(*) FROM stops WHERE run_id = ?1)
-             FROM records WHERE run_id = ?1",
-            [run.get()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    let (cut, total) = (i64::try_from(cut).unwrap(), i64::try_from(total).unwrap());
-    assert_eq!(local, (total - cut, (cut < total).then_some(cut), 0));
+    let db = SqliteJournal::open_read_only(path).unwrap();
+    let archive = db.archive(run.get().try_into().unwrap()).unwrap();
+    let start = Position(u64::try_from(cut).unwrap());
+    let end = Position(u64::try_from(total).unwrap());
+    assert_eq!(archive.info().parent.as_ref().unwrap().end, start);
+    assert_eq!(archive.head().end, end);
+    assert_eq!(archive.entries(start..end).unwrap().len(), total - cut);
+    assert!(
+        archive
+            .notes(start..Position(end.0 + 1))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn nested_forks_share_only_the_selected_prefix_and_store_absolute_suffixes() {
     let path = journal_path("nested_cuts");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let root = run_pipeline(&journal).await;
     root.result.unwrap();
 
     // Each answer ends a single outstanding call, before the next store write.
-    let usage = journal.usage_report(root.run_id, None, None).await.unwrap();
+    let usage = journal.usage_report(root.run_id, None, None).unwrap();
     let split = usage.calls[1].seq + 1;
     let fork = journal
         .fork(root.run_id, ForkPoint::Record(split), None)
-        .await
         .unwrap();
     let setup = fork.setup(CountingBroker::new().0, Arc::new(FixedTimer));
     let parent = pipeline(setup).run().await.unwrap();
     let parent_result = parent.result.unwrap();
     assert_eq!(parent_result, "reply-1:s3:reply-2:s2:reply-1:s1");
     let id = parent.run_id;
-    let records = journal.stored_records(id).await.unwrap();
-    let usage = journal.usage_report(id, None, None).await.unwrap();
+    let records = journal.stored_records(id).unwrap();
+    let usage = journal.usage_report(id, None, None).unwrap();
     let earlier = usage.calls[0].seq + 1;
     let later = usage.calls[2].seq + 1;
     assert!(0 < earlier && earlier < split && split < later && later < records.len());
@@ -1094,10 +1087,7 @@ async fn nested_forks_share_only_the_selected_prefix_and_store_absolute_suffixes
         (split, 2, "m-1:s3:reply-2:s2:reply-1:s1"),
         (later, 3, parent_result.as_str()),
     ] {
-        let session = journal
-            .fork(id, ForkPoint::Record(cut), None)
-            .await
-            .unwrap();
+        let session = journal.fork(id, ForkPoint::Record(cut), None).unwrap();
         let observer = Arc::new(RecordingObserver::default());
         let (broker, calls) = MetricsBroker::new();
         let setup = session
@@ -1106,28 +1096,28 @@ async fn nested_forks_share_only_the_selected_prefix_and_store_absolute_suffixes
         let report = pipeline(setup).run().await.unwrap();
         assert_eq!(report.result.unwrap(), expected);
         let child = report.run_id;
-        let info = journal.run_info(child).await.unwrap();
+        let info = journal.run_info(child).unwrap();
         assert_eq!(info.parent_run_id, Some(id));
         assert_eq!(info.replayed_records, u64::try_from(cut).unwrap());
-        assert!(journal.runs().await.unwrap().contains(&info));
-        let rows = journal.stored_records(child).await.unwrap();
+        assert!(journal.runs().unwrap().contains(&info));
+        let rows = journal.stored_records(child).unwrap();
         assert_eq!(rows[..cut], records[..cut]);
         assert_eq!(info.record_count, rows.len());
         observer.assert_replay_boundary(cut, rows.len());
         assert_local_suffix(&path, child, cut, rows.len());
 
-        let usage = journal.usage_report(child, None, None).await.unwrap();
+        let usage = journal.usage_report(child, None, None).unwrap();
         assert_eq!(usage.replayed_calls, inherited);
         assert_eq!(usage.live_calls, 3 - inherited);
         let live = u64::try_from(calls.load(Ordering::SeqCst)).unwrap();
         assert_eq!(live, usage.live_calls);
-        let files = journal.materialize(child, None).await.unwrap();
+        let files = journal.materialize(child, None).unwrap();
         assert_eq!(files.stores["0"]["s3.md"], expected.as_bytes());
         if cut == later {
             assert_eq!(files.stores["0"]["s1.md"], b"reply-1:s1");
             assert_eq!(files.stores["0"]["s2.md"], b"reply-2:s2:reply-1:s1");
         }
-        assert_eq!(journal.outputs(child).await.unwrap(), Some(files));
+        assert_eq!(journal.outputs(child).unwrap(), Some(files));
     }
     drop(fork);
     drop(journal);
@@ -1152,7 +1142,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
         set.insert("unused.md", unused);
         Host::builder(Arc::new(set)).build()
     };
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: "parent.md".into(),
         args: "{}".into(),
@@ -1171,14 +1161,14 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     assert_eq!(report.result.unwrap(), "reply-2:publish:A:reply-1:draft");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let id = report.run_id;
-    let manifest = journal.manifest(id).await.unwrap().unwrap();
+    let manifest = journal.manifest(id).unwrap().unwrap();
     assert_eq!(
         manifest["sources"],
         json!({"parent.md": entry, "draft.md": draft, "unused.md": unused})
     );
     assert!(manifest.get("models").is_none());
     assert!(manifest["config"].get("role_models").is_none());
-    let trace = journal.stored_records(id).await.unwrap();
+    let trace = journal.stored_records(id).unwrap();
     let bindings = trace
         .iter()
         .filter_map(|r| r.answer.as_ref()?.pointer("/Chat/binding"))
@@ -1196,11 +1186,11 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     drop(journal);
     remove(&path);
 
-    let archive = Journal::open_read_only(&copy).await.unwrap().unwrap();
-    assert_eq!(archive.manifest(id).await.unwrap().unwrap(), manifest);
-    assert_eq!(archive.stored_records(id).await.unwrap(), trace);
+    let archive = Journal::open_read_only(&copy).unwrap().unwrap();
+    assert_eq!(archive.manifest(id).unwrap().unwrap(), manifest);
+    assert_eq!(archive.stored_records(id).unwrap(), trace);
     drop(archive);
-    let copied = Journal::open(&copy).await.unwrap();
+    let copied = Journal::open(&copy).unwrap();
     replay_complete(&copied, id).await;
 
     // The child return is private Lua state. The first observable change is the publish request.
@@ -1217,7 +1207,6 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
             },
             None,
         )
-        .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
     let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
@@ -1225,9 +1214,9 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     assert_eq!(report.result.unwrap(), "reply-1:publish:B:reply-1:draft");
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(copied.manifest(id).await.unwrap().unwrap(), manifest);
+    assert_eq!(copied.manifest(id).unwrap().unwrap(), manifest);
     assert_eq!(
-        copied.manifest(report.run_id).await.unwrap().unwrap()["sources"]["draft.md"],
+        copied.manifest(report.run_id).unwrap().unwrap()["sources"]["draft.md"],
         edit
     );
     replay_complete(&copied, report.run_id).await;
@@ -1239,7 +1228,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
 #[tokio::test]
 async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     let path = journal_path("debug_step_loop");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     // Step 1: pause after first section (Step1).
     let s1 = journal.start(Launch {
@@ -1261,7 +1250,6 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     // Step 2: fork at pause point, step one more section (Step2).
     let s2 = journal
         .fork(r1.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     s2.set_stop_condition(StopCondition::NextSection { task_id: None });
     let (b2, c2) = CountingBroker::new();
@@ -1277,7 +1265,6 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     // Continue: fork at pause point, no breakpoint -> runs Step3 and finishes.
     let s3 = journal
         .fork(r2.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let (b3, c3) = CountingBroker::new();
     let setup3 = s3.setup(b3, Arc::new(FixedTimer));
@@ -1286,17 +1273,15 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     assert_eq!(r3.result.unwrap(), "reply-1:s3:reply-1:s2:reply-1:s1");
 
     // Missing section fork point returns ForkPointNotFound.
-    let missing = journal
-        .fork(
-            r3.run_id,
-            ForkPoint::BeforeSection {
-                section: String::from("NoSuchSection"),
-                task_id: None,
-                occurrence: 1,
-            },
-            None,
-        )
-        .await;
+    let missing = journal.fork(
+        r3.run_id,
+        ForkPoint::BeforeSection {
+            section: String::from("NoSuchSection"),
+            task_id: None,
+            occurrence: 1,
+        },
+        None,
+    );
     assert!(matches!(
         missing,
         Err(JournalError::ForkPointNotFound { .. })
@@ -1312,7 +1297,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
 #[tokio::test]
 async fn store_names_need_to_be_portable_only_at_export() {
     let path = journal_path("store_names");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: String::from("store.md"),
         args: String::from("{}"),
@@ -1335,10 +1320,10 @@ return store.read("CONIN$.txt")
 "#;
     let report = program("store.md", source, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "hello");
-    let files = journal.materialize(report.run_id, None).await.unwrap();
+    let files = journal.materialize(report.run_id, None).unwrap();
     assert_eq!(files.stores["0"]["CONIN$.txt"], b"hello");
     assert_eq!(
-        journal.outputs(report.run_id).await.unwrap().as_ref(),
+        journal.outputs(report.run_id).unwrap().as_ref(),
         Some(&files)
     );
     assert!(matches!(
@@ -1353,7 +1338,7 @@ return store.read("CONIN$.txt")
 #[tokio::test]
 async fn materializes_stores_exports_to_disk_and_reports_run_info_and_timeline() {
     let path = journal_path("debug_materialize_and_inspect");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     // Parent prompt writes store files and executes a child prompt with its own isolated store.
     let parent_src = "\
@@ -1413,7 +1398,7 @@ return store.read('child_note.md')
     assert_eq!(report.result.unwrap(), "from-child:done");
 
     // Inspect runs list and run_info.
-    let runs = journal.runs().await.unwrap();
+    let runs = journal.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].id, report.run_id);
     assert_eq!(runs[0].status, RunStatus::Completed);
@@ -1421,11 +1406,11 @@ return store.read('child_note.md')
     assert_eq!(runs[0].replayed_records, 0);
     assert!(runs[0].ended_at.is_some());
     assert!(runs[0].record_count > 0);
-    let info = journal.run_info(report.run_id).await.unwrap();
+    let info = journal.run_info(report.run_id).unwrap();
     assert_eq!(info, runs[0]);
 
     // Check section timeline and time-travel materialization at end of Stage1.
-    let records = journal.records(report.run_id).await.unwrap();
+    let records = journal.records(report.run_id).unwrap();
     let timeline = section_timeline(&records);
     let stage1 = timeline
         .iter()
@@ -1436,16 +1421,15 @@ return store.read('child_note.md')
 
     let at_stage1 = journal
         .materialize(report.run_id, Some(stage1_end))
-        .await
         .unwrap();
     assert_eq!(at_stage1.stores["0"]["drafts/plan.md"], b"v1\nv2-final");
     assert_eq!(at_stage1.stores["0"]["summary.md"], b"from-child");
     assert!(!at_stage1.stores["0"].contains_key("final.md"));
 
     // Full materialization includes Stage2 and child store.
-    let full = journal.materialize(report.run_id, None).await.unwrap();
+    let full = journal.materialize(report.run_id, None).unwrap();
     assert_eq!(
-        journal.outputs(report.run_id).await.unwrap().as_ref(),
+        journal.outputs(report.run_id).unwrap().as_ref(),
         Some(&full)
     );
     assert_eq!(full.stores["0"]["final.md"], b"from-child:done");
@@ -1546,7 +1530,7 @@ async fn run_pipeline(journal: &Journal) -> runvil_harness::RunReport {
 #[tokio::test]
 async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start() {
     let path = journal_path("debug_fork_diverges_closes");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     let parent = run_pipeline(&journal).await;
     assert_eq!(parent.run_id.get(), 1);
@@ -1563,7 +1547,6 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
             },
             None,
         )
-        .await
         .unwrap();
     let observer = Arc::new(RecordingObserver::default());
     fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
@@ -1580,9 +1563,9 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
 
     let fork_id = fork_session.run_id().expect("fork run id assigned");
     assert_eq!(fork_id.get(), 2);
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(journal.unfinished().unwrap(), None);
 
-    let fork_info = journal.run_info(fork_id).await.unwrap();
+    let fork_info = journal.run_info(fork_id).unwrap();
     assert_eq!(fork_info.status, RunStatus::Failed);
     assert!(fork_info.ended_at.is_some());
     assert_eq!(fork_info.parent_run_id, Some(parent.run_id));
@@ -1606,13 +1589,49 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
 }
 
 #[tokio::test]
+async fn prefix_publication_failure_leaves_the_child_empty_and_skips_live_dispatch() {
+    let mut capture = Capture::new();
+    Arc::get_mut(&mut capture).unwrap().fail_publish = true;
+    let journal = capture.journal();
+    let parent = run_pipeline(&journal).await.run_id;
+    let original = journal.stored_records(parent).unwrap();
+    let fork = journal
+        .fork(
+            parent,
+            ForkPoint::AfterSection {
+                section: "Step1".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(fork.replayed_prefix_len() > 0);
+    let (broker, calls) = CountingBroker::new();
+    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
+    let error = pipeline(setup).run().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error
+            .message
+            .contains("injected prefix publication failure"),
+        "{error}"
+    );
+    let child = journal.run_info(fork.run_id().unwrap()).unwrap();
+    assert_eq!((child.replayed_records, child.record_count), (0, 0));
+    assert!(journal.records(child.id).unwrap().is_empty());
+    assert_eq!(journal.stored_records(parent).unwrap(), original);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn cancel_before_the_first_replay_record_fails_the_fork_and_releases_its_writer() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let parent = run_pipeline(&journal).await;
     parent.result.unwrap();
     let fork = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
     let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
@@ -1622,24 +1641,24 @@ async fn cancel_before_the_first_replay_record_fails_the_fork_and_releases_its_w
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(
         error.message.contains(&format!(
-            "replaying 0 of the journal's {} records, so the journal marks the forked run failed",
+            "replaying 0 of the journal's {} records",
             fork.replayed_prefix_len()
         )),
         "{error}"
     );
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let info = journal.run_info(fork.run_id().unwrap()).await.unwrap();
+    let info = journal.run_info(fork.run_id().unwrap()).unwrap();
     assert_eq!(info.status, RunStatus::Failed);
     assert_eq!(info.record_count, 0);
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(journal.unfinished().unwrap(), None);
     run_pipeline(&journal).await.result.unwrap();
 }
 
 #[tokio::test]
-async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_closes_as_failed() {
+async fn fork_divergence_closes_as_failed_and_interrupted_live_work_remains_selectable() {
     let path = journal_path("debug_fork_early_aborts");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     let parent = run_pipeline(&journal).await;
     assert_eq!(parent.run_id.get(), 1);
@@ -1647,7 +1666,6 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     // 1. An incompatible Pack snapshot fails before the first Engine step.
     let fork_ending = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
     let setup_ending = fork_ending.setup(broker.clone(), Arc::new(FixedTimer));
@@ -1671,15 +1689,14 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let ending_id = fork_ending.run_id().unwrap();
     assert_eq!(
-        journal.run_info(ending_id).await.unwrap().status,
+        journal.run_info(ending_id).unwrap().status,
         RunStatus::Failed
     );
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(journal.unfinished().unwrap(), None);
 
     // 2. Shared::stopped divergence (unrecorded stop raised mid-replay).
     let fork_stop = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let stop_observer = Arc::new(StopDuringReplayObserver {
         control: Mutex::new(None),
@@ -1700,11 +1717,8 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
         err_stop.message
     );
     let stop_id = fork_stop.run_id().unwrap();
-    assert_eq!(
-        journal.run_info(stop_id).await.unwrap().status,
-        RunStatus::Failed
-    );
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(journal.run_info(stop_id).unwrap().status, RunStatus::Failed);
+    assert_eq!(journal.unfinished().unwrap(), None);
 
     // 3. Dropped future mid-flight (prefix replays, then live chat pends and task aborts).
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1720,7 +1734,6 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
             },
             None,
         )
-        .await
         .unwrap();
     let setup_drop = fork_drop.setup(
         Arc::new(PendingLiveBroker {
@@ -1734,37 +1747,39 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     timeout(Duration::from_secs(10), notified).await.unwrap();
     let drop_id = fork_drop.run_id().unwrap();
     assert_eq!(
-        journal.unfinished().await.unwrap().map(|(id, _)| id),
+        journal.unfinished().unwrap().map(|(id, _)| id),
         Some(drop_id)
     );
     task.abort();
     let _ = task.await;
 
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    let interrupted = journal.run_info(drop_id).unwrap();
+    assert_eq!(interrupted.status, RunStatus::Running);
+    assert_eq!(interrupted.parent_run_id, Some(parent.run_id));
     assert_eq!(
-        journal.run_info(drop_id).await.unwrap().status,
-        RunStatus::Failed
+        interrupted.replayed_records,
+        u64::try_from(fork_drop.replayed_prefix_len()).unwrap()
     );
+    let retry = journal.fork(drop_id, ForkPoint::PauseOrEnd, None).unwrap();
+    let report = pipeline(retry.setup(CountingBroker::new().0, Arc::new(FixedTimer)))
+        .run()
+        .await
+        .unwrap();
+    assert!(report.result.is_ok());
+    assert_ne!(report.run_id, drop_id);
+    assert_eq!(journal.run_info(drop_id).unwrap(), interrupted);
+    journal
+        .abandon_if_only(drop_id, "settled after retry")
+        .unwrap();
 
     // 4. DriveError::StopsDiffer before end_run (mismatched stop check in parent stops).
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute(
-        "INSERT INTO stops (run_id, position, ordinal, place, dropped) VALUES (?1, 0, 1, 'after_step', 0)",
-        [parent.run_id.get()],
-    )
-    .unwrap();
-    // Keep the archive counts consistent so the Driver, rather than the
-    // truncation check, detects the deliberately impossible checkpoint.
-    conn.execute(
-        "UPDATE run_snapshots SET stop_count = stop_count + 1 WHERE run_id = ?1",
-        [parent.run_id.get()],
-    )
-    .unwrap();
-    drop(conn);
-
-    let fork_differ = journal
-        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
+    let capture = Capture::new();
+    let original = run_pipeline(&capture.journal()).await;
+    let mut recording = capture.recording();
+    recording.insert_stop(0, json!(1), "after_step");
+    let mismatched = recording.restore();
+    let fork_differ = mismatched
+        .fork(original.run_id, ForkPoint::PauseOrEnd, None)
         .unwrap();
     let (broker_differ, _) = CountingBroker::new();
     let setup_differ = fork_differ.setup(broker_differ, Arc::new(FixedTimer));
@@ -1777,10 +1792,10 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     );
     let differ_id = fork_differ.run_id().unwrap();
     assert_eq!(
-        journal.run_info(differ_id).await.unwrap().status,
+        mismatched.run_info(differ_id).unwrap().status,
         RunStatus::Failed
     );
-    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(mismatched.unfinished().unwrap(), None);
 
     // Next fresh start still succeeds cleanly.
     let next = run_pipeline(&journal).await;
@@ -1789,6 +1804,7 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     drop(fork_ending);
     drop(fork_stop);
     drop(fork_drop);
+    drop(retry);
     drop(fork_differ);
     drop(journal);
     remove(&path);
@@ -1859,7 +1875,7 @@ impl InferenceBroker for MetricsBroker {
 #[tokio::test]
 async fn stored_records_and_usage_report_preserve_metrics_across_fanout_and_fork_replay() {
     let path = journal_path("debug_usage_report_fanout_fork");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
 
     let prompt_v1 = "\
 ---
@@ -1906,11 +1922,11 @@ return models.infer('arm:' .. item)
     assert!(rep1.result.is_ok());
     assert_eq!(calls1.load(Ordering::SeqCst), 4);
 
-    let stored1 = journal.stored_records(rep1.run_id).await.unwrap();
+    let stored1 = journal.stored_records(rep1.run_id).unwrap();
     let chat_answers_with_metrics = stored1.iter().filter(|sr| sr.metrics().is_some()).count();
     assert_eq!(chat_answers_with_metrics, 4);
 
-    let usage1 = journal.usage_report(rep1.run_id, None, None).await.unwrap();
+    let usage1 = journal.usage_report(rep1.run_id, None, None).unwrap();
     assert_eq!(usage1.totals.calls, 4);
     assert_eq!(usage1.replayed_calls, 0);
     assert_eq!(usage1.live_calls, 4);
@@ -1946,7 +1962,6 @@ return models.infer('arm:' .. item)
             },
             None,
         )
-        .await
         .unwrap();
     let (b2, calls2) = MetricsBroker::new();
     let setup2 = s2.setup(b2, Arc::new(FixedTimer));
@@ -1957,13 +1972,13 @@ return models.infer('arm:' .. item)
     assert!(rep2.result.unwrap().contains("synth-v2:"));
     assert_eq!(calls2.load(Ordering::SeqCst), 1);
 
-    let stored2 = journal.stored_records(rep2.run_id).await.unwrap();
+    let stored2 = journal.stored_records(rep2.run_id).unwrap();
     assert_eq!(
         stored2.iter().filter(|sr| sr.metrics().is_some()).count(),
         4
     );
 
-    let usage2 = journal.usage_report(rep2.run_id, None, None).await.unwrap();
+    let usage2 = journal.usage_report(rep2.run_id, None, None).unwrap();
     assert_eq!(usage2.totals.calls, 4);
     assert_eq!(usage2.replayed_calls, 3);
     assert_eq!(usage2.live_calls, 1);

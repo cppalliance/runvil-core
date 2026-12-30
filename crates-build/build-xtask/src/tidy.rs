@@ -1,4 +1,4 @@
-//! Tidy-style architecture checks for the Harness family, the sans-I/O
+//! Tidy-style architecture checks for the Harness, journal and scheduler, the sans-I/O
 //! Engine (dependency guard, clippy guard, and `test-support` leak guard,
 //! run from `engine_guards`), the `runvil-engine` and `runvil-harness` facades'
 //! source shape (run from `facade_shape`), the `doc(hidden)` ban over both
@@ -29,9 +29,7 @@ pub(crate) fn all_violations(root: &Path) -> Vec<String> {
     violations.extend(lint_inheritance_violations(root));
     violations.extend(crate::unsafe_allowlist::unsafe_allowlist_violations(root));
     violations.extend(crate::product::product_boundary_violations(root));
-    violations.extend(crate::harness_bans::harness_tokio_bans(
-        &root.join(crate::doc_hidden::HARNESS_DIR),
-    ));
+    violations.extend(crate::harness_bans::manifest_bans(root));
     violations.extend(crate::harness_bans::resolved_family_graph_bans(root));
     violations.extend(crate::engine_guards::engine_guard_violations(root));
     violations.extend(crate::facade_shape::facade_shape_violations(root));

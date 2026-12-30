@@ -64,23 +64,17 @@ impl StampedRecorder {
 }
 
 impl RunRecorder for StampedRecorder {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.inner.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.inner.append(run, record).await?;
-            self.arrivals.lock().unwrap().push(Instant::now());
-            Ok(())
-        })
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        self.inner.append(run, record)?;
+        self.arrivals.lock().unwrap().push(Instant::now());
+        Ok(())
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.inner.end_run(run, result)
     }
 }

@@ -125,7 +125,7 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
         broker.clone(),
         Arc::new(tokio::time::sleep),
     );
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let recorded = journal
         .start(Launch {
             prompt: "roles.md".into(),

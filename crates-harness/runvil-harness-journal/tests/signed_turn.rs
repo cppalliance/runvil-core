@@ -268,7 +268,7 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         steps: Mutex::default(),
     });
     let parent = {
-        let journal = Journal::open(&path).await.unwrap();
+        let journal = Journal::open(&path).unwrap();
         let session = journal.start(Launch {
             prompt: PROMPT.into(),
             args: "{}".into(),
@@ -286,7 +286,7 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         let hit = session.breakpoint_hit().unwrap();
         assert!(hit.reason.contains("chat"), "{}", hit.reason);
         assert_eq!(
-            journal.run_info(report.run_id).await.unwrap().status,
+            journal.run_info(report.run_id).unwrap().status,
             RunStatus::Paused
         );
         assert_eq!(native.0.lock().unwrap().len(), 1);
@@ -294,34 +294,28 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         report.run_id
     };
     {
-        let journal = Journal::open(&path).await.unwrap();
-        let fork = journal
-            .fork(parent, ForkPoint::PauseOrEnd, None)
-            .await
-            .unwrap();
+        let journal = Journal::open(&path).unwrap();
+        let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
         assert!(fork.replay_ready().unwrap());
         fork.set_observer(services.clone());
         let setup = fork
             .setup_deferred(services.clone(), Arc::new(tokio::time::sleep))
             .unwrap();
         let child = finish(setup, true, &["Version 1.2.3."]).await;
-        let usage = journal.usage_report(child, None, None).await.unwrap();
+        let usage = journal.usage_report(child, None, None).unwrap();
         assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
 
-        let replay = journal
-            .fork(child, ForkPoint::PauseOrEnd, None)
-            .await
-            .unwrap();
+        let replay = journal.fork(child, ForkPoint::PauseOrEnd, None).unwrap();
         replay.set_observer(services.clone());
         let setup = replay
             .setup_deferred(services.clone(), Arc::new(tokio::time::sleep))
             .unwrap();
         let copy = finish(setup, true, &[]).await;
-        let usage = journal.usage_report(copy, None, None).await.unwrap();
+        let usage = journal.usage_report(copy, None, None).unwrap();
         assert_eq!((usage.replayed_calls, usage.live_calls), (2, 0));
         assert_eq!(
-            journal.stored_records(copy).await.unwrap(),
-            journal.stored_records(child).await.unwrap()
+            journal.stored_records(copy).unwrap(),
+            journal.stored_records(child).unwrap()
         );
     }
     std::fs::remove_dir_all(folder).unwrap();

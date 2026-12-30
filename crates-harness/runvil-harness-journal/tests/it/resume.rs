@@ -21,22 +21,23 @@ use std::time::Duration;
 
 use runvil_harness::harness::{RecordKind, RunId};
 use runvil_harness::ids::{ChainId, TaskId};
-use runvil_harness_journal::{ForkPoint, Journal, JournalError, Launch};
+use runvil_harness_journal::{ForkPoint, Journal, JournalError, Launch, RunStatus};
+use runvil_journal::{ArchiveBatch, ArchiveReader, Batch, Entry, Origin, Position, SqliteJournal};
 use runvil_types::ErrorCode;
 use serde_json::json;
-#[cfg(unix)]
-use tokio::runtime;
 use tokio::task::yield_now;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
+use crate::common::Capture;
+use crate::fixture::edit_json;
 use crate::support::{
     BARE, BURSTS, DESK, DONE, FileProbe, KEEPS, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step,
-    TASKS, WAITS, blocked_note, harness_of, journal, journal_path, note, remove, run_to_end,
-    started, unfinished, uninterrupted,
+    TASKS, WAITS, blocked_note, harness_of, interrupted_records, journal, journal_path, note,
+    remove, run_to_end, started, unfinished, uninterrupted,
 };
 
 #[tokio::test]
-async fn a_resumed_conversation_replays_its_answers_and_continues_where_it_stopped() {
+async fn a_forked_conversation_replays_its_answers_and_continues_where_it_stopped() {
     let path = journal_path("continues");
     let first = [
         Step::Wait(1),
@@ -59,13 +60,13 @@ async fn a_resumed_conversation_replays_its_answers_and_continues_where_it_stopp
     )
     .await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[..3]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..3]);
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!((before.requests.len(), before.reads), (3, 1));
 
-    let phase = Phase::journaled(&path, DESK, &replies[3..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[3..]);
+    phase.wait_for_fork().await;
     assert_eq!((phase.requests(), phase.reads()), (0, 0));
     phase.play(&second).await;
     let after = phase.cut().await;
@@ -73,7 +74,21 @@ async fn a_resumed_conversation_replays_its_answers_and_continues_where_it_stopp
     assert_eq!(after.requests[..], whole.requests[3..]);
     assert_eq!(after.reads, 0);
     assert_eq!(after.records, whole.records);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
+    let history = Journal::open_existing(&path).unwrap().unwrap();
+    let open = history.unfinished_runs().unwrap();
+    let [(root, _), (child, _)] = open.as_slice() else {
+        panic!("expected the interrupted parent and its child")
+    };
+    assert_ne!(root, child);
+    assert_eq!(history.run_info(*child).unwrap().parent_run_id, Some(*root));
+    let original = history.stored_records(*root).unwrap();
+    assert_eq!(original.len(), before.records.len());
+    assert_eq!(
+        history.stored_records(*child).unwrap()[..original.len()],
+        original
+    );
+    drop(history);
     remove(&path);
 }
 
@@ -81,14 +96,14 @@ async fn a_resumed_conversation_replays_its_answers_and_continues_where_it_stopp
 async fn replay_matches_successful_and_failed_tool_replies_and_reuses_the_model_answer() {
     let path = journal_path("tool-replies");
     let answer = "Only the first read succeeded.";
-    let phase = Phase::journaled(&path, DESK, &[Reply::MixedReads, Reply::Text(answer)]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::MixedReads, Reply::Text(answer)]);
     phase
         .play(&[Step::Wait(1), Step::Send("Read twice."), Step::Wait(2)])
         .await;
     let before = phase.cut().await;
     assert_eq!((before.requests.len(), before.reads), (2, 2));
 
-    let stored = journal(&path).await;
+    let stored = journal(&path);
     let messages = stored
         .iter()
         .filter_map(|(_, _, _, payload)| payload.pointer("/Chat/messages"))
@@ -111,8 +126,8 @@ async fn replay_matches_successful_and_failed_tool_replies_and_reuses_the_model_
         assert_eq!(reply["is_error"], failed);
     }
 
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Continuing.")]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Continuing.")]);
+    phase.wait_for_fork().await;
     assert_eq!((phase.requests(), phase.reads()), (0, 0));
     phase.play(&[Step::Send("Continue."), Step::Wait(3)]).await;
     let after = phase.cut().await;
@@ -151,12 +166,12 @@ async fn two_calls_alike_and_a_failed_round_each_get_their_own_answer_back() {
     )
     .await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[..3]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..3]);
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!((before.requests.len(), before.reads), (3, 2));
-    let history = Journal::open(&path).await.unwrap();
-    let saved = history.stored_records(RunId::from_raw(1)).await.unwrap();
+    let history = Journal::open(&path).unwrap();
+    let saved = history.stored_records(RunId::from_raw(1)).unwrap();
     let calls = saved
         .iter()
         .find_map(|row| {
@@ -183,26 +198,25 @@ async fn two_calls_alike_and_a_failed_round_each_get_their_own_answer_back() {
     }));
     drop(history);
 
-    let phase = Phase::journaled(&path, DESK, &replies[3..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[3..]);
+    phase.wait_for_fork().await;
     assert_eq!((phase.requests(), phase.reads()), (0, 0));
     phase.play(&second).await;
     let after = phase.cut().await;
 
     assert_eq!(after.requests[..], whole.requests[3..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
 #[tokio::test]
-async fn resume_refuses_an_edited_source_before_recording_or_dispatch() {
+async fn divergent_source_edits_publish_no_prefix_and_start_no_performers() {
     let path = journal_path("diverges");
     let phase = Phase::journaled(
         &path,
         DESK,
         &[Reply::Read, Reply::Text("The notes say to ship on Friday.")],
-    )
-    .await;
+    );
     phase
         .play(&[
             Step::Wait(1),
@@ -211,35 +225,35 @@ async fn resume_refuses_an_edited_source_before_recording_or_dispatch() {
         ])
         .await;
     phase.cut().await;
-    let recorded = journal(&path).await;
+    let recorded = journal(&path);
 
-    let phase = Phase::journaled(&path, BARE, &[]).await;
+    let phase = Phase::journaled(&path, BARE, &[]);
     assert!(!phase.caught_up().await);
     let (report, outcome) = phase.ended().await;
 
     let error = report.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
-    assert!(
-        error
-            .message
-            .contains("resume requires the recorded prompt graph; fork to edit a prompt"),
-        "{error}"
-    );
-    assert!(outcome.records.is_empty());
+    assert!(error.message.contains("replay diverged"), "{error}");
+    let history = Journal::open(&path).unwrap();
+    let child = history.runs().unwrap().pop().unwrap();
+    assert_eq!(child.parent_run_id, Some(RunId::from_raw(1)));
+    assert_eq!(child.status, RunStatus::Failed);
+    assert_eq!((child.record_count, child.replayed_records), (0, 0));
+    drop(history);
     assert_eq!(
         (outcome.catalogs, outcome.renders, outcome.reads),
         (0, 0, 0)
     );
     assert_eq!(outcome.requests.len(), 0);
-    assert_eq!(journal(&path).await, recorded);
-    assert_eq!(resume_failure(&path, DESK).await, None);
+    assert_eq!(journal(&path), recorded);
+    assert_eq!(fork_failure(&path, DESK).await, None);
     remove(&path);
 }
 
 #[tokio::test]
-async fn resume_replays_the_render_and_answer_with_an_empty_local_catalog() {
+async fn fork_replays_the_render_and_answer_with_an_empty_local_catalog() {
     let path = journal_path("unlisted");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
@@ -248,10 +262,10 @@ async fn resume_replays_the_render_and_answer_with_an_empty_local_catalog() {
         (original.catalogs, original.requests.len(), original.renders),
         (1, 1, 1)
     );
-    let recorded = journal(&path).await;
+    let recorded = journal(&path);
 
-    let phase = Phase::unlisted(&path, DESK).await;
-    phase.replayed().await;
+    let phase = Phase::unlisted(Journal::open(&path).unwrap(), DESK);
+    phase.wait_for_fork().await;
     let replay = phase.cut().await;
     assert_eq!(
         (replay.catalogs, replay.requests.len(), replay.renders),
@@ -260,62 +274,51 @@ async fn resume_replays_the_render_and_answer_with_an_empty_local_catalog() {
     // Effect::Models replays the saved deployment even with an empty local
     // catalog, so effective provider options stay identical to the recording.
     assert_eq!(replay.records, original.records);
-    assert_eq!(journal(&path).await, recorded);
+    assert_eq!(journal(&path), recorded);
     remove(&path);
 }
 
 #[tokio::test]
-async fn resume_tolerates_changed_deployment_labels_but_rejects_changed_requested_options() {
-    let path = journal_path("request_detail");
-    let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
+async fn fork_tolerates_changed_deployment_labels_but_rejects_changed_requested_options() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), BARE, &[Reply::Text("Hello.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hi."), Step::Wait(2)])
         .await;
     phase.cut().await;
     let run = RunId::from_raw(1);
-    let rows = Journal::open(&path)
-        .await
-        .unwrap()
-        .stored_records(run)
-        .await
-        .unwrap();
-    let (seq, mut detail) = rows
+    let rows = capture.journal().stored_records(run).unwrap();
+    let seq = rows
         .iter()
-        .enumerate()
-        .find_map(|(seq, row)| {
-            let detail = row.answer.as_ref()?;
-            detail.pointer("/Chat/binding")?;
-            Some((i64::try_from(seq).unwrap(), detail.clone()))
+        .position(|row| {
+            row.answer
+                .as_ref()
+                .is_some_and(|detail| detail.pointer("/Chat/binding").is_some())
         })
         .unwrap();
-    let change = |detail: &serde_json::Value| {
-        let count = connect(&path)
-            .execute(
-                "UPDATE records SET answer = ?1 WHERE run_id = 1 AND seq = ?2",
-                rusqlite::params![detail.to_string(), seq],
-            )
-            .unwrap();
-        assert_eq!(count, 1);
-    };
-    detail["Chat"]["binding"]["id"]["name"] = json!("renamed");
-    detail["Chat"]["binding"]["provider"] = json!("another-provider");
-    change(&detail);
-    let replay = Phase::unlisted(&path, BARE).await;
-    replay.replayed().await;
+    let mut recording = capture.recording();
+    recording.edit_entry(seq, |row| {
+        let binding = &mut row["answer"]["Chat"]["binding"];
+        binding["id"]["name"] = json!("renamed");
+        binding["provider"] = json!("another-provider");
+    });
+    let replay = Phase::unlisted(recording.restore(), BARE);
+    replay.wait_for_fork().await;
     let outcome = replay.cut().await;
     assert_eq!((outcome.catalogs, outcome.requests.len()), (0, 0));
 
-    detail["Chat"]["binding"]["requested_options"] = json!({"max_tokens": 64});
-    change(&detail);
-    let phase = Phase::journaled(&path, BARE, &[]).await;
+    recording.edit_entry(seq, |row| {
+        row["answer"]["Chat"]["binding"]["requested_options"] = json!({"max_tokens": 64});
+    });
+    let history = recording.restore();
+    let phase = Phase::in_journal(history.clone(), BARE, &[]);
     assert!(!phase.caught_up().await);
     let (report, outcome) = phase.ended().await;
     let error = report.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(error.message.contains("replay diverged"), "{error}");
     assert_eq!((outcome.catalogs, outcome.requests.len()), (0, 0));
-    assert_eq!(unfinished(&path).await, Some(run.get()));
-    remove(&path);
+    assert_eq!(history.unfinished().unwrap().unwrap().0, run);
 }
 
 #[tokio::test]
@@ -328,18 +331,18 @@ async fn a_round_in_flight_at_the_exit_is_asked_again() {
     )
     .await;
 
-    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]);
     phase.play(&[Step::Send("Hello."), Step::Started(1)]).await;
     let before = phase.cut().await;
     assert_eq!(before.requests.len(), 1);
 
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello again.")]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello again.")]);
+    phase.wait_for_fork().await;
     phase.play(&[Step::Wait(1)]).await;
     let after = phase.cut().await;
 
     assert_eq!(after.requests, whole.requests);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
@@ -368,18 +371,18 @@ async fn a_stopped_round_is_stopped_again_on_replay() {
     )
     .await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[..2]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..2]);
     phase.play(&first).await;
     phase.cut().await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[2..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[2..]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&second).await;
     let after = phase.cut().await;
 
     assert_eq!(after.requests[..], whole.requests[2..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
@@ -406,18 +409,18 @@ async fn a_message_that_steered_a_round_steers_it_again_on_replay() {
     )
     .await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[..2]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..2]);
     phase.play(&first).await;
     phase.cut().await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[2..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[2..]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&second).await;
     let after = phase.cut().await;
 
     assert_eq!(after.requests[..], whole.requests[2..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
@@ -425,7 +428,7 @@ async fn a_message_that_steered_a_round_steers_it_again_on_replay() {
 async fn messages_sent_back_to_back_are_taken_together_again_on_replay() {
     let path = journal_path("back_to_back");
     let replies = [Reply::Text("Read both."), Reply::Text("Read again.")];
-    let phase = Phase::journaled(&path, DESK, &replies).await;
+    let phase = Phase::journaled(&path, DESK, &replies);
     phase
         .play(&[
             Step::Wait(1),
@@ -435,17 +438,17 @@ async fn messages_sent_back_to_back_are_taken_together_again_on_replay() {
         ])
         .await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
 
-    let failure = resume_failure(&path, DESK).await;
-    assert_eq!((failure, journal(&path).await), (None, whole));
+    let failure = fork_failure(&path, DESK).await;
+    assert_eq!((failure, journal(&path)), (None, whole));
     remove(&path);
 }
 
 #[tokio::test]
 async fn messages_taken_at_waits_on_either_side_of_a_stop_replay_on_their_own_sides() {
     let path = journal_path("messages_around_a_stop");
-    let phase = Phase::journaled(&path, WAITS, &[]).await;
+    let phase = Phase::journaled(&path, WAITS, &[]);
     phase
         .play(&[
             Step::Event("task_started", 1),
@@ -461,17 +464,17 @@ async fn messages_taken_at_waits_on_either_side_of_a_stop_replay_on_their_own_si
         ])
         .await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
 
-    let failure = resume_failure(&path, WAITS).await;
-    assert_eq!((failure, journal(&path).await), (None, whole));
+    let failure = fork_failure(&path, WAITS).await;
+    assert_eq!((failure, journal(&path)), (None, whole));
     remove(&path);
 }
 
 #[tokio::test]
 async fn two_stops_around_a_surviving_calls_later_answer_replay_at_their_own_checks() {
     let path = journal_path("stops_around_an_answer");
-    let phase = Phase::journaled(&path, WAITS, &[]).await;
+    let phase = Phase::journaled(&path, WAITS, &[]);
     phase
         .play(&[
             Step::Event("task_started", 1),
@@ -487,10 +490,10 @@ async fn two_stops_around_a_surviving_calls_later_answer_replay_at_their_own_che
         ])
         .await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
 
-    let failure = resume_failure(&path, WAITS).await;
-    assert_eq!((failure, journal(&path).await), (None, whole));
+    let failure = fork_failure(&path, WAITS).await;
+    assert_eq!((failure, journal(&path)), (None, whole));
     remove(&path);
 }
 
@@ -500,7 +503,7 @@ async fn eighty_turns_of_parallel_calls_replay_whatever_one_poll_of_the_run_take
     let replies = (0..80)
         .flat_map(|_| [Reply::QuietTwice, Reply::Text("Read.")])
         .collect::<Vec<_>>();
-    let phase = Phase::journaled(&path, DESK, &replies).await;
+    let phase = Phase::journaled(&path, DESK, &replies);
     let mut steps = Vec::from([Step::Wait(1)]);
     for turn in 0..80 {
         steps.push(Step::Send("Read the notes."));
@@ -508,10 +511,10 @@ async fn eighty_turns_of_parallel_calls_replay_whatever_one_poll_of_the_run_take
     }
     phase.play(&steps).await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
 
-    let failure = resume_failure(&path, DESK).await;
-    assert_eq!((failure, journal(&path).await), (None, whole));
+    let failure = fork_failure(&path, DESK).await;
+    assert_eq!((failure, journal(&path)), (None, whole));
     remove(&path);
 }
 
@@ -522,7 +525,7 @@ async fn eighty_turns_of_parallel_calls_beside_a_held_round_replay_whatever_each
         .into_iter()
         .chain((0..80).flat_map(|_| [Reply::QuietTwice, Reply::Text("Read.")]))
         .collect::<Vec<_>>();
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     let mut steps = Vec::from([Step::Wait(1)]);
     for turn in 0..80 {
         steps.push(Step::Send("Read the notes."));
@@ -530,12 +533,12 @@ async fn eighty_turns_of_parallel_calls_beside_a_held_round_replay_whatever_each
     }
     phase.play(&steps).await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
 
-    let resumed = Phase::journaled(&path, TASKS, &[Reply::Stuck]).await;
-    let caught_up = resumed.caught_up().await;
-    resumed.cut().await;
-    assert_eq!((caught_up, journal(&path).await), (true, whole));
+    let forked = Phase::journaled(&path, TASKS, &[Reply::Stuck]);
+    let caught_up = forked.caught_up().await;
+    forked.cut().await;
+    assert_eq!((caught_up, journal(&path)), (true, whole));
     remove(&path);
 }
 
@@ -562,7 +565,7 @@ async fn tasks_timers_and_the_store_replay_in_their_recorded_order() {
     )
     .await;
 
-    let phase = Phase::journaled(&path, TASKS, &replies[..2]).await;
+    let phase = Phase::journaled(&path, TASKS, &replies[..2]);
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!(before.reads, 1);
@@ -574,22 +577,22 @@ async fn tasks_timers_and_the_store_replay_in_their_recorded_order() {
             .any(|(_, _, kind, payload)| *kind == "answer" && payload == "Timer")
     );
 
-    let phase = Phase::journaled(&path, TASKS, &replies[2..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, TASKS, &replies[2..]);
+    phase.wait_for_fork().await;
     assert_eq!((phase.requests(), phase.reads()), (0, 0));
     phase.play(&second).await;
     let after = phase.cut().await;
 
     assert_eq!(after.sleeps, 0);
     assert_eq!(after.requests[..], whole.requests[2..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
 #[tokio::test]
 async fn a_finished_run_is_closed_and_the_next_start_is_a_new_run() {
     let path = journal_path("finished");
-    let phase = Phase::journaled(&path, ONCE, &[]).await;
+    let phase = Phase::journaled(&path, ONCE, &[]);
     phase.play(&[Step::Send("Early.")]).await;
     let (report, _) = phase.ended().await;
     let report = report.unwrap();
@@ -597,9 +600,9 @@ async fn a_finished_run_is_closed_and_the_next_start_is_a_new_run() {
         (report.run_id.get(), report.result),
         (1, Ok("You said: Early.".to_owned()))
     );
-    assert_eq!(unfinished(&path).await, None);
+    assert_eq!(unfinished(&path), None);
 
-    let phase = Phase::journaled(&path, ONCE, &[]).await;
+    let phase = Phase::journaled(&path, ONCE, &[]);
     phase.play(&[Step::Send("Again.")]).await;
     let (report, _) = phase.ended().await;
     let report = report.unwrap();
@@ -631,14 +634,14 @@ async fn a_round_in_flight_in_another_task_waits_for_the_replay_to_end() {
     .await;
 
     let replies = [Reply::Stuck, Reply::Text("Hello there.")];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!(before.requests.len(), 2);
 
     let replies = [Reply::Text("Slow answer."), Reply::Text("Again there.")];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
+    phase.wait_for_fork().await;
     phase.play(&second).await;
     let after = phase.cut().await;
 
@@ -646,12 +649,12 @@ async fn a_round_in_flight_in_another_task_waits_for_the_replay_to_end() {
         after.requests,
         [whole.requests[0].clone(), whole.requests[2].clone()]
     );
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
+async fn a_forked_run_keeps_tool_output_free_of_guard_tags() {
     let path = journal_path("nonce");
     let replies = [
         Reply::Read,
@@ -659,7 +662,7 @@ async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
         Reply::Text("On Friday."),
     ];
 
-    let phase = Phase::journaled(&path, DESK, &replies[..2]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..2]);
     phase
         .play(&[
             Step::Wait(1),
@@ -670,8 +673,8 @@ async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
     let before = phase.cut().await;
     assert!(before.nonces.is_empty());
 
-    let phase = Phase::journaled(&path, DESK, &replies[2..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[2..]);
+    phase.wait_for_fork().await;
     phase
         .play(&[Step::Send("When do we ship?"), Step::Wait(3)])
         .await;
@@ -682,17 +685,17 @@ async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
 }
 
 #[tokio::test]
-async fn resume_uses_the_current_default_even_after_the_original_model_disappears() {
+async fn fork_uses_the_current_default_even_after_the_original_model_disappears() {
     let path = journal_path("model");
-    let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
+    let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hi."), Step::Wait(2)])
         .await;
     let before = phase.cut().await;
     assert_eq!(before.bound, [MODEL]);
 
-    let phase = Phase::listing(&path, BARE, &[Reply::Text("Again.")], &[OTHER_MODEL, MODEL]).await;
-    phase.replayed().await;
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Again.")], &[OTHER_MODEL, MODEL]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&[Step::Send("Once more."), Step::Wait(3)]).await;
     let after = phase.cut().await;
@@ -705,9 +708,9 @@ async fn resume_uses_the_current_default_even_after_the_original_model_disappear
             .any(|message| message.contains("Hello."))
     );
 
-    let recorded = journal(&path).await;
-    let phase = Phase::listing(&path, BARE, &[Reply::Text("Still here.")], &[OTHER_MODEL]).await;
-    phase.replayed().await;
+    let recorded = journal(&path);
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Still here.")], &[OTHER_MODEL]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&[Step::Send("Again?"), Step::Wait(4)]).await;
     let after = phase.cut().await;
@@ -719,22 +722,22 @@ async fn resume_uses_the_current_default_even_after_the_original_model_disappear
             .any(|message| message.contains("Again."))
     );
     assert_eq!(after.records[..recorded.len()], recorded);
-    assert_eq!(journal(&path).await, after.records);
+    assert_eq!(journal(&path), after.records);
     remove(&path);
 }
 
 #[tokio::test]
 async fn an_unanswered_first_round_retries_the_same_messages_on_the_current_model() {
     let path = journal_path("model-first-round");
-    let phase = Phase::journaled(&path, BARE, &[Reply::Stuck]).await;
+    let phase = Phase::journaled(&path, BARE, &[Reply::Stuck]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hi."), Step::Started(1)])
         .await;
     let before = phase.cut().await;
     assert_eq!(before.bound, [MODEL]);
 
-    let phase = Phase::listing(&path, BARE, &[Reply::Text("Hello.")], &[OTHER_MODEL]).await;
-    phase.replayed().await;
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Hello.")], &[OTHER_MODEL]);
+    phase.wait_for_fork().await;
     phase.play(&[Step::Wait(2)]).await;
     let after = phase.cut().await;
 
@@ -746,9 +749,9 @@ async fn an_unanswered_first_round_retries_the_same_messages_on_the_current_mode
 }
 
 #[tokio::test]
-async fn a_call_whose_file_read_answers_otherwise_on_resume_still_replays() {
+async fn a_call_whose_file_read_answers_otherwise_on_fork_still_replays() {
     let path = journal_path("changed_read");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]);
     phase
         .play(&[
             Step::Wait(1),
@@ -768,7 +771,7 @@ async fn a_call_whose_file_read_answers_otherwise_on_resume_still_replays() {
 #[tokio::test]
 async fn a_recorded_write_replays_even_when_its_destination_is_now_a_directory() {
     let path = journal_path("changed_write");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Save the note."), Step::Wait(2)])
         .await;
@@ -785,10 +788,10 @@ async fn a_recorded_write_replays_even_when_its_destination_is_now_a_directory()
 }
 
 async fn replay_over_changed_files(path: &Path, files: runvil_harness::vfs::VfsRef) {
-    let recorded = journal(path).await;
+    let recorded = journal(path);
     let probe = FileProbe::default();
-    let phase = Phase::over_files(path, DESK, probe.mount(files)).await;
-    phase.replayed().await;
+    let phase = Phase::over_files(Journal::open(path).unwrap(), DESK, probe.mount(files));
+    phase.wait_for_fork().await;
     let outcome = phase.cut().await;
     probe.assert_operations(&[]);
     assert_eq!(
@@ -801,13 +804,17 @@ async fn replay_over_changed_files(path: &Path, files: runvil_harness::vfs::VfsR
         (0, 0, 0, 0)
     );
     assert_eq!(outcome.records, recorded);
-    assert_eq!(journal(path).await, recorded);
+    assert_eq!(journal(path), recorded);
 }
 
 #[tokio::test]
 async fn a_forged_file_drop_conflicting_with_its_recorded_outcome_is_refused() {
-    let path = journal_path("dropped_read");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    let capture = Capture::new();
+    let phase = Phase::in_journal(
+        capture.journal(),
+        DESK,
+        &[Reply::Read, Reply::Text("Friday.")],
+    );
     phase
         .play(&[
             Step::Wait(1),
@@ -821,16 +828,15 @@ async fn a_forged_file_drop_conflicting_with_its_recorded_outcome_is_refused() {
         .iter()
         .position(|(_, _, _, payload)| payload.get("VfsReceipt").is_some())
         .unwrap();
-    let changed = connect(&path)
-        .execute(
-            "UPDATE records SET payload = '\"Dropped\"' WHERE seq = ?1 AND answer IS NOT NULL",
-            [i64::try_from(receipt).unwrap()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
-    let recorded = journal(&path).await;
+    let mut recording = capture.recording();
+    recording.edit_entry(receipt, |row| {
+        assert!(!row["answer"].is_null());
+        row["payload"] = json!("Dropped");
+    });
+    let history = recording.restore();
+    let recorded = interrupted_records(&history);
     let probe = FileProbe::default();
-    let phase = Phase::over_files(&path, DESK, probe.mount(note())).await;
+    let phase = Phase::over_files(history.clone(), DESK, probe.mount(note()));
     let (report, outcome) = phase.ended().await;
     let error = report.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
@@ -845,14 +851,13 @@ async fn a_forged_file_drop_conflicting_with_its_recorded_outcome_is_refused() {
         (outcome.catalogs, outcome.requests.len(), outcome.reads),
         (0, 0, 0)
     );
-    assert_eq!(journal(&path).await, recorded);
-    remove(&path);
+    assert_eq!(interrupted_records(&history), recorded);
 }
 
 #[tokio::test]
 async fn the_first_event_of_a_kind_on_a_task_reads_back_without_the_rest_of_the_run() {
     let path = journal_path("first_event");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]);
     phase
         .play(&[
             Step::Wait(1),
@@ -863,22 +868,16 @@ async fn the_first_event_of_a_kind_on_a_task_reads_back_without_the_rest_of_the_
         .await;
     phase.cut().await;
 
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let run = RunId::from_raw(1);
     let main = TaskId::from(ChainId::root()).to_string();
-    let first = journal
-        .first_event(run, &main, "inbox_message")
-        .await
-        .unwrap();
+    let first = journal.first_event(run, &main, "inbox_message").unwrap();
     assert_eq!(
         first.as_ref().map(|event| &event["text"]),
         Some(&json!("What do the notes say?"))
     );
     assert_eq!(
-        journal
-            .first_event(run, &main, "no_such_kind")
-            .await
-            .unwrap(),
+        journal.first_event(run, &main, "no_such_kind").unwrap(),
         None
     );
     drop(journal);
@@ -887,13 +886,12 @@ async fn the_first_event_of_a_kind_on_a_task_reads_back_without_the_rest_of_the_
 
 #[tokio::test]
 async fn find_event_scans_only_matching_events_and_stops_at_the_first_pick() {
-    let path = journal_path("find_event");
-    let phase = Phase::journaled(
-        &path,
+    let capture = Capture::new();
+    let phase = Phase::in_journal(
+        capture.journal(),
         DESK,
         &[Reply::Read, Reply::Text("Friday."), Reply::Text("Ok.")],
-    )
-    .await;
+    );
     phase
         .play(&[
             Step::Wait(1),
@@ -905,18 +903,17 @@ async fn find_event_scans_only_matching_events_and_stops_at_the_first_pick() {
         .await;
     phase.cut().await;
 
-    let conn = connect(&path);
-    conn.execute(
-        "UPDATE records SET answer = 'not-json' WHERE kind = 'answer'",
-        [],
-    )
-    .unwrap();
-    drop(conn);
-
-    let journal = Journal::open(&path).await.unwrap();
+    let mut recording = capture.recording();
+    for entry in recording
+        .entries_mut()
+        .filter(|entry| entry.kind == "answer")
+    {
+        entry.body = "not-json".into();
+    }
+    let journal = recording.restore();
     let run = RunId::from_raw(1);
     let main = TaskId::from(ChainId::root()).to_string();
-    assert!(journal.records(run).await.is_err());
+    assert!(journal.records(run).is_err());
 
     let mut visited = 0usize;
     let found = journal
@@ -928,11 +925,8 @@ async fn find_event_scans_only_matching_events_and_stops_at_the_first_pick() {
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
         })
-        .await
         .unwrap();
     assert_eq!((visited, found), (2, Some(String::from("Second message."))));
-    drop(journal);
-    remove(&path);
 }
 
 #[tokio::test]
@@ -959,11 +953,11 @@ async fn a_round_that_panicked_fails_as_internal_again_on_replay_and_leaves_the_
     )
     .await;
 
-    let phase = Phase::journaled(&path, TASKS, &replies[..2]).await;
+    let phase = Phase::journaled(&path, TASKS, &replies[..2]);
     phase.play(&first).await;
     let before = phase.cut().await;
-    let history = Journal::open(&path).await.unwrap();
-    let records = history.records(RunId::from_raw(1)).await.unwrap();
+    let history = Journal::open(&path).unwrap();
+    let records = history.records(RunId::from_raw(1)).unwrap();
     drop(history);
     // The quick task can drop a timer before the panicked chat. Match both
     // scripted rounds to their answers by effect identity and task provenance.
@@ -1003,8 +997,8 @@ async fn a_round_that_panicked_fails_as_internal_again_on_replay_and_leaves_the_
     );
     assert!(records[success_at].payload.pointer("/Chat/Ok").is_some());
 
-    let phase = Phase::journaled(&path, TASKS, &replies[2..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, TASKS, &replies[2..]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&second).await;
     let after = phase.cut().await;
@@ -1013,7 +1007,7 @@ async fn a_round_that_panicked_fails_as_internal_again_on_replay_and_leaves_the_
     assert_eq!(after.records[success_at], before.records[success_at]);
     assert_eq!((after.catalogs, after.sleeps, after.reads), (1, 0, 0));
     assert_eq!(after.requests[..], whole.requests[2..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
@@ -1052,18 +1046,18 @@ async fn a_stop_raised_as_a_call_asks_for_files_drops_it_again_after_its_last_an
         (&json!({ "Stat": { "path": "/note.md" } }), true, 0)
     );
 
-    let phase = Phase::journaled(&path, DESK, &replies[..1]).await;
+    let phase = Phase::journaled(&path, DESK, &replies[..1]);
     phase.play(&first).await;
     phase.cut().await;
 
-    let phase = Phase::journaled(&path, DESK, &replies[1..]).await;
-    phase.replayed().await;
+    let phase = Phase::journaled(&path, DESK, &replies[1..]);
+    phase.wait_for_fork().await;
     assert_eq!(phase.requests(), 0);
     phase.play(&second).await;
     let after = phase.cut().await;
 
     assert_eq!(after.requests[..], whole.requests[1..]);
-    assert_eq!(journal(&path).await, whole.records);
+    assert_eq!(journal(&path), whole.records);
     remove(&path);
 }
 
@@ -1075,7 +1069,7 @@ async fn a_stop_seen_after_a_step_beside_another_tasks_round_drops_that_round_ag
         Reply::Read,
         Reply::Text("Done."),
     ];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     phase
         .play(&[
             Step::Wait(1),
@@ -1086,7 +1080,7 @@ async fn a_stop_seen_after_a_step_beside_another_tasks_round_drops_that_round_ag
         .await;
     phase.cut().await;
 
-    assert_eq!(resume_failure(&path, TASKS).await, None);
+    assert_eq!(fork_failure(&path, TASKS).await, None);
     remove(&path);
 }
 
@@ -1094,7 +1088,7 @@ async fn a_stop_seen_after_a_step_beside_another_tasks_round_drops_that_round_ag
 async fn a_stop_seen_before_a_step_after_an_inline_store_answer_drops_the_same_round_again() {
     let path = journal_path("stopped_before_step");
     let replies = [Reply::Held("Slow answer."), Reply::Text("Hi.")];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     phase
         .play(&[
             Step::StopOn(|record| {
@@ -1108,14 +1102,14 @@ async fn a_stop_seen_before_a_step_after_an_inline_store_answer_drops_the_same_r
         .await;
     phase.cut().await;
 
-    assert_eq!(resume_failure(&path, TASKS).await, None);
+    assert_eq!(fork_failure(&path, TASKS).await, None);
     remove(&path);
 }
 
 #[tokio::test]
 async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_failure_after_the_note() {
     let path = journal_path("burst");
-    let phase = Phase::journaled(&path, BURSTS, &[]).await;
+    let phase = Phase::journaled(&path, BURSTS, &[]);
     phase
         .play(&[
             Step::StopOn(|record| record.payload == json!("Timer")),
@@ -1124,7 +1118,6 @@ async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_failure_aft
         .await;
     phase.cut().await;
     let failed = journal(&path)
-        .await
         .iter()
         .position(|(task, _, kind, payload)| {
             task == "0.0"
@@ -1142,7 +1135,7 @@ async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_failure_aft
         .unwrap();
 
     assert_eq!(
-        (stops(&path), resume_failure(&path, BURSTS).await),
+        (stops(&path), fork_failure(&path, BURSTS).await),
         (Vec::from([(i64::try_from(failed).unwrap(), 0)]), None)
     );
     remove(&path);
@@ -1152,22 +1145,22 @@ async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_failure_aft
 async fn a_stop_the_host_raises_during_a_replay_is_refused_and_never_stored() {
     let path = journal_path("host_stop_in_replay");
     let replies = [Reply::Held("Slow answer."), Reply::Text("Hi.")];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
     phase.cut().await;
-    let resumed = Phase::journaled(&path, TASKS, &replies).await;
-    resumed
+    let forked = Phase::journaled(&path, TASKS, &replies);
+    forked
         .play(&[Step::StopOn(|record| {
             record.payload == json!({ "Timer": { "seconds": 0.05 } })
         })])
         .await;
-    let (report, _) = resumed.ended().await;
+    let (report, _) = forked.ended().await;
     let refused = report.is_err_and(|error| error.code == ErrorCode::RecorderFailed);
 
     assert_eq!(
-        (refused, stops(&path), resume_failure(&path, TASKS).await),
+        (refused, stops(&path), fork_failure(&path, TASKS).await),
         (true, Vec::new(), None)
     );
     remove(&path);
@@ -1177,8 +1170,7 @@ async fn a_stop_the_host_raises_during_a_replay_is_refused_and_never_stored() {
 async fn a_stop_that_lands_as_one_of_two_parallel_calls_asks_drops_both_again() {
     for at in [14, 15, 16, 17] {
         let path = journal_path(&format!("stopped_two_asking_{at}"));
-        let phase =
-            Phase::journaled(&path, DESK, &[Reply::ScanTwiceAt(at), Reply::Text("Done.")]).await;
+        let phase = Phase::journaled(&path, DESK, &[Reply::ScanTwiceAt(at), Reply::Text("Done.")]);
         phase
             .play(&[
                 Step::Wait(1),
@@ -1189,7 +1181,7 @@ async fn a_stop_that_lands_as_one_of_two_parallel_calls_asks_drops_both_again() 
             .await;
         phase.cut().await;
 
-        assert_eq!((at, resume_failure(&path, DESK).await), (at, None));
+        assert_eq!((at, fork_failure(&path, DESK).await), (at, None));
         remove(&path);
     }
 }
@@ -1202,7 +1194,7 @@ async fn a_stop_that_lands_as_a_call_asks_beside_another_tasks_round_drops_both_
         Reply::ScanAt(31),
         Reply::Text("Done."),
     ];
-    let phase = Phase::journaled(&path, TASKS, &replies).await;
+    let phase = Phase::journaled(&path, TASKS, &replies);
     phase
         .play(&[
             Step::Wait(1),
@@ -1213,7 +1205,7 @@ async fn a_stop_that_lands_as_a_call_asks_beside_another_tasks_round_drops_both_
         .await;
     phase.cut().await;
 
-    assert_eq!(resume_failure(&path, TASKS).await, None);
+    assert_eq!(fork_failure(&path, TASKS).await, None);
     remove(&path);
 }
 
@@ -1227,7 +1219,7 @@ async fn stops_at_any_instant_of_a_two_task_run_on_four_threads_replay() {
             Reply::Read,
             Reply::Text("Done."),
         ];
-        let phase = Phase::journaled(&path, TASKS, &replies).await;
+        let phase = Phase::journaled(&path, TASKS, &replies);
         phase
             .play(&[
                 Step::Wait(1),
@@ -1237,7 +1229,7 @@ async fn stops_at_any_instant_of_a_two_task_run_on_four_threads_replay() {
             ])
             .await;
         phase.cut().await;
-        if let Some(failure) = resume_failure(&path, TASKS).await {
+        if let Some(failure) = fork_failure(&path, TASKS).await {
             failures.push((round, failure));
         }
         remove(&path);
@@ -1287,25 +1279,17 @@ async fn a_stop_and_its_dropped_answers_are_an_indivisible_replay_boundary() {
     ];
     let mut failures = Vec::new();
     for (scenario, (source, replies, steps)) in scenarios.iter().enumerate() {
+        let capture = Capture::new();
+        let phase = Phase::in_journal(capture.journal(), source, replies);
+        phase.play(steps).await;
+        phase.cut().await;
+        let whole = interrupted_records(&capture.journal());
+        let (after, dropped) = stop_notes(capture.as_ref())[0];
+        let recording = capture.recording();
         for past in 0..4 {
-            let path = journal_path(&format!("cut_after_stop_{scenario}_{past}"));
-            let phase = Phase::journaled(&path, source, replies).await;
-            phase.play(steps).await;
-            phase.cut().await;
-            let whole = journal(&path).await;
-            let (after, dropped) = stops(&path)[0];
-            let connection = connect(&path);
-            let cut = after + past;
-            connection
-                .execute("DELETE FROM records WHERE seq >= ?1", [cut])
-                .unwrap();
-            connection
-                .execute("DELETE FROM stops WHERE position > ?1", [cut])
-                .unwrap();
-            drop(connection);
-
-            let cut = usize::try_from(cut).unwrap();
+            let cut = usize::try_from(after + past).unwrap();
             let end = usize::try_from(after + dropped).unwrap();
+            let history = recording.interrupted(cut);
             let prefix = &whole[..cut];
             assert!(
                 whole[usize::try_from(after).unwrap()..end]
@@ -1319,13 +1303,17 @@ async fn a_stop_and_its_dropped_answers_are_an_indivisible_replay_boundary() {
                         .iter()
                         .any(|(other, n, kind, _)| *kind == "answer" && (task, seq) == (other, n))
             });
-            if cut < end || open {
-                let history = Journal::open(&path).await.unwrap();
-                let error = history.resume(RunId::from_raw(1)).await.unwrap_err();
-                let JournalError::Corrupt(detail) = error else {
+            // At the exact boundary a fork excludes the stop. Once one
+            // dropped answer is inherited it must take the entire group.
+            let partial = past > 0 && cut < end;
+            if partial || open {
+                let error = history
+                    .fork(RunId::from_raw(1), ForkPoint::PauseOrEnd, None)
+                    .unwrap_err();
+                let JournalError::ForkPointNotFound { run: 1, detail } = error else {
                     panic!("{error}")
                 };
-                let reason = if cut < end {
+                let reason = if partial {
                     "incomplete stop and drop group"
                 } else {
                     "unanswered tool call or file operation"
@@ -1336,17 +1324,14 @@ async fn a_stop_and_its_dropped_answers_are_an_indivisible_replay_boundary() {
                     )),
                     "{detail}"
                 );
-                assert_eq!(journal(&path).await, prefix);
-                drop(history);
-                remove(&path);
+                assert_eq!(interrupted_records(&history), prefix);
                 continue;
             }
-            let failure = resume_failure(&path, source).await;
-            let resumed = journal(&path).await;
-            if failure.is_some() || resumed.get(..cut) != Some(prefix) {
+            let failure = failure_of(Phase::in_journal(history.clone(), source, &[])).await;
+            let forked = interrupted_records(&history);
+            if failure.is_some() || forked.get(..cut) != Some(prefix) {
                 failures.push((scenario, past, failure));
             }
-            remove(&path);
         }
     }
     assert_eq!(failures, []);
@@ -1356,7 +1341,7 @@ async fn a_stop_and_its_dropped_answers_are_an_indivisible_replay_boundary() {
 async fn a_stop_that_drops_nothing_beside_a_call_that_survives_it_replays_that_calls_answer_after_the_stop()
  {
     let path = journal_path("survivor_beside_stop");
-    let phase = Phase::journaled(&path, KEEPS, &[]).await;
+    let phase = Phase::journaled(&path, KEEPS, &[]);
     phase
         .play(&[
             Step::StopOn(|record| record.payload == json!("Timer")),
@@ -1364,7 +1349,7 @@ async fn a_stop_that_drops_nothing_beside_a_call_that_survives_it_replays_that_c
         ])
         .await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
     let kept = whole
         .iter()
         .position(|(_, _, kind, payload)| {
@@ -1373,9 +1358,9 @@ async fn a_stop_that_drops_nothing_beside_a_call_that_survives_it_replays_that_c
         .unwrap();
     let noted = stops(&path);
 
-    let failure = resume_failure(&path, KEEPS).await;
+    let failure = fork_failure(&path, KEEPS).await;
     assert_eq!(
-        (noted, failure, journal(&path).await),
+        (noted, failure, journal(&path)),
         (Vec::from([(i64::try_from(kept).unwrap(), 0)]), None, whole)
     );
     remove(&path);
@@ -1385,32 +1370,18 @@ async fn a_stop_that_drops_nothing_beside_a_call_that_survives_it_replays_that_c
 #[tokio::test]
 async fn a_hard_link_to_a_journal_in_use_is_refused_in_the_same_process() {
     let path = journal_path("hard_linked");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]);
     phase.play(&[Step::Send("Hello."), Step::Started(1)]).await;
     phase.cut().await;
-    let first = Phase::journaled(&path, DESK, &[Reply::Stuck]).await;
-    first.replayed().await;
+    let first = Phase::journaled(&path, DESK, &[Reply::Stuck]);
+    first.wait_for_fork().await;
 
     let linked = path.with_extension("linked");
     fs::hard_link(&path, &linked).unwrap();
-    let through = Journal::open(&linked).await.unwrap();
-    let (run, _) = through.unfinished().await.unwrap().unwrap();
-    let resumed = through
-        .resume(run)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
-    first.cut().await;
-    drop(through);
-    let mut linked_lock = linked.clone().into_os_string();
-    linked_lock.push("-lck");
+    let error = Journal::open(&linked).unwrap_err();
+    assert!(error.to_string().contains("single file name"), "{error}");
     fs::remove_file(&linked).unwrap();
-    let _ = fs::remove_file(linked_lock);
-
-    assert_eq!(
-        resumed,
-        Err("journal: another session writes to this journal".to_owned())
-    );
+    first.cut().await;
     remove(&path);
 }
 
@@ -1418,175 +1389,162 @@ async fn a_hard_link_to_a_journal_in_use_is_refused_in_the_same_process() {
 #[tokio::test]
 async fn a_second_session_on_a_journal_in_use_is_refused_before_it_writes() {
     let path = journal_path("in_use");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Stuck]);
     phase.play(&[Step::Send("Hello."), Step::Started(1)]).await;
     phase.cut().await;
-    let before = journal(&path).await;
-    let first = Phase::journaled(&path, DESK, &[Reply::Stuck]).await;
-    first.replayed().await;
+    let before = journal(&path);
+    let first = Phase::journaled(&path, DESK, &[Reply::Stuck]);
+    first.wait_for_fork().await;
 
     let linked = path.with_extension("linked");
     symlink(&path, &linked).unwrap();
-    let journal_again = Journal::open(&linked).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let resumed = journal_again
-        .resume(run)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
-    let abandoned = journal_again
-        .abandon(run, "abandoned while in use")
-        .await
-        .map_err(|error| error.to_string());
-    let beside = started(&path, DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
-    first.cut().await;
-    fs::remove_file(&linked).unwrap();
-
-    let in_use = "journal: another session writes to this journal";
-    assert_eq!(
-        (resumed, abandoned, beside, journal(&path).await),
-        (
-            Err(in_use.to_owned()),
-            Err(in_use.to_owned()),
-            Err(format!(
-                "the run could not be recorded: the run recorder failed: {in_use}"
-            )),
-            before
-        )
+    let journal_again = Journal::open(&linked).unwrap();
+    let open = journal_again.unfinished_runs().unwrap();
+    assert_eq!(open.len(), 2);
+    let run = open[0].0;
+    // Selection is a read. The writer lease is acquired at begin_run.
+    let fork = journal_again
+        .fork(run, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let error = run_to_end(fork, DESK).await.unwrap_err();
+    assert!(
+        error.message.contains(&JournalError::InUse.to_string()),
+        "{error}"
     );
+    assert!(matches!(
+        journal_again.abandon(run, "abandoned while in use"),
+        Err(JournalError::InUse)
+    ));
+    let beside = started(&path, DESK).await.unwrap_err();
+    assert_eq!(beside.code, ErrorCode::RecorderFailed);
+    assert_eq!(journal_again.unfinished_runs().unwrap(), open);
+    first.cut().await;
+    drop(journal_again);
+    fs::remove_file(&linked).unwrap();
+    assert_eq!(journal(&path), before);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_resumed_session_holds_its_journal_from_its_runs_start_and_only_as_it_read_it() {
+async fn settling_an_interrupted_parent_invalidates_another_prepared_fork() {
     let path = journal_path("read_then_changed");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
     phase.cut().await;
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let idle = journal_again.resume(run).await.unwrap();
+    let journal_again = Journal::open(&path).unwrap();
+    let (run, _) = journal_again.unfinished().unwrap().unwrap();
+    let idle = journal_again
+        .fork(run, ForkPoint::PauseOrEnd, None)
+        .unwrap();
 
-    let second = Phase::journaled(&path, DESK, &[Reply::Text("Hello again.")]).await;
-    second.replayed().await;
+    let second = Phase::journaled(&path, DESK, &[Reply::Text("Hello again.")]);
+    second.wait_for_fork().await;
     second.play(&[Step::Send("Again."), Step::Wait(3)]).await;
     second.cut().await;
-    let watcher = idle.clone();
-    let stale = run_to_end(idle, DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
-    let settled = timeout(Duration::from_secs(1), watcher.replayed()).await;
-
-    assert_eq!(
-        (settled, stale),
-        (
-            Ok(false),
-            Err(format!(
-                "the run could not be recorded: the run recorder failed: journal: run {} changed after selection; prepare the fork or resume again",
-                run.get()
-            ))
-        )
+    assert_eq!(journal_again.unfinished_runs().unwrap().len(), 2);
+    journal_again
+        .abandon(run, "settled by another host")
+        .unwrap();
+    let stale = run_to_end(idle.clone(), DESK).await.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::RecorderFailed);
+    assert!(
+        stale
+            .message
+            .contains(&JournalError::Changed(run.get()).to_string()),
+        "{stale}"
     );
-    drop(watcher);
+    assert!(idle.run_id().is_none());
+    assert_eq!(journal_again.runs().unwrap().len(), 2);
+    drop(idle);
     drop(journal_again);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_resumed_session_is_stale_if_the_launch_label_changed_after_it_read_the_row() {
-    let path = journal_path("label_since_read");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+async fn a_forked_session_is_stale_if_the_launch_label_changed_after_it_read_the_row() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
-    phase.cut().await;
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let idle = journal_again.resume(run).await.unwrap();
-    let connection = connect(&path);
-    let changed = connection
-        .execute(
-            "UPDATE runs SET model = 'other-model' WHERE run_id = 1 AND model IS NULL",
-            [],
-        )
+    let count = phase.cut().await.records.len();
+    let recording = capture.recording();
+    let backend = Arc::new(SqliteJournal::memory().unwrap());
+    let mut writer = recording.interrupt(backend.as_ref(), Origin::Root, count);
+    let journal = Journal::from_backend(backend);
+    let (run, _) = journal.unfinished().unwrap().unwrap();
+    let idle = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap();
+    let mut summary = recording.input;
+    edit_json(&mut summary, |value| {
+        value["launch"]["model"] = json!(OTHER_MODEL);
+    });
+    writer
+        .commit(&ArchiveBatch {
+            summary: Some(summary),
+            ..ArchiveBatch::default()
+        })
         .unwrap();
-    drop(connection);
-
-    let refused = run_to_end(idle, DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.message);
+    drop(writer);
     assert_eq!(
-        (changed, refused),
-        (
-            1,
-            Err("the run could not be recorded: the run recorder failed: journal: run 1 changed after selection; prepare the fork or resume again".to_owned())
-        )
+        journal.run_info(run).unwrap().launch.model.as_deref(),
+        Some(OTHER_MODEL)
     );
-    drop(journal_again);
-    remove(&path);
+    let refused = run_to_end(idle, DESK).await.unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains(&JournalError::Changed(run.get()).to_string()),
+        "{refused}"
+    );
+    assert_eq!(journal.runs().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn a_resume_the_harness_refuses_before_any_record_settles_its_replay_as_diverged() {
-    let path = journal_path("refused_before_records");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+async fn a_fork_refused_before_the_first_record_never_publishes_its_prefix() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    let connection = connect(&path);
-    connection
-        .execute(
-            "INSERT INTO stops (run_id, position, ordinal, place, dropped) VALUES (1, 0, 1, 'after_step', 0)",
-            [],
-        )
+    let mut recording = capture.recording();
+    recording.insert_stop(0, json!(1), "after_step");
+    let journal_again = recording.restore();
+    let (run, _) = journal_again.unfinished().unwrap().unwrap();
+    let session = journal_again
+        .fork(run, ForkPoint::PauseOrEnd, None)
         .unwrap();
-    drop(connection);
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let session = journal_again.resume(run).await.unwrap();
 
-    let refused = run_to_end(session.clone(), DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.message);
-    let settled = timeout(Duration::from_secs(1), session.replayed()).await;
-    assert_eq!(
-        (refused, settled),
-        (
-            Err("the run could not be recorded: the run differs from the stop it was given at check 1 after_step after record 0, which reached 0 effects: the loop was at check 1 before_step after record 0".to_owned()),
-            Ok(false)
-        )
+    let error = run_to_end(session.clone(), DESK).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error.message.contains("after_step after record 0"),
+        "{error}"
     );
-    drop(session);
-    drop(journal_again);
-    remove(&path);
+    let child = journal_again.run_info(session.run_id().unwrap()).unwrap();
+    assert_eq!((child.record_count, child.replayed_records), (0, 0));
+    assert_eq!(journal_again.unfinished().unwrap().unwrap().0, run);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_journal_opened_through_a_link_once_its_writer_closed_holds_the_same_run() {
     let path = journal_path("linked_after");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+    let phase = Phase::journaled(&path, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    let whole = journal(&path).await;
+    let whole = journal(&path);
     let linked = path.with_extension("linked");
     symlink(&path, &linked).unwrap();
 
-    let through = unfinished(&linked).await;
+    let through = unfinished(&linked);
     fs::remove_file(&linked).unwrap();
-    assert_eq!((through, journal(&path).await), (Some(1), whole));
+    assert_eq!((through, journal(&path)), (Some(1), whole));
     remove(&path);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reads_through_the_sessions_journal_never_hold_up_its_first_round() {
     let path = journal_path("busy_reads");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: "desk.md".to_owned(),
         args: "{}".to_owned(),
@@ -1596,9 +1554,9 @@ async fn reads_through_the_sessions_journal_never_hold_up_its_first_round() {
     let readers = (0..2)
         .map(|_| {
             let (journal, reading) = (journal.clone(), Arc::clone(&reading));
-            tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
                 while reading.load(Ordering::SeqCst) {
-                    let _ = journal.records(RunId::from_raw(1)).await;
+                    let _ = journal.records(RunId::from_raw(1));
                 }
             })
         })
@@ -1624,7 +1582,7 @@ async fn reads_through_the_sessions_journal_never_hold_up_its_first_round() {
 #[tokio::test]
 async fn a_completed_session_refuses_metadata_changes_and_another_run() {
     let path = journal_path("begun_twice");
-    let session = Journal::open(&path).await.unwrap().start(Launch {
+    let session = Journal::open(&path).unwrap().start(Launch {
         prompt: "desk.md".to_owned(),
         args: "{}".to_owned(),
         model: None,
@@ -1633,7 +1591,7 @@ async fn a_completed_session_refuses_metadata_changes_and_another_run() {
         .await
         .map(|report| report.result)
         .map_err(|error| error.to_string());
-    let records = records_of(&path).await;
+    let records = records_of(&path);
 
     assert!(matches!(
         session.set_metadata(json!({})),
@@ -1645,9 +1603,9 @@ async fn a_completed_session_refuses_metadata_changes_and_another_run() {
         .await
         .map(drop)
         .map_err(|error| error.message);
-    let one_run = "journal: a session begins one run, so start or resume another session";
+    let one_run = JournalError::Begun;
     assert_eq!(
-        (first, begun, records_of(&path).await),
+        (first, begun, records_of(&path)),
         (
             Ok(Ok("Done.".to_owned())),
             Err(format!(
@@ -1666,11 +1624,11 @@ async fn a_journal_made_through_a_link_to_a_missing_file_keeps_its_run_in_that_f
     let path = journal_path("dangling_link");
     let linked = path.with_extension("linked");
     symlink(&path, &linked).unwrap();
-    let phase = Phase::journaled(&linked, DESK, &[]).await;
+    let phase = Phase::journaled(&linked, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
 
-    let through = (unfinished(&linked).await, unfinished(&path).await);
+    let through = (unfinished(&linked), unfinished(&path));
     fs::remove_file(&linked).unwrap();
     assert_eq!(through, (Some(1), Some(1)));
     remove(&path);
@@ -1679,19 +1637,22 @@ async fn a_journal_made_through_a_link_to_a_missing_file_keeps_its_run_in_that_f
 #[tokio::test]
 async fn a_new_run_is_refused_while_the_journals_latest_run_is_unfinished() {
     let path = journal_path("hidden_run");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+    let phase = Phase::journaled(&path, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    let before = journal(&path).await;
+    let before = journal(&path);
 
     let refused = started(&path, DESK)
         .await
         .map(drop)
         .map_err(|error| error.message);
     assert_eq!(
-        (refused, journal(&path).await),
+        (refused, journal(&path)),
         (
-            Err("the run could not be recorded: the run recorder failed: journal: run 1 is unfinished, so resume or abandon it before a new run begins".to_owned()),
+            Err(format!(
+                "the run could not be recorded: the run recorder failed: {}",
+                JournalError::Unfinished(1)
+            )),
             before
         )
     );
@@ -1699,118 +1660,103 @@ async fn a_new_run_is_refused_while_the_journals_latest_run_is_unfinished() {
 }
 
 #[tokio::test]
-async fn a_second_run_on_a_resumed_session_is_refused_and_leaves_the_first_one_as_it_was() {
+async fn a_second_run_on_a_forked_session_is_refused_and_leaves_the_first_one_as_it_was() {
     let path = journal_path("second_beside_first");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
     phase.cut().await;
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let before = journal_again.stored_records(run).await.unwrap();
-    let session = journal_again.resume(run).await.unwrap();
+    let journal_again = Journal::open(&path).unwrap();
+    let (run, _) = journal_again.unfinished().unwrap().unwrap();
+    let before = journal_again.stored_records(run).unwrap();
+    let session = journal_again
+        .fork(run, ForkPoint::PauseOrEnd, None)
+        .unwrap();
     // Session::setup is sufficient even when the Host builds its own Harness.
     let first = tokio::spawn(harness_of(&session, DESK).unwrap().run());
-    let replayed = timeout(Duration::from_secs(10), session.replayed())
-        .await
-        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while session.replaying() {
+            assert!(!first.is_finished());
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let child = session.run_id().unwrap();
+    assert_ne!(child, run);
+    assert_eq!(journal_again.stored_records(child).unwrap(), before);
 
-    let second = harness_of(&session, DESK)
-        .unwrap()
-        .run()
-        .await
-        .map(drop)
-        .map_err(|error| error.message);
-    let still = session.replayed().await;
+    let second = harness_of(&session, DESK).unwrap().run().await.unwrap_err();
+    assert_eq!(second.code, ErrorCode::RecorderFailed);
+    assert!(
+        second.message.contains(&JournalError::Begun.to_string()),
+        "{second}"
+    );
+    assert!(!session.replaying());
     assert!(!first.is_finished());
-    assert!(matches!(
-        journal_again.resume(run).await,
-        Err(JournalError::InUse)
-    ));
+    let competitor = journal_again
+        .fork(run, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let error = run_to_end(competitor, DESK).await.unwrap_err();
+    assert!(
+        error.message.contains(&JournalError::InUse.to_string()),
+        "{error}"
+    );
     first.abort();
     let _ = first.await;
-    assert_eq!(journal_again.stored_records(run).await.unwrap(), before);
-    assert_eq!(
-        (replayed, second, still),
-        (
-            true,
-            Err("the run could not be recorded: the run recorder failed: journal: a session begins one run, so start or resume another session".to_owned()),
-            true
-        )
-    );
+    assert_eq!(journal_again.stored_records(run).unwrap(), before);
+    assert_eq!(journal_again.stored_records(child).unwrap(), before);
+    assert_eq!(journal_again.unfinished_runs().unwrap().len(), 2);
     drop(session);
     drop(journal_again);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_stop_note_of_the_wrong_type_refuses_the_resume_as_a_corrupt_row() {
-    let path = journal_path("corrupt_stop");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+async fn a_stop_note_of_the_wrong_type_refuses_the_fork_as_a_corrupt_row() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    let connection = connect(&path);
-    connection
-        .execute(
-            "INSERT INTO stops (run_id, position, ordinal, place, dropped) VALUES (1, 'abc', 1, 'waiting', 0)",
-            [],
-        )
-        .unwrap();
-    drop(connection);
-
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let refused = journal_again
-        .resume(run)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
+    let mut recording = capture.recording();
+    recording.insert_stop(0, json!("abc"), "waiting");
+    let journal = recording.restore();
+    let (run, _) = journal.unfinished().unwrap().unwrap();
+    let error = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap_err();
     assert!(
-        refused.as_ref().is_err_and(|message| {
-            message.starts_with(
-                "journal: corrupt row: expected the position of a stop as stored, found a value of another type:",
-            )
-        }),
-        "{refused:?}"
+        matches!(error, JournalError::Corrupt(ref reason) if reason.contains("invalid stop")),
+        "{error}"
     );
-    drop(journal_again);
-    remove(&path);
+    assert_eq!(journal.runs().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn a_gap_in_the_records_seq_refuses_the_resume_as_a_corrupt_row() {
-    let path = journal_path("seq_gap");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+async fn a_gap_in_the_records_seq_refuses_the_fork_as_a_corrupt_row() {
+    let capture = Capture::new();
+    let journal = capture.journal();
+    let phase = Phase::in_journal(journal.clone(), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
-    phase.cut().await;
-    let connection = connect(&path);
-    for shift in [
-        "UPDATE records SET seq = seq + 1000 WHERE seq >= 1",
-        "UPDATE records SET seq = seq - 999 WHERE seq >= 1000",
-    ] {
-        connection.execute(shift, []).unwrap();
-    }
-    drop(connection);
-
-    let journal_again = Journal::open(&path).await.unwrap();
-    let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let refused = journal_again
-        .resume(run)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
+    let count = phase.cut().await.records.len();
+    let (run, _) = journal.unfinished().unwrap().unwrap();
+    capture.short_read.store(true, Ordering::Relaxed);
+    let error = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap_err();
+    let JournalError::Corrupt(reason) = error else {
+        panic!("{error}")
+    };
     assert_eq!(
-        refused,
-        Err("journal: corrupt row: expected the records' seq to count from 0 without a gap, found 2 at record 1".to_owned())
+        reason,
+        format!(
+            "expected {count} records starting at 0, found {}",
+            count - 1
+        )
     );
-    drop(journal_again);
-    remove(&path);
+    assert_eq!(journal.runs().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn an_in_memory_journal_refuses_an_abandon_while_its_session_runs() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let launch = Launch {
         prompt: "desk.md".to_owned(),
         args: "{}".to_owned(),
@@ -1820,7 +1766,7 @@ async fn an_in_memory_journal_refuses_an_abandon_while_its_session_runs() {
     let running = tokio::spawn(harness_of(&session, DESK).unwrap().run());
     let run = timeout(Duration::from_secs(10), async {
         loop {
-            if let Some((run, _)) = journal.unfinished().await.unwrap() {
+            if let Some((run, _)) = journal.unfinished().unwrap() {
                 break run;
             }
             yield_now().await;
@@ -1830,7 +1776,6 @@ async fn an_in_memory_journal_refuses_an_abandon_while_its_session_runs() {
     .unwrap();
     let abandoned = journal
         .abandon(run, "abandoned while in use")
-        .await
         .map_err(|error| error.to_string());
     running.abort();
 
@@ -1841,56 +1786,38 @@ async fn an_in_memory_journal_refuses_an_abandon_while_its_session_runs() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn a_journal_path_that_is_not_a_regular_file_is_refused_without_blocking() {
+#[test]
+fn a_journal_path_that_is_not_a_regular_file_is_refused_without_blocking() {
     let path = journal_path("fifo");
     let made = Command::new("mkfifo").arg(&path).status().unwrap();
     let (sent, received) = mpsc::channel();
     let fifo = path.clone();
     thread::spawn(move || {
-        let executor = runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let opened = executor.block_on(Journal::open(&fifo));
-        let _ = sent.send(
-            opened
-                .map(drop)
-                .map_err(|error| (error.to_string(), error.source().map(ToString::to_string))),
-        );
+        let _ = sent.send(Journal::open(&fifo).map(drop));
     });
-    let opened = received.recv_timeout(Duration::from_secs(5));
-    let context = format!("journal file: resolve {}", path.display());
+    let error = received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
     remove(&path);
-
-    assert_eq!(
-        (made.success(), opened),
-        (
-            true,
-            Ok(Err((
-                context,
-                Some("journal path is not a regular file".to_owned())
-            )))
-        )
+    assert!(made.success());
+    assert!(
+        error.to_string().contains("regular journal file"),
+        "{error}"
     );
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn a_journal_path_that_is_not_utf8_is_refused_before_any_file_is_made() {
+#[test]
+fn a_journal_path_that_is_not_utf8_is_refused_before_any_file_is_made() {
     let beside = journal_path("not_utf8");
     let path = beside.with_file_name(OsStr::from_bytes(b"\xffjournal.db"));
-    let refused = Journal::open(&path)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
+    let refused = Journal::open(&path).unwrap_err();
     let made = fs::read_dir(beside.parent().unwrap()).unwrap().count();
     remove(&beside);
 
-    assert_eq!(
-        (refused, made),
-        (Err(format!("journal file: open {}", path.display())), 0)
-    );
+    assert_eq!(made, 0);
+    assert!(refused.to_string().contains("UTF-8"), "{refused}");
 }
 
 #[cfg(unix)]
@@ -1903,21 +1830,14 @@ async fn a_path_that_only_starts_like_memory_is_a_locked_file_journal() {
         format!("{name}-lck"),
     ]));
     let path = Path::new(&name);
-    let first = Phase::journaled(path, DESK, &[]).await;
+    let first = Phase::journaled(path, DESK, &[]);
     first.play(&[Step::Wait(1)]).await;
-    let beside = started(path, DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.to_string());
+    let other = Journal::open_existing(path).unwrap().unwrap();
+    let (id, _) = other.unfinished().unwrap().unwrap();
+    let beside = other.abandon(id, "concurrent write");
     first.cut().await;
-
-    assert_eq!(
-        (path.exists(), beside),
-        (
-            true,
-            Err("the run could not be recorded: the run recorder failed: journal: another session writes to this journal".to_owned())
-        )
-    );
+    assert!(path.exists());
+    assert!(matches!(beside, Err(JournalError::InUse)));
 }
 
 #[cfg(unix)]
@@ -1926,10 +1846,10 @@ async fn a_journal_whose_name_leaves_room_only_for_the_wal_suffix_runs() {
     let beside = journal_path("long_name");
     // SQLite reserves 8 bytes for its `-journal` sidecar suffix, leaving 247 bytes of NAME_MAX (255).
     let path = beside.with_file_name(format!("{}.db", "j".repeat(244)));
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+    let phase = Phase::journaled(&path, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    let left = unfinished(&path).await;
+    let left = unfinished(&path);
     remove(&beside);
 
     assert_eq!(left, Some(1));
@@ -1937,7 +1857,7 @@ async fn a_journal_whose_name_leaves_room_only_for_the_wal_suffix_runs() {
 
 #[tokio::test]
 async fn an_in_memory_journal_runs_and_leaves_no_file() {
-    let phase = Phase::journaled(Path::new(":memory:"), DESK, &[]).await;
+    let phase = Phase::journaled(Path::new(":memory:"), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
     assert_eq!(
@@ -1947,14 +1867,14 @@ async fn an_in_memory_journal_runs_and_leaves_no_file() {
 }
 
 #[tokio::test]
-async fn a_stop_note_the_run_never_reaches_refuses_the_resume_at_its_record() {
-    let path = journal_path("unreached_stop");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]).await;
+async fn a_stop_note_the_run_never_reaches_refuses_the_fork_at_its_record() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), DESK, &[Reply::Text("Hello there.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
     phase.cut().await;
-    let before = journal(&path).await;
+    let before = interrupted_records(&capture.journal());
     let at = before
         .iter()
         .enumerate()
@@ -1962,30 +1882,15 @@ async fn a_stop_note_the_run_never_reaches_refuses_the_resume_at_its_record() {
         .find(|(_, (_, _, kind, _))| *kind == "event")
         .map(|(at, _)| at)
         .expect("the run records an event after its first record");
-    let connection = connect(&path);
-    connection
-        .execute(
-            "INSERT INTO stops (run_id, position, ordinal, place, dropped) VALUES (1, ?1, 9, 'waiting', 0)",
-            [i64::try_from(at).unwrap()],
-        )
+    let mut recording = capture.recording();
+    recording.insert_stop(at, json!(9), "waiting");
+    let journal = recording.restore();
+    let failure = failure_of(Phase::in_journal(journal.clone(), DESK, &[]))
+        .await
         .unwrap();
-    drop(connection);
-
-    let failure = resume_failure(&path, DESK).await;
-    assert_eq!(
-        (
-            failure.as_deref().and_then(|failure| failure.split(": the run produced").next()),
-            journal(&path).await
-        ),
-        (
-            Some(format!(
-                "the run could not be recorded: the run recorder failed: replay diverged at record {at} of run 1"
-            ))
-            .as_deref(),
-            before
-        )
-    );
-    remove(&path);
+    assert!(failure.contains(&format!("record {at}")), "{failure}");
+    assert!(failure.contains("stop"), "{failure}");
+    assert_eq!(interrupted_records(&journal), before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1995,25 +1900,30 @@ async fn a_second_handle_reads_the_journal_while_its_run_appends() {
         &path,
         DESK,
         &[Reply::Read, Reply::Text("Friday."), Reply::Text("Bye.")],
-    )
-    .await;
+    );
     phase.play(&[Step::Wait(1)]).await;
     let reading = Arc::new(AtomicBool::new(true));
-    let reader = tokio::spawn({
+    let (first_read, started) = tokio::sync::oneshot::channel();
+    let reader = tokio::task::spawn_blocking({
         let path = path.clone();
         let reading = Arc::clone(&reading);
-        async move {
+        move || {
             let main = TaskId::from(ChainId::root()).to_string();
             let mut reads = 0;
+            let mut first_read = Some(first_read);
             while reading.load(Ordering::SeqCst) {
-                let journal = Journal::open(&path).await?;
-                let (run, _) = journal.unfinished().await?.ok_or("no unfinished run")?;
-                journal.first_event(run, &main, "inbox_message").await?;
+                let journal = Journal::open(&path)?;
+                let (run, _) = journal.unfinished()?.ok_or("no unfinished run")?;
+                journal.first_event(run, &main, "inbox_message")?;
                 reads += 1;
+                if let Some(signal) = first_read.take() {
+                    let _ = signal.send(());
+                }
             }
             Ok::<_, Box<dyn Error + Send + Sync>>(reads)
         }
     });
+    started.await.unwrap();
     phase
         .play(&[
             Step::Send("What do the notes say?"),
@@ -2033,82 +1943,78 @@ async fn a_second_handle_reads_the_journal_while_its_run_appends() {
 #[tokio::test]
 async fn an_abandoned_run_is_closed_and_the_next_start_is_a_new_run() {
     let path = journal_path("abandoned");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+    let phase = Phase::journaled(&path, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    assert_eq!(unfinished(&path).await, Some(1));
+    assert_eq!(unfinished(&path), Some(1));
 
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     assert_eq!(
         journal
             .abandon(RunId::from_raw(9), "abandoned by the operator")
-            .await
             .map_err(|error| error.to_string()),
         Err("journal: unknown run 9".to_owned())
     );
     journal
         .abandon(RunId::from_raw(1), "abandoned by the operator")
-        .await
         .unwrap();
-    assert_eq!(unfinished(&path).await, None);
+    assert_eq!(unfinished(&path), None);
 
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+    let phase = Phase::journaled(&path, DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
-    assert_eq!(unfinished(&path).await, Some(2));
+    assert_eq!(unfinished(&path), Some(2));
     drop(journal);
     remove(&path);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_replay_that_waits_for_a_record_the_run_never_makes_ends_the_run_after_its_stall_timeout()
-{
-    let path = journal_path("stalled");
-    let phase = Phase::journaled(&path, DESK, &[]).await;
+async fn an_impossible_next_record_diverges_without_waiting_for_a_timer() {
+    let capture = Capture::new();
+    let phase = Phase::in_journal(capture.journal(), DESK, &[]);
     phase.play(&[Step::Wait(1)]).await;
-    phase.cut().await;
-    let recorded = journal(&path).await.len();
-    let connection = connect(&path);
-    connection
-        .execute(
-            "INSERT INTO records (run_id, seq, task_id, task_seq, kind, payload) \
-             VALUES (1, ?1, '0', 999, 'event', '{\"kind\":\"never_made\"}')",
-            [i64::try_from(recorded).unwrap()],
-        )
-        .unwrap();
-    drop(connection);
-
-    let phase = Phase::journaled(&path, DESK, &[]).await;
-    phase.play(&[Step::Wait(1)]).await;
-    sleep(Duration::from_secs(31)).await;
-    let (report, _) = phase.ended().await;
-
+    let recorded = phase.cut().await.records.len();
+    let mut recording = capture.recording();
+    recording.batches.push(ArchiveBatch {
+        changes: Batch {
+            entries: vec![Entry {
+                kind: "event".into(),
+                body: json!({"task_id":"0", "task_seq":999, "payload":{"kind":"never_made"}})
+                    .to_string(),
+            }],
+            ..Batch::default()
+        },
+        ..ArchiveBatch::default()
+    });
+    let journal = recording.restore();
+    let start = tokio::time::Instant::now();
+    let phase = Phase::in_journal(journal.clone(), DESK, &[]);
+    let (report, outcome) = phase.ended().await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
     let error = report.unwrap_err();
-    assert_eq!(
-        (error.code, error.message),
-        (
-            ErrorCode::RecorderFailed,
-            format!(
-                "the run could not be recorded: the run recorder failed: replay stalled at \
-                 record {recorded} of the journal's {} records of run 1: it made no progress \
-                 for 30 s",
-                recorded + 1
-            )
-        )
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error.message.contains(&format!("record {recorded}")),
+        "{error}"
     );
-    remove(&path);
+    assert_eq!(
+        (outcome.catalogs, outcome.requests.len(), outcome.reads),
+        (0, 0, 0)
+    );
+    let child = journal.runs().unwrap().pop().unwrap();
+    assert_eq!((child.record_count, child.replayed_records), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]
-async fn resume_skips_a_catalog_lookup_that_would_outlast_the_stall_timeout() {
+async fn fork_replays_the_recorded_answers_without_waiting_for_a_slow_catalog() {
     let path = journal_path("slow_listing");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]).await;
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]);
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
     phase.cut().await;
 
-    let phase = Phase::slow(&path, DESK, Duration::from_secs(31)).await;
+    let phase = Phase::slow(&path, DESK, Duration::from_secs(31));
 
     assert!(phase.caught_up().await);
     let replay = phase.cut().await;
@@ -2118,14 +2024,19 @@ async fn resume_skips_a_catalog_lookup_that_would_outlast_the_stall_timeout() {
 
 #[tokio::test]
 async fn preflight_rejects_every_cut_inside_a_tool_write_with_the_safe_positions() {
-    let path = journal_path("interrupted_write_call");
-    let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]).await;
+    let capture = Capture::new();
+    let phase = Phase::in_journal(
+        capture.journal(),
+        DESK,
+        &[Reply::Write, Reply::Text("Saved.")],
+    );
     phase
         .play(&[Step::Wait(1), Step::Send("Save the note."), Step::Wait(2)])
         .await;
     phase.cut().await;
 
-    let recorded = journal(&path).await;
+    let history = capture.journal();
+    let recorded = interrupted_records(&history);
     let tool = recorded
         .iter()
         .position(|(_, _, kind, payload)| *kind == "effect" && payload.get("ToolCall").is_some())
@@ -2143,20 +2054,13 @@ async fn preflight_rejects_every_cut_inside_a_tool_write_with_the_safe_positions
     assert!(tool < write && write + 1 < tool_answer);
     assert_eq!(recorded[write + 1].3["VfsReceipt"]["Ok"], "Done");
     let safe = tool_answer + 1;
-    let history = Journal::open(&path).await.unwrap();
     let run = RunId::from_raw(1);
     for cut in [tool, safe] {
-        let fork = history
-            .fork(run, ForkPoint::Record(cut), None)
-            .await
-            .unwrap();
+        let fork = history.fork(run, ForkPoint::Record(cut), None).unwrap();
         assert_eq!(fork.replayed_prefix_len(), cut);
     }
     for cut in tool + 1..safe {
-        let error = history
-            .fork(run, ForkPoint::Record(cut), None)
-            .await
-            .unwrap_err();
+        let error = history.fork(run, ForkPoint::Record(cut), None).unwrap_err();
         let JournalError::ForkPointNotFound { run, detail } = error else {
             panic!("{error}")
         };
@@ -2168,46 +2072,39 @@ async fn preflight_rejects_every_cut_inside_a_tool_write_with_the_safe_positions
             )
         );
     }
-    assert_eq!(history.runs().await.unwrap().len(), 1);
-    assert_eq!(journal(&path).await, recorded);
-    drop(history);
+    assert_eq!(history.runs().unwrap().len(), 1);
+    assert_eq!(interrupted_records(&history), recorded);
 
     // Simulate a crash after the receipt, after the request, then before any file work.
+    let recording = capture.recording();
     for cut in (tool + 1..safe).rev() {
-        connect(&path)
-            .execute(
-                "DELETE FROM records WHERE run_id = 1 AND seq >= ?1",
-                [i64::try_from(cut).unwrap()],
-            )
-            .unwrap();
-        let history = Journal::open(&path).await.unwrap();
-        let error = history.resume(run).await.unwrap_err();
-        let JournalError::Corrupt(detail) = error else {
+        let history = recording.interrupted(cut);
+        let error = history.fork(run, ForkPoint::PauseOrEnd, None).unwrap_err();
+        let JournalError::ForkPointNotFound { run: 1, detail } = error else {
             panic!("{error}")
         };
         assert_eq!(
             detail,
             format!(
-                "run 1: unsafe replay cutoff at record {cut}: unanswered tool call or file operation; nearest safe position: {tool}"
+                "unsafe replay cutoff at record {cut}: unanswered tool call or file operation; nearest safe position: {tool}"
             )
         );
-        assert_eq!(journal(&path).await, recorded[..cut]);
-        assert_eq!(unfinished(&path).await, Some(1));
+        assert_eq!(interrupted_records(&history), recorded[..cut]);
+        assert_eq!(history.unfinished().unwrap().unwrap().0, run);
     }
-    remove(&path);
 }
 
-#[tokio::test]
-async fn open_existing_returns_none_without_mutating_missing_zero_byte_or_partial_files() {
+#[test]
+fn open_existing_returns_none_without_mutating_missing_zero_byte_or_partial_files() {
     let missing = journal_path("open_existing_missing");
-    assert!(Journal::open_existing(&missing).await.unwrap().is_none());
+    assert!(Journal::open_existing(&missing).unwrap().is_none());
     assert!(!missing.exists());
     remove(&missing);
 
     let empty = journal_path("open_existing_empty");
     fs::write(&empty, b"").unwrap();
     let empty_before = fs::metadata(&empty).unwrap();
-    assert!(Journal::open_existing(&empty).await.unwrap().is_none());
+    assert!(Journal::open_existing(&empty).unwrap().is_none());
     let empty_after = fs::metadata(&empty).unwrap();
     assert_eq!(
         (empty_after.len(), empty_after.modified().ok()),
@@ -2216,35 +2113,26 @@ async fn open_existing_returns_none_without_mutating_missing_zero_byte_or_partia
     remove(&empty);
 
     let partial = journal_path("open_existing_partial");
-    let connection = connect(&partial);
-    connection
+    rusqlite::Connection::open(&partial)
+        .unwrap()
         .execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY)", [])
         .unwrap();
-    drop(connection);
+    let bytes = fs::read(&partial).unwrap();
     let partial_before = fs::metadata(&partial).unwrap();
-    assert!(Journal::open_existing(&partial).await.is_err());
+    assert!(Journal::open_existing(&partial).is_err());
     let partial_after = fs::metadata(&partial).unwrap();
     assert_eq!(
         (partial_after.len(), partial_after.modified().ok()),
         (partial_before.len(), partial_before.modified().ok())
     );
-    let check_conn = connect(&partial);
-    let present: i64 = check_conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('runs', 'records', 'stops')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(present, 1);
-    drop(check_conn);
+    assert_eq!(fs::read(&partial).unwrap(), bytes);
     remove(&partial);
 }
 
 #[tokio::test]
 async fn dropping_the_harness_releases_the_journal_lock_while_session_remains_alive() {
     let path = journal_path("lock_released_with_session_alive");
-    let journal = Journal::open(&path).await.unwrap();
+    let journal = Journal::open(&path).unwrap();
     let session = journal.start(Launch {
         prompt: "desk.md".to_owned(),
         args: "{}".to_owned(),
@@ -2263,15 +2151,12 @@ async fn dropping_the_harness_releases_the_journal_lock_while_session_remains_al
     remove(&path);
 }
 
-async fn resume_failure(path: &Path, source: &'static str) -> Option<String> {
-    failure_of(Phase::journaled(path, source, &[]).await).await
+async fn fork_failure(path: &Path, source: &'static str) -> Option<String> {
+    failure_of(Phase::journaled(path, source, &[])).await
 }
 
 async fn failure_of(phase: Phase) -> Option<String> {
-    let caught_up = timeout(Duration::from_secs(45), phase.caught_up())
-        .await
-        .unwrap();
-    if caught_up {
+    if phase.caught_up().await {
         phase.cut().await;
         return None;
     }
@@ -2282,24 +2167,29 @@ async fn failure_of(phase: Phase) -> Option<String> {
     })
 }
 
-fn connect(path: &Path) -> rusqlite::Connection {
-    rusqlite::Connection::open(path).unwrap()
+fn stops(path: &Path) -> Vec<(i64, i64)> {
+    stop_notes(&SqliteJournal::open_read_only(path).unwrap())
 }
 
-fn stops(path: &Path) -> Vec<(i64, i64)> {
-    let connection = connect(path);
-    let mut stmt = connection
-        .prepare("SELECT position, dropped FROM stops ORDER BY position, ordinal")
-        .unwrap();
-    stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+fn stop_notes(reader: &dyn ArchiveReader) -> Vec<(i64, i64)> {
+    let latest = reader.runs().unwrap().pop().unwrap();
+    let view = reader.archive(latest.id).unwrap();
+    view.notes(Position(0)..Position(view.head().end.0 + 1))
         .unwrap()
-        .map(Result::unwrap)
+        .into_iter()
+        .map(|note| {
+            let stop: serde_json::Value = serde_json::from_str(&note.body).unwrap();
+            (
+                i64::try_from(note.at.0).unwrap(),
+                stop["reached"].as_i64().unwrap(),
+            )
+        })
         .collect()
 }
 
-async fn records_of(path: &Path) -> usize {
-    let journal = Journal::open(path).await.unwrap();
-    journal.records(RunId::from_raw(1)).await.unwrap().len()
+fn records_of(path: &Path) -> usize {
+    let journal = Journal::open(path).unwrap();
+    journal.records(RunId::from_raw(1)).unwrap().len()
 }
 
 const INFERS: &str = concat!(

@@ -2,18 +2,17 @@
 
 use std::io;
 
-use rusqlite::ErrorCode as SqliteCode;
+use runvil_journal::Error as BackendError;
 
 /// Error returned by journal operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum JournalError {
-    /// Underlying SQLite database error.
-    #[error("journal database")]
+    /// Storage or publication failure. Reconcile an uncertain commit before retrying.
+    #[error(transparent)]
     Database {
-        /// Underlying SQLite error.
-        #[source]
-        source: rusqlite::Error,
+        /// Underlying backend error.
+        source: BackendError,
     },
     /// Filesystem I/O error.
     #[error("journal file: {context}")]
@@ -35,7 +34,7 @@ pub enum JournalError {
     #[error("journal: unknown run {0}")]
     UnknownRun(i64),
     /// Requested run has already ended.
-    #[error("journal: run {0} has ended, so it cannot be resumed")]
+    #[error("journal: run {0} has ended")]
     RunEnded(i64),
     /// Stored row is malformed or inconsistent.
     #[error("journal: corrupt row: {0}")]
@@ -44,16 +43,16 @@ pub enum JournalError {
     #[error("journal: another session writes to this journal")]
     InUse,
     /// A writer changed the selected run before the session acquired it.
-    #[error("journal: run {0} changed after selection; prepare the fork or resume again")]
+    #[error("journal: run {0} changed after selection; prepare the fork again")]
     Changed(i64),
     /// Session already began a run.
-    #[error("journal: a session begins one run, so start or resume another session")]
+    #[error("journal: a session begins one run, so start another session")]
     Begun,
     /// Several runs require explicit selection.
-    #[error("journal: multiple unfinished runs {0:?}; select a run id to resume or abandon")]
+    #[error("journal: multiple unfinished runs {0:?}; select a run id to fork or abandon")]
     Ambiguous(Vec<i64>),
     /// Another run in the journal is still unfinished.
-    #[error("journal: run {0} is unfinished, so resume or abandon it before a new run begins")]
+    #[error("journal: run {0} is unfinished, so fork or abandon it before a new run begins")]
     Unfinished(i64),
     /// Replay was started without the history supplied by [`crate::Session::setup`].
     #[error("journal: pass the setup returned by Session::setup to the Harness for replay")]
@@ -72,25 +71,29 @@ impl JournalError {
     /// Returns whether the failure may succeed on retry without the journal files changing.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Io { .. } | Self::InUse | Self::Changed(_) => true,
-            Self::Database { source } => matches!(
-                source.sqlite_error_code(),
-                Some(
-                    SqliteCode::DatabaseBusy
-                        | SqliteCode::DatabaseLocked
-                        | SqliteCode::OperationInterrupted
-                        | SqliteCode::SystemIoFailure
-                )
-            ),
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::Io { .. }
+                | Self::InUse
+                | Self::Changed(_)
+                | Self::Database {
+                    source: BackendError::Storage { .. }
+                }
+        )
     }
 }
 
-impl From<rusqlite::Error> for JournalError {
-    fn from(source: rusqlite::Error) -> Self {
-        JournalError::Database { source }
+impl From<BackendError> for JournalError {
+    fn from(source: BackendError) -> Self {
+        match source {
+            BackendError::Busy(_) => Self::InUse,
+            BackendError::Unknown(id) => Self::UnknownRun(id.get()),
+            BackendError::Ended(id) => Self::RunEnded(id.get()),
+            BackendError::Unfinished(id) => Self::Unfinished(id.get()),
+            BackendError::Changed(id) => Self::Changed(id.get()),
+            BackendError::Corrupt(reason) => Self::Corrupt(reason),
+            source => Self::Database { source },
+        }
     }
 }
 
@@ -102,57 +105,30 @@ impl From<serde_json::Error> for JournalError {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::num::NonZeroI32;
-
-    use rusqlite::ffi::{Error as FfiError, ErrorCode as FfiCode};
-
-    use super::JournalError;
-
-    fn sqlite_err(code: FfiCode) -> rusqlite::Error {
-        rusqlite::Error::SqliteFailure(
-            FfiError {
-                code,
-                extended_code: NonZeroI32::new(code as i32).unwrap_or(NonZeroI32::MIN),
-            },
-            None,
-        )
-    }
+    use super::*;
 
     #[test]
-    fn transient_errors_are_distinguished_from_corrupt_contents() {
-        let transient = [
-            JournalError::Io {
-                context: String::from("read"),
-                source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+    fn transient_errors_are_distinguished_from_corruption_and_uncertain_commits() {
+        let id = 1.try_into().unwrap();
+        for error in [
+            BackendError::Busy(None),
+            BackendError::Changed(id),
+            BackendError::Storage {
+                run: Some(id),
+                source: Box::new(io::Error::other("read")),
             },
-            JournalError::InUse,
-            JournalError::Changed(1),
-            JournalError::from(sqlite_err(FfiCode::DatabaseBusy)),
-            JournalError::from(sqlite_err(FfiCode::DatabaseLocked)),
-            JournalError::from(sqlite_err(FfiCode::OperationInterrupted)),
-            JournalError::from(sqlite_err(FfiCode::SystemIoFailure)),
-        ];
-        let permanent = [
-            JournalError::Corrupt(String::from("bad row")),
-            JournalError::from(sqlite_err(FfiCode::DatabaseCorrupt)),
-            JournalError::from(sqlite_err(FfiCode::NotADatabase)),
-            JournalError::from(sqlite_err(FfiCode::SchemaChanged)),
-        ];
-
-        assert_eq!(
-            transient
-                .iter()
-                .map(JournalError::is_transient)
-                .collect::<Vec<_>>(),
-            [true; 7]
-        );
-        assert_eq!(
-            permanent
-                .iter()
-                .map(JournalError::is_transient)
-                .collect::<Vec<_>>(),
-            [false; 4]
-        );
+        ] {
+            assert!(JournalError::from(error).is_transient());
+        }
+        for error in [
+            BackendError::Corrupt("bad row".into()),
+            BackendError::Unknown(id),
+            BackendError::CommitUnknown {
+                run: Some(id),
+                source: Box::new(io::Error::other("write")),
+            },
+        ] {
+            assert!(!JournalError::from(error).is_transient());
+        }
     }
 }

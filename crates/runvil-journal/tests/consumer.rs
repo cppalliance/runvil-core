@@ -1,5 +1,8 @@
 //! Independent Host. Only the Plugin touches the external resource.
-use runvil_journal::{Batch, Begin, Error, Journal, Writer};
+#![cfg(feature = "sqlite")]
+use runvil_journal::{
+    Admission, Error, Journal, SqliteJournal, StreamBatch, StreamJournal, StreamWriter,
+};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
@@ -42,11 +45,8 @@ impl Drop for Store {
         }
     }
 }
-async fn admit(j: &Journal, name: &str) -> Test<Writer> {
-    let Begin::New(writer) = j
-        .begin(name.parse()?, "turn".parse()?, "private input")
-        .await?
-    else {
+fn admit(j: &dyn StreamJournal, name: &str) -> Test<Box<StreamWriter>> {
+    let Admission::New(writer) = j.admit(&name.parse()?, &"turn".parse()?, "private input")? else {
         return Err("unexpected duplicate".into());
     };
     Ok(writer)
@@ -67,36 +67,30 @@ struct Plugin {
 }
 
 impl Plugin {
-    async fn call(
+    fn call(
         &mut self,
-        writer: &mut Writer,
+        writer: &mut StreamWriter,
         file: &Path,
         questions: u32,
         stage: &str,
     ) -> Test {
-        writer
-            .commit(Batch::new(
-                "intent".parse()?,
-                "attempt A: target revision 7",
-            ))
-            .await?;
+        writer.commit(&StreamBatch::new(
+            "intent".parse()?,
+            "attempt A: target revision 7",
+        ))?;
         stop_at("intent", stage);
         self.entered += 1;
         for n in 0..questions {
-            writer
-                .commit(Batch::new(
-                    format!("question-{n}").parse()?,
-                    format!("ask A/{n}"),
-                ))
-                .await?;
+            writer.commit(&StreamBatch::new(
+                format!("question-{n}").parse()?,
+                format!("ask A/{n}"),
+            ))?;
             stop_at("question", stage);
             // A refusal to persist propagates to the Plugin before AllowOnce.
-            writer
-                .commit(Batch::new(
-                    format!("decision-{n}").parse()?,
-                    format!("allow once A/{n}"),
-                ))
-                .await?;
+            writer.commit(&StreamBatch::new(
+                format!("decision-{n}").parse()?,
+                format!("allow once A/{n}"),
+            ))?;
             stop_at("decision", stage);
             self.released += 1;
         }
@@ -113,45 +107,40 @@ impl Plugin {
             .sync_all()
             .map_err(|err| io_err("sync", resource_path.display(), &err))?;
         stop_at("effect", stage);
-        writer
-            .commit(Batch::new("result".parse()?, "A confirmed"))
-            .await?;
+        writer.commit(&StreamBatch::new("result".parse()?, "A confirmed"))?;
         stop_at("result", stage);
-        let mut final_batch = Batch::new("final".parse()?, "reply");
+        let mut final_batch = StreamBatch::new("final".parse()?, "reply");
         final_batch.private = Some("private input + reply".into());
         final_batch.snapshot = Some("reply".into());
         final_batch.terminal = Some("completed".into());
-        writer.commit(final_batch).await?;
+        writer.commit(&final_batch)?;
         stop_at("terminal", stage);
         Ok(())
     }
 }
 
-#[tokio::test]
-async fn child() -> Test {
+#[test]
+fn child() -> Test {
     let Some(file) = env::var_os("JOURNAL_FIXTURE") else {
         return Ok(());
     };
     let path = Path::new(&file);
     let stage = env::var("JOURNAL_STOP")?;
-    let j = Journal::open_or_create(path).await?;
+    let j = SqliteJournal::open_or_create(path)?;
     if stage == "compete" {
-        let Begin::Existing(run) = j
-            .begin("first".parse()?, "turn".parse()?, "private input")
-            .await?
+        let Admission::Existing(run) =
+            j.admit(&"first".parse()?, &"turn".parse()?, "private input")?
         else {
             panic!("lost admission")
         };
-        assert!(matches!(j.resume(run).await,Err(Error::Busy(id)) if id==run));
-        let mut second = admit(&j, "second").await?;
-        second
-            .commit(Batch::new("intent".parse()?, "independent"))
-            .await?;
+        assert!(matches!(j.resume(run),Err(Error::Busy(Some(id))) if id==run));
+        let mut second = admit(&j, "second")?;
+        second.commit(&StreamBatch::new("intent".parse()?, "independent"))?;
         return Ok(());
     }
-    let mut writer = admit(&j, "first").await?;
+    let mut writer = admit(&j, "first")?;
     stop_at("input", &stage);
-    Plugin::default().call(&mut writer, path, 2, &stage).await
+    Plugin::default().call(&mut *writer, path, 2, &stage)
 }
 
 fn worker(file: &Path, stage: &str) -> Test<Command> {
@@ -188,27 +177,26 @@ fn kill_at(file: &Path, stage: &str) -> Test {
     Err(format!("child stopped before {stage}: {status}").into())
 }
 
-#[tokio::test]
-async fn competing_process_and_independent_chat() -> Test {
+#[test]
+fn competing_process_and_independent_chat() -> Test {
     let file = Store::new("race")?;
-    let j = Journal::open_or_create(&file.0).await?;
-    let mut writer = admit(&j, "first").await?;
+    let j = SqliteJournal::open_or_create(&file.0)?;
+    let mut writer = admit(&j, "first")?;
     let status = worker(&file.0, "compete")?
         .status()
         .map_err(|err| io_err("run child for", "compete", &err))?;
     assert!(status.success());
-    writer
-        .commit(Batch::new("intent".parse()?, "owned"))
-        .await?;
-    let ids = j.unfinished().await?;
-    assert_eq!(ids.len(), 2);
-    assert_eq!(ids[0], writer.run());
-    j.resume(ids[1]).await?;
+    writer.commit(&StreamBatch::new("intent".parse()?, "owned"))?;
+    assert_eq!(j.unfinished(&"first".parse()?)?, [writer.id()]);
+    let ids = j.unfinished(&"second".parse()?)?;
+    assert_eq!(ids.len(), 1);
+    j.resume(ids[0])?;
     Ok(())
 }
 
-#[tokio::test]
-async fn kill_and_reopen_at_each_barrier() -> Test {
+#[test]
+fn kill_and_reopen_at_each_barrier() -> Test {
+    let stream = "first".parse()?;
     for stage in [
         "input", "intent", "question", "decision", "effect", "result", "terminal",
     ] {
@@ -216,28 +204,25 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
         kill_at(&file.0, stage)?;
         let changed = matches!(stage, "effect" | "result" | "terminal");
         for _ in 0..2 {
-            let journal = Journal::open_existing(&file.0).await?;
+            let journal = SqliteJournal::open_existing(&file.0)?;
             let status = journal
-                .status("first".parse()?, "turn".parse()?)
-                .await?
+                .status(&stream, &"turn".parse()?)?
                 .ok_or("missing submission")?;
             let run = status.run;
-            let recovery = journal.recover(run).await?;
-            assert_eq!(recovery.submission, "turn".parse()?);
+            let recovery = journal.snapshot(run)?.head().clone();
             assert_eq!(recovery.input, "private input");
-            let page = journal
-                .read("first".parse()?, None, NonZeroU32::MAX)
-                .await?;
+            let reader = journal.reader(&stream)?;
+            let page = reader.read(None, NonZeroU32::MAX)?;
             if stage == "terminal" {
                 assert_eq!(status.terminal.as_deref(), Some("completed"));
-                assert_eq!(recovery.private.as_deref(), Some("private input + reply"));
+                assert_eq!(recovery.state.as_deref(), Some("private input + reply"));
                 assert_eq!(page.snapshot.ok_or("missing snapshot")?.value, "reply");
                 assert!(page.facts.is_empty());
-                assert!(journal.receipt(run, "final".parse()?).await?.is_some());
-                assert!(matches!(journal.resume(run).await,Err(Error::Ended(id)) if id==run));
+                assert!(journal.receipt(run, &"final".parse()?)?.is_some());
+                assert!(matches!(journal.resume(run),Err(Error::Ended(id)) if id==run));
                 continue;
             }
-            assert_eq!(journal.unfinished().await?, [run]);
+            assert_eq!(journal.unfinished(&stream)?, [run]);
             let mut pending = Vec::new();
             let mut questions = Vec::new();
             for fact in &page.facts {
@@ -259,19 +244,15 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
             assert_eq!(questions.len(), usize::from(stage == "question"));
             if stage == "result" {
                 let cursor = journal
-                    .receipt(run, "decision-1".parse()?)
-                    .await?
+                    .receipt(run, &"decision-1".parse()?)?
                     .ok_or("decision")?
                     .last;
-                let result = journal
-                    .read("first".parse()?, Some(cursor), NonZeroU32::MAX)
-                    .await?;
+                let result = reader.read(Some(&cursor), NonZeroU32::MAX)?;
                 assert_eq!(result.facts.len(), 1);
                 assert_eq!(result.facts[0].value, "A confirmed");
                 assert!(
-                    journal
-                        .read("first".parse()?, Some(result.next), NonZeroU32::MAX)
-                        .await?
+                    reader
+                        .read(Some(&result.next), NonZeroU32::MAX)?
                         .facts
                         .is_empty()
                 );
@@ -285,82 +266,79 @@ async fn kill_and_reopen_at_each_barrier() -> Test {
             assert_eq!(bytes, b"x");
         }
         if stage == "effect" {
-            let journal = Journal::open_existing(&file.0).await?;
-            let mut writer = journal.resume(journal.unfinished().await?[0]).await?;
-            let mut reconciled = Batch::new("review".parse()?, "A manually confirmed");
+            let journal = SqliteJournal::open_existing(&file.0)?;
+            let mut writer = journal.resume(journal.unfinished(&stream)?[0])?;
+            let mut reconciled = StreamBatch::new("review".parse()?, "A manually confirmed");
             reconciled.terminal = Some("reconciled".into());
-            writer.commit(reconciled).await?;
-            assert!(journal.unfinished().await?.is_empty());
+            writer.commit(&reconciled)?;
+            assert!(journal.unfinished(&stream)?.is_empty());
         }
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn persistence_failure_stops_invocation_or_approval() -> Test {
+#[test]
+fn persistence_failure_stops_invocation_or_approval() -> Test {
     for token in ["intent", "decision-0", "decision-1"] {
         let file = Store::new(token)?;
-        let journal = Journal::open_or_create(&file.0).await?;
-        let mut writer = admit(&journal, "first").await?;
+        let journal = SqliteJournal::open_or_create(&file.0)?;
+        let mut writer = admit(&journal, "first")?;
         let db = rusqlite::Connection::open(&file.0)?;
         db.execute_batch(&format!("CREATE TRIGGER refuse BEFORE INSERT ON batches WHEN NEW.token='{token}' BEGIN SELECT RAISE(ABORT,'injected'); END;"))?;
         let mut plugin = Plugin::default();
-        assert!(plugin.call(&mut writer, &file.0, 2, "").await.is_err());
+        assert!(plugin.call(&mut *writer, &file.0, 2, "").is_err());
         assert_eq!(plugin.entered, u32::from(token != "intent"));
         assert_eq!(plugin.released, u32::from(token == "decision-1"));
         assert!(!file.0.with_extension("resource").exists());
-        assert!(
-            journal
-                .receipt(writer.run(), token.parse()?)
-                .await?
-                .is_none()
-        );
+        assert!(journal.receipt(writer.id(), &token.parse()?)?.is_none());
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn repeated_submission_and_frozen_pages() -> Test {
-    let journal = Journal::memory().await?;
-    let mut writer = admit(&journal, "first").await?;
-    let run = writer.run();
-    let stream = || "first".parse();
+#[test]
+fn repeated_submission_and_frozen_pages() -> Test {
+    let journal = SqliteJournal::memory()?;
+    let mut writer = admit(&journal, "first")?;
+    let run = writer.id();
+    let stream = "first".parse()?;
+    let reader = journal.reader(&stream)?;
     assert!(
-        matches!(journal.begin(stream()?,"turn".parse()?,"changed").await,Err(Error::Conflict(id)) if id==run)
+        matches!(journal.admit(&stream,&"turn".parse()?,"changed"),Err(Error::Conflict(id)) if id==run)
     );
     assert!(
-        matches!(journal.begin(stream()?,"next".parse()?,"queued").await,Err(Error::Unfinished(id)) if id==run)
+        matches!(journal.admit(&stream,&"next".parse()?,"queued"),Err(Error::Unfinished(id)) if id==run)
     );
-    assert!(matches!(journal.resume(run).await, Err(Error::Busy(_))));
-    let mut batch = Batch::new("one".parse()?, "a");
+    assert!(matches!(journal.resume(run), Err(Error::Busy(_))));
+    let mut batch = StreamBatch::new("one".parse()?, "a");
     batch.push("b");
     batch.push("c");
     batch.private = Some("secret".into());
-    let original = writer.commit(batch.clone()).await?;
-    let page = journal.read(stream()?, None, NonZeroU32::MIN).await?;
+    let original = writer.commit(&batch)?;
+    let page = reader.read(None, NonZeroU32::MIN)?;
+    assert_eq!(page.facts[0].value, "a");
+    assert!(page.snapshot.is_none());
+    assert_eq!(
+        journal.snapshot(run)?.head().state.as_deref(),
+        Some("secret")
+    );
     assert_eq!(page.high_water, original.last);
-    let mut final_batch = Batch::new("two".parse()?, "d");
+    let mut final_batch = StreamBatch::new("two".parse()?, "d");
     final_batch.snapshot = Some("abcd".into());
     final_batch.terminal = Some("cancelled".into());
-    let end = writer.commit(final_batch.clone()).await?;
-    assert_eq!(writer.commit(final_batch).await?, end);
-    assert_eq!(writer.commit(batch.clone()).await?, original);
+    let end = writer.commit(&final_batch)?;
+    assert_eq!(writer.commit(&final_batch)?, end);
+    assert_eq!(writer.commit(&batch)?, original);
     batch.private = None;
+    assert!(matches!(writer.commit(&batch), Err(Error::Conflict(_))));
     assert!(matches!(
-        writer.commit(batch).await,
-        Err(Error::Conflict(_))
-    ));
-    assert!(matches!(
-        writer.commit(Batch::new("three".parse()?, "extra")).await,
+        writer.commit(&StreamBatch::new("three".parse()?, "extra")),
         Err(Error::Ended(_))
     ));
     assert!(
-        matches!(journal.begin(stream()?,"turn".parse()?,"private input").await?,Begin::Existing(id) if id==run)
+        matches!(journal.admit(&stream,&"turn".parse()?,"private input")?,Admission::Existing(id) if id==run)
     );
     let cursor = serde_json::from_str(&serde_json::to_string(&page.next)?)?;
-    let rest = journal
-        .read(stream()?, Some(cursor), NonZeroU32::MAX)
-        .await?;
+    let rest = reader.read(Some(&cursor), NonZeroU32::MAX)?;
     assert_eq!(rest.next, page.high_water);
     assert_eq!(
         rest.facts
@@ -369,28 +347,26 @@ async fn repeated_submission_and_frozen_pages() -> Test {
             .collect::<Vec<_>>(),
         ["b", "c"]
     );
-    let latest = journal
-        .read(stream()?, Some(rest.next), NonZeroU32::MAX)
-        .await?;
+    let latest = reader.read(Some(&rest.next), NonZeroU32::MAX)?;
     assert_eq!(latest.next, end.last);
     assert_eq!(latest.facts[0].value, "d");
-    let reload = journal.read(stream()?, None, NonZeroU32::MIN).await?;
+    let reload = reader.read(None, NonZeroU32::MIN)?;
     assert_eq!(reload.snapshot.ok_or("snapshot")?.value, "abcd");
-    let other = admit(&journal, "second").await?;
+    let other = admit(&journal, "second")?;
     assert!(matches!(
         journal
-            .read("second".parse()?, Some(latest.next), NonZeroU32::MIN)
-            .await,
+            .reader(&"second".parse()?)?
+            .read(Some(&latest.next), NonZeroU32::MIN),
         Err(Error::Gap)
     ));
     drop(other);
-    let replacement = Journal::memory().await?;
-    let mut next = admit(&replacement, "first").await?;
-    next.commit(Batch::new("one".parse()?, "other")).await?;
+    let replacement = SqliteJournal::memory()?;
+    let mut next = admit(&replacement, "first")?;
+    next.commit(&StreamBatch::new("one".parse()?, "other"))?;
     assert!(matches!(
         replacement
-            .read(stream()?, Some(original.first), NonZeroU32::MIN)
-            .await,
+            .reader(&stream)?
+            .read(Some(&original.first), NonZeroU32::MIN),
         Err(Error::Gap)
     ));
     assert!(serde_json::from_str::<runvil_journal::RunId>("-1").is_err());
@@ -398,96 +374,88 @@ async fn repeated_submission_and_frozen_pages() -> Test {
     Ok(())
 }
 
-#[tokio::test]
-async fn checkpoint_is_independent_and_gaps_require_reload() -> Test {
+#[test]
+fn checkpoint_is_independent_and_gaps_require_reload() -> Test {
     let file = Store::new("checkpoint")?;
     assert!(matches!(
-        Journal::open_existing(&file.0).await,
-        Err(Error::File(_))
+        SqliteJournal::open_existing(&file.0),
+        Err(Error::Storage { .. })
     ));
-    let journal = Journal::open_or_create(&file.0).await?;
-    let mut writer = admit(&journal, "first").await?;
+    let journal = SqliteJournal::open_or_create(&file.0)?;
+    let mut writer = admit(&journal, "first")?;
     let db = rusqlite::Connection::open(&file.0)?;
     db.execute_batch("BEGIN; SELECT * FROM streams")?;
-    let mut intent = Batch::new("one".parse()?, "a");
+    let mut intent = StreamBatch::new("one".parse()?, "a");
     intent.push("b");
-    let first = writer.commit(intent.clone()).await?;
-    assert!(matches!(
-        journal.checkpoint().await,
-        Err(Error::CheckpointBusy)
-    ));
-    let reader = Journal::open_read_only(&file.0).await?;
+    let first = writer.commit(&intent)?;
+    assert!(matches!(journal.checkpoint(), Err(Error::Busy(None))));
+    let reader = journal.reader(&"first".parse()?)?;
     assert_eq!(
-        reader.receipt(writer.run(), "one".parse()?).await?,
+        journal.receipt(writer.id(), &intent.id)?,
         Some(first.clone())
     );
     db.execute_batch("COMMIT")?;
-    journal.checkpoint().await?;
+    journal.checkpoint()?;
     db.execute_batch("UPDATE runs SET epoch=epoch+1")?;
-    assert_eq!(writer.commit(intent).await?, first);
+    assert_eq!(writer.commit(&intent)?, first);
     assert!(matches!(
-        writer.commit(Batch::new("two".parse()?, "c")).await,
-        Err(Error::Stale(_))
+        writer.commit(&StreamBatch::new("two".parse()?, "c")),
+        Err(Error::Changed(_))
     ));
-    let run = writer.run();
+    let run = writer.id();
     drop(writer);
-    let mut next = journal.resume(run).await?;
-    let mut update = Batch::new("two".parse()?, "c");
+    let mut next = journal.resume(run)?;
+    let mut update = StreamBatch::new("two".parse()?, "c");
     update.snapshot = Some("abc".into());
-    next.commit(update).await?;
+    next.commit(&update)?;
     db.execute_batch("DELETE FROM facts WHERE pos=2")?;
     assert!(matches!(
-        reader
-            .read("first".parse()?, Some(first.first), NonZeroU32::MAX)
-            .await,
+        reader.read(Some(&first.first), NonZeroU32::MAX),
         Err(Error::Gap)
     ));
     assert_eq!(
         reader
-            .read("first".parse()?, None, NonZeroU32::MIN)
-            .await?
+            .read(None, NonZeroU32::MIN)?
             .snapshot
             .ok_or("fresh")?
             .value,
         "abc"
     );
-    db.execute_batch("UPDATE runs SET submission=''; DROP TABLE facts")?;
-    assert!(matches!(journal.recover(run).await, Err(Error::InvalidId)));
+    db.execute_batch("DROP TABLE facts")?;
     assert!(matches!(
-        Journal::open_or_create(&file.0).await,
+        SqliteJournal::open_or_create(&file.0),
         Err(Error::Corrupt(_))
     ));
     Ok(())
 }
 
-#[tokio::test]
-async fn zero_one_and_many_approvals() -> Test {
+#[test]
+fn zero_one_and_many_approvals() -> Test {
     for count in 0..=2 {
         let file = Store::new("approval")?;
-        let journal = Journal::open_or_create(&file.0).await?;
-        let mut writer = admit(&journal, "first").await?;
+        let journal = SqliteJournal::open_or_create(&file.0)?;
+        let mut writer = admit(&journal, "first")?;
         let mut plugin = Plugin::default();
-        plugin.call(&mut writer, &file.0, count, "").await?;
+        plugin.call(&mut *writer, &file.0, count, "")?;
         assert_eq!((plugin.entered, plugin.released), (1, count));
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn measure_full_sync_turn_trace() -> Test {
+#[test]
+fn measure_full_sync_turn_trace() -> Test {
     let file = Store::new("timing")?;
-    let journal = Journal::open_or_create(&file.0).await?;
+    let journal = SqliteJournal::open_or_create(&file.0)?;
     let mut timings = Vec::new();
     let start = Instant::now();
     for turn in 0..20 {
-        let Begin::New(mut writer) = journal
-            .begin("chat".parse()?, format!("turn-{turn}").parse()?, "input")
-            .await?
+        let Admission::New(mut writer) =
+            journal.admit(&"chat".parse()?, &format!("turn-{turn}").parse()?, "input")?
         else {
             panic!("duplicate")
         };
         for fact in ["intent", "question", "decision", "result", "reply"] {
-            let mut batch = Batch::new(fact.parse()?, fact);
+            let mut batch = StreamBatch::new(fact.parse()?, fact);
             if fact == "reply" {
                 batch.push("usage");
                 batch.snapshot = Some("s".repeat(2048));
@@ -495,7 +463,7 @@ async fn measure_full_sync_turn_trace() -> Test {
                 batch.terminal = Some("done".into());
             }
             let before = Instant::now();
-            writer.commit(batch).await?;
+            writer.commit(&batch)?;
             timings.push(before.elapsed());
         }
     }
@@ -535,6 +503,8 @@ fn resolved_consumer_dependencies_are_independent() -> Test {
         if let Some(name) = line.split_whitespace().next() {
             assert!(
                 !name.starts_with("harness-")
+                    && name != "tokio"
+                    && name != "journal-storage"
                     && (!name.starts_with("runvil-") || name == "runvil-journal"),
                 "unexpected dependency {line}"
             );

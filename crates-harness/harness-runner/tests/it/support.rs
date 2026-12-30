@@ -384,7 +384,6 @@ impl Pack for ClosingTool {
         Box::pin(async move {
             recorder
                 .end_run(run_id, Err(Error::canceled()))
-                .await
                 .expect("the open run ends");
             Ok(ToolOutput::trusted("late"))
         })
@@ -450,42 +449,30 @@ impl FailingRecorder {
 }
 
 impl RunRecorder for FailingRecorder {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
-        Box::pin(async move {
-            self.count()?;
-            let run = self.inner.begin_run(meta).await?;
-            self.begun.lock().unwrap().push(run);
-            Ok(run)
-        })
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
+        self.count()?;
+        let run = self.inner.begin_run(meta)?;
+        self.begun.lock().unwrap().push(run);
+        Ok(run)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            if self.refuse_all_appends {
-                let code = ErrorCode::Io;
-                return Err(Error::new(code, "the disk is full", code.prose()));
-            }
-            self.count()?;
-            self.inner.append(run, record).await
-        })
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        if self.refuse_all_appends {
+            let code = ErrorCode::Io;
+            return Err(Error::new(code, "the disk is full", code.prose()));
+        }
+        self.count()?;
+        self.inner.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.count()?;
-            self.inner.record_stop(run, stop).await
-        })
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
+        self.count()?;
+        self.inner.record_stop(run, stop)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.count()?;
-            self.inner.end_run(run, result).await
-        })
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
+        self.count()?;
+        self.inner.end_run(run, result)
     }
 }
 
@@ -502,26 +489,22 @@ pub(crate) struct HookedRecorder {
 }
 
 impl RunRecorder for HookedRecorder {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.records.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         if let (Some(hook), Some(control)) = (&self.on_append, self.control.get()) {
-            hook(&record, control);
+            hook(record, control);
         }
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
         self.records.record_stop(run, stop)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         if let (Some(hook), Some(control)) = (&self.on_end, self.control.get()) {
             hook(control);
         }

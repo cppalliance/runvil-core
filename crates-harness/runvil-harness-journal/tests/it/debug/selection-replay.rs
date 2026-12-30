@@ -3,7 +3,8 @@
 use runvil_context::OfflineBroker;
 
 use super::*;
-use crate::support::{journal_path, remove};
+use crate::common::Capture;
+use crate::fixture::edit_json;
 
 #[derive(Default)]
 struct SmallBroker {
@@ -54,7 +55,7 @@ impl InferenceBroker for SmallBroker {
 }
 
 async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let small = Arc::new(SmallBroker::default());
     let setup = journal
         .start(launch())
@@ -63,7 +64,7 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), expected);
     assert_eq!(small.calls.load(Ordering::SeqCst), origins.len());
-    let saved = journal.stored_records(parent.run_id).await.unwrap();
+    let saved = journal.stored_records(parent.run_id).unwrap();
     let requests: Vec<_> = saved
         .iter()
         .filter(|row| row.record.kind == RecordKind::Effect)
@@ -77,7 +78,6 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
     for offline in [true, false] {
         let fork = journal
             .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let setup = if offline {
             fork.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer))
@@ -91,11 +91,8 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
         let replay = program("roles.md", source, setup).run().await.unwrap();
         assert_eq!(replay.result.unwrap(), expected);
         assert_eq!(larger.dispatched.load(Ordering::SeqCst), 0);
-        assert_eq!(journal.stored_records(replay.run_id).await.unwrap(), saved);
-        let usage = journal
-            .usage_report(replay.run_id, None, None)
-            .await
-            .unwrap();
+        assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+        let usage = journal.usage_report(replay.run_id, None, None).unwrap();
         assert_eq!(usage.live_calls, 0);
         assert_eq!(usage.replayed_calls, u64::try_from(origins.len()).unwrap());
     }
@@ -107,7 +104,7 @@ async fn a_missing_local_choice_keeps_other_roles_visible() {
         ## Draft\n\n```lua\n\
         assert(models.get('fast').model_id == 'gemini-2.5-flash')\n\
         return models.infer('draft')\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
     let first = journal.start(launch()).setup(broker, Arc::new(FixedTimer));
     let parent = program("roles.md", source, first).run().await.unwrap();
@@ -115,7 +112,6 @@ async fn a_missing_local_choice_keeps_other_roles_visible() {
     for selected in [PRO, "missing"] {
         let child = journal
             .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let current = SharedBroker::new(selected, FLASH);
         let setup = child
@@ -138,44 +134,37 @@ async fn a_prompt_cannot_catch_a_corrupt_recorded_decision() {
         pcall(models.get, 'fast', { effort = 'high' })\n\
         pcall(models.get, 'default')\n\
         return models.infer('draft')\n```\n";
-    let path = journal_path("corrupt_decisions");
-    let journal = Journal::open(&path).await.unwrap();
+    let capture = Capture::new();
+    let journal = capture.journal();
     let setup = journal
         .start(launch())
         .setup(Arc::new(SmallBroker::default()), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "answered");
-    let records = journal.stored_records(parent.run_id).await.unwrap();
+    let records = journal.stored_records(parent.run_id).unwrap();
     let seq = records
         .iter()
         .enumerate()
         .find_map(|(seq, row)| {
             (row.record.kind == RecordKind::Answer && row.record.payload.get("Models").is_some())
-                .then_some(i64::try_from(seq).unwrap())
+                .then_some(seq)
         })
         .unwrap();
     for bad_payload in [
         json!({"Models": {"resolved": "not-a-descriptor"}}),
         json!({"Models": {"unknown_variant": []}}),
     ] {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute(
-                "UPDATE records SET payload = ?1 WHERE run_id = ?2 AND seq = ?3",
-                rusqlite::params![bad_payload.to_string(), parent.run_id.get(), seq],
-            )
-            .unwrap();
-        let err = journal
+        let mut recording = capture.recording();
+        recording.edit_entry(seq, |row| row["payload"] = bad_payload.clone());
+        let err = recording
+            .restore()
             .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap_err();
         assert!(
             matches!(err, runvil_harness_journal::JournalError::Corrupt(_)),
             "{bad_payload}: {err:?}"
         );
     }
-    drop(journal);
-    remove(&path);
 }
 
 #[tokio::test]
@@ -184,7 +173,7 @@ async fn prompt_edit_inserting_models_available_in_replayed_prefix_diverges() {
         ## Only\n\n```lua\nreturn 'same'\n```\n";
     let edited = "---\nname: edit\ndescription: Constant section\nrunvil: 0\n---\n\n\
         ## Only\n\n```lua\nlocal _ = models.available()\nreturn 'same'\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let setup = journal
         .start(launch())
         .setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
@@ -193,13 +182,13 @@ async fn prompt_edit_inserting_models_available_in_replayed_prefix_diverges() {
 
     let child = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-        .await
         .unwrap();
     let setup = child.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
     let error = program("edit.md", edited, setup).run().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(error.message.contains("replay diverged"), "{error}");
-    assert!(!child.replayed().await);
+    let failed = journal.run_info(child.run_id().unwrap()).unwrap();
+    assert_eq!((failed.record_count, failed.replayed_records), (0, 0));
 }
 
 #[tokio::test]
@@ -210,7 +199,7 @@ async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_
         local fast = models.get('fast')\n\
         local creative = models.get('creative')\n\
         return tostring(fast.model_id) .. ':' .. tostring(creative.model_id) .. ':' .. models.infer(fast, 'check')\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let parent_broker = SharedBroker::new(PRO, FLASH);
     let parent = program(
         "roles.md",
@@ -236,7 +225,6 @@ async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_
             },
             None,
         )
-        .await
         .unwrap();
     let live_broker = SharedBroker::new(PRO, FLASH);
     let mut services = Resolver::new(&live_broker, false);
@@ -284,7 +272,7 @@ async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after
         local cur = models.current()\n\
         local refreshed = models.get(cur)\n\
         return var.first .. ':' .. cur.context .. ':' .. refreshed.context\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let old_desc = ModelDescriptor::new(id(PRO), "old", NonZeroU32::new(131_072), None);
     let new_desc = ModelDescriptor::new(id(PRO), "new", NonZeroU32::new(32_768), None);
     let parent = program(
@@ -309,7 +297,6 @@ async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after
             },
             None,
         )
-        .await
         .unwrap();
     let report = program(
         "snap.md",
@@ -330,7 +317,7 @@ async fn step_effect_skips_models_effect_and_stops_on_next_chat() {
         local h = models.get('default')\n\
         local a = models.infer(h, 'first')\n\
         return a .. ':' .. models.infer(h, 'second')\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let session = journal.start(launch());
     session.set_stop_condition(runvil_harness_journal::StopCondition::NextEffect { task_id: None });
     let broker = SharedBroker::new(PRO, FLASH);
@@ -383,7 +370,7 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
         local r = tasks.fanout('../Worker', {'a', 'b'})\n\
         return r[1].text .. ':' .. r[2].text\n```\n\n\
         ## Worker\n\n```lua\nreturn models.infer(models.get('fast'), item)\n```\n";
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let mut old = SharedBroker::new(PRO, FLASH);
     Arc::get_mut(&mut old).unwrap().yield_first = true;
     let setup = journal
@@ -394,7 +381,7 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
     assert_eq!(*old.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
 
     // Both arms have asked. Keep the second request's answer.
-    let records = journal.records(parent.run_id).await.unwrap();
+    let records = journal.records(parent.run_id).unwrap();
     let chats: Vec<_> = records
         .iter()
         .enumerate()
@@ -413,19 +400,15 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
 
     let fork = journal
         .fork(parent.run_id, ForkPoint::Record(cut), None)
-        .await
         .unwrap();
     let current = SharedBroker::new(FLASH, PRO);
     let setup = fork.setup(current.clone(), Arc::new(FixedTimer));
     let child = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(*current.calls.lock().unwrap(), [id(PRO)]);
     assert_eq!(child.result.unwrap(), expected);
-    let copied = journal.records(child.run_id).await.unwrap();
+    let copied = journal.records(child.run_id).unwrap();
     assert_eq!(copied[..cut], records[..cut]);
-    let usage = journal
-        .usage_report(child.run_id, None, None)
-        .await
-        .unwrap();
+    let usage = journal.usage_report(child.run_id, None, None).unwrap();
     assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
 }
 
@@ -467,13 +450,13 @@ impl InferenceBroker for ReplacementBroker {
 
 #[tokio::test]
 async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_provider() {
-    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
     let setup = journal
         .start(launch())
         .setup(SharedBroker::new(FLASH, FLASH), Arc::new(FixedTimer));
     let parent = roles(setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), format!("{FLASH}:{FLASH}"));
-    let original = journal.stored_records(parent.run_id).await.unwrap();
+    let original = journal.stored_records(parent.run_id).unwrap();
     let cut = original
         .iter()
         .rposition(|row| row.record.payload.pointer("/Chat/Ok").is_some())
@@ -495,7 +478,6 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
     for fail in [false, true] {
         let fork = journal
             .fork(parent.run_id, ForkPoint::Record(cut), None)
-            .await
             .unwrap();
         let broker = Arc::new(ReplacementBroker {
             fail,
@@ -504,7 +486,7 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
         let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
         let child = roles(setup).run().await.unwrap();
         assert_eq!(broker.calls.load(Ordering::SeqCst), 1);
-        let rows = journal.stored_records(child.run_id).await.unwrap();
+        let rows = journal.stored_records(child.run_id).unwrap();
         assert_eq!(rows[..cut], original[..cut]);
         assert_eq!(rows[cut].record.kind, RecordKind::Answer);
         assert_eq!(rows[cut].record.effect_id, original[cut].record.effect_id);
@@ -528,17 +510,13 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
 
         let copy = journal
             .fork(child.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let setup = copy.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
         let replay = roles(setup).run().await.unwrap();
         assert_eq!(replay.result.is_err(), fail);
-        assert_eq!(journal.stored_records(replay.run_id).await.unwrap(), rows);
+        assert_eq!(journal.stored_records(replay.run_id).unwrap(), rows);
     }
-    assert_eq!(
-        journal.stored_records(parent.run_id).await.unwrap(),
-        original
-    );
+    assert_eq!(journal.stored_records(parent.run_id).unwrap(), original);
 }
 
 #[tokio::test]
@@ -549,8 +527,8 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
         local quote = { model = 'sedan', provider = 'dealer', attribution = 'author', model_decisions = 'manual' }\n\
         context:user(json.encode(quote))\n\
         return models.loop()\n```\n";
-    let path = journal_path("replay_labels");
-    let journal = Journal::open(&path).await.unwrap();
+    let capture = Capture::new();
+    let journal = capture.journal();
     let setup = journal
         .start(launch())
         .setup(Arc::new(ReplacementBroker::default()), Arc::new(FixedTimer));
@@ -558,28 +536,34 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     assert_eq!(parent.result.unwrap(), "new reply");
 
     // The compact answer gets its model label from the typed answer.
-    let changed = rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE records SET
-               answer = json_replace(answer,
-                 '$.Chat.binding.id.name', 'request-label',
-                 '$.Chat.binding.provider', 'request-provider',
-                 '$.Ok.model', 'detail-label',
-                 '$.attribution.provider', 'answer-provider',
-                 '$.attribution.requested_model', 'requested-label',
-                 '$.attribution.reported_model', 'reported-label'),
-               payload = json_replace(payload, '$.model', 'event-label')
-             WHERE run_id = ?1 AND (json_type(payload, '$.Chat') IS NOT NULL
-               OR json_extract(payload, '$.kind') = 'assistant_reply')",
-            [parent.run_id.get()],
-        )
-        .unwrap();
+    let mut recording = capture.recording();
+    let mut changed = 0;
+    for entry in recording.entries_mut() {
+        edit_json(&mut entry.body, |row| {
+            if row["payload"].get("Chat").is_none() && row["payload"]["kind"] != "assistant_reply" {
+                return;
+            }
+            for (path, label) in [
+                ("/answer/Chat/binding/id/name", "request-label"),
+                ("/answer/Chat/binding/provider", "request-provider"),
+                ("/answer/Ok/model", "detail-label"),
+                ("/answer/attribution/provider", "answer-provider"),
+                ("/answer/attribution/requested_model", "requested-label"),
+                ("/answer/attribution/reported_model", "reported-label"),
+                ("/payload/model", "event-label"),
+            ] {
+                if let Some(value) = row.pointer_mut(path) {
+                    *value = json!(label);
+                }
+            }
+            changed += 1;
+        });
+    }
     assert_eq!(changed, 3);
+    let journal = recording.restore();
     assert!(
         journal
             .records(parent.run_id)
-            .await
             .unwrap()
             .iter()
             .any(|row| { row.payload.pointer("/Chat/Ok/model") == Some(&json!("detail-label")) })
@@ -590,7 +574,6 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     for value in ["sedan", "dealer", "author", "manual"] {
         let fork = journal
             .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
-            .await
             .unwrap();
         let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
         let edited = source.replace(value, "changed");
@@ -603,6 +586,4 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     }
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
     assert!(broker.calls.lock().unwrap().is_empty());
-    drop(journal);
-    remove(&path);
 }

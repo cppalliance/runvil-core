@@ -7,16 +7,26 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
-journal-storage = { path = "../journal-storage" }
-rusqlite.workspace = true
+rusqlite = { workspace = true, optional = true, features = ["backup"] }
 serde.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
 serde_json.workspace = true
-tokio.workspace = true
+tempfile.workspace = true
+
+[[example]]
+name = "turn"
+required-features = ["sqlite"]
+
+[[example]]
+name = "reconnect"
+required-features = ["sqlite"]
 
 [lints]
 workspace = true

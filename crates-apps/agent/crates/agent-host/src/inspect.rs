@@ -30,6 +30,21 @@ const MAX_WINDOW_LIMIT: usize = 200;
 const DEFAULT_MAX_BYTES: usize = 32 * 1024;
 const MAX_FAILURE_ANOMALIES: usize = 6;
 
+// Keep the connection and all reads on one worker per request.
+async fn read_on_worker<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Diagnostic> + Send + 'static,
+) -> Result<T, Diagnostic> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| {
+        Diagnostic::new(
+            ExitKind::Runtime,
+            "journal.read_failed",
+            "The inspection worker stopped before returning a result.",
+            "The recording could not be read.",
+            "Retry the inspection.",
+        )
+    })?
+}
+
 impl Redactor {
     /// Scrubs the display copy before a text formatter shortens it. The
     /// journal stores input JSON as a string, so the outer JSON redactor
@@ -203,18 +218,16 @@ impl InspectQuery {
         }
     }
 
-    async fn snapshot(&self, journal: &Journal) -> Result<MaterializedFiles, Diagnostic> {
+    fn snapshot(&self, journal: &Journal) -> Result<MaterializedFiles, Diagnostic> {
         if self.at.is_none()
             && let Some(files) = journal
                 .outputs(self.run_id)
-                .await
                 .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?
         {
             return Ok(files);
         }
         journal
             .materialize(self.run_id, self.at)
-            .await
             .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))
     }
 
@@ -435,15 +448,18 @@ pub async fn list_runs(
     redactor: &Redactor,
 ) -> Result<Vec<RunInfo>, Diagnostic> {
     let path = resolve_journal_path(journal_path);
-    let Some(journal) = Journal::open_read_only(&path)
-        .await
+    let redactor = redactor.clone();
+    read_on_worker(move || read_runs(&path, &redactor)).await
+}
+
+fn read_runs(path: &Path, redactor: &Redactor) -> Result<Vec<RunInfo>, Diagnostic> {
+    let Some(journal) = Journal::open_read_only(path)
         .map_err(|err| Diagnostic::from_journal_error("journal.open_failed", &err))?
     else {
         return Ok(Vec::new());
     };
     let mut runs = journal
         .runs()
-        .await
         .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
     for info in &mut runs {
         redactor.redact_run_info(info);
@@ -459,9 +475,14 @@ pub async fn list_runs_json(
     journal_path: Option<&Path>,
     redactor: &Redactor,
 ) -> Result<Value, Diagnostic> {
-    let runs = list_runs(journal_path, redactor).await?;
-    let items: Vec<Value> = runs.iter().map(run_info_json).collect();
-    Ok(redactor.redact_json(&Value::Array(items)))
+    let path = resolve_journal_path(journal_path);
+    let redactor = redactor.clone();
+    read_on_worker(move || {
+        let runs = read_runs(&path, &redactor)?;
+        let items = runs.iter().map(run_info_json).collect();
+        Ok(redactor.redact_json(&Value::Array(items)))
+    })
+    .await
 }
 
 /// One recording, projected for text tables or [`Self::into_json`]. The selected
@@ -515,7 +536,7 @@ pub async fn inspect_run_json(
     query: &InspectQuery,
     redactor: &Redactor,
 ) -> Result<Value, Diagnostic> {
-    Ok(query.report(&[], redactor).await?.into_json(redactor))
+    query.clone().json_report(Vec::new(), redactor).await
 }
 
 impl InspectQuery {
@@ -532,7 +553,10 @@ impl InspectQuery {
         views: &[InspectKind],
         redactor: &Redactor,
     ) -> Result<InspectReport, Diagnostic> {
-        self.build_report(views, None, redactor).await
+        let query = self.clone();
+        let views = views.to_vec();
+        let redactor = redactor.clone();
+        read_on_worker(move || query.build_report(views, None, &redactor)).await
     }
 
     /// Also exports the exact, unredacted snapshot to a trusted directory.
@@ -549,7 +573,26 @@ impl InspectQuery {
         directory: &Path,
         redactor: &Redactor,
     ) -> Result<InspectReport, Diagnostic> {
-        self.build_report(views, Some(directory), redactor).await
+        let query = self.clone();
+        let views = views.to_vec();
+        let directory = directory.to_path_buf();
+        let redactor = redactor.clone();
+        recording::export_on_worker(move || query.build_report(views, Some(&directory), &redactor))
+            .await
+    }
+
+    async fn json_report(
+        self,
+        views: Vec<InspectKind>,
+        redactor: &Redactor,
+    ) -> Result<Value, Diagnostic> {
+        let redactor = redactor.clone();
+        read_on_worker(move || {
+            Ok(self
+                .build_report(views, None, &redactor)?
+                .into_json(&redactor))
+        })
+        .await
     }
 
     fn recording_options(&self, views: &[InspectKind], same_run: bool) -> RecordingOptions {
@@ -560,30 +603,27 @@ impl InspectQuery {
         }
     }
 
-    async fn open_recording(&self) -> Result<(PathBuf, Journal), Diagnostic> {
+    fn open_recording(&self) -> Result<(PathBuf, Journal), Diagnostic> {
         let path = resolve_journal_path(self.journal.as_deref());
         let journal = Journal::open_read_only(&path)
-            .await
             .map_err(|err| Diagnostic::from_journal_error("journal.open_failed", &err))?
             .ok_or_else(|| Diagnostic::journal_not_found(&path))?;
         Ok((path, journal))
     }
 
-    async fn build_report(
+    fn build_report(
         &self,
-        additional: &[InspectKind],
+        mut views: Vec<InspectKind>,
         directory: Option<&Path>,
         redactor: &Redactor,
     ) -> Result<InspectReport, Diagnostic> {
-        let (path, journal) = self.open_recording().await?;
-        let mut views = additional.to_vec();
+        let (path, journal) = self.open_recording()?;
         views.push(self.kind.clone());
         // Comparing a prefix with the same run needs its full history once.
         let same_run = self.diff == Some(self.run_id);
         let options = self.recording_options(&views, same_run);
         let mut recording = journal
             .recording(self.run_id, options)
-            .await
             .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
         let task = self.task.as_deref();
         let diff_base = match self.diff {
@@ -597,12 +637,12 @@ impl InspectQuery {
             Some(id) => {
                 let base = journal
                     .usage_report(id, None, task)
-                    .await
                     .map_err(|err| Diagnostic::from_journal_error("journal.read_failed", &err))?;
                 Some((id, base))
             }
             None => None,
         };
+        drop(journal);
         let mut fields = self.render_archive(
             recording.manifest.take(),
             &recording.records,
@@ -633,7 +673,7 @@ impl InspectQuery {
         let cutoff = stored.len();
         drop(stored);
         if let Some(dir) = directory {
-            let paths = recording::export_files(files, dir).await?;
+            let paths = recording::export_files(&files, dir)?;
             summary.insert(
                 "dumped".into(),
                 json!({"dir":dir.to_string_lossy(),"files":paths}),

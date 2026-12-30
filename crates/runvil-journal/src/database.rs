@@ -1,268 +1,361 @@
+//! SQLite ownership, durability and transaction boundaries.
 use crate::{Error, Result, RunId};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
 use std::{
     collections::HashMap,
     fs::{File, TryLockError},
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Weak},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
 };
-use tokio::{sync::Mutex, task::spawn_blocking};
 
+mod archive;
+#[cfg(test)]
+#[path = "durability.rs"]
+mod durability;
+mod files;
+#[path = "read.rs"]
+mod read;
+mod view;
+#[path = "write.rs"]
+mod write;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
 const APPLICATION: i64 = 0x5256_4a4c;
+const VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE streams(
  name TEXT PRIMARY KEY, generation BLOB UNIQUE NOT NULL CHECK(length(generation)=16),
  head INTEGER NOT NULL DEFAULT 0 CHECK(head>=0)
 ) STRICT;
 CREATE TABLE runs(
- id INTEGER PRIMARY KEY, stream TEXT NOT NULL REFERENCES streams(name),
- submission TEXT NOT NULL, input TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 1,
- terminal TEXT, UNIQUE(stream,submission)
+ id INTEGER PRIMARY KEY, input TEXT NOT NULL, state TEXT, terminal TEXT,
+ size INTEGER NOT NULL DEFAULT 0 CHECK(size>=0), epoch INTEGER NOT NULL DEFAULT 1,
+ stream TEXT REFERENCES streams(name), submission TEXT, UNIQUE(stream,submission),
+ CHECK((stream IS NULL)=(submission IS NULL))
 ) STRICT;
-CREATE UNIQUE INDEX active ON runs(stream) WHERE terminal IS NULL;
+CREATE UNIQUE INDEX active ON runs(stream) WHERE terminal IS NULL AND stream IS NOT NULL;
 CREATE TABLE batches(
  run INTEGER NOT NULL REFERENCES runs(id), token TEXT NOT NULL,
  first INTEGER NOT NULL CHECK(first>0), last INTEGER NOT NULL CHECK(last>=first),
  private TEXT, snapshot TEXT, terminal TEXT, PRIMARY KEY(run,token)
 ) STRICT;
+CREATE UNIQUE INDEX batch_ends ON batches(run,last);
 CREATE TABLE facts(
- stream TEXT NOT NULL REFERENCES streams(name), pos INTEGER NOT NULL CHECK(pos>0),
- run INTEGER NOT NULL REFERENCES runs(id), value TEXT NOT NULL,
- PRIMARY KEY(stream,pos)
+ run INTEGER NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL CHECK(seq>=0),
+ kind TEXT NOT NULL, value TEXT NOT NULL, stream TEXT REFERENCES streams(name), pos INTEGER,
+ PRIMARY KEY(run,seq), CHECK((stream IS NULL)=(pos IS NULL)), CHECK(pos>0)
+) STRICT;
+CREATE UNIQUE INDEX stream_positions ON facts(stream,pos) WHERE stream IS NOT NULL;
+CREATE TABLE archives(
+ run INTEGER PRIMARY KEY REFERENCES runs(id), summary TEXT NOT NULL,
+ revision BLOB NOT NULL DEFAULT (randomblob(16)) CHECK(length(revision)=16),
+ parent INTEGER REFERENCES archives(run), selected BLOB,
+ inherited INTEGER NOT NULL DEFAULT 0 CHECK(inherited>=0),
+ CHECK((parent IS NULL)=(selected IS NULL)), CHECK(parent<run)
+) STRICT;
+CREATE TABLE notes(
+ run INTEGER NOT NULL REFERENCES archives(run), at INTEGER NOT NULL CHECK(at>=0),
+ ordinal INTEGER NOT NULL CHECK(ordinal>=0), body TEXT NOT NULL,
+ PRIMARY KEY(run,at,ordinal)
+) STRICT;
+CREATE TABLE attachments(
+ run INTEGER NOT NULL REFERENCES archives(run), collection TEXT NOT NULL,
+ name TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(run,collection,name)
 ) STRICT;";
 
-/// A writable journal. Clones share an ordered connection and inspection methods.
+/// Durable SQLite storage. The Host chooses which thread performs blocking I/O.
 #[derive(Clone, Debug)]
-pub struct Journal(Reader);
+pub struct SqliteJournal(Arc<Store>);
 
-/// Public inspection only. Read-only opens never initialize or migrate a database.
+/// Trusted archive inspection. Clones share the standalone guard or live WAL handle.
 #[derive(Clone, Debug)]
-pub struct Reader(Arc<Mutex<Database>>);
+pub struct SqliteReader(Arc<files::Inspection>);
 
-impl std::ops::Deref for Journal {
-    type Target = Reader;
-    fn deref(&self) -> &Reader {
-        &self.0
-    }
-}
+type Lease = Arc<Option<File>>;
+
+#[cfg(test)]
+type CommitFault = fn(Transaction<'_>) -> rusqlite::Result<()>;
 
 #[derive(Debug)]
-pub(crate) struct Database {
-    pub(crate) db: Connection,
-    pub(crate) locks: Locks,
-    order: Arc<Mutex<()>>,
+struct Store {
+    db: Mutex<Connection>,
+    name: Option<String>,
+    leases: Mutex<HashMap<Option<RunId>, Weak<Option<File>>>>,
     #[cfg(test)]
-    pub(crate) commit_fault: Option<fn(rusqlite::Transaction<'_>) -> rusqlite::Result<()>>,
+    commit_fault: Mutex<Option<CommitFault>>,
 }
 
-// Independently opened handles need the same cancellation barrier. SQLite alone
-// cannot order a lookup behind a queued worker that has yet to start its transaction.
-fn order(file: Option<&Path>) -> Arc<Mutex<()>> {
-    type Orders = HashMap<PathBuf, Weak<Mutex<()>>>;
-    static ORDERS: LazyLock<std::sync::Mutex<Orders>> = LazyLock::new(Default::default);
-    let Some(path) = file else {
-        return Arc::default();
-    };
-    let mut orders = ORDERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(order) = orders.get(path).and_then(Weak::upgrade) {
-        return order;
-    }
-    orders.retain(|_, order| order.strong_count() > 0);
-    let order = Arc::default();
-    orders.insert(path.to_owned(), Arc::downgrade(&order));
-    order
+// Keep backend error conversions private. Attach the run ID at the operation
+// boundary, including for SQLite failures deep inside a read or write.
+type Sql<T> = std::result::Result<T, Failure>;
+
+struct Failure(Error);
+
+fn number(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
 }
 
-#[derive(Debug)]
-pub(crate) struct Locks {
-    file: Option<PathBuf>,
-    memory: HashMap<RunId, Weak<Option<File>>>,
+fn sql_number(value: u64) -> Sql<i64> {
+    Ok(i64::try_from(value).map_err(|_| Error::Invalid("SQLite position overflow".into()))?)
 }
 
-pub(crate) type Lease = Arc<Option<File>>;
-impl Locks {
-    pub(crate) fn claim(&mut self, id: RunId) -> Result<Lease> {
-        if let Some(path) = &self.file {
-            let mut lock = path.as_os_str().to_owned();
-            lock.push(format!("-{}.lck", id.0));
-            return match journal_storage::claim(Path::new(&lock)) {
-                Ok(file) => Ok(Arc::new(Some(file))),
-                Err(TryLockError::WouldBlock) => Err(Error::Busy(id)),
-                Err(TryLockError::Error(e)) => Err(e.into()),
-            };
-        }
-        self.memory.retain(|_, lease| lease.strong_count() > 0);
-        if self.memory.contains_key(&id) {
-            return Err(Error::Busy(id));
-        }
-        let lease = Arc::new(None);
-        self.memory.insert(id, Arc::downgrade(&lease));
-        Ok(lease)
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self(error)
     }
 }
 
-impl Reader {
-    pub(crate) async fn call<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        // Acquire before scheduling so a lookup after cancellation queues behind this operation.
-        let mut db = self.0.clone().lock_owned().await;
-        let guard = db.order.clone().lock_owned().await;
-        spawn_blocking(move || {
-            let _order = guard;
-            work(&mut db)
+impl From<std::io::Error> for Failure {
+    fn from(source: std::io::Error) -> Self {
+        Self(Error::Storage {
+            run: None,
+            source: Box::new(source),
         })
-        .await?
     }
 }
 
-fn schema(db: &Connection, create: bool) -> Result<bool> {
+impl From<rusqlite::Error> for Failure {
+    fn from(source: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        Self(match source.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Error::Busy(None),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+                Error::Corrupt(source.to_string())
+            }
+            _ => Error::Storage {
+                run: None,
+                source: Box::new(source),
+            },
+        })
+    }
+}
+
+fn operation<T>(run: Option<RunId>, work: impl FnOnce() -> Sql<T>) -> Result<T> {
+    work().map_err(|Failure(error)| match error {
+        Error::Storage { run: None, source } => Error::Storage { run, source },
+        Error::Busy(None) => Error::Busy(run),
+        other => other,
+    })
+}
+
+fn schema(db: &Connection, create: bool) -> Sql<bool> {
     let application: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let mut stmt = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?;
     let existing = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if create && existing.is_empty() && application == 0 {
+    if create
+        && existing.is_empty()
+        && application == 0
+        && version == 0
+        && db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
         return Ok(false);
     }
     let expected = SCHEMA.split_terminator(';').map(str::trim);
     if application != APPLICATION
+        || version != VERSION
         || existing.len() != expected.clone().count()
         || !expected
             .into_iter()
             .all(|sql| existing.iter().any(|s| s == sql))
     {
-        return Err(Error::Corrupt("expected complete Host journal schema"));
+        return Err(Error::Corrupt("expected complete Runvil journal schema".into()).into());
     }
     Ok(true)
 }
 
-pub(crate) fn io_context(op: &str, path: &Path, error: &std::io::Error) -> Error {
-    Error::File(std::io::Error::new(
-        error.kind(),
-        format!("{op} {}: {error}", path.display()),
-    ))
+fn lock_error(error: TryLockError) -> Failure {
+    match error {
+        TryLockError::WouldBlock => Error::Busy(None).into(),
+        TryLockError::Error(source) => source.into(),
+    }
 }
 
-fn open(path: Option<PathBuf>, create: bool, readonly: bool) -> Result<Reader> {
-    let (mut db, file) = if let Some(path) = path {
-        if path.as_os_str().is_empty() || path == Path::new(":memory:") {
-            return Err(Error::Corrupt("expected a persistent file path"));
-        }
-        let path = match path.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
-                std::path::absolute(&path).map_err(|err| io_context("resolve", &path, &err))?
-            }
-            Err(e) => return Err(io_context("canonicalize", &path, &e)),
-        };
-        // SQLite derives WAL names from paths. Hard links would split both
-        // the WAL and the ownership sidecar for the same database.
-        #[cfg(unix)]
-        if let Ok(info) = path.metadata() {
-            use std::os::unix::fs::MetadataExt as _;
-            if info.nlink() != 1 {
-                return Err(Error::Corrupt("journal must have a single file name"));
-            }
-        }
-        let mut flags = if readonly {
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-        };
-        if create {
-            flags |= OpenFlags::SQLITE_OPEN_CREATE;
-        }
-        let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        let canonical = path
-            .canonicalize()
-            .map_err(|err| io_context("canonicalize", &path, &err))?;
-        (db, Some(canonical))
-    } else {
-        (Connection::open_in_memory()?, None)
-    };
-    let check = db.transaction()?;
-    let initialized = schema(&check, create)?;
-    check.commit()?;
-    if !readonly && file.is_some() {
-        journal_storage::configure_writer(&db)?;
-    }
-    if !initialized {
-        let tx = journal_storage::write(&mut db)?;
-        if !schema(&tx, true)? {
-            tx.pragma_update(None, "application_id", APPLICATION)?;
-            tx.execute_batch(SCHEMA)?;
-        }
-        tx.commit()?;
-    }
-    Ok(Reader(Arc::new(Mutex::new(Database {
-        db,
-        order: order(file.as_deref()),
-        #[cfg(test)]
-        commit_fault: None,
-        locks: Locks {
-            file,
-            memory: HashMap::new(),
-        },
-    }))))
+fn claim(name: &str) -> Sql<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(name)?;
+    file.try_lock().map_err(lock_error)?;
+    Ok(file)
 }
 
-impl Journal {
+impl SqliteJournal {
     /// Create a journal or open an existing one. Protect the file and its sidecars together.
     ///
     /// # Errors
     /// Returns file, schema or SQLite durability configuration errors.
-    pub async fn open_or_create(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref().to_owned();
-        spawn_blocking(move || open(Some(path), true, false).map(Self)).await?
+    pub fn open_or_create(path: &Path) -> Result<Self> {
+        operation(None, || files::open(path, true))
     }
+
     /// Open a writable file without creating it.
     ///
     /// # Errors
-    /// Missing files yield [`Error::File`]. Invalid archives fail validation.
-    pub async fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref().to_owned();
-        spawn_blocking(move || open(Some(path), false, false).map(Self)).await?
+    /// Missing files yield [`Error::Storage`]. Invalid archives fail validation.
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        operation(None, || files::open(path, false))
     }
+
     /// Inspect an existing journal.
     ///
     /// # Errors
     /// Returns file or schema errors as for [`Self::open_existing`].
-    pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Reader> {
-        let path = path.as_ref().to_owned();
-        spawn_blocking(move || open(Some(path), false, true)).await?
+    pub fn open_read_only(path: &Path) -> Result<SqliteReader> {
+        operation(None, || files::inspect(path))
     }
+
     /// Create a disposable journal.
     ///
     /// # Errors
     /// Returns SQLite initialization errors.
-    pub async fn memory() -> Result<Self> {
-        spawn_blocking(|| open(None, true, false).map(Self)).await?
+    pub fn memory() -> Result<Self> {
+        operation(None, || {
+            Self::initialize(Connection::open_in_memory()?, None, true)
+        })
     }
-    /// Restrict a clone to public inspection.
-    #[must_use]
-    pub fn reader(&self) -> Reader {
-        self.0.clone()
+
+    fn initialize(mut db: Connection, name: Option<String>, create: bool) -> Sql<Self> {
+        db.busy_timeout(TIMEOUT)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")?;
+        // SQLite normally checkpoints and deletes the WAL when its last
+        // writable handle closes, even after a read-only schema query.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        let initialized = schema(&*db.transaction()?, create)?;
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+        if name.is_some() {
+            let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+            db.execute_batch("PRAGMA synchronous=FULL")?;
+            let sync: i64 = db.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            if mode != "wal" || sync != 2 || db.is_readonly(rusqlite::MAIN_DB)? {
+                return Err(Error::Corrupt(format!(
+                    "expected writable WAL with synchronous=2, got mode={mode}, synchronous={sync}"
+                ))
+                .into());
+            }
+        }
+        if !initialized {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !schema(&tx, true)? {
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "application_id", APPLICATION)?;
+                tx.pragma_update(None, "user_version", VERSION)?;
+            }
+            tx.commit()?;
+        }
+        Ok(Self(Arc::new(Store {
+            db: Mutex::new(db),
+            name,
+            leases: Mutex::default(),
+            #[cfg(test)]
+            commit_fault: Mutex::default(),
+        })))
+    }
+
+    fn connection(&self) -> MutexGuard<'_, Connection> {
+        self.0
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lease(&self, run: Option<RunId>) -> Sql<Lease> {
+        if let Some(name) = &self.0.name {
+            let lock = run.map_or_else(
+                || format!("{name}-lck"),
+                |id| format!("{name}-{}.lck", id.get()),
+            );
+            return Ok(Arc::new(Some(claim(&lock)?)));
+        }
+        let mut leases = self
+            .0
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leases.retain(|_, lease| lease.strong_count() > 0);
+        if leases.contains_key(&run) {
+            return Err(Error::Busy(run).into());
+        }
+        let lease = Arc::new(None);
+        leases.insert(run, Arc::downgrade(&lease));
+        Ok(lease)
+    }
+
+    // Take write ownership before checking any precondition. Keep the lease
+    // (including a newly admitted writer) alive through COMMIT. Only a run
+    // known before the transaction is safe to report if COMMIT fails: SQLite
+    // can reuse a rolled-back insertion's row ID on the next admission.
+    fn write<T>(
+        &self,
+        known: Option<RunId>,
+        change: impl FnOnce(&Transaction<'_>) -> Sql<T>,
+    ) -> Result<T> {
+        operation(known, || {
+            let mut db = self.connection();
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let value = change(&tx)?;
+            #[cfg(test)]
+            let committed = match self
+                .0
+                .commit_fault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                Some(fault) => fault(tx),
+                None => tx.commit(),
+            };
+            #[cfg(not(test))]
+            let committed = tx.commit();
+            committed.map_err(|source| Error::CommitUnknown {
+                run: known,
+                source: Box::new(source),
+            })?;
+            Ok(value)
+        })
+    }
+
+    fn read<T>(
+        &self,
+        known: Option<RunId>,
+        query: impl FnOnce(&Connection) -> Sql<T>,
+    ) -> Result<T> {
+        operation(known, || {
+            if let Some(name) = &self.0.name {
+                let mut db = files::reader(name, false)?;
+                query(&*db.transaction()?)
+            } else {
+                query(&self.connection())
+            }
+        })
     }
 
     /// Try to copy committed WAL pages into the main database.
     ///
     /// # Errors
-    /// A busy or failed checkpoint leaves committed outcomes intact.
-    pub async fn checkpoint(&self) -> Result<()> {
-        self.call(|db| {
-            let (busy, total, copied): (i64, i64, i64) =
-                db.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+    /// [`Error::Busy`] leaves committed outcomes intact. Retry the checkpoint.
+    pub fn checkpoint(&self) -> Result<()> {
+        if self.0.name.is_none() {
+            return Ok(());
+        }
+        operation(None, || {
+            let db = self.connection();
+            let result: (i64, i64, i64) =
+                db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?;
-            if busy != 0 || copied != total {
-                return Err(Error::CheckpointBusy);
+            match result {
+                (0, 0, 0) => Ok(()),
+                (1, _, _) => Err(Error::Busy(None).into()),
+                _ => Err(Error::Corrupt(format!("unexpected checkpoint result {result:?}")).into()),
             }
-            Ok(())
         })
-        .await
     }
 }

@@ -160,6 +160,17 @@ jobs:
       - name: Test (concurrent via nextest)
         run: cargo nextest run --locked --workspace --all-features
 
+      - name: Test the standalone journal without SQLite
+        shell: bash
+        run: |
+          set -euo pipefail
+          deps="$(cargo tree --locked -p runvil-journal --no-default-features --edges normal,build --prefix none)"
+          if grep -E '^(rusqlite|libsqlite3-sys) ' <<< "$deps"; then
+            echo "runvil-journal must build without SQLite when default features are disabled"
+            exit 1
+          fi
+          cargo test --locked -p runvil-journal --no-default-features
+
       # No build or test step may write into the repository; catch a
       # regression here rather than in a diff.
       - name: Clean tree

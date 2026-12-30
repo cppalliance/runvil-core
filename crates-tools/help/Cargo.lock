@@ -1038,6 +1038,7 @@ dependencies = [
  "runvil-help-pages",
  "runvil-plugin",
  "runvil-plugin-sys",
+ "runvil-scheduler",
  "runvil-types",
  "serde_json",
  "tracing",
@@ -1596,13 +1597,6 @@ checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
-]
-
-[[package]]
-name = "journal-storage"
-version = "0.3.0"
-dependencies = [
- "rusqlite",
 ]
 
 [[package]]
@@ -2953,15 +2947,13 @@ dependencies = [
 name = "runvil-harness-journal"
 version = "0.3.0"
 dependencies = [
- "journal-storage",
  "runvil-context",
  "runvil-harness",
+ "runvil-journal",
  "runvil-types",
- "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.27",
- "tokio",
 ]
 
 [[package]]
@@ -2998,6 +2990,15 @@ dependencies = [
  "runvil-plugin",
  "runvil-types",
  "runvil-vfs",
+]
+
+[[package]]
+name = "runvil-journal"
+version = "0.3.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3088,6 +3089,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "runvil-scheduler"
+version = "0.3.0"
+dependencies = [
+ "futures-util",
 ]
 
 [[package]]

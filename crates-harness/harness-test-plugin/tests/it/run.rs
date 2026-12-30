@@ -23,7 +23,7 @@ use runvil_harness::harness::{
 };
 use runvil_harness::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
 use runvil_harness::{Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
-use runvil_types::{BoxFuture, Error};
+use runvil_types::Error;
 use serde_json::{Value, json};
 
 use crate::support::{already_loaded, copy_fixture, counter, remove, scratch};
@@ -869,12 +869,12 @@ struct CancelsAtFileEffect {
 }
 
 impl RunRecorder for CancelsAtFileEffect {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.records.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        if is_call_file_effect(&record) {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        if is_call_file_effect(record) {
             self.control
                 .get()
                 .expect("the run's control is set before the run starts")
@@ -883,11 +883,7 @@ impl RunRecorder for CancelsAtFileEffect {
         self.records.append(run, record)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.records.end_run(run, result)
     }
 }

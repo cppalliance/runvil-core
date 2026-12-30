@@ -17,7 +17,7 @@ use harness_runner::recorder::{
     make_recorder_error,
 };
 use runvil_context::InferenceResponse;
-use runvil_types::{BoxFuture, Error, ToolCall};
+use runvil_types::{Error, ToolCall};
 use serde_json::json;
 
 use super::{
@@ -508,26 +508,22 @@ struct CancelsAsItNotesAStop {
 }
 
 impl RunRecorder for CancelsAsItNotesAStop {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.records.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
+    fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {
         if let Some(control) = self.control.get() {
             control.cancel();
         }
         self.records.record_stop(run, stop)
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.records.end_run(run, result)
     }
 }
@@ -537,23 +533,19 @@ struct RefusesStops {
 }
 
 impl RunRecorder for RefusesStops {
-    fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
         self.records.begin_run(meta)
     }
 
-    fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
         self.records.append(run, record)
     }
 
-    fn record_stop(&self, _run: RunId, _stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { Err(make_recorder_error(io::Error::other("the note is refused"))) })
+    fn record_stop(&self, _run: RunId, _stop: StopAt) -> Result<(), Error> {
+        Err(make_recorder_error(io::Error::other("the note is refused")))
     }
 
-    fn end_run(
-        &self,
-        run: RunId,
-        result: Result<String, Error>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.records.end_run(run, result)
     }
 }

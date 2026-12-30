@@ -1,6 +1,7 @@
 //! Details supplement the Engine's compact record at the same sequence.
 //! The record is also the independent projection checked before replay.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ mod projection;
 mod tests;
 
 pub(crate) use projection::{matches_detail, matches_payload, semantic_detail};
+
+/// Validated answers, moved to the driver once at their recorded request.
+pub(crate) type Answers = HashMap<usize, EffectAnswer>;
 
 #[derive(Serialize)]
 struct Binding<'a> {

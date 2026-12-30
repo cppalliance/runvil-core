@@ -1,16 +1,22 @@
-//! SQLite persistence layer backed by `rusqlite` in WAL mode.
+//! Prompt codecs and the boundary between Harness and storage identities.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use runvil_harness::RunSeed;
 use runvil_harness::effect::EffectAnswer;
-use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
+use runvil_harness::harness::{Record, RecordKind, RunId, StopAt, StopCheck};
+use runvil_journal::{
+    AbandonGuard, ArchiveBatch, ArchiveInfo, ArchiveReader, ArchiveView, ArchiveWriter, Batch,
+    Entry, Error as BackendError, ForkJournal, Note, Origin, Position, SqliteJournal,
+};
 use runvil_types::Timestamp;
-use rusqlite::{Connection, OpenFlags, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::JournalError;
@@ -20,330 +26,15 @@ use crate::{answer, history_codec};
 
 mod archive;
 mod history;
-pub(crate) use history::{History, ReplayHistory, Snapshot};
-
-pub(crate) struct Db {
-    conn: Arc<Mutex<Connection>>,
-    // Drop the connection before its standalone-file guard.
-    target: DbTarget,
-}
-
-#[derive(Clone)]
-enum DbTarget {
-    Memory,
-    ReadOnly {
-        _standalone: Option<Arc<std::fs::File>>,
-    },
-    File(String),
-}
-
-pub(crate) struct RunRow {
-    pub(crate) id: i64,
-    pub(crate) launch: Launch,
-    pub(crate) started_at: Timestamp,
-    pub(crate) ended: bool,
-    pub(crate) paused_at_seq: Option<u64>,
-    seed: String,
-}
-
-impl RunRow {
-    pub(crate) fn seed(&self) -> Result<RunSeed, JournalError> {
-        serde_json::from_value::<RunSeed>(Value::String(self.seed.clone()))
-            .map_err(|error| JournalError::Corrupt(format!("expected a run seed: {error}")))
-    }
-}
+pub(crate) use history::{History, ReplayHistory};
 
 pub(crate) type Stored = crate::inspect::StoredRecord;
 
-impl Db {
-    pub(crate) fn open(path: &Path) -> Result<Db, JournalError> {
-        Self::open_inner(path, true)?.ok_or_else(|| {
-            JournalError::Corrupt("journal schema missing after creation".to_owned())
-        })
-    }
-
-    pub(crate) fn open_existing(path: &Path) -> Result<Option<Db>, JournalError> {
-        Self::open_inner(path, false)
-    }
-
-    fn open_inner(path: &Path, create_schema: bool) -> Result<Option<Db>, JournalError> {
-        let name = utf8(path)?.to_owned();
-        let memory = name == ":memory:";
-        let Some(conn) = open_connection(&name, create_schema)? else {
-            return Ok(None);
-        };
-        let target = if memory {
-            DbTarget::Memory
-        } else {
-            DbTarget::File(name)
-        };
-        Ok(Some(Db {
-            target,
-            conn: Arc::new(Mutex::new(conn)),
-        }))
-    }
-
-    pub(crate) fn connect(&self) -> Result<Db, JournalError> {
-        match &self.target {
-            DbTarget::Memory | DbTarget::ReadOnly { .. } => Ok(Db {
-                target: self.target.clone(),
-                conn: Arc::clone(&self.conn),
-            }),
-            DbTarget::File(name) => Self::open_existing(Path::new(name))?.ok_or_else(|| {
-                JournalError::Corrupt("journal schema missing on writer connection".to_owned())
-            }),
-        }
-    }
-
-    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn begin(
-        &mut self,
-        launch: &Launch,
-        seed: RunSeed,
-        started_at: Timestamp,
-        parent_run_id: Option<i64>,
-    ) -> Result<i64, JournalError> {
-        Self::insert_run(&self.lock_conn(), launch, seed, started_at, parent_run_id)
-    }
-
-    fn insert_run(
-        conn: &Connection,
-        launch: &Launch,
-        seed: RunSeed,
-        started_at: Timestamp,
-        parent_run_id: Option<i64>,
-    ) -> Result<i64, JournalError> {
-        conn.execute(
-            INSERT_RUN,
-            params![
-                launch.prompt.as_str(),
-                launch.args.as_str(),
-                launch.model.as_deref(),
-                seed.to_string(),
-                started_at.unix_millis(),
-                parent_run_id,
-                now_ms(),
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
-    }
-
-    pub(crate) fn append(
-        &mut self,
-        run: i64,
-        seq: u64,
-        record: &Record,
-        answer: Option<&Value>,
-    ) -> Result<(), JournalError> {
-        let payload =
-            if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
-                serde_json::to_string(&chat_success_marker())?
-            } else {
-                serde_json::to_string(&record.payload)?
-            };
-        let answer = answer.map(serde_json::to_string).transpose()?;
-        let conn = self.lock_conn();
-        let inserted = conn.execute(
-            INSERT_RECORD,
-            params![
-                run,
-                signed(seq),
-                record.task_id.as_str(),
-                i64::from(record.task_seq),
-                record.kind.as_str(),
-                record.effect_id.map(signed),
-                payload,
-                answer,
-            ],
-        )?;
-        if inserted == 0 {
-            return Err(JournalError::RunEnded(run));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn end(
-        &mut self,
-        run: i64,
-        status: &str,
-        result: &str,
-        paused_at_seq: Option<u64>,
-    ) -> Result<(), JournalError> {
-        let cutoff = paused_at_seq
-            .map(usize::try_from)
-            .transpose()
-            .map_err(|_| JournalError::Corrupt(format!("invalid pause position for run {run}")))?;
-        self.end_archive(run, status, result, cutoff, &[], None)
-    }
-
-    pub(crate) fn stop(&mut self, run: i64, stop: StopAt) -> Result<(), JournalError> {
-        let conn = self.lock_conn();
-        let inserted = conn.execute(
-            INSERT_STOP,
-            params![
-                run,
-                signed(stop.after),
-                i64::from(stop.check),
-                stop.at.as_str(),
-                i64::from(stop.reached),
-            ],
-        )?;
-        if inserted == 0 {
-            return Err(JournalError::RunEnded(run));
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stops(&self, run: i64) -> Result<Vec<StopAt>, JournalError> {
-        Ok(self.replay_history(run)?.stops)
-    }
-
-    pub(crate) fn publish_fork(&self, run: i64, count: u64) -> Result<(), JournalError> {
-        // The parent link alone identifies a fork attempt. Only this commit
-        // makes the entire validated prefix visible to other connections.
-        let updated = self.lock_conn().execute(
-            "UPDATE runs SET replayed_records = ?2
-             WHERE run_id = ?1 AND ended_at IS NULL AND parent_run_id IS NOT NULL
-             AND replayed_records = 0 AND ?2 > 0
-             AND ?2 = (SELECT json_extract(metadata, '$.actual_cutoff')
-                       FROM run_manifests WHERE run_id = ?1)",
-            params![run, signed(count)],
-        )?;
-        if updated != 1 {
-            return Err(JournalError::Changed(run));
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn count(&mut self, run: i64) -> Result<(usize, usize), JournalError> {
-        let (records, stops) = history_counts(&self.lock_conn(), run)?;
-        let size = |found| {
-            usize::try_from(found)
-                .map_err(|_| JournalError::Corrupt(format!("expected a row count, found {found}")))
-        };
-        Ok((size(records)?, size(stops)?))
-    }
-
-    pub(crate) fn unfinished(&self) -> Result<Vec<RunRow>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare("SELECT run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq FROM runs WHERE ended_at IS NULL ORDER BY run_id")?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(run_row(row)?);
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn latest(&mut self) -> Result<Option<RunRow>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_LATEST_RUN)?;
-        let mut rows = stmt.query([])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(run_row(row)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) fn run(&mut self, run: i64) -> Result<RunRow, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_RUN)?;
-        let mut rows = stmt.query(params![run])?;
-        match rows.next()? {
-            Some(row) => run_row(row),
-            None => Err(JournalError::UnknownRun(run)),
-        }
-    }
-
-    pub(crate) fn list_runs(&mut self) -> Result<Vec<RunInfo>, JournalError> {
-        let conn = self.lock_conn();
-        let mut stmt = conn.prepare(SELECT_ALL_RUNS_INFO)?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(run_info_row(row)?);
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn run_info(&mut self, run: i64) -> Result<RunInfo, JournalError> {
-        run_info(&self.lock_conn(), run)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn records(&self, run: i64) -> Result<Vec<Stored>, JournalError> {
-        Ok(self.read_report(run, None, false, false)?.records)
-    }
-
-    pub(crate) fn first_event(
-        &mut self,
-        run: i64,
-        task_id: &str,
-        kind: &str,
-    ) -> Result<Option<Value>, JournalError> {
-        self.find_event(run, task_id, kind, |event| Some(event.clone()))
-    }
-
-    pub(crate) fn find_event<T>(
-        &mut self,
-        run: i64,
-        task_id: &str,
-        kind: &str,
-        pick: impl FnMut(&Value) -> Option<T>,
-    ) -> Result<Option<T>, JournalError> {
-        let mut conn = self.lock_conn();
-        let tx = conn.transaction()?;
-        match History::new(&tx, run, None) {
-            Err(JournalError::UnknownRun(id)) if id == run => Ok(None),
-            other => other?.find_event(task_id, kind, pick),
-        }
-    }
-}
-
-fn run_info(conn: &Connection, run: i64) -> Result<RunInfo, JournalError> {
-    let mut stmt = conn.prepare_cached(SELECT_ONE_RUN_INFO)?;
-    let mut rows = stmt.query([run])?;
-    run_info_row(rows.next()?.ok_or(JournalError::UnknownRun(run))?)
-}
-
-fn stop_row(row: &Row<'_>) -> Result<StopAt, JournalError> {
-    let place = row
-        .get::<_, String>(2)
-        .map_err(|error| corrupt_stop("place", &error))?;
-    let at = StopCheck::parse(&place).ok_or_else(|| {
-        JournalError::Corrupt(format!(
-            "expected a stop's check, before_step, after_step, or waiting, found {place:?}"
-        ))
-    })?;
-    let position = row
-        .get::<_, i64>(0)
-        .map_err(|error| corrupt_stop("position", &error))?;
-    let check = narrow(
-        row.get::<_, i64>(1)
-            .map_err(|error| corrupt_stop("ordinal", &error))?,
-        "check",
-    )?;
-    if position < 0 || check == 0 {
-        return Err(JournalError::Corrupt(format!(
-            "expected a stop after record 0 or later at check 1 or later, found record {position} and check {check}"
-        )));
-    }
-    Ok(StopAt {
-        after: unsigned(position),
-        check,
-        at,
-        reached: narrow(
-            row.get::<_, i64>(3)
-                .map_err(|error| corrupt_stop("dropped", &error))?,
-            "dropped count",
-        )?,
-    })
+#[derive(Clone)]
+pub(crate) enum Db {
+    Sqlite(SqliteJournal),
+    Backend(Arc<dyn ForkJournal>),
+    Reader(Arc<dyn ArchiveReader>),
 }
 
 impl fmt::Debug for Db {
@@ -352,344 +43,240 @@ impl fmt::Debug for Db {
     }
 }
 
-pub(crate) fn utf8(path: &Path) -> Result<&str, JournalError> {
-    path.to_str().ok_or_else(|| JournalError::Io {
-        context: format!("open {}", path.display()),
-        source: io::Error::new(io::ErrorKind::InvalidInput, "journal path must be utf-8"),
-    })
-}
+impl Db {
+    pub(crate) fn from_backend(backend: Arc<dyn ForkJournal>) -> Self {
+        Self::Backend(backend)
+    }
 
-fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>, JournalError> {
-    let memory = name == ":memory:";
-    let mut conn = if memory {
-        let conn = Connection::open_in_memory()?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn
-    } else {
-        open_file_connection(name, create_schema)?
-    };
-    // Guard before any SQL, including pragmas that can open the WAL.
-    // On Windows the reader's sharing mode already excludes writable opens.
-    #[cfg(not(windows))]
-    let _opening = archive::guard_writer_open(name, memory)?;
-    let present = validate_schema(&conn.transaction()?)?;
-    if !present && !create_schema {
-        return Ok(None);
+    pub(crate) fn from_reader(reader: Arc<dyn ArchiveReader>) -> Self {
+        Self::Reader(reader)
     }
-    if memory {
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    } else {
-        journal_storage::configure_writer(&conn)?;
+
+    pub(crate) fn open(path: &Path) -> Result<Self, JournalError> {
+        Ok(Self::Sqlite(if path == Path::new(":memory:") {
+            SqliteJournal::memory()?
+        } else {
+            SqliteJournal::open_or_create(path)?
+        }))
     }
-    if !present {
-        let tx = journal_storage::write(&mut conn)?;
-        // Another opener may have initialized the file while we waited.
-        if !validate_schema(&tx)? {
-            tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(archive::SCHEMA)?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", USER_VERSION)?;
+
+    #[cfg(test)]
+    pub(crate) fn memory() -> Self {
+        Self::open(Path::new(":memory:")).unwrap()
+    }
+
+    pub(crate) fn open_existing(path: &Path) -> Result<Option<Self>, JournalError> {
+        if !present(path)? {
+            return Ok(None);
         }
-        tx.commit()?;
+        Ok(Some(Self::Sqlite(SqliteJournal::open_existing(path)?)))
     }
-    Ok(Some(conn))
-}
 
-fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalError> {
-    let flags = if create {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    let conn = Connection::open_with_flags(name, flags)?;
-    // SQLite may retry a refused read-write open in read-only mode.
-    if conn.is_readonly(rusqlite::MAIN_DB)? {
-        return Err(JournalError::Io {
-            context: "open writable journal".to_owned(),
-            source: io::Error::from(io::ErrorKind::PermissionDenied),
-        });
+    pub(crate) fn open_read_only(path: &Path) -> Result<Option<Self>, JournalError> {
+        if !present(path)? {
+            return Ok(None);
+        }
+        Ok(Some(Self::Reader(Arc::new(SqliteJournal::open_read_only(
+            path,
+        )?))))
     }
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    Ok(conn)
-}
 
-const APPLICATION_ID: i32 = 0x5256_484A;
-const USER_VERSION: i32 = 2;
-
-const SCHEMA: &str = "
-CREATE TABLE runs (
-    run_id           INTEGER PRIMARY KEY,
-    prompt           TEXT    NOT NULL,
-    args             TEXT    NOT NULL,
-    model            TEXT,
-    seed             TEXT    NOT NULL,
-    started_at       INTEGER NOT NULL,
-    wall_started_at  INTEGER NOT NULL,
-    ended_at         INTEGER,
-    status           TEXT    CHECK (status IN ('completed', 'failed', 'canceled', 'paused')),
-    result           TEXT,
-    parent_run_id    INTEGER REFERENCES runs (run_id),
-    replayed_records INTEGER NOT NULL DEFAULT 0,
-    paused_at_seq    INTEGER
-);
-
-CREATE TABLE records (
-    run_id    INTEGER NOT NULL REFERENCES runs (run_id),
-    seq       INTEGER NOT NULL,
-    task_id   TEXT    NOT NULL,
-    task_seq  INTEGER NOT NULL,
-    kind      TEXT    NOT NULL CHECK (kind IN ('effect', 'answer', 'event')),
-    effect_id INTEGER,
-    payload   TEXT    NOT NULL,
-    answer    TEXT,
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE stops (
-    run_id   INTEGER NOT NULL REFERENCES runs (run_id),
-    position INTEGER NOT NULL,
-    ordinal  INTEGER NOT NULL,
-    place    TEXT    NOT NULL,
-    dropped  INTEGER NOT NULL,
-    PRIMARY KEY (run_id, position, ordinal)
-);
-";
-
-// Check the header and schema in one snapshot before enabling WAL. Only an
-// empty, unmarked database is eligible for initialization.
-fn validate_schema(tx: &Transaction<'_>) -> Result<bool, JournalError> {
-    let app: i32 = tx.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-    let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if app == 0
-        && version == 0
-        && tx.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?
-    {
-        return Ok(false);
+    fn reader(&self) -> &dyn ArchiveReader {
+        match self {
+            Self::Sqlite(db) => db,
+            Self::Backend(db) => db.as_ref(),
+            Self::Reader(db) => db.as_ref(),
+        }
     }
-    if app != APPLICATION_ID || version != USER_VERSION {
-        return Err(JournalError::Corrupt(format!(
-            "expected Harness journal application_id {APPLICATION_ID:#010X}, user_version {USER_VERSION}; found application_id {app:#010X}, user_version {version}"
-        )));
+
+    pub(crate) fn require_writer(&self) -> Result<&dyn ForkJournal, JournalError> {
+        match self {
+            Self::Sqlite(db) => Ok(db),
+            Self::Backend(db) => Ok(db.as_ref()),
+            Self::Reader(_) => Err(JournalError::Io {
+                context: "journal opened read-only".into(),
+                source: io::ErrorKind::PermissionDenied.into(),
+            }),
+        }
     }
-    let required = [
-        (
-            "runs",
-            "run_id prompt args model seed started_at wall_started_at ended_at status result parent_run_id replayed_records paused_at_seq",
-        ),
-        (
-            "records",
-            "run_id seq task_id task_seq kind effect_id payload answer",
-        ),
-        ("stops", "run_id position ordinal place dropped"),
-        ("run_manifests", "run_id metadata source_count"),
-        ("run_sources", "run_id name source"),
-        (
-            "run_snapshots",
-            "run_id unread failure vfs_unavailable file_count record_count stop_count",
-        ),
-        ("run_outputs", "run_id chain path contents"),
-    ];
-    let (tables, views): (i64, i64) = tx.query_row(
-        "SELECT count(*) FILTER (WHERE type = 'table'), count(*) FILTER (WHERE type = 'view') \
-         FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if usize::try_from(tables) != Ok(required.len()) || views != 0 {
-        return Err(JournalError::Corrupt(format!(
-            "expected {} journal tables and 0 views, found {tables} tables and {views} views",
-            required.len()
-        )));
+
+    pub(crate) fn checkpoint(&self) -> Result<bool, JournalError> {
+        self.require_writer()?;
+        let Self::Sqlite(db) = self else {
+            return Ok(true);
+        };
+        match db.checkpoint() {
+            Ok(()) => Ok(true),
+            Err(BackendError::Busy(_)) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
-    let mut columns = tx.prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")?;
-    for (table, expected) in required {
-        let found = columns
-            .query_map([table], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if found.len() != expected.split_whitespace().count()
-            || expected
-                .split_whitespace()
-                .any(|name| !found.iter().any(|field| field == name))
+
+    pub(crate) fn list_runs(&self) -> Result<Vec<RunInfo>, JournalError> {
+        self.reader().runs()?.iter().map(run_info).collect()
+    }
+
+    pub(crate) fn view(&self, run: i64) -> Result<Box<dyn ArchiveView + '_>, JournalError> {
+        let id = storage_id(run)?;
+        let view = self.reader().archive(id)?;
+        let info = view.info();
+        let head = view.head();
+        if info.id != id
+            || head.id != id
+            || head.end != info.end
+            || head.terminal.is_some() != info.finished
         {
             return Err(JournalError::Corrupt(format!(
-                "expected {table} columns {expected}, found {}",
-                found.join(" ")
+                "inconsistent snapshot for run {run}"
             )));
         }
+        Ok(view)
     }
-    Ok(true)
-}
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-const INSERT_STOP: &str = "INSERT INTO stops \
-    (run_id, position, ordinal, place, dropped) \
-    SELECT ?1, ?2, ?3, ?4, ?5 \
-    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
-
-const INSERT_RUN: &str = "INSERT INTO runs \
-    (prompt, args, model, seed, started_at, parent_run_id, wall_started_at) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-
-const INSERT_RECORD: &str = "INSERT INTO records \
-    (run_id, seq, task_id, task_seq, kind, effect_id, payload, answer) \
-    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
-    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
-
-const UPDATE_RUN_ENDED: &str = "UPDATE runs SET \
-    ended_at = ?2, status = ?3, result = ?4, paused_at_seq = ?5 \
-    WHERE run_id = ?1 AND ended_at IS NULL";
-
-const SELECT_LATEST_RUN: &str = "SELECT \
-    run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
-    FROM runs ORDER BY run_id DESC LIMIT 1";
-
-const SELECT_RUN: &str = "SELECT \
-    run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
-    FROM runs WHERE run_id = ?1";
-
-// The first local row starts at the inherited length. A running child
-// with no local rows can therefore already have a complete history.
-macro_rules! run_info_sql {
-    ($clause:literal) => {
-        concat!(
-            "SELECT r.*, coalesce(s.record_count,
-                 (SELECT max(seq) + 1 FROM records WHERE run_id = r.run_id),
-                 r.replayed_records) AS record_count
-                 FROM runs r LEFT JOIN run_snapshots s ON s.run_id = r.run_id ",
-            $clause
-        )
-    };
-}
-const SELECT_ALL_RUNS_INFO: &str = run_info_sql!("ORDER BY r.run_id");
-const SELECT_ONE_RUN_INFO: &str = run_info_sql!("WHERE r.run_id = ?1");
-
-#[cfg(test)]
-fn history_counts(conn: &Connection, run: i64) -> Result<(i64, i64), JournalError> {
-    Ok(conn.query_row(
-        "SELECT (SELECT count(*) FROM records WHERE run_id = ?1), \
-                (SELECT count(*) FROM stops WHERE run_id = ?1)",
-        [run],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?)
-}
-
-// Store the ordered response once. Detailed reads ask the Engine for its summary.
-fn chat_success_marker() -> Value {
-    json!({"Chat":{"Ok":null}})
-}
-
-fn checked_chat_payload(
-    marker: &Value,
-    detail: Option<&Value>,
-    seq: usize,
-) -> Result<Value, JournalError> {
-    let corrupt = || JournalError::Corrupt(format!("inconsistent model answer at record {seq}"));
-    if marker != &chat_success_marker() {
-        return Err(corrupt());
+    pub(crate) fn run_info(&self, run: i64) -> Result<RunInfo, JournalError> {
+        run_info(self.view(run)?.info())
     }
-    let saved = history_codec::semantic_detail(detail.ok_or_else(corrupt)?);
-    match answer::chat(&saved) {
-        Ok(answer @ EffectAnswer::Chat(Ok(_))) => Ok(answer.record()),
-        _ => Err(corrupt()),
+
+    pub(crate) fn find_event<T>(
+        &self,
+        run: i64,
+        task: &str,
+        kind: &str,
+        mut pick: impl FnMut(&Value) -> Option<T>,
+    ) -> Result<Option<T>, JournalError> {
+        let mut view = match self.view(run) {
+            Err(JournalError::UnknownRun(_)) => return Ok(None),
+            other => other?,
+        };
+        // Published entries are immutable. Fix the end once, then release
+        // the read snapshot before calling Host code, even on a live run.
+        let end = view.head().end.0;
+        let mut start = 0;
+        while start < end {
+            let entries = history::search_page(view.as_ref(), start, end)?;
+            start += entries.len() as u64;
+            let mut pinned = Some(view);
+            for item in entries {
+                if item.kind != RecordKind::Event.as_str() {
+                    continue;
+                }
+                let body: Body = serde_json::from_str(&item.body)?;
+                if body.task_id == task && body.payload["kind"] == kind {
+                    drop(pinned.take());
+                    if let Some(value) = pick(&body.payload) {
+                        return Ok(Some(value));
+                    }
+                }
+            }
+            if start == end {
+                break;
+            }
+            view = match pinned {
+                Some(view) => view,
+                None => self.view(run)?,
+            };
+        }
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn records(&self, run: i64) -> Result<Vec<Stored>, JournalError> {
+        Ok(self.read_report(run, None, false, false)?.records)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stops(&self, run: i64) -> Result<Vec<StopAt>, JournalError> {
+        let view = self.view(run)?;
+        History::new(view.as_ref()).stops(view.head().end.0 + 1)
     }
 }
 
-fn record_row(row: &Row<'_>, index: usize) -> Result<Record, JournalError> {
-    let seq = row.get::<_, i64>(6)?;
-    if usize::try_from(seq).ok() != Some(index) {
+fn storage_id(run: i64) -> Result<runvil_journal::RunId, JournalError> {
+    run.try_into().map_err(|_| JournalError::UnknownRun(run))
+}
+
+fn present(path: &Path) -> Result<bool, JournalError> {
+    if path == Path::new(":memory:") {
+        return Ok(false);
+    }
+    match path.metadata() {
+        Ok(meta) if meta.is_file() => Ok(meta.len() != 0),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a journal file").into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// The input doubles as the initial listing. Keep wall time separate from
+// the seed and logical clock used to reproduce the parent's execution.
+#[derive(Serialize, Deserialize)]
+struct Summary {
+    launch: Launch,
+    seed: RunSeed,
+    logical_start: i64,
+    wall_start: i64,
+    parent: Option<runvil_journal::RunId>,
+    outcome: Option<Outcome>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Outcome {
+    status: String,
+    result: String,
+    ended_at: i64,
+    paused_at_seq: Option<u64>,
+    abandoned: bool,
+}
+
+pub(crate) struct RunRow {
+    pub(crate) id: i64,
+    pub(crate) started_at: Timestamp,
+    pub(crate) paused_at_seq: Option<u64>,
+    pub(crate) seed: RunSeed,
+}
+
+fn run_info(info: &ArchiveInfo) -> Result<RunInfo, JournalError> {
+    Ok(run_metadata(info)?.0)
+}
+
+fn run_metadata(info: &ArchiveInfo) -> Result<(RunInfo, RunRow), JournalError> {
+    let saved: Summary = serde_json::from_str(&info.summary)?;
+    let outcome = saved.outcome.as_ref();
+    let status = RunStatus::from_db(outcome.map(|value| value.status.as_str()));
+    if info.finished != outcome.is_some()
+        || info.finished == (status == RunStatus::Running)
+        || info
+            .parent
+            .as_ref()
+            .is_some_and(|p| Some(p.parent) != saved.parent || p.end > info.end)
+    {
         return Err(JournalError::Corrupt(format!(
-            "expected the records' seq to count from 0 without a gap, found {seq} at record {index}"
+            "inconsistent summary for run {}",
+            info.id.get()
         )));
     }
-    let kind_str = row.get::<_, String>(2)?;
-    let kind = RecordKind::parse(&kind_str).ok_or_else(|| {
-        JournalError::Corrupt(format!(
-            "expected kind effect, answer, or event, found {kind_str:?}"
-        ))
-    })?;
-    let task_seq = row.get::<_, i64>(1)?;
-    let task_seq = u32::try_from(task_seq).map_err(|_| {
-        JournalError::Corrupt(format!("expected task_seq to fit u32, found {task_seq}"))
-    })?;
-    Ok(Record {
-        task_id: row.get(0)?,
-        task_seq,
-        kind,
-        effect_id: row.get::<_, Option<i64>>(3)?.map(unsigned),
-        payload: serde_json::from_str::<Value>(&row.get::<_, String>(4)?)?,
-    })
-}
-
-fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
-    Ok(RunRow {
-        id: row.get::<_, i64>(0)?,
-        launch: Launch {
-            prompt: row.get::<_, String>(1)?,
-            args: row.get::<_, String>(2)?,
-            model: row.get::<_, Option<String>>(3)?,
+    let row = RunRow {
+        id: info.id.get(),
+        started_at: Timestamp::from_unix_millis(saved.logical_start),
+        paused_at_seq: outcome.and_then(|outcome| outcome.paused_at_seq),
+        seed: saved.seed,
+    };
+    Ok((
+        RunInfo {
+            id: RunId::from_raw(info.id.get()),
+            launch: saved.launch,
+            started_at: Timestamp::from_unix_millis(saved.wall_start),
+            ended_at: outcome.map(|x| Timestamp::from_unix_millis(x.ended_at)),
+            status,
+            paused_at_seq: row.paused_at_seq,
+            result: saved.outcome.map(|x| x.result),
+            parent_run_id: saved.parent.map(|parent| RunId::from_raw(parent.get())),
+            replayed_records: info.parent.as_ref().map_or(0, |parent| parent.end.0),
+            record_count: usize::try_from(info.end.0)
+                .map_err(|_| JournalError::Corrupt("record count exceeds address space".into()))?,
         },
-        started_at: Timestamp::from_unix_millis(row.get::<_, i64>(4)?),
-        ended: row.get::<_, Option<i64>>(5)?.is_some(),
-        seed: row.get::<_, String>(6)?,
-        paused_at_seq: row.get::<_, Option<i64>>(7)?.map(unsigned),
-    })
-}
-
-fn run_info_row(row: &Row<'_>) -> Result<RunInfo, JournalError> {
-    let record_count = row.get::<_, i64>("record_count")?;
-    let record_count = usize::try_from(record_count).map_err(|_| {
-        JournalError::Corrupt(format!("expected record count, found {record_count}"))
-    })?;
-    let status_text = row.get::<_, Option<String>>("status")?;
-    Ok(RunInfo {
-        id: runvil_harness::harness::RunId::from_raw(row.get("run_id")?),
-        launch: Launch {
-            prompt: row.get("prompt")?,
-            args: row.get("args")?,
-            model: row.get("model")?,
-        },
-        started_at: Timestamp::from_unix_millis(row.get("wall_started_at")?),
-        ended_at: row
-            .get::<_, Option<i64>>("ended_at")?
-            .map(Timestamp::from_unix_millis),
-        status: RunStatus::from_db(status_text.as_deref()),
-        result: row.get("result")?,
-        parent_run_id: row
-            .get::<_, Option<i64>>("parent_run_id")?
-            .map(runvil_harness::harness::RunId::from_raw),
-        replayed_records: unsigned(row.get("replayed_records")?),
-        paused_at_seq: row.get::<_, Option<i64>>("paused_at_seq")?.map(unsigned),
-        record_count,
-    })
-}
-
-fn corrupt_stop(column: &str, error: &rusqlite::Error) -> JournalError {
-    JournalError::Corrupt(format!(
-        "expected the {column} of a stop as stored, found a value of another type: {error}"
+        row,
     ))
-}
-
-fn narrow(value: i64, what: &str) -> Result<u32, JournalError> {
-    u32::try_from(value).map_err(|_| {
-        JournalError::Corrupt(format!(
-            "expected a stop's {what} to fit u32, found {value}"
-        ))
-    })
-}
-
-const fn signed(value: u64) -> i64 {
-    i64::from_le_bytes(value.to_le_bytes())
-}
-
-const fn unsigned(value: i64) -> u64 {
-    u64::from_le_bytes(value.to_le_bytes())
 }
 
 fn now_ms() -> i64 {
@@ -700,6 +287,262 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Deserialize)]
+struct Body {
+    task_id: String,
+    task_seq: u32,
+    effect_id: Option<u64>,
+    payload: Value,
+    answer: Option<Value>,
+}
+
+fn encode(record: &Record, answer: Option<&Value>) -> Result<Entry, JournalError> {
+    #[derive(Serialize)]
+    struct Borrowed<'a> {
+        task_id: &'a str,
+        task_seq: u32,
+        effect_id: Option<u64>,
+        payload: &'a Value,
+        answer: Option<&'a Value>,
+    }
+    // Keep ordered model output once, deriving the compact summary on read.
+    let marker;
+    let payload =
+        if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
+            marker = json!({"Chat":{"Ok":null}});
+            &marker
+        } else {
+            &record.payload
+        };
+    Ok(Entry {
+        kind: record.kind.as_str().to_owned(),
+        body: serde_json::to_string(&Borrowed {
+            task_id: &record.task_id,
+            task_seq: record.task_seq,
+            effect_id: record.effect_id,
+            payload,
+            answer,
+        })?,
+    })
+}
+
+fn decode(entry: &Entry, index: usize) -> Result<Stored, JournalError> {
+    Ok(decode_row(entry, index)?.0)
+}
+
+fn decode_row(entry: &Entry, index: usize) -> Result<(Stored, Option<EffectAnswer>), JournalError> {
+    let kind = RecordKind::parse(&entry.kind).ok_or_else(|| {
+        JournalError::Corrupt(format!(
+            "unexpected kind {:?} at record {index}",
+            entry.kind
+        ))
+    })?;
+    let Body {
+        task_id,
+        task_seq,
+        effect_id,
+        mut payload,
+        answer,
+    } = serde_json::from_str(&entry.body)?;
+    let mut decoded = None;
+    if kind == RecordKind::Answer && payload.pointer("/Chat/Ok").is_some() {
+        let invalid =
+            || JournalError::Corrupt(format!("inconsistent model answer at record {index}"));
+        if payload != json!({"Chat":{"Ok":null}}) {
+            return Err(invalid());
+        }
+        let detail = history_codec::semantic_detail(answer.as_ref().ok_or_else(invalid)?);
+        let Ok(chat @ EffectAnswer::Chat(Ok(_))) = answer::chat(&detail) else {
+            return Err(invalid());
+        };
+        payload = chat.record();
+        decoded = Some(chat);
+    }
+    Ok((
+        Stored {
+            record: Record {
+                task_id,
+                task_seq,
+                effect_id,
+                kind,
+                payload,
+            },
+            answer,
+        },
+        decoded,
+    ))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stop {
+    check: u32,
+    at: String,
+    reached: u32,
+}
+
+fn decode_stop(note: &Note) -> Result<StopAt, JournalError> {
+    let invalid = || {
+        JournalError::Corrupt(format!(
+            "invalid stop {} after record {}",
+            note.ordinal, note.at.0
+        ))
+    };
+    let stop: Stop = serde_json::from_str(&note.body).map_err(|_| invalid())?;
+    if stop.check == 0 {
+        return Err(invalid());
+    }
+    Ok(StopAt {
+        after: note.at.0,
+        check: stop.check,
+        at: StopCheck::parse(&stop.at).ok_or_else(invalid)?,
+        reached: stop.reached,
+    })
+}
+
+pub(crate) struct DbWriter {
+    #[cfg(test)]
+    db: Db,
+    writer: Box<dyn ArchiveWriter>,
+    end: Position,
+    selected: Option<Position>,
+    summary: Summary,
+    source_count: usize,
+    outputs: OutputLog,
+}
+
+// Retain the ordered file subset, not a second run history. A breakpoint
+// may exclude the last committed mutation, and a failed finish can retry.
+#[derive(Default)]
+struct OutputLog {
+    records: Vec<(u64, Record)>,
+    pending: HashSet<Option<u64>>,
+}
+
+impl OutputLog {
+    fn observe(&mut self, seq: u64, record: Cow<'_, Record>) {
+        let file = record.payload.get("Vfs").is_some();
+        match record.kind {
+            RecordKind::Effect if file => {
+                self.pending.insert(record.effect_id);
+            }
+            RecordKind::Answer
+                if self.pending.remove(&record.effect_id)
+                    || file
+                    || record.payload.get("VfsReceipt").is_some() => {}
+            _ => return,
+        }
+        self.records.push((seq, record.into_owned()));
+    }
+}
+
+impl DbWriter {
+    pub(crate) fn id(&self) -> i64 {
+        self.writer.id().get()
+    }
+
+    fn commit(&mut self, batch: &ArchiveBatch) -> Result<(), JournalError> {
+        let expected = self.end.0 + batch.changes.entries.len() as u64;
+        let end = self.writer.commit(batch)?;
+        if end.0 != expected {
+            return Err(JournalError::Corrupt(format!(
+                "expected record {expected}, found {}",
+                end.0
+            )));
+        }
+        self.end = end;
+        Ok(())
+    }
+
+    pub(crate) fn publish_verified(&mut self, records: Vec<Stored>) -> Result<(), JournalError> {
+        let count = records.len() as u64;
+        if self.selected != Some(Position(count)) {
+            return Err(JournalError::Changed(self.id()));
+        }
+        let end = self.writer.publish_prefix()?;
+        if end.0 != count {
+            return Err(JournalError::Changed(self.id()));
+        }
+        self.selected = None;
+        self.end = end;
+        for (seq, row) in (0..).zip(records) {
+            self.outputs.observe(seq, Cow::Owned(row.record));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn publish_fork(&mut self, count: u64) -> Result<(), JournalError> {
+        let parent = self
+            .summary
+            .parent
+            .ok_or(JournalError::Changed(self.id()))?;
+        let records = {
+            let view = self.db.view(parent.get())?;
+            History::new(view.as_ref()).records(usize::try_from(count).unwrap())?
+        };
+        self.publish_verified(records)
+    }
+
+    pub(crate) fn append(
+        &mut self,
+        seq: u64,
+        record: &Record,
+        answer: Option<&Value>,
+    ) -> Result<(), JournalError> {
+        self.append_entries(seq, vec![encode(record, answer)?])?;
+        self.outputs.observe(seq, Cow::Borrowed(record));
+        Ok(())
+    }
+
+    // Only effects and answers contribute to the file projection.
+    pub(crate) fn append_events<'a>(
+        &mut self,
+        seq: u64,
+        records: impl Iterator<Item = &'a Record>,
+    ) -> Result<(), JournalError> {
+        let entries = records
+            .map(|row| encode(row, None))
+            .collect::<Result<_, _>>()?;
+        self.append_entries(seq, entries)
+    }
+
+    fn append_entries(&mut self, seq: u64, entries: Vec<Entry>) -> Result<(), JournalError> {
+        if seq != self.end.0 {
+            return Err(JournalError::Corrupt(format!(
+                "expected record {}, found {seq}",
+                self.end.0
+            )));
+        }
+        self.commit(&ArchiveBatch {
+            changes: Batch {
+                entries,
+                ..Batch::default()
+            },
+            ..ArchiveBatch::default()
+        })
+    }
+
+    pub(crate) fn stop(&mut self, stop: StopAt) -> Result<(), JournalError> {
+        if stop.after != self.end.0 || stop.check == 0 {
+            return Err(JournalError::Corrupt(format!(
+                "invalid stop at record {}",
+                stop.after
+            )));
+        }
+        self.commit(&ArchiveBatch {
+            notes: vec![serde_json::to_string(&Stop {
+                check: stop.check,
+                at: stop.at.as_str().to_owned(),
+                reached: stop.reached,
+            })?],
+            ..ArchiveBatch::default()
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "db-tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fork_tests;

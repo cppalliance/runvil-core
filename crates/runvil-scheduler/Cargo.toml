@@ -1,5 +1,5 @@
 [package]
-name = "journal-storage"
+name = "runvil-scheduler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-rusqlite.workspace = true
+futures-util.workspace = true
 
 [lints]
 workspace = true

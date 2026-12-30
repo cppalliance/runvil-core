@@ -1,107 +1,115 @@
-//! Durable ordered Host facts. See the crate README for recovery and retry semantics.
-//!
-//! ## Invariants
-//! A submission owns one run. An open run excludes other runs in its stream.
-//! A lease outlives all queued work. SQLite commits are the publication boundary.
-//! The Host controls effects, encoding, disclosure and reconciliation.
-
-mod database;
-#[cfg(test)]
-mod durability;
-mod read;
-mod write;
+//! Synchronous, ordered Host storage. Release snapshots before replay,
+//! callbacks or external work. The Host owns execution and reconciliation.
 
 use serde::{Deserialize, Serialize};
-use std::{num::NonZeroI64, str::FromStr};
+use std::{num::NonZeroI64, ops::Range};
 
-pub use database::{Journal, Reader};
-pub use write::{Begin, Writer};
+/// Result of a journal operation.
+pub type Result<T> = std::result::Result<T, Error>;
 
-/// Journal operation failure. After ambiguous I/O, look up the submission or
-/// receipt before continuing. A storage retry never authorizes a Plugin call.
+/// A rejection publishes nothing. For [`Error::CommitUnknown`], stop dispatch,
+/// drop the writer and reconcile under ownership before continuing.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Database operation or persisted value decoding failed.
-    #[error("journal database: {0}")]
-    Database(#[from] rusqlite::Error),
-    /// A file or writer lease was inaccessible.
-    #[error("journal file: {0}")]
-    File(#[from] std::io::Error),
-    /// A blocking task failed. Check durable state before retrying.
-    #[error("journal worker: {0}")]
-    Worker(#[from] tokio::task::JoinError),
-    /// Unsupported schema or inconsistent stored data.
-    #[error("invalid Host journal: {0}")]
-    Corrupt(&'static str),
-    /// Caller supplied a blank identity.
-    #[error("expected nonblank journal identity")]
-    InvalidId,
+    /// A run lease, archive lease or checkpoint is busy.
+    #[error("journal busy (run: {0:?})")]
+    Busy(Option<RunId>),
     /// Reused submission or batch with different content.
     #[error("conflicting retry for run {0:?}")]
     Conflict(RunId),
-    /// A different submission must wait for this run to finish.
+    /// This run blocks a new submission, root archive or unambiguous abandonment.
     #[error("unfinished run {0:?}")]
     Unfinished(RunId),
-    /// The run already has a writer.
-    #[error("writer busy for run {0:?}")]
-    Busy(RunId),
     /// Resume or append attempted after completion.
     #[error("run {0:?} already ended")]
     Ended(RunId),
     /// Unknown run.
     #[error("unknown run {0:?}")]
     Unknown(RunId),
-    /// The writer lost ownership or missed a committed position.
-    #[error("reacquire and reread run {0:?}")]
-    Stale(RunId),
+    /// The selected revision or writer ownership has changed.
+    #[error("reselect or reacquire run {0:?}")]
+    Changed(RunId),
     /// Foreign generation, position beyond the end or missing facts.
     #[error("invalid cursor or gap, reload the stream from its snapshot")]
     Gap,
-    /// A checkpoint could not finish. Committed receipts remain valid.
-    #[error("checkpoint busy, retry after readers release the log")]
-    CheckpointBusy,
+    /// The request violates a journal precondition.
+    #[error("invalid journal request: {0}")]
+    Invalid(String),
+    /// The persisted schema or contents are inconsistent.
+    #[error("invalid journal: {0}")]
+    Corrupt(String),
+    /// Storage failed outside the publication boundary.
+    #[error("journal storage (run: {run:?}): {source}")]
+    Storage {
+        /// Affected run when known.
+        run: Option<RunId>,
+        /// Original backend failure.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// Storage may have committed even though acknowledgment failed.
+    #[error("journal commit uncertain (run: {run:?}): {source}")]
+    CommitUnknown {
+        /// An already committed identity. New admissions report `None` because
+        /// an uncommitted ID can be reused for unrelated input.
+        run: Option<RunId>,
+        /// Original backend failure.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
-type Result<T> = std::result::Result<T, Error>;
-
-macro_rules! identity {
+macro_rules! token {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-        #[serde(try_from = "String")]
-        pub struct $name(String);
+        #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "Vec<u8>")]
+        pub struct $name(Vec<u8>);
 
-        impl TryFrom<String> for $name {
-            type Error = Error;
-            fn try_from(value: String) -> Result<Self> {
-                if value.trim().is_empty() {
-                    Err(Error::InvalidId)
+        impl TryFrom<Vec<u8>> for $name {
+            type Error = crate::Error;
+            fn try_from(value: Vec<u8>) -> crate::Result<Self> {
+                if value.is_empty() {
+                    Err(crate::Error::Invalid(
+                        concat!("empty ", stringify!($name)).into(),
+                    ))
                 } else {
                     Ok(Self(value))
                 }
             }
         }
-        impl FromStr for $name {
-            type Err = Error;
-            fn from_str(value: &str) -> Result<Self> {
-                value.to_owned().try_into()
-            }
-        }
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
+        impl AsRef<[u8]> for $name {
+            fn as_ref(&self) -> &[u8] {
                 &self.0
             }
         }
     };
 }
-identity!(Stream, "Stable Host stream name.");
-identity!(Submission, "Input idempotency key within a stream.");
-identity!(BatchId, "Commit idempotency key within a run.");
+
+pub mod archive;
+mod memory;
+pub mod stream;
+pub use archive::*;
+pub use memory::MemoryJournal;
+pub use stream::*;
+
+#[cfg(feature = "sqlite")]
+mod database;
+#[cfg(feature = "sqlite")]
+pub use database::{SqliteJournal, SqliteReader};
 
 /// Database-local run identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "i64")]
 pub struct RunId(NonZeroI64);
+
+impl RunId {
+    /// Return the persisted representation.
+    #[must_use]
+    pub fn get(self) -> i64 {
+        self.0.get()
+    }
+}
 
 impl TryFrom<i64> for RunId {
     type Error = Error;
@@ -109,104 +117,87 @@ impl TryFrom<i64> for RunId {
         NonZeroI64::new(id)
             .filter(|n| n.get() > 0)
             .map(Self)
-            .ok_or(Error::Corrupt("invalid run identity"))
+            .ok_or_else(|| Error::Invalid("expected a positive run identity".into()))
     }
 }
 
-/// Persist this token verbatim. Between pages it also fixes the upper bound.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cursor {
-    stream: Stream,
-    generation: [u8; 16],
-    position: i64,
-    until: Option<i64>,
+/// Number of committed entries, including verified ancestry.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
+)]
+pub struct Position(pub u64);
+
+/// Minimum storage contract for a Host.
+pub trait Journal: Send + Sync {
+    /// Admit an input and grant exclusive recording.
+    ///
+    /// # Errors
+    /// Returns a storage or admission failure.
+    fn start(&self, input: &str) -> Result<Box<dyn RunWriter>>;
+
+    /// Pin a privileged snapshot of one run.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unknown`] for a missing run or a storage failure.
+    fn snapshot(&self, run: RunId) -> Result<Box<dyn RunView + '_>>;
 }
 
-/// Inclusive committed range. A receipt describes storage, not remote dispatch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Receipt {
-    /// Owning run.
-    pub run: RunId,
-    /// First fact in this batch.
-    pub first: Cursor,
-    /// Last fact in this batch.
-    pub last: Cursor,
+/// Exclusive recording lease. Drop to release an unfinished run.
+pub trait RunWriter<B = Batch, R = Position>: Send {
+    /// Run owned by this writer.
+    fn id(&self) -> RunId;
+
+    /// Publish the whole batch atomically. A terminal commit seals the run.
+    ///
+    /// # Errors
+    /// Rejects empty changes, stale ownership and writes after completion.
+    /// Reconcile [`Error::CommitUnknown`] before any external action.
+    fn commit(&mut self, batch: &B) -> Result<R>;
 }
 
-/// Atomic write. All payloads are opaque UTF-8, including empty strings.
-#[derive(Clone, Debug)]
-pub struct Batch {
-    id: BatchId,
-    facts: Vec<String>,
-    /// Replacement private state for this run, retained until replaced.
-    pub private: Option<String>,
-    /// Public stream state through the last fact in this batch.
-    pub snapshot: Option<String>,
-    /// Public final outcome. Presence closes this run.
-    pub terminal: Option<String>,
-}
-impl Batch {
-    /// Start with a required first fact.
-    #[must_use]
-    pub fn new(id: BatchId, first: impl Into<String>) -> Self {
-        Self {
-            id,
-            facts: vec![first.into()],
-            private: None,
-            snapshot: None,
-            terminal: None,
-        }
-    }
-    /// Append another fact in order.
-    pub fn push(&mut self, fact: impl Into<String>) {
-        self.facts.push(fact.into());
-    }
+/// Consistent, privileged view of a single run.
+pub trait RunView {
+    /// Metadata and private state at selection.
+    fn head(&self) -> &Head;
+
+    /// Read a half-open range within the selected head.
+    ///
+    /// # Errors
+    /// Rejects invalid bounds and reports missing or unreadable entries.
+    fn entries(&self, range: Range<Position>) -> Result<Vec<Entry>>;
 }
 
-/// One public fact with a reconnect position.
-#[derive(Debug)]
-pub struct Fact {
-    /// Run which committed this fact.
-    pub run: RunId,
-    /// Resume after this item.
-    pub cursor: Cursor,
-    /// Host-encoded public value.
-    pub value: String,
-}
-
-/// A consistent public view of a stream.
-#[derive(Debug)]
-pub struct Page {
-    /// Latest public snapshot on initial load, including its position.
-    pub snapshot: Option<Fact>,
-    /// Ordered suffix after the snapshot or supplied cursor.
-    pub facts: Vec<Fact>,
-    /// Pass back to continue. Once equal to `high_water`, the next read polls for changes.
-    pub next: Cursor,
-    /// Fixed end of this pagination sequence.
-    pub high_water: Cursor,
-}
-
-/// Durable public submission status.
-#[derive(Debug)]
-pub struct Status {
-    /// Admitted run.
-    pub run: RunId,
-    /// Final Host outcome, or `None` while unfinished.
-    pub terminal: Option<String>,
-}
-
-/// Explicit private recovery for one admitted run.
-#[derive(Debug)]
-pub struct Recovery {
-    /// Associated stream.
-    pub stream: Stream,
-    /// Original submission key.
-    pub submission: Submission,
+/// One committed version of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// Selected run.
+    pub id: RunId,
+    /// Next entry position.
+    pub end: Position,
     /// Original private input.
     pub input: String,
-    /// Latest committed private replacement for this run.
-    pub private: Option<String>,
-    /// Outcome from the same database snapshot.
-    pub status: Status,
+    /// Latest private recovery state.
+    pub state: Option<String>,
+    /// Sealed outcome, if any.
+    pub terminal: Option<String>,
+}
+
+/// Opaque Host record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Host-defined discriminator.
+    pub kind: String,
+    /// Host-defined contents.
+    pub body: String,
+}
+
+/// One publication boundary. State-only commits leave the position unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    /// Ordered suffix.
+    pub entries: Vec<Entry>,
+    /// Replacement private state when present.
+    pub state: Option<String>,
+    /// Final outcome when present.
+    pub terminal: Option<String>,
 }
