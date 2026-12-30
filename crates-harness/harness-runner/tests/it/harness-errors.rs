@@ -69,7 +69,7 @@ async fn startup_failure_and_cancellation_finish_without_effects() {
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
         error.located_message(),
-        "model test/absent is absent from the catalog"
+        "the selected model `test/absent` is absent from the fetched catalog"
     );
     assert_ended_before_it_started(&recorder, &report);
 

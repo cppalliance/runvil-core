@@ -238,6 +238,14 @@ pub(crate) struct Scheduler {
     inboxes: Inboxes,
     /// Task admission queue: the chains waiting for slots and holding them.
     admission: TaskQueue,
+    /// Post-render chat rounds deferred until `step()` so model replacements
+    /// applied between `resume()` and `step()` govern the issued `Effect::Chat`.
+    pending_renders: Vec<(
+        ChainIndex,
+        runvil_lua::MessageList,
+        Box<runvil_types::ModelBinding>,
+        Arc<runvil_lua::RenderedTools>,
+    )>,
     /// Where the step loop stands.
     phase: Phase,
     /// The handle on the run's scope.
@@ -264,6 +272,7 @@ impl Scheduler {
             tasks: TaskArena::default(),
             inboxes: Inboxes::default(),
             admission: TaskQueue::default(),
+            pending_renders: Vec::new(),
             phase: Phase::Fresh,
             scope: None,
         }
@@ -293,9 +302,14 @@ impl Scheduler {
     }
 
     /// Whether the run's result is decided.
+    pub(crate) fn is_ended(&self) -> bool {
+        matches!(self.phase, Phase::Ending(_) | Phase::Done)
+    }
+
+    /// Whether the run's result is decided.
     #[cfg(test)]
     pub(super) fn decided(&self) -> bool {
-        matches!(self.phase, Phase::Ending(_) | Phase::Done)
+        self.is_ended()
     }
 
     /// The run's cancel flag.
@@ -340,6 +354,33 @@ impl Scheduler {
 
     /// Drains the ready queue and returns the step's outcome.
     pub(crate) fn step(&mut self) -> Step {
+        if !matches!(self.phase, Phase::Ending(_) | Phase::Done) {
+            if self.ctx.cancel().is_canceled() {
+                if !self.pending_renders.is_empty() {
+                    self.pending_renders.clear();
+                    self.end(Err(Error::canceled()));
+                }
+            } else {
+                for (chain, list, binding, frozen) in std::mem::take(&mut self.pending_renders) {
+                    if self.chains[chain].access.is_none() {
+                        continue;
+                    }
+                    if self.models.catalog.models().is_empty()
+                        && let Some(error) = self.inference_refusal.clone()
+                    {
+                        self.pending_renders.clear();
+                        self.end(Err(error));
+                        break;
+                    }
+                    if let Err(error) =
+                        self.dispatch_round(chain, &list, Some(*binding), Some(frozen))
+                    {
+                        self.end(Err(error));
+                        break;
+                    }
+                }
+            }
+        }
         if matches!(self.phase, Phase::Ending(_)) {
             self.inboxes.keep_undelivered();
         } else if let Err(error) = self.apply_deliveries() {
@@ -542,6 +583,7 @@ impl Scheduler {
     /// awaited effect, and withdraws every outstanding effect.
     fn teardown(&mut self) {
         self.ready.clear();
+        self.pending_renders.clear();
         self.admission.clear();
         self.join_all_owned_tasks();
         for chain in self.chains.iter_mut() {
@@ -981,7 +1023,8 @@ impl Scheduler {
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {
                     Ok((list, frozen)) => {
-                        self.dispatch_round(chain, &list, Some(*binding), Some(frozen))
+                        self.pending_renders.push((chain, list, binding, frozen));
+                        Ok(())
                     }
                     Err(error) => self.answer_inline(chain, Err(error)),
                 };

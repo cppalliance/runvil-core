@@ -447,6 +447,7 @@ pub(crate) async fn drive(
     packs: RunPacks,
     models: LiveRouting,
     active: (ModelCatalog, ModelSelection),
+    active_refusal: Option<Error>,
     control: &RunControl,
 ) -> Result<RunReport, DriveError> {
     let mut driver = Driver {
@@ -457,6 +458,7 @@ pub(crate) async fn drive(
         packs: Arc::new(packs),
         models,
         active,
+        active_refusal,
         control,
         observers: BTreeMap::new(),
         asked: Arc::new(Asked::default()),
@@ -490,6 +492,7 @@ struct Driver<'a> {
     packs: Arc<RunPacks>,
     models: LiveRouting,
     active: (ModelCatalog, ModelSelection),
+    active_refusal: Option<Error>,
     control: &'a RunControl,
     /// The chat, render, tool-call, and timer effects in flight and the
     /// tool calls waiting for a slot. Dropping the driver drops their futures, so
@@ -1095,7 +1098,10 @@ impl Driver<'_> {
                         Ok(request) => request,
                         Err(error) => return EffectAnswer::Chat(Err(error)),
                     };
-                    if rebind && let Err(error) = check_context(&binding, &request) {
+                    if rebind
+                        && round.origin == InferenceRoundOrigin::Chat
+                        && let Err(error) = check_context(&binding, &request)
+                    {
                         return EffectAnswer::Chat(Err(error));
                     }
                     if cancel.is_canceled() {

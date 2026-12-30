@@ -212,6 +212,8 @@ pub enum Control {
     Cancel,
     /// Replace the active catalog and selection together.
     Catalog(runvil_types::ModelCatalog, runvil_types::ModelSelection),
+    /// Replace or clear the empty-catalog inference refusal.
+    Refusal(Option<Error>),
 }
 /// Position in the combined record stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

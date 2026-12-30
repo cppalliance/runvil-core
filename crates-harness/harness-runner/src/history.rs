@@ -83,6 +83,14 @@ pub trait RunHistory: Send + Sync {
         Ok(None)
     }
 
+    /// Return the archived startup inference refusal for a replayed offline run.
+    ///
+    /// # Errors
+    /// Rejects a malformed refusal entry in the startup manifest.
+    fn recorded_refusal(&self) -> Result<Option<Error>, Error> {
+        Ok(None)
+    }
+
     /// Save or check the prepared Packs and model snapshot before the first Engine step.
     ///
     /// # Errors

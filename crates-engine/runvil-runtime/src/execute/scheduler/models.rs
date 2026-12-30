@@ -147,6 +147,7 @@ impl Scheduler {
             chain.anchor = super::chain::ChatAnchor::default();
         }
         self.models = snapshot;
+        self.inference_refusal = None;
         Ok(())
     }
     pub(super) fn dispatch_model_available(

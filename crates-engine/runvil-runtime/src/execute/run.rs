@@ -80,14 +80,14 @@ pub enum Step {
         /// Effects issued since the previous step, in issue order, each paired
         /// with the provenance of the task that requested it.
         ///
-        /// Order is: inter-step effects issued by [`Run::request_file`] and
-        /// [`Run::resume`] (when taking a [`Render`](Effect::Render) answer) in
-        /// call order, followed by effects issued during this [`Run::step`]. An
-        /// empty list means the run is waiting on effects from earlier steps,
-        /// or (if `waiting_for_input` is true) on the next message from
-        /// [`Run::deliver`]. Perform every entry not also listed in
-        /// `withdrawn`, and answer every entry exactly once via
-        /// [`Run::resume`].
+        /// Order is: inter-step effects issued by [`Run::request_file`] in call
+        /// order, followed by effects issued during this [`Run::step`]
+        /// (including any [`Effect::Chat`] queued from a prior
+        /// [`Render`](Effect::Render) answer). An empty list means the run is
+        /// waiting on effects from earlier steps, or (if `waiting_for_input` is
+        /// true) on the next message from [`Run::deliver`]. Perform every entry
+        /// not also listed in `withdrawn`, and answer every entry exactly once
+        /// via [`Run::resume`].
         effects: Vec<IssuedEffect>,
         /// Lifecycle and diagnostic events emitted since the previous step, in
         /// order, excluding events already returned by [`Run::deliver`]. Record
@@ -252,6 +252,13 @@ impl Run {
         self.scheduler.inference_refusal = reason;
     }
 
+    /// Returns whether the run's result has already been decided (`Ending` or
+    /// `Done`), even if withdrawn effects are still awaiting `Dropped` answers.
+    #[must_use]
+    pub fn is_ended(&self) -> bool {
+        self.scheduler.is_ended()
+    }
+
     /// Delivers the answer for one issued effect so its waiting chain can
     /// resume on the next [`Run::step`].
     ///
@@ -259,8 +266,9 @@ impl Run {
     /// answer variant to the issued [`Effect`]: for [`Effect::Vfs`], supply
     /// [`EffectAnswer::Vfs`] when `asker` is [`VfsAsker::Lua`] and
     /// [`EffectAnswer::VfsReceipt`] when `asker` is [`VfsAsker::Tool`]. For a
-    /// [`Render`](Effect::Render) answer, `resume` may immediately queue the
-    /// entry's first [`Effect::Chat`] for the next [`Run::step`].
+    /// [`Render`](Effect::Render) answer, `resume` merges the rendered tools
+    /// and defers issuing the entry's first [`Effect::Chat`] to the start of
+    /// the next [`Run::step`], after any [`Run::set_models`] update.
     ///
     /// Answering a withdrawn effect discards the answer silently. Answering a
     /// non-withdrawn awaited effect with [`EffectAnswer::Dropped`] leaves the

@@ -617,3 +617,427 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 4);
     assert!(broker.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn fork_around_render_answer_dispatches_chat_to_replacement_model() {
+    let source = "---\nname: roles\ndescription: Render then chat\nrunvil: 0\nuses: [acme/echo]\n---\n\n\
+        ## Draft\n\n```lua\n\
+        tools.offer('echo/say')\n\
+        context:user('go')\n\
+        return models.loop()\n```\n";
+    let host = Echo {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    }
+    .host("roles.md", source);
+    let prompt = host.parse("roles.md").unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let initial = SharedBroker::new(FLASH, FLASH);
+    let parent = Harness::new(
+        host.clone(),
+        prompt.clone(),
+        journal
+            .start(launch())
+            .setup(initial.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), FLASH);
+
+    let records = journal.records(parent.run_id).unwrap();
+    let render_answer = records
+        .iter()
+        .position(|r| r.kind == RecordKind::Answer && r.payload.get("Render").is_some())
+        .expect("recorded render answer");
+
+    for cut in [render_answer, render_answer + 1] {
+        let replacement = SharedBroker::new(PRO, FLASH);
+        let fork = journal
+            .fork(parent.run_id, ForkPoint::Record(cut), None)
+            .unwrap();
+        let child = Harness::new(
+            host.clone(),
+            prompt.clone(),
+            fork.setup(replacement.clone(), Arc::new(FixedTimer)),
+        )
+        .run()
+        .await
+        .unwrap();
+        assert_eq!(child.result.unwrap(), PRO, "cut={cut}");
+        assert_eq!(*replacement.calls.lock().unwrap(), [id(PRO)], "cut={cut}");
+    }
+}
+
+#[tokio::test]
+async fn fresh_offline_refusal_replays_deterministically_through_journal() {
+    let source = "---\nname: roles\ndescription: Offline refusal\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        pcall(function() models.infer('hello') end)\n\
+        return 'caught'\n```\n";
+    let reason = Error::from_text(ErrorCode::Unavailable, "offline refusal");
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup_offline(reason.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result, Err(reason.clone()));
+    let saved = journal.stored_records(parent.run_id).unwrap();
+
+    for use_live_broker in [false, true] {
+        let broker = SharedBroker::new(PRO, FLASH);
+        let fork = journal
+            .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+            .unwrap();
+        let setup = if use_live_broker {
+            fork.setup(broker.clone(), Arc::new(FixedTimer))
+        } else {
+            fork.setup_offline(reason.clone(), Arc::new(FixedTimer))
+        };
+        let replay = program("roles.md", source, setup).run().await.unwrap();
+        assert_eq!(
+            replay.result,
+            Err(reason.clone()),
+            "use_live_broker={use_live_broker}"
+        );
+        assert_eq!(
+            journal.stored_records(replay.run_id).unwrap(),
+            saved,
+            "use_live_broker={use_live_broker}"
+        );
+        assert!(broker.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn complete_replay_of_decided_run_with_withdrawn_effects_keeps_result_when_catalog_changes() {
+    let source = "---\nname: loop\ndescription: Decided in one step\nrunvil: 0\n---\n\n\
+        ## Main\n\n```lua\n\
+        local stored = tasks.spawn('../Store')\n\
+        local fast = tasks.spawn('../Fast')\n\
+        local _t, _ok, result = tasks.join_any({ fast }, { timeout = 30 })\n\
+        tasks.cancel(stored)\n\
+        return result\n```\n\n\
+        ## Store\n\n```lua\n\
+        store.write('slow.md', 'never')\n\
+        return 'stored'\n```\n\n\
+        ## Fast\n\n```lua\n\
+        return 'fast'\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let initial = SharedBroker::new(FLASH, FLASH);
+    let parent = program(
+        "loop.md",
+        source,
+        journal.start(launch()).setup(initial, Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), "fast");
+    let saved = journal.stored_records(parent.run_id).unwrap();
+
+    let replacement = Arc::new(ReplacementBroker::default());
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let replay = program(
+        "loop.md",
+        source,
+        fork.setup(replacement.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(replay.result.unwrap(), "fast");
+    assert_eq!(replacement.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn invalid_startup_selection_can_be_restarted_at_record_zero() {
+    let source = "---\nname: roles\ndescription: Simple infer\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        return models.infer('hello')\n```\n";
+    for missing_role in [false, true] {
+        let journal = Journal::open(Path::new(":memory:")).unwrap();
+        let broker = SharedBroker::new(PRO, FLASH);
+        let setup = journal
+            .start(launch())
+            .setup(broker.clone(), Arc::new(FixedTimer));
+        let setup = if missing_role {
+            setup.role_model(ModelRole::Strong, id("absent-strong"))
+        } else {
+            setup
+                .selected_model(id("absent-default"))
+                .role_models(BTreeMap::new())
+        };
+        let failed = program("roles.md", source, setup).run().await.unwrap();
+        assert_eq!(
+            failed.result.unwrap_err().code,
+            ErrorCode::RequirementsUnmet,
+            "missing_role={missing_role}"
+        );
+
+        let fork = journal
+            .fork(failed.run_id, ForkPoint::Record(0), None)
+            .expect("zero-record fork of invalid startup must succeed");
+        let restarted = program(
+            "roles.md",
+            source,
+            fork.setup(broker.clone(), Arc::new(FixedTimer)),
+        )
+        .run()
+        .await
+        .unwrap();
+        assert_eq!(restarted.result.unwrap(), PRO);
+    }
+}
+
+#[tokio::test]
+async fn unanswered_standalone_infer_skips_loop_context_precheck_on_replay() {
+    let source = "---\nname: roles\ndescription: Oversized infer\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        return models.infer(string.rep('x', 20000))\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let first = Arc::new(SmallBroker::default());
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup(first.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), "answered");
+    assert_eq!(first.calls.load(Ordering::SeqCst), 1);
+
+    let records = journal.records(parent.run_id).unwrap();
+    let cut = records
+        .iter()
+        .rposition(|r| r.kind == RecordKind::Answer && r.payload.get("Chat").is_some())
+        .expect("recorded chat answer");
+    let second = Arc::new(SmallBroker::default());
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let child = program(
+        "roles.md",
+        source,
+        fork.setup(second.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(child.result.unwrap(), "answered");
+    assert_eq!(second.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn clearing_inherited_selected_model_falls_back_to_first_catalog_entry() {
+    let source = "---\nname: roles\ndescription: Default fallback\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        return models.infer('hello')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let broker = SharedBroker::new(PRO, FLASH);
+
+    let mut ordinary = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker.clone(),
+        Arc::new(FixedTimer),
+    );
+    ordinary.selected_model = None;
+    let ordinary_report = program("roles.md", source, ordinary).run().await.unwrap();
+    assert_eq!(ordinary_report.result.unwrap(), FLASH);
+
+    let mut recorded = journal
+        .start(launch())
+        .setup(broker.clone(), Arc::new(FixedTimer));
+    recorded.selected_model = None;
+    let recorded_report = program("roles.md", source, recorded).run().await.unwrap();
+    assert_eq!(recorded_report.result.unwrap(), FLASH);
+    assert_eq!(*broker.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
+
+    let replay_broker = SharedBroker::new(PRO, FLASH);
+    let fork = journal
+        .fork(recorded_report.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let replayed = program(
+        "roles.md",
+        source,
+        fork.setup(replay_broker.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(replayed.result.unwrap(), FLASH);
+    assert!(replay_broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn offline_refusal_transitions_across_forks_replay_deterministically() {
+    let source = "---\nname: roles\ndescription: Two sections\nrunvil: 0\n---\n\n\
+        ## Prep\n\n```lua\n\
+        store.write('flag.txt', 'ok')\n\
+        ```\n\n\
+        ## Ask\n\n```lua\n\
+        store.write('ask.txt', 'ok')\n\
+        pcall(function() models.infer('hello') end)\n\
+        return 'caught'\n```\n";
+    let reason_a = Error::from_text(ErrorCode::Unavailable, "offline a");
+    let reason_b = Error::from_text(ErrorCode::Unavailable, "offline b");
+
+    // 1. Offline parent -> empty-catalog OfflineBroker child -> replay child.
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup_offline(reason_a.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result, Err(reason_a.clone()));
+    let child_fork = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Prep".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let child = program(
+        "roles.md",
+        source,
+        child_fork.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(child.result.unwrap(), "caught");
+    let replay = program(
+        "roles.md",
+        source,
+        journal
+            .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+            .unwrap()
+            .setup_offline(reason_b.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(replay.result.unwrap(), "caught");
+
+    // 2. Empty-catalog OfflineBroker parent -> setup_offline child -> replay child.
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup(Arc::new(OfflineBroker), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), "caught");
+    let child = program(
+        "roles.md",
+        source,
+        journal
+            .fork(
+                parent.run_id,
+                ForkPoint::AfterSection {
+                    section: "Prep".into(),
+                    task_id: None,
+                    occurrence: 1,
+                },
+                None,
+            )
+            .unwrap()
+            .setup_offline(reason_b.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(child.result, Err(reason_b.clone()));
+    let replay = program(
+        "roles.md",
+        source,
+        journal
+            .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+            .unwrap()
+            .setup_offline(reason_a.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(replay.result, Err(reason_b.clone()));
+}
+
+#[tokio::test]
+async fn fork_right_after_render_failed_answer_preserves_original_error_on_catalog_change() {
+    struct DenyRender;
+    impl runvil_harness::harness::LiveServices for DenyRender {
+        fn prepare_render(&self, _: &[runvil_types::PackId]) -> Result<(), Error> {
+            Err(Error::from_text(ErrorCode::ToolBackend, "render denied"))
+        }
+    }
+    let source = "---\nname: roles\ndescription: Denied render\nrunvil: 0\nuses: [acme/echo]\n---\n\n\
+        ## Draft\n\n```lua\n\
+        tools.offer('echo/say')\n\
+        context:user('go')\n\
+        return models.loop()\n```\n";
+    let host = Echo {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    }
+    .host("roles.md", source);
+    let prompt = host.parse("roles.md").unwrap();
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent = Harness::new(
+        host.clone(),
+        prompt.clone(),
+        journal
+            .start(launch())
+            .setup(SharedBroker::new(FLASH, FLASH), Arc::new(FixedTimer))
+            .live_services(Arc::new(DenyRender)),
+    )
+    .run()
+    .await
+    .unwrap();
+    let expected = parent.result.unwrap_err();
+    assert_eq!(expected.code, ErrorCode::ToolBackend);
+
+    let records = journal.records(parent.run_id).unwrap();
+    let render_failed = records
+        .iter()
+        .position(|r| r.kind == RecordKind::Answer && r.payload.get("RenderFailed").is_some())
+        .expect("recorded render failure answer");
+    let replacement = Arc::new(ReplacementBroker::default());
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(render_failed + 1), None)
+        .unwrap();
+    let child = Harness::new(
+        host,
+        prompt,
+        fork.setup(replacement.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(child.result.unwrap_err(), expected);
+    assert_eq!(replacement.calls.load(Ordering::SeqCst), 0);
+}

@@ -147,6 +147,11 @@ impl Shared {
         if prepared {
             next["models"] = raw["models"].take();
             next["packs"] = raw["packs"].take();
+            if let Some(refusal) = raw["config"].get("offline_refusal") {
+                next["config"]["offline_refusal"] = refusal.clone();
+            } else if let Some(config) = next["config"].as_object_mut() {
+                config.remove("offline_refusal");
+            }
         }
         *raw = next;
         Ok(())
@@ -164,6 +169,20 @@ impl Shared {
             return Ok(Some(raw));
         }
         Ok(previous_ready(&raw, self.has_prefix())?.then_some(raw))
+    }
+
+    pub(super) fn recorded_refusal(&self) -> Result<Option<Error>, Error> {
+        let Some(raw) = self.prepared_manifest()? else {
+            return Ok(None);
+        };
+        let Some(value) = raw["config"]
+            .get("offline_refusal")
+            .filter(|v| !v.is_null())
+        else {
+            return Ok(None);
+        };
+        let stored = crate::answer::StoredError::deserialize(value).map_err(make_recorder_error)?;
+        stored.rebuild().map(Some)
     }
 
     #[cfg(test)]
@@ -339,7 +358,7 @@ fn previous_ready(raw: &Value, required: bool) -> Result<bool, Error> {
 
 fn config(setup: &RunSetup) -> Value {
     let limits = setup.limits;
-    json!({
+    let mut cfg = json!({
         "journal_version": env!("CARGO_PKG_VERSION"),
         "limits": {
             "max_tool_iterations": limits.max_tool_iterations,
@@ -351,7 +370,13 @@ fn config(setup: &RunSetup) -> Value {
         "max_tool_calls_in_flight": setup.max_tool_calls_in_flight,
         "has_user": setup.has_user,
         "resource_override": setup.resources.is_some(),
-    })
+    });
+    if let Err(reason) = setup.broker()
+        && let Ok(encoded) = serde_json::to_value(crate::answer::StoredError::of(reason))
+    {
+        cfg["offline_refusal"] = encoded;
+    }
+    cfg
 }
 
 #[derive(Deserialize)]

@@ -21,7 +21,7 @@ impl LiveRouting {
             Ok(broker) => Self::Ready {
                 broker: broker.clone(),
                 catalog: broker.catalog(),
-                selection: setup.selection_resolver()(broker.model_selection()),
+                selection: setup.selection(),
             },
             Err(e) => Self::Unavailable(e.clone()),
         }
@@ -32,6 +32,12 @@ impl LiveRouting {
                 catalog, selection, ..
             } => Some((catalog.clone(), selection.clone())),
             Self::Unavailable(_) => None,
+        }
+    }
+    pub(crate) fn refusal(&self) -> Option<&Error> {
+        match self {
+            Self::Ready { .. } => None,
+            Self::Unavailable(error) => Some(error),
         }
     }
     pub(crate) fn bind(&self, binding: &ModelBinding) -> Result<ModelBinding, Error> {

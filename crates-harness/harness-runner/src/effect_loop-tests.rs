@@ -138,6 +138,7 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
         RunPacks::default(),
         LiveRouting::Unavailable(Error::unavailable()),
         Default::default(),
+        Some(Error::unavailable()),
         &control,
     )
     .await
@@ -189,6 +190,7 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
         RunPacks::default(),
         LiveRouting::Unavailable(Error::unavailable()),
         Default::default(),
+        Some(Error::unavailable()),
         &control,
     )
     .await
@@ -544,6 +546,7 @@ async fn run_probe_lua(
             packs,
             LiveRouting::Unavailable(Error::unavailable()),
             Default::default(),
+            None,
             &control,
         ),
     )

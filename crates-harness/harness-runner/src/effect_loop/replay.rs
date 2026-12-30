@@ -107,12 +107,22 @@ impl Driver<'_> {
 
     pub(super) fn apply_catalogs(&mut self, phase: StopCheck) -> Result<(), DriveError> {
         let point = self.log.point(phase);
-        while let Some(c @ Control::Catalog(catalog, selection)) = self.log.take_catalog(point) {
-            self.log.catalog(point, c)?;
-            self.run
-                .set_models(catalog.clone(), selection.clone())
-                .map_err(|_| self.invalid_history("invalid archived catalog"))?;
-            self.active = (catalog.clone(), selection.clone());
+        while let Some(control) = self.log.take_catalog(point) {
+            self.log.catalog(point, control)?;
+            match control {
+                Control::Catalog(catalog, selection) => {
+                    self.run
+                        .set_models(catalog.clone(), selection.clone())
+                        .map_err(|_| self.invalid_history("invalid archived catalog"))?;
+                    self.active = (catalog.clone(), selection.clone());
+                    self.active_refusal = None;
+                }
+                Control::Refusal(reason) => {
+                    self.run.set_inference_refusal(reason.clone());
+                    self.active_refusal = reason.clone();
+                }
+                Control::Stop(_) | Control::Cancel => unreachable!(),
+            }
         }
         Ok(())
     }
@@ -140,29 +150,45 @@ impl Driver<'_> {
             {
                 return Err(self.invalid_history("unsettled replay work at the cutoff"));
             }
-            if let Some((catalog, selection)) = self.models.snapshot()
-                && (catalog != self.active.0
-                    || selection.selected_model != self.active.1.selected_model
-                    || selection.role_models != self.active.1.role_models)
-            {
-                if let Err(error) = crate::harness::resolve_roles(
-                    selection.selected_model.as_ref(),
-                    &selection.role_models,
-                    &catalog,
-                ) {
-                    return self.refuse(error);
+            if !self.run.is_ended() {
+                if let Some((catalog, selection)) = self.models.snapshot()
+                    && (catalog != self.active.0
+                        || selection.selected_model != self.active.1.selected_model
+                        || selection.role_models != self.active.1.role_models)
+                {
+                    if let Err(error) = crate::harness::resolve_roles(
+                        selection.selected_model.as_ref(),
+                        &selection.role_models,
+                        &catalog,
+                    ) {
+                        return self.refuse(error);
+                    }
+                    self.log
+                        .catalog(point, &Control::Catalog(catalog.clone(), selection.clone()))?;
+                    if let Err(error) = self.run.set_models(catalog.clone(), selection.clone()) {
+                        return self.refuse(error);
+                    }
+                    self.active = (catalog, selection);
+                    self.active_refusal = None;
                 }
-                self.log
-                    .catalog(point, &Control::Catalog(catalog.clone(), selection.clone()))?;
-                if let Err(error) = self.run.set_models(catalog, selection) {
-                    return self.refuse(error);
+                let desired_refusal = self
+                    .active
+                    .0
+                    .models()
+                    .is_empty()
+                    .then(|| self.models.refusal().cloned())
+                    .flatten();
+                if desired_refusal != self.active_refusal {
+                    self.log
+                        .catalog(point, &Control::Refusal(desired_refusal.clone()))?;
+                    self.run.set_inference_refusal(desired_refusal.clone());
+                    self.active_refusal = desired_refusal;
                 }
             }
             self.replay = None;
         }
         if let LiveRouting::Unavailable(error) = &self.models {
             let error = error.clone();
-            self.run.set_inference_refusal(Some(error.clone()));
             if self.flights.slots.values().any(|slot| {
                 matches!(&slot.kind, FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Chat { .. } | Effect::Render { .. }))
             }) {

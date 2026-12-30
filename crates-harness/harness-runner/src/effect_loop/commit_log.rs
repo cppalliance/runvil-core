@@ -245,7 +245,8 @@ impl<'a> CommitLog<'a> {
         }
     }
     pub(super) fn take_catalog(&mut self, p: ControlPoint) -> Option<&'a Control> {
-        let (next, c @ Control::Catalog(..)) = self.controls.first()? else {
+        let (next, c @ (Control::Catalog(..) | Control::Refusal(..))) = self.controls.first()?
+        else {
             return None;
         };
         if *next != p {

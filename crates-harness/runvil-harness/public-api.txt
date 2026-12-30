@@ -411,6 +411,7 @@ pub fn runvil_harness::harness::RunHandle::restore_pack(self: &alloc::sync::Arc<
 pub fn runvil_harness::harness::RunHistory::dispatched(&self, _id: runvil_harness::effect::EffectId, _round: runvil_types::InferenceRoundId, _binding: &runvil_types::ModelBinding) { .. }
 pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value, catalog: &runvil_types::ModelCatalog, selection: &runvil_types::ModelSelection) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::recorded_inputs(&self) -> core::result::Result<core::option::Option<(serde_json::value::Value, runvil_types::ModelCatalog, runvil_types::ModelSelection)>, runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunHistory::recorded_refusal(&self) -> core::result::Result<core::option::Option<runvil_types::Error>, runvil_types::Error> { .. }
 pub fn runvil_harness::harness::RunHistory::refused_before_start(&self) { .. }
 pub fn runvil_harness::harness::RunHistory::replay(&self, provenance: &runvil_harness::ids::Provenance) -> core::result::Result<(runvil_harness::harness::Replay, alloc::vec::Vec<(usize, runvil_harness::vfs::VfsOp)>), runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::replayed_prefix_len(&self) -> u64 { .. }
@@ -851,6 +852,8 @@ pub runvil_harness::harness::Control::Cancel
 pub runvil_harness::harness::Control::Catalog(..)
 pub runvil_harness::harness::Control::Catalog::0: runvil_types::ModelCatalog
 pub runvil_harness::harness::Control::Catalog::1: runvil_types::ModelSelection
+pub runvil_harness::harness::Control::Refusal(..)
+pub runvil_harness::harness::Control::Refusal::0: core::option::Option<runvil_types::Error>
 pub runvil_harness::harness::Control::Stop(..)
 pub runvil_harness::harness::Control::Stop::0: u32
 pub runvil_harness::harness::ControlPoint::after: u64

@@ -118,9 +118,18 @@ struct Switch {
     models: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefusalNote {
+    kind: String,
+    check: u32,
+    at: String,
+    error: Option<crate::answer::StoredError>,
+}
+
 pub(super) fn is_switch(note: &Note) -> bool {
     serde_json::from_str::<serde_json::Value>(&note.body)
-        .is_ok_and(|v| v["kind"] == "catalog_switch")
+        .is_ok_and(|v| matches!(v["kind"].as_str(), Some("catalog_switch" | "refusal")))
 }
 
 impl Db {
@@ -180,17 +189,37 @@ impl Db {
             }
             next.1 += 1;
             if is_switch(&note) {
-                let s: Switch = serde_json::from_str(&note.body).map_err(|_| invalid())?;
-                if s.kind != "catalog_switch" || s.models != format!("{after}:{}", note.ordinal) {
-                    return Err(invalid());
+                let raw: serde_json::Value =
+                    serde_json::from_str(&note.body).map_err(|_| invalid())?;
+                if raw["kind"] == "refusal" {
+                    let r: RefusalNote = serde_json::from_str(&note.body).map_err(|_| invalid())?;
+                    if r.kind != "refusal" {
+                        return Err(invalid());
+                    }
+                    let point = ControlPoint {
+                        after,
+                        check: r.check,
+                        at: StopCheck::parse(&r.at).ok_or_else(invalid)?,
+                    };
+                    let error = r
+                        .error
+                        .map(|stored| stored.rebuild().map_err(|_| invalid()))
+                        .transpose()?;
+                    controls.push((point, Control::Refusal(error)));
+                } else {
+                    let s: Switch = serde_json::from_str(&note.body).map_err(|_| invalid())?;
+                    if s.kind != "catalog_switch" || s.models != format!("{after}:{}", note.ordinal)
+                    {
+                        return Err(invalid());
+                    }
+                    let point = ControlPoint {
+                        after,
+                        check: s.check,
+                        at: StopCheck::parse(&s.at).ok_or_else(invalid)?,
+                    };
+                    let (catalog, selection) = self.resolve(view, s.owner, &s.models, after)?;
+                    controls.push((point, Control::Catalog(catalog, selection)));
                 }
-                let point = ControlPoint {
-                    after,
-                    check: s.check,
-                    at: StopCheck::parse(&s.at).ok_or_else(invalid)?,
-                };
-                let (catalog, selection) = self.resolve(view, s.owner, &s.models, after)?;
-                controls.push((point, Control::Catalog(catalog, selection)));
             } else {
                 let stop = super::decode_stop(&note)?;
                 controls.push((
@@ -221,6 +250,24 @@ impl DbWriter {
         self.commit(&ArchiveBatch {
             notes: vec![json!({"kind":"catalog_switch","check":point.check,"at":point.at.as_str(),"owner":self.id(),"models":name}).to_string()],
             attachments:vec![attachment(name,catalog,selection)?],
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn refusal(
+        &mut self,
+        point: ControlPoint,
+        error: Option<&runvil_types::Error>,
+    ) -> Result<(), JournalError> {
+        if point.after != self.end.0 {
+            return Err(invalid());
+        }
+        let stored = error.map(crate::answer::StoredError::of);
+        self.commit(&ArchiveBatch {
+            notes: vec![
+                json!({"kind":"refusal","check":point.check,"at":point.at.as_str(),"error":stored})
+                    .to_string(),
+            ],
             ..Default::default()
         })
     }

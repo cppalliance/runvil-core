@@ -125,7 +125,15 @@ fn valid_config(config: &Value) -> bool {
         Some("external") => config.get("vfs_from").is_none(),
         _ => false,
     };
+    let valid_refusal = match config.get("offline_refusal") {
+        None | Some(Value::Null) => true,
+        Some(value) => <crate::answer::StoredError as serde::Deserialize>::deserialize(value)
+            .ok()
+            .and_then(|stored| stored.rebuild().ok())
+            .is_some(),
+    };
     valid_files
+        && valid_refusal
         && config["journal_version"].is_string()
         && ["has_user", "resource_override"]
             .into_iter()

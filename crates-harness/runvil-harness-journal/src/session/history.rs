@@ -56,6 +56,10 @@ impl RunHistory for Shared {
             })
             .transpose()
     }
+
+    fn recorded_refusal(&self) -> Result<Option<Error>, Error> {
+        Shared::recorded_refusal(self)
+    }
     fn prepared(
         &self,
         run: RunId,

@@ -202,6 +202,19 @@ impl RunRecorder for JournalRecorder {
                     Ok(())
                 }
             }
+            Control::Refusal(reason) => {
+                if self
+                    .shared
+                    .refusal_changed(point, reason.as_ref())
+                    .map_err(|msg| self.shared.diverged(run, msg))?
+                {
+                    self.shared
+                        .write(run, |w| w.refusal(point, reason.as_ref()))
+                        .map_err(make_recorder_error)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {

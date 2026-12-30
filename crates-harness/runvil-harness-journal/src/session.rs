@@ -625,6 +625,30 @@ impl Shared {
         ))
     }
 
+    pub(crate) fn refusal_changed(
+        &self,
+        point: ControlPoint,
+        reason: Option<&Error>,
+    ) -> Result<bool, String> {
+        let mut state = self.state();
+        if state.published {
+            return Ok(true);
+        }
+        if let Some((expected, Control::Refusal(saved))) = state.controls.get(state.consumed)
+            && *expected == point
+            && point.after == state.cursor as u64
+            && saved.as_ref() == reason
+        {
+            state.consumed += 1;
+            return Ok(false);
+        }
+        state.failed = true;
+        Err(format!(
+            "replay diverged at record {}: unexpected refusal transition",
+            state.cursor
+        ))
+    }
+
     pub(crate) fn stopped(&self, stop: StopAt) -> Result<bool, String> {
         let mut state = self.state();
         if let Some(divergence) = &state.divergence {

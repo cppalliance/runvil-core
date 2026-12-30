@@ -102,7 +102,6 @@ pub struct RunSetup {
     /// If both are unset, the Harness uses the first catalog entry.
     pub selected_model: Option<ModelId>,
     role_models: BTreeMap<ModelRole, ModelId>,
-    replace_roles: bool,
     /// The run's arguments: the text of one JSON object, which the run's
     /// first step checks against the prompt's `args` declaration.
     pub args: String,
@@ -192,7 +191,6 @@ impl RunSetup {
             timer,
             vfs: VfsRef::default(),
             file_source: FileSource::PrivateMemory,
-            replace_roles: false,
             resources: None,
             selected_model: selection.selected_model,
             role_models: selection.role_models,
@@ -241,22 +239,10 @@ impl RunSetup {
         self.live_services.as_ref()
     }
 
-    pub(crate) fn selection_resolver(
-        &self,
-    ) -> impl FnOnce(ModelSelection) -> ModelSelection + use<> {
-        let selected = self.selected_model.clone();
-        let roles = self.role_models.clone();
-        let replace = self.replace_roles;
-        move |mut selection| {
-            if selected.is_some() {
-                selection.selected_model = selected;
-            }
-            if replace {
-                selection.role_models = roles;
-            } else {
-                selection.role_models.extend(roles);
-            }
-            selection
+    pub(crate) fn selection(&self) -> ModelSelection {
+        ModelSelection {
+            selected_model: self.selected_model.clone(),
+            role_models: self.role_models.clone(),
         }
     }
 
@@ -307,7 +293,6 @@ impl RunSetup {
     /// roles. Omit this call to inherit the broker's roles.
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
-        self.replace_roles = true;
         self.role_models = role_models;
         self
     }
@@ -406,7 +391,6 @@ impl fmt::Debug for RunSetup {
             .field("broker", &self.broker.is_ok())
             .field("tool_render_override", &self.live_services.is_some())
             .field("file_source", &self.file_source)
-            .field("replace_roles", &self.replace_roles)
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
             .field("selected_model", &self.selected_model)
@@ -636,14 +620,34 @@ impl Harness {
                 "the inference broker panicked while providing its catalog",
             ));
         };
-        let (saved, catalog, selection) = if let Some((packs, catalog, selection)) = saved {
-            (Some(packs), catalog, selection)
-        } else {
-            let (catalog, selection) = live.snapshot().unwrap_or_default();
-            (None, catalog, selection)
-        };
+        let (saved, catalog, selection, active_refusal) =
+            if let Some((packs, catalog, selection)) = saved {
+                let refusal = setup
+                    .history
+                    .as_ref()
+                    .map(|history| history.recorded_refusal())
+                    .transpose()
+                    .map_err(refused)?
+                    .flatten();
+                (Some(packs), catalog, selection, refusal)
+            } else {
+                let (catalog, selection) = match live.snapshot() {
+                    Some((catalog, selection)) => {
+                        if let Err(error) = resolve_roles(
+                            selection.selected_model.as_ref(),
+                            &selection.role_models,
+                            &catalog,
+                        ) {
+                            return finish(error);
+                        }
+                        (catalog, selection)
+                    }
+                    None => (ModelCatalog::empty(), ModelSelection::default()),
+                };
+                (None, catalog, selection, live.refusal().cloned())
+            };
         let params = params.with_models(catalog.clone(), selection.clone());
-        let Some((run, packs)) = prepare(
+        let Some((mut run, packs)) = prepare(
             &host,
             prompt,
             &setup,
@@ -659,9 +663,20 @@ impl Harness {
         else {
             return finish(Error::canceled());
         };
-        drive(run, log, packs, live, (catalog, selection), &control)
-            .await
-            .map_err(recorded)
+        if let Some(reason) = active_refusal.clone() {
+            run.set_inference_refusal(Some(reason));
+        }
+        drive(
+            run,
+            log,
+            packs,
+            live,
+            (catalog, selection),
+            active_refusal,
+            &control,
+        )
+        .await
+        .map_err(recorded)
     }
 }
 
