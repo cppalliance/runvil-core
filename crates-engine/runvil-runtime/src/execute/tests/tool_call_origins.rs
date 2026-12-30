@@ -272,6 +272,27 @@ fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carr
             let value = args["value"].as_str().unwrap_or_default();
             EffectAnswer::ToolCall(Ok(ToolOutput::trusted(format!("echoed: {value}"))))
         }
+        Effect::Models(query) => {
+            let models = loop_models();
+            EffectAnswer::Models(match query {
+                crate::execute::ModelQuery::List { .. } => {
+                    crate::execute::ModelQueryAnswer::List(vec![
+                        models.binding("default").unwrap().render_info(),
+                        models.binding("strong").unwrap().render_info(),
+                    ])
+                }
+                crate::execute::ModelQuery::Resolve { target, .. } => {
+                    let info = match target {
+                        crate::execute::ModelTarget::Role(role) => models
+                            .binding(role.as_str())
+                            .or_else(|| models.binding("default"))
+                            .map(runvil_types::ModelBinding::render_info),
+                        crate::execute::ModelTarget::Id(_) => None,
+                    };
+                    crate::execute::ModelQueryAnswer::Resolved(info.map(Box::new))
+                }
+            })
+        }
         other => panic!("unexpected effect: {other:?}"),
     });
     assert_eq!(text_of(result), "echoed: script");

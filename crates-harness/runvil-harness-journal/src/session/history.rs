@@ -2,7 +2,7 @@
 //! journal never needs to infer identity from tool arguments or durations.
 
 use std::future::pending;
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
 use runvil_harness::effect::{EffectAnswer, EffectId};
 use runvil_harness::harness::{
@@ -12,7 +12,7 @@ use runvil_harness::harness::{
 use runvil_harness::ids::Provenance;
 use runvil_harness::vfs::VfsOp;
 use runvil_harness::{Prompt, RunControl, RunSetup};
-use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, ModelDecisions, Timestamp};
+use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, Timestamp};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -31,10 +31,6 @@ impl RunHistory for Shared {
 
     fn recorded_packs(&self) -> Result<Option<serde_json::Value>, Error> {
         self.saved_packs()
-    }
-
-    fn model_decisions(self: Arc<Self>) -> Option<Arc<dyn ModelDecisions>> {
-        Some(self)
     }
 
     fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {

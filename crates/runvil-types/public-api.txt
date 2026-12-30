@@ -266,6 +266,8 @@ impl core::hash::Hash for runvil_types::ModelRole
 pub fn runvil_types::ModelRole::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for runvil_types::ModelRole
 impl core::marker::StructuralPartialEq for runvil_types::ModelRole
+impl serde_core::ser::Serialize for runvil_types::ModelRole
+pub fn runvil_types::ModelRole::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelRole
 pub fn runvil_types::ModelRole::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum runvil_types::ModelWorkload
@@ -1381,9 +1383,6 @@ impl serde_core::ser::Serialize for runvil_types::VllmMetrics
 pub fn runvil_types::VllmMetrics::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::VllmMetrics
 pub fn runvil_types::VllmMetrics::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub trait runvil_types::ModelDecisions: core::marker::Send + core::marker::Sync
-pub fn runvil_types::ModelDecisions::decide(&self, &str, u32, serde_json::value::Value, &mut dyn core::ops::function::FnMut() -> core::result::Result<serde_json::value::Value, runvil_types::Error>) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
-pub fn runvil_types::ModelDecisions::invalid_outcome(&self, &runvil_types::Error)
 pub fn runvil_types::classify_http_failure(u16, &str, &str, bool) -> runvil_types::Error
 pub fn runvil_types::classify_stream_error(&str, &str) -> runvil_types::Error
 pub fn runvil_types::coordinates(&runvil_types::SourceSpan) -> alloc::string::String

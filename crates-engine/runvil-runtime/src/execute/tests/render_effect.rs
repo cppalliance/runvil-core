@@ -25,16 +25,37 @@ const ECHO_LOOP: &str = "tools.offer('tools/echo')\n\
      context:user('go')\n\
      return models.loop()";
 
-/// Each record's effect kind, in order.
+fn answer_loop_models(query: &crate::execute::ModelQuery) -> EffectAnswer {
+    let models = super::models_loop::loop_models();
+    EffectAnswer::Models(match query {
+        crate::execute::ModelQuery::List { .. } => crate::execute::ModelQueryAnswer::List(vec![
+            models.binding("default").unwrap().render_info(),
+            models.binding("strong").unwrap().render_info(),
+        ]),
+        crate::execute::ModelQuery::Resolve { target, .. } => {
+            let info = match target {
+                crate::execute::ModelTarget::Role(role) => models
+                    .binding(role.as_str())
+                    .or_else(|| models.binding("default"))
+                    .map(runvil_types::ModelBinding::render_info),
+                crate::execute::ModelTarget::Id(_) => None,
+            };
+            crate::execute::ModelQueryAnswer::Resolved(info.map(Box::new))
+        }
+    })
+}
+
+/// Each non-model record's effect kind, in order.
 fn kinds(issued: &[EffectRecord]) -> Vec<&'static str> {
     issued
         .iter()
-        .map(|record| match record {
-            EffectRecord::Chat { .. } => "chat",
-            EffectRecord::Render { .. } => "render",
-            EffectRecord::ToolCall { .. } => "tool_call",
-            EffectRecord::Vfs { .. } => "vfs",
-            EffectRecord::Timer { .. } => "timer",
+        .filter_map(|record| match record {
+            EffectRecord::Chat { .. } => Some("chat"),
+            EffectRecord::Render { .. } => Some("render"),
+            EffectRecord::ToolCall { .. } => Some("tool_call"),
+            EffectRecord::Vfs { .. } => Some("vfs"),
+            EffectRecord::Timer { .. } => Some("timer"),
+            EffectRecord::Models(_) => None,
         })
         .collect()
 }
@@ -75,7 +96,11 @@ fn a_section_with_catalog_offers_renders_once_before_its_first_chat_and_every_ro
         kinds(rig.issued()),
         ["render", "chat", "tool_call", "chat", "chat"]
     );
-    let EffectRecord::Render { alias, offered, .. } = &rig.issued()[0] else {
+    let Some(EffectRecord::Render { alias, offered, .. }) = rig
+        .issued()
+        .iter()
+        .find(|record| !matches!(record, EffectRecord::Models(_)))
+    else {
         panic!("the first effect is the render: {:?}", rig.issued());
     };
     assert_eq!(alias, "default", "the render names the round's slot");
@@ -136,6 +161,9 @@ fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools()
     );
     let mut chats = Vec::new();
     let (result, _) = drive(loop_scenario(source).into_run(), |_, effect| {
+        if let Effect::Models(query) = effect {
+            return answer_loop_models(query);
+        }
         let Effect::Chat {
             frozen_tools,
             round,
@@ -245,6 +273,7 @@ fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_
             chats.push((binding.alias().to_owned(), detail.clone()));
             chat_answer(&text("done"))
         }
+        Effect::Models(query) => answer_loop_models(query),
         other => panic!("only the render and two rounds are issued: {other:?}"),
     });
     assert_eq!(entries, [text_of(result)]);
@@ -290,7 +319,11 @@ fn each_offered_pack_is_asked_once_in_first_offer_order_for_only_the_sets_it_was
             .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "done");
-    let EffectRecord::Render { offered, .. } = &rig.issued()[0] else {
+    let Some(EffectRecord::Render { offered, .. }) = rig
+        .issued()
+        .iter()
+        .find(|record| !matches!(record, EffectRecord::Models(_)))
+    else {
         panic!("the first effect is the render: {:?}", rig.issued());
     };
     assert_eq!(
@@ -377,9 +410,10 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
     let slots: Vec<(&str, &str)> = rig
         .issued()
         .iter()
-        .map(|record| match record {
-            EffectRecord::Render { alias, .. } => ("render", alias.as_str()),
-            EffectRecord::Chat { alias, .. } => ("chat", alias.as_str()),
+        .filter_map(|record| match record {
+            EffectRecord::Render { alias, .. } => Some(("render", alias.as_str())),
+            EffectRecord::Chat { alias, .. } => Some(("chat", alias.as_str())),
+            EffectRecord::Models(_) => None,
             other => panic!("only the render and the round are issued: {other:?}"),
         })
         .collect();
@@ -412,6 +446,7 @@ fn rendered_run(
                 sent.clone_from(tools);
                 chat_answer(&text("done"))
             }
+            Effect::Models(query) => answer_loop_models(query),
             other => panic!("only the render and the round are issued: {other:?}"),
         };
         log.push((effect.to_record(), answer.to_record()));
@@ -493,9 +528,18 @@ fn a_dropped_render_answers_its_round_as_canceled_and_fixes_no_tools() {
     let (result, _) = drive(run, |_, effect| {
         issued.push(effect.to_record());
         match effect {
-            Effect::Render { .. } if issued.len() == 1 => EffectAnswer::Dropped,
+            Effect::Render { .. }
+                if issued
+                    .iter()
+                    .filter(|record| matches!(record, EffectRecord::Render { .. }))
+                    .count()
+                    == 1 =>
+            {
+                EffectAnswer::Dropped
+            }
             Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
             Effect::Chat { .. } => chat_answer(&text("done")),
+            Effect::Models(query) => answer_loop_models(query),
             other => panic!("only renders and the round are issued: {other:?}"),
         }
     });
@@ -523,6 +567,7 @@ fn a_render_answer_that_changes_a_catalog_tools_parameters_fails_its_round() {
                 json!({ "type": "object", "properties": { "value": { "type": "string" } } });
             EffectAnswer::Render(answer)
         }
+        Effect::Models(query) => answer_loop_models(query),
         other => panic!("only the render is issued: {other:?}"),
     });
     assert_eq!(
@@ -556,6 +601,7 @@ fn a_render_answer_that_breaks_the_merge_fails_its_round_and_fixes_no_tools() {
             EffectAnswer::Render(answer)
         }
         Effect::Chat { .. } => chat_answer(&text("done")),
+        Effect::Models(query) => answer_loop_models(query),
         other => panic!("only renders and the round are issued: {other:?}"),
     });
     assert_eq!(

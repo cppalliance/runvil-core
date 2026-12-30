@@ -202,6 +202,9 @@ pub mod effect {
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;
     pub use runvil_runtime::IssuedEffect;
+    pub use runvil_runtime::ModelQuery;
+    pub use runvil_runtime::ModelQueryAnswer;
+    pub use runvil_runtime::ModelTarget;
     pub use runvil_runtime::PackToolSets;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;

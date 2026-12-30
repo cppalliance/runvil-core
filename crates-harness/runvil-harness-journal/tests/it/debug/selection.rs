@@ -606,11 +606,9 @@ async fn failed_changes_keep_the_selection_and_issue_no_effects() {
     assert_eq!(report.result.unwrap(), "requirement_conflict:high");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
     let records = journal.stored_records(report.run_id).await.unwrap();
-    assert!(
-        records
-            .iter()
-            .all(|row| row.record.kind != RecordKind::Effect)
-    );
+    assert!(records.iter().all(|row| {
+        row.record.kind != RecordKind::Effect || row.record.payload.get("Models").is_some()
+    }));
 }
 
 #[tokio::test]
@@ -674,7 +672,9 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
         let records = journal.stored_records(report.run_id).await.unwrap();
         let details: Vec<_> = records
             .iter()
-            .filter(|row| row.record.kind == RecordKind::Effect)
+            .filter(|row| {
+                row.record.kind == RecordKind::Effect && row.record.payload.get("Models").is_none()
+            })
             .map(|row| row.answer.as_ref().unwrap())
             .collect();
         assert_eq!(details.len(), 1 + chats);

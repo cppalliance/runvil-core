@@ -23,12 +23,7 @@ fn models_use_selects_a_role_by_label() {
     ]);
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    vm.run_chunk(
-        &chunk(r#"models.use("strong")"#),
-        &null_emitter(),
-        "Section",
-    )
-    .expect("a role label selects");
+    run_model_chunk(&vm, &models, r#"models.use("strong")"#).expect("a role label selects");
     let model = resolve_section_model(&vm).expect("the resolution reads the selection");
     let model = model.expect("a selection resolves");
     assert_eq!(model.alias(), "strong");
@@ -57,12 +52,7 @@ fn models_use_rejects_a_label_outside_the_five_roles() {
     )]);
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    let error = vm
-        .run_chunk(
-            &chunk(r#"models.use("reviewer")"#),
-            &null_emitter(),
-            "Section",
-        )
+    let error = run_model_chunk(&vm, &models, r#"models.use("reviewer")"#)
         .expect_err("a label outside the five roles must fail");
     let rendered = error.to_string();
     assert!(
@@ -79,12 +69,7 @@ fn models_use_with_no_model_for_the_role_says_the_caller_supplied_none() {
     let models = shared_models(Vec::new());
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    let error = vm
-        .run_chunk(
-            &chunk(r#"models.use("default")"#),
-            &null_emitter(),
-            "Section",
-        )
+    let error = run_model_chunk(&vm, &models, r#"models.use("default")"#)
         .expect_err("a role with no model must fail");
     let rendered = error.to_string();
     assert!(

@@ -76,7 +76,12 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     );
     assert_eq!(rig.trace().text(), "done");
 
-    let records = rig.issued();
+    let records: Vec<EffectRecord> = rig
+        .issued()
+        .iter()
+        .filter(|record| !matches!(record, EffectRecord::Models(_)))
+        .cloned()
+        .collect();
     assert_eq!(
         records.len(),
         4,
@@ -140,7 +145,7 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
             && messages[1]["blocks"][0]["call_id"] == json!("call_1"),
         "the logged pair is the call and its result: {messages:?}"
     );
-    assert_round_trips(records);
+    assert_round_trips(&records);
 }
 
 #[test]

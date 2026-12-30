@@ -4,7 +4,7 @@
 //! closely with one) and need run coordination primitives without pulling in
 //! the Lua VM, prompt parser, or runtime loop: cancellation flags, event
 //! reporting, hierarchical task IDs, run seeds, tool catalogs, Pack
-//! declarations, global name validation, and model-decision checks.
+//! declarations, and global name validation.
 //!
 //! Pick a different crate when your task is higher or lower level:
 //!
@@ -62,7 +62,6 @@ pub use crate::event as event_lifecycle;
 
 pub mod ids;
 pub mod metrics;
-pub mod model_checks;
 pub mod names;
 pub mod packs;
 pub mod seed;

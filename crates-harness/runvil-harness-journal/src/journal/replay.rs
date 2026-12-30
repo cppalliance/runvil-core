@@ -216,7 +216,7 @@ fn expected_answer(payload: &Value) -> Option<&str> {
     let (tag, request) = fields.iter().next()?;
     let request = request.as_object()?;
     match tag.as_str() {
-        "Chat" | "Render" | "Timer" | "ToolCall" => Some(tag),
+        "Chat" | "Models" | "Render" | "Timer" | "ToolCall" => Some(tag),
         "Vfs" if request.contains_key("call") => Some("VfsReceipt"),
         "Vfs" if request.contains_key("store") => Some("Vfs"),
         _ => None,

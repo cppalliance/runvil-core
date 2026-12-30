@@ -32,9 +32,9 @@ fn a_call_that_changes_files_is_issued_alone_between_the_calls_listed_around_it(
         .offer("echo", echo_tool())
         .offer("edit", edit_tool())
         .into_run();
-    let (render, effect) = only_effect(run.step());
-    run.resume(render, pass_through(&effect));
-    let (round, _) = only_effect(run.step());
+    let (mut effects, _) = super::step_past_renders(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (round, _) = effects.remove(0);
     run.resume(
         round,
         calls_reply(&[
@@ -81,7 +81,9 @@ fn a_call_that_changes_files_is_issued_alone_between_the_calls_listed_around_it(
     for (id, _) in &after {
         run.resume(*id, tool_text("echoed"));
     }
-    let (next, effect) = only_effect(run.step());
+    let (mut effects, _) = super::pending_run(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (next, effect) = effects.remove(0);
     assert_eq!(
         tool_messages(&effect),
         [

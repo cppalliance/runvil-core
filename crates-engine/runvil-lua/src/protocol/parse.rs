@@ -345,6 +345,10 @@ impl Request {
             },
             "chat" => classify(parse_chat(table)),
             "store" => classify(parse_store(table)),
+            "model_available" => classify(parse_model_available(lua, table)),
+            "model_get" => classify(parse_model_select(lua, table, "models.get", false)),
+            "model_use" => classify(parse_model_select(lua, table, "models.use", true)),
+            "model_current" => YieldParse::Request(Request::ModelCurrent),
             _ => YieldParse::Malformed(make_direct_yield_error()),
         }
     }
@@ -366,6 +370,50 @@ fn parse_infer(table: &mlua::Table) -> std::result::Result<Request, FieldFailure
     let prompt = call_string(table, "prompt")?;
     let binding = call_handle(table, "models.infer")?;
     Ok(Request::Infer { prompt, binding })
+}
+
+fn parse_argc(table: &mlua::Table) -> std::result::Result<usize, FieldFailure> {
+    match table.raw_get::<Value>("argc") {
+        Ok(Value::Integer(n)) => usize::try_from(n).map_err(|_| FieldFailure::Malformed),
+        _ => Err(FieldFailure::Malformed),
+    }
+}
+
+fn parse_model_available(
+    lua: &Lua,
+    table: &mlua::Table,
+) -> std::result::Result<Request, FieldFailure> {
+    let argc = parse_argc(table)?;
+    let filter = table
+        .raw_get::<Value>("kind")
+        .map_err(|_| FieldFailure::Malformed)?;
+    let kind =
+        crate::models::parse_kind_filter(lua, filter, argc).map_err(FieldFailure::Argument)?;
+    Ok(Request::ModelAvailable { kind })
+}
+
+fn parse_model_select(
+    lua: &Lua,
+    table: &mlua::Table,
+    function: &str,
+    set_current: bool,
+) -> std::result::Result<Request, FieldFailure> {
+    let argc = parse_argc(table)?;
+    let target = table
+        .raw_get::<Value>("target")
+        .map_err(|_| FieldFailure::Malformed)?;
+    let options = table
+        .raw_get::<Value>("options")
+        .map_err(|_| FieldFailure::Malformed)?;
+    let (target, changes, reset_thinking) =
+        crate::models::parse_select_args(lua, function, target, options, argc)
+            .map_err(FieldFailure::Argument)?;
+    Ok(Request::ModelSelect {
+        target,
+        changes,
+        reset_thinking,
+        set_current,
+    })
 }
 
 /// Reads the optional model handle of `models.infer` or `models.loop` off

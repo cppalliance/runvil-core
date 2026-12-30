@@ -53,6 +53,8 @@ pub(crate) enum EffectRecord {
     Vfs { asker: VfsAsker, op: VfsOp },
     /// One sleep.
     Timer { seconds: f64 },
+    /// One model-catalog or role-resolution observation.
+    Models(crate::execute::ModelQuery),
 }
 
 /// An [`EffectAnswer`] as test assertions inspect it.
@@ -72,6 +74,8 @@ pub(crate) enum AnswerRecord {
     VfsReceipt(std::result::Result<VfsReceipt, FailureRecord>),
     /// The timer fired.
     Timer,
+    /// Answer to a model observation.
+    Models(crate::execute::ModelQueryAnswer),
     /// The caller gave up on the effect and dropped it.
     Dropped,
 }
@@ -349,6 +353,7 @@ impl SteppedRound {
 /// completion helpers for boundary tests.
 pub(crate) struct StepRig {
     pub(crate) run: Run,
+    models: std::collections::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>,
 }
 
 impl Deref for StepRig {
@@ -366,35 +371,112 @@ impl DerefMut for StepRig {
 }
 
 impl StepRig {
-    pub(crate) fn new(run: Run) -> Self {
-        Self { run }
+    pub(crate) fn with_models(
+        run: Run,
+        models: std::collections::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>,
+    ) -> Self {
+        Self { run, models }
     }
 
-    /// Steps `self` and returns the pending step's `(effects, events, waiting_for_input)`.
+    fn answer_models(&self, query: &crate::execute::ModelQuery) -> EffectAnswer {
+        EffectAnswer::Models(match query {
+            crate::execute::ModelQuery::List { kind } => {
+                let mut seen = Vec::new();
+                for info in self.models.values() {
+                    if kind.is_none_or(|expected| info.kind == Some(expected))
+                        && !seen.iter().any(|existing: &runvil_types::ModelDescriptor| {
+                            existing.id() == info.id()
+                        })
+                    {
+                        seen.push(info.clone());
+                    }
+                }
+                crate::execute::ModelQueryAnswer::List(seen)
+            }
+            crate::execute::ModelQuery::Resolve { target, .. } => {
+                let desc = match target {
+                    crate::execute::ModelTarget::Role(role) => self
+                        .models
+                        .get(role)
+                        .or_else(|| self.models.get(&runvil_types::ModelRole::Default))
+                        .cloned()
+                        .or_else(|| Some(super::scenario::test_model(super::scenario::TEST_MODEL))),
+                    crate::execute::ModelTarget::Id(id) => {
+                        self.models.values().find(|info| info.id() == id).cloned()
+                    }
+                };
+                crate::execute::ModelQueryAnswer::Resolved(desc.map(Box::new))
+            }
+        })
+    }
+
+    /// Steps `self`, auto-answering `Effect::Models` queries, and returns the
+    /// pending step's `(effects, events, waiting_for_input)`.
     #[track_caller]
     pub(crate) fn pending(&mut self) -> (Vec<IssuedEffect>, Vec<Event>, bool) {
-        match self.run.step() {
-            Step::Pending {
-                effects,
-                events,
-                waiting_for_input,
-                ..
-            } => (effects, events, waiting_for_input),
-            other @ Step::Done { .. } => panic!("the run goes on: {other:?}"),
+        let mut all_events = Vec::new();
+        let mut all_effects = Vec::new();
+        loop {
+            match self.run.step() {
+                Step::Pending {
+                    effects,
+                    events,
+                    waiting_for_input,
+                    ..
+                } => {
+                    all_events.extend(events);
+                    let mut answered_model = false;
+                    for issued in effects {
+                        if let Effect::Models(query) = &issued.effect {
+                            let ans = self.answer_models(query);
+                            self.run.resume(issued.id, ans);
+                            answered_model = true;
+                        } else {
+                            all_effects.push(issued);
+                        }
+                    }
+                    if !answered_model {
+                        return (all_effects, all_events, waiting_for_input);
+                    }
+                }
+                other @ Step::Done { .. } => panic!("the run goes on: {other:?}"),
+            }
         }
     }
 
-    /// Steps `self` and returns the pending step's `(effects, events, withdrawn)`.
+    /// Steps `self`, auto-answering `Effect::Models` queries, and returns the
+    /// pending step's `(effects, events, withdrawn)`.
     #[track_caller]
     pub(crate) fn stepped(&mut self) -> (Vec<IssuedEffect>, Vec<Event>, Vec<EffectId>) {
-        match self.run.step() {
-            Step::Pending {
-                effects,
-                events,
-                withdrawn,
-                ..
-            } => (effects, events, withdrawn),
-            other @ Step::Done { .. } => panic!("the run goes on: {other:?}"),
+        let mut all_events = Vec::new();
+        let mut all_effects = Vec::new();
+        let mut all_withdrawn = Vec::new();
+        loop {
+            match self.run.step() {
+                Step::Pending {
+                    effects,
+                    events,
+                    withdrawn,
+                    ..
+                } => {
+                    all_events.extend(events);
+                    all_withdrawn.extend(withdrawn);
+                    let mut answered_model = false;
+                    for issued in effects {
+                        if let Effect::Models(query) = &issued.effect {
+                            let ans = self.answer_models(query);
+                            self.run.resume(issued.id, ans);
+                            answered_model = true;
+                        } else {
+                            all_effects.push(issued);
+                        }
+                    }
+                    if !answered_model {
+                        return (all_effects, all_events, all_withdrawn);
+                    }
+                }
+                other @ Step::Done { .. } => panic!("the run goes on: {other:?}"),
+            }
         }
     }
 
@@ -407,8 +489,8 @@ impl StepRig {
         assert!(withdrawn.is_empty(), "nothing is withdrawn: {withdrawn:?}");
     }
 
-    /// Steps `self`, answering each render a step issues with [`pass_through`]
-    /// and stepping again, and returns what those steps issued, withdrew, and
+    /// Steps `self`, answering each render and model query a step issues and
+    /// stepping again, and returns what those steps issued, withdrew, and
     /// reported.
     #[track_caller]
     pub(crate) fn step_past_renders(&mut self) -> SteppedRound {
@@ -429,26 +511,32 @@ impl StepRig {
             };
             round.withdrawn.extend(withdrawn);
             round.events.extend(events);
-            let mut rendered = false;
+            let mut stepped_again = false;
             for IssuedEffect { id, effect, .. } in effects {
                 if matches!(effect, Effect::Render { .. }) {
                     self.run.resume(id, pass_through(&effect));
-                    rendered = true;
+                    stepped_again = true;
+                } else if let Effect::Models(query) = &effect {
+                    let ans = self.answer_models(query);
+                    self.run.resume(id, ans);
+                    stepped_again = true;
                 } else {
                     round.effects.push((id, effect));
                 }
             }
-            if !rendered {
+            if !stepped_again {
                 return round;
             }
         }
     }
 
-    /// Steps `self` to its next effect and answers it `Dropped`, returning the
-    /// effect's record and the answer's.
+    /// Steps `self` to its next non-model effect and answers it `Dropped`,
+    /// returning the effect's record and the answer's.
     #[track_caller]
     pub(crate) fn drop_next(&mut self) -> (EffectRecord, AnswerRecord) {
-        let (id, effect) = only_effect(self.run.step());
+        let (mut effects, _, _) = self.pending();
+        assert_eq!(effects.len(), 1, "exactly one effect: {effects:?}");
+        let IssuedEffect { id, effect, .. } = effects.remove(0);
         let answer = EffectAnswer::Dropped;
         let records = (effect.to_record(), answer.to_record());
         self.run.resume(id, answer);

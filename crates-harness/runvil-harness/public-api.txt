@@ -39,6 +39,9 @@ auto runvil_harness::SharedHostBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpi
 auto runvil_harness::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::ModelQuery: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::ModelQueryAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::ModelTarget: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -128,6 +131,9 @@ derives runvil_harness::SharedHostBuilder: Debug
 derives runvil_harness::effect::Effect: Debug
 derives runvil_harness::effect::EffectAnswer: Debug
 derives runvil_harness::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::effect::ModelQuery: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_harness::effect::ModelQueryAnswer: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_harness::effect::ModelTarget: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_harness::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_harness::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
 derives runvil_harness::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
@@ -263,6 +269,9 @@ pub const fn runvil_harness::vfs::Op::is_read_only(self) -> bool
 pub enum runvil_harness::FileSource
 pub enum runvil_harness::effect::Effect
 pub enum runvil_harness::effect::EffectAnswer
+pub enum runvil_harness::effect::ModelQuery
+pub enum runvil_harness::effect::ModelQueryAnswer
+pub enum runvil_harness::effect::ModelTarget
 pub enum runvil_harness::effect::VfsAsker
 pub enum runvil_harness::harness::BrokerSource
 pub enum runvil_harness::harness::FileObservation<'a>
@@ -411,7 +420,6 @@ pub fn runvil_harness::harness::RunHandle::new_pack_with(self: &alloc::sync::Arc
 pub fn runvil_harness::harness::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::cancel_at(&self, _point: runvil_harness::harness::CancelAt, canceled: bool) -> bool { .. }
 pub fn runvil_harness::harness::RunHistory::dispatched(&self, _id: runvil_harness::effect::EffectId, _round: runvil_types::InferenceRoundId, _binding: &runvil_types::ModelBinding) { .. }
-pub fn runvil_harness::harness::RunHistory::model_decisions(self: alloc::sync::Arc<Self>) -> core::option::Option<alloc::sync::Arc<dyn runvil_types::ModelDecisions>> { .. }
 pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
 pub fn runvil_harness::harness::RunHistory::recorded_packs(&self) -> core::result::Result<core::option::Option<serde_json::value::Value>, runvil_types::Error> { .. }
 pub fn runvil_harness::harness::RunHistory::replay(&self, provenance: &runvil_harness::ids::Provenance) -> core::result::Result<(runvil_harness::harness::Replay, alloc::vec::Vec<(usize, runvil_harness::vfs::VfsOp)>), runvil_types::Error>
@@ -600,6 +608,8 @@ pub runvil_harness::effect::Effect::Chat::frozen_tools: core::option::Option<ser
 pub runvil_harness::effect::Effect::Chat::messages: runvil_context::Projection
 pub runvil_harness::effect::Effect::Chat::round: runvil_types::InferenceRound
 pub runvil_harness::effect::Effect::Chat::tools: alloc::vec::Vec<alloc::sync::Arc<runvil_types::ToolDescriptor>>
+pub runvil_harness::effect::Effect::Models(..)
+pub runvil_harness::effect::Effect::Models::0: runvil_harness::effect::ModelQuery
 pub runvil_harness::effect::Effect::Render { .. }
 pub runvil_harness::effect::Effect::Render::binding: runvil_types::ModelBinding
 pub runvil_harness::effect::Effect::Render::entry: alloc::string::String
@@ -620,6 +630,8 @@ pub runvil_harness::effect::Effect::Vfs::op: runvil_harness::vfs::VfsOp
 pub runvil_harness::effect::EffectAnswer::Chat(..)
 pub runvil_harness::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::boxed::Box<runvil_context::InferenceResponse>, alloc::boxed::Box<runvil_types::ModelDescriptor>), runvil_types::Error>
 pub runvil_harness::effect::EffectAnswer::Dropped
+pub runvil_harness::effect::EffectAnswer::Models(..)
+pub runvil_harness::effect::EffectAnswer::Models::0: runvil_harness::effect::ModelQueryAnswer
 pub runvil_harness::effect::EffectAnswer::Render(..)
 pub runvil_harness::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_harness::effect::EffectAnswer::RenderFailed(..)
@@ -631,6 +643,22 @@ pub runvil_harness::effect::EffectAnswer::Vfs(..)
 pub runvil_harness::effect::EffectAnswer::Vfs::0: core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>
 pub runvil_harness::effect::EffectAnswer::VfsReceipt(..)
 pub runvil_harness::effect::EffectAnswer::VfsReceipt::0: core::result::Result<runvil_harness::effect::VfsReceipt, runvil_harness::vfs::VfsError>
+pub runvil_harness::effect::ModelQuery::List { .. }
+pub runvil_harness::effect::ModelQuery::List::kind: core::option::Option<runvil_types::ModelWorkload>
+pub runvil_harness::effect::ModelQuery::Resolve { .. }
+pub runvil_harness::effect::ModelQuery::Resolve::minimum_context: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil_harness::effect::ModelQuery::Resolve::options: core::option::Option<runvil_types::ModelBindingOptions>
+pub runvil_harness::effect::ModelQuery::Resolve::required_thinking: core::option::Option<bool>
+pub runvil_harness::effect::ModelQuery::Resolve::reset_thinking: bool
+pub runvil_harness::effect::ModelQuery::Resolve::target: runvil_harness::effect::ModelTarget
+pub runvil_harness::effect::ModelQueryAnswer::List(..)
+pub runvil_harness::effect::ModelQueryAnswer::List::0: alloc::vec::Vec<runvil_types::ModelDescriptor>
+pub runvil_harness::effect::ModelQueryAnswer::Resolved(..)
+pub runvil_harness::effect::ModelQueryAnswer::Resolved::0: core::option::Option<alloc::boxed::Box<runvil_types::ModelDescriptor>>
+pub runvil_harness::effect::ModelTarget::Id(..)
+pub runvil_harness::effect::ModelTarget::Id::0: runvil_types::ModelId
+pub runvil_harness::effect::ModelTarget::Role(..)
+pub runvil_harness::effect::ModelTarget::Role::0: runvil_types::ModelRole
 pub runvil_harness::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_harness::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_harness::effect::PackToolSets::static_set: alloc::vec::Vec<T>

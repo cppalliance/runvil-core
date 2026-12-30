@@ -48,6 +48,7 @@ fn tool_call_round() -> Answer {
         )),
         finish_reason: Some("tool_calls".to_owned()),
         turn: 1,
+        binding: None,
     }))
 }
 
@@ -59,6 +60,7 @@ fn reply_round(text: &str) -> Answer {
         )),
         finish_reason: Some("stop".to_owned()),
         turn: 2,
+        binding: None,
     }))
 }
 

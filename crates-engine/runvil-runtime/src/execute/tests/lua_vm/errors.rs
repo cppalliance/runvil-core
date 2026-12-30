@@ -14,7 +14,7 @@ use runvil_lua::test_support::answer_envelope;
 use runvil_lua::{CoroStep, LuaBlockResult, LuaProgram};
 use runvil_types::{ErrorCode, ModelBindings, place};
 
-use super::{TEST_FILE, compile_block, scheduler_vm, start, test_models};
+use super::{TEST_FILE, compile_block, run_models_block, scheduler_vm, start, test_models};
 
 #[path = "errors-tables.rs"]
 mod tables;
@@ -39,7 +39,8 @@ fn models_infer_takes_a_prompt_or_a_model_and_a_prompt() {
            return table.concat(out, "\n")"#,
     );
     let message = "models.infer takes (prompt) or (model, prompt)";
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => {
             let line = format!("table|lua|{message}");
             assert_eq!(text, [line.clone(), line].join("\n"));
@@ -61,7 +62,8 @@ fn a_shim_argument_error_is_a_table_whose_tostring_is_the_message() {
            assert(not ok, "an argument past the prompt must fail")
            return type(err) .. "|" .. tostring(err.kind) .. "|" .. err"#,
     );
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => {
             assert_eq!(
                 text,
@@ -87,7 +89,8 @@ fn a_handle_carries_no_call_entry_of_its_own() {
            end
            return type(h) .. "|" .. table.concat(out, "|")"#,
     );
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => {
             assert_eq!(text, "userdata|false|false");
         }
@@ -161,7 +164,8 @@ fn an_engine_callback_failure_caught_by_pcall_is_the_same_error_table() {
             ErrorCode::LuaRuntime.prose()
         )
     };
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => {
             assert_eq!(
                 text,
@@ -195,7 +199,8 @@ fn a_callback_failure_caught_by_pcall_names_the_failing_line_not_the_pcall() {
            assert(not ok, "a label outside the five roles must fail")
            return tostring(err)"#,
     );
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => assert_eq!(
             text,
             format!(
@@ -225,7 +230,8 @@ fn the_normalizing_pcall_leaves_lua_values_and_returns_unchanged() {
             assert(ok3 and x == 1 and y == nil and z == 3, "pcall keeps the returns")
             return "unchanged""##,
     );
-    match vm.start_block_coro(&program).expect("the block runs") {
+    let models = test_models();
+    match run_models_block(&vm, &models, &program).expect("the block runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => assert_eq!(text, "unchanged"),
         other => panic!("expected the pass-through return, got {other:?}"),
     }
@@ -261,7 +267,7 @@ fn an_uncaught_lua_kind_shim_raise_keeps_the_mapped_runtime_error() {
         NonZeroU32::new(40).expect("40 is non-zero"),
     )
     .expect("the driver block compiles");
-    match vm.start_block_coro(&program) {
+    match run_models_block(&vm, &test_models(), &program) {
         Err(error) if error.code == ErrorCode::LuaRuntime => {
             let message = &error.message;
             assert!(

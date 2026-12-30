@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{Error, ModelBinding};
+use runvil_types::{Error, ModelBinding, ModelBindingOptions, ModelRole, ModelWorkload};
 use runvil_vfs::VfsOp;
 
 use super::NonEmpty;
@@ -371,6 +371,36 @@ pub enum Request {
         /// during execution.
         op: VfsOp,
     },
+    /// A `models.available([kind])` catalog query. Expects
+    /// [`super::Answer::ModelList`].
+    ModelAvailable {
+        /// Optional workload filter supplied by the prompt.
+        kind: Option<ModelWorkload>,
+    },
+    /// A `models.get(...)` or `models.use(...)` role/handle resolution and
+    /// configuration request. Expects [`super::Answer::ModelHandle`].
+    ModelSelect {
+        /// Role name or existing handle to resolve.
+        target: ModelSelectTarget,
+        /// Option overrides validated against the resolved deployment.
+        changes: ModelBindingOptions,
+        /// Whether `thinking = "default"` resets the reasoning group.
+        reset_thinking: bool,
+        /// `true` for `models.use`, `false` for `models.get`.
+        set_current: bool,
+    },
+    /// A `models.current()` query for the chain's active model handle.
+    /// Expects [`super::Answer::ModelHandle`].
+    ModelCurrent,
+}
+
+/// Target of a Lua `models.get` or `models.use` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSelectTarget {
+    /// A named prompt role (`default`, `strong`, `small`, `fast`, or `creative`).
+    Role(ModelRole),
+    /// An existing model handle's binding.
+    Handle(Box<ModelBinding>),
 }
 
 /// Correlation metadata attached by the `models.loop` shim to a model-issued

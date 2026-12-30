@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use runvil_harness::harness::RecordKind;
 use serde_json::Value;
 
-const AUXILIARY: &[&str] = &["model_decisions", "attribution", "cancel"];
+const AUXILIARY: &[&str] = &["attribution", "cancel"];
 
 /// Strip journal annotations before decoding an externally tagged value.
 pub(crate) fn semantic_detail(value: &Value) -> Cow<'_, Value> {

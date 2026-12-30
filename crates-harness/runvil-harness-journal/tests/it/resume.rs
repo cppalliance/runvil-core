@@ -257,15 +257,9 @@ async fn resume_replays_the_render_and_answer_with_an_empty_local_catalog() {
         (replay.catalogs, replay.requests.len(), replay.renders),
         (0, 0, 0)
     );
-    // The recorder sees this run's effects. An unbound role has no
-    // effective provider options, while the archive keeps the original.
-    let mut expected = original.records;
-    let effective = expected
-        .iter_mut()
-        .find_map(|(_, _, _, payload)| payload.pointer_mut("/Chat/effective"))
-        .unwrap();
-    assert_eq!(effective.take(), json!({}));
-    assert_eq!(replay.records, expected);
+    // Effect::Models replays the saved deployment even with an empty local
+    // catalog, so effective provider options stay identical to the recording.
+    assert_eq!(replay.records, original.records);
     assert_eq!(journal(&path).await, recorded);
     remove(&path);
 }

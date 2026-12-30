@@ -25,7 +25,7 @@ use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::RosterEntry;
 use runvil_prompt::MAX_TOOL_ITERATIONS;
-use runvil_types::{ModelCatalog, ModelDecisions, ModelDescriptor, ModelRole, PackId, Timestamp};
+use runvil_types::{ModelDescriptor, ModelRole, PackId, Timestamp};
 use runvil_vfs::VfsRef;
 
 /// All caller-supplied inputs for one run of a prompt.
@@ -65,12 +65,10 @@ pub struct RunParams {
     /// The filesystem the run's tool calls work in; set by `with_vfs`.
     pub(super) vfs: VfsRef,
     /// The caller's role map, which fills the run's five roles when `default`
-    /// is present or deferred or decision hooks are set; set by `with_models`.
-    pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
-    pub(super) resolution: ModelResolution,
-    /// The caller's model catalog exposed to `models.available`; set by
-    /// `with_catalog`.
-    pub(super) catalog: ModelCatalog,
+    /// is present or deferred; set by `with_models`.
+    pub(crate) models: BTreeMap<ModelRole, ModelDescriptor>,
+    /// Whether startup role checks are deferred until live dispatch.
+    pub(super) deferred_models: bool,
     /// The run's tool catalog; set by `with_tools`.
     pub(super) tools: ToolCatalog,
     /// Each roster Pack by name, with its vendor when it can serve and the
@@ -81,23 +79,14 @@ pub struct RunParams {
     pub(super) preludes: Vec<Prelude>,
 }
 
-/// A caller can defer live binding even with a history that stores only
-/// effect answers. Fresh recordings still check the complete role map.
-#[derive(Default)]
-pub(super) struct ModelResolution {
-    pub(super) deferred: bool,
-    pub(super) decisions: Option<Arc<dyn ModelDecisions>>,
-}
-
 impl RunParams {
     /// Creates inputs for one run with the given `seed` and `started_at`.
     ///
     /// Defaults to a fresh unshared cancel handle (so the run cannot be
     /// canceled unless you call [`Self::with_cancel`]), debug reporting off,
-    /// [`RunLimits::default`], an empty memory VFS mounted at `/`, empty tool
-    /// and model catalogs, an empty role map, no Pack roster (skipping
-    /// declared-Pack checks), no preludes, and eager model binding without
-    /// decision recording.
+    /// [`RunLimits::default`], an empty memory VFS mounted at `/`, an empty
+    /// tool catalog, an empty role map, no Pack roster (skipping
+    /// declared-Pack checks), no preludes, and eager model binding.
     ///
     /// `seed` drives derived randomness inside the Engine (the untrusted-envelope
     /// nonce and each section's `math.random` source). For a live run, draw its
@@ -114,8 +103,7 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
-            resolution: ModelResolution::default(),
-            catalog: ModelCatalog::empty(),
+            deferred_models: false,
             tools: ToolCatalog::default(),
             packs: None,
             preludes: Vec::new(),
@@ -297,9 +285,7 @@ impl RunParams {
     /// lacking `default` fails the first step with
     /// `ErrorCode::RequirementsUnmet`. For replay, combine this with
     /// [`Self::with_deferred_models`] to allow a partial or empty map while
-    /// keeping role requirements attached for live dispatch. Use
-    /// [`Self::with_catalog`] separately to control what `models.available`
-    /// exposes to Lua.
+    /// keeping role requirements attached for live dispatch.
     #[must_use]
     pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
         self.models = models;
@@ -309,45 +295,14 @@ impl RunParams {
     /// Treats the supplied role map as a partial local view and defers role
     /// binding checks until live dispatch.
     ///
-    /// Call this for replay even when the history stores only recorded answers.
-    /// Startup skips `min_context`, `thinking`, and missing-`default` refusals
-    /// while keeping each role's prompt requirements attached (including the
-    /// largest `min_context` across the root and linked prompts). The caller
-    /// must bind and validate every live request before sending it.
+    /// Call this for replay. Startup skips `min_context`, `thinking`, and
+    /// missing-`default` refusals while keeping each role's prompt
+    /// requirements attached (including the largest `min_context` across the
+    /// root and linked prompts). The caller must bind and validate every live
+    /// request before sending it.
     #[must_use]
     pub fn with_deferred_models(mut self) -> RunParams {
-        self.resolution.deferred = true;
-        self
-    }
-
-    /// Attaches a [`ModelDecisions`] stream to record or replay each task's
-    /// model-dependent checks and Lua observations (`models.available`,
-    /// `models.current`, handle reads, and `sys.model`) before dispatch.
-    ///
-    /// During playback, recorded observations replay up to each task's cutoff
-    /// while new reads inspect the current catalog; role requirements are
-    /// checked when the caller binds new work. If a recorded outcome fails to
-    /// decode, the Engine returns `ErrorCode::RecorderFailed`, notifies
-    /// [`ModelDecisions::invalid_outcome`], and permanently cancels the run's
-    /// private child cancel handle (leaving caller-held handles unchanged).
-    /// Retrying after a corrupt outcome is unsafe because `invalid_outcome` has
-    /// fired and the stream may have advanced. The caller must rebind resumed
-    /// requests before sending them to a deployment.
-    #[must_use]
-    pub fn with_model_decisions(mut self, decisions: Arc<dyn ModelDecisions>) -> RunParams {
-        self.resolution.decisions = Some(decisions);
-        self
-    }
-
-    /// Sets the [`ModelCatalog`] exposed to Lua via `models.available` during
-    /// the run, defaulting to [`ModelCatalog::empty`].
-    ///
-    /// Choose [`Self::with_models`] to bind the five model roles used for
-    /// inference rounds; this method controls only the catalog list Lua can
-    /// inspect.
-    #[must_use]
-    pub fn with_catalog(mut self, catalog: ModelCatalog) -> RunParams {
-        self.catalog = catalog;
+        self.deferred_models = true;
         self
     }
 }
@@ -362,7 +317,6 @@ impl fmt::Debug for RunParams {
             .field("limits", &self.limits)
             .field("vfs", &self.vfs)
             .field("models", &self.models)
-            .field("catalog", &self.catalog)
             .field("tools", &self.tools)
             .field("packs", &self.packs)
             .field(

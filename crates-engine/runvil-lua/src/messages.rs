@@ -17,8 +17,8 @@
 //! projection already produced by `Conversation::project`.
 //!
 //! All [`MessageList`] clones share one mutex-guarded state. Operations that
-//! serialize or validate ([`MessageList::input_digest`] and
-//! [`MessageList::project`]) clone a cheap snapshot under the lock and release
+//! serialize or validate ([`MessageList::project`]) clone a cheap snapshot
+//! under the lock and release
 //! it before doing that work. Each mutation leaves the inner state valid, so
 //! calls recover from a poisoned mutex via `PoisonError::into_inner` rather
 //! than failing.
@@ -28,7 +28,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{Lua, UserData, UserDataMethods, Value, Variadic};
 use runvil_context::{Conversation, InferenceResponse, Projection, Record, Rewrite};
-use runvil_engine_types::model_checks::input_digest;
 use runvil_types::{InferenceRoundId, MessageRole, ModelDescriptor, ToolReply};
 use serde_json::Value as Json;
 
@@ -114,36 +113,12 @@ impl MessageList {
         self.state().loop_running.store(running, Ordering::Relaxed);
     }
 
-    /// Computes a lowercase hex SHA-256 digest of the list's current records
-    /// in order.
-    ///
-    /// Snapshots the conversation under the lock, releases it, and streams JSON
-    /// directly through [`input_digest`] without buffering a serialized copy.
-    /// Includes record order, duplicates, multipart flags (`parts`), aliases,
-    /// `reply_alias`, summary markers, and private replay data, so pass this
-    /// digest into model-check details to detect any history change across rounds
-    /// or replays. Use [`MessageList::to_records`]
-    /// when you need the [`Record`] values themselves, or
-    /// [`MessageList::project`] when validating messages for inference.
-    ///
-    /// On failure, no list state changes, so retrying is safe once the records
-    /// serialize cleanly.
-    ///
-    /// # Errors
-    /// Returns `ErrorCode::RecorderFailed` if the records cannot be serialized
-    /// to JSON.
-    pub fn input_digest(&self) -> Result<String> {
-        input_digest(&self.snapshot().records())
-    }
-
     /// Returns shallow-cloned [`Record`] handles for the current conversation
     /// in order.
     ///
     /// Choose this when inspecting or comparing stored records directly,
     /// including aliases and private replay state. Choose
-    /// [`MessageList::project`] to build a validated request for inference, or
-    /// [`MessageList::input_digest`] when you only need a change-detection
-    /// fingerprint.
+    /// [`MessageList::project`] to build a validated request for inference.
     ///
     /// The snapshot is taken under the lock, which is released before copying the
     /// vector, so later appends, exchanges, compaction rewrites, or rollbacks

@@ -31,7 +31,6 @@ use crate::history_codec;
 use crate::journal::Launch;
 use crate::recorder::JournalRecorder;
 
-mod decisions;
 mod groups;
 mod history;
 mod rounds;
@@ -240,7 +239,6 @@ impl Session {
             }));
         }
         let total = old.len();
-        let decisions = decisions::Decisions::new(&old);
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
             total,
@@ -276,7 +274,6 @@ impl Session {
                     answers,
                     files,
 
-                    decisions,
                     rounds: rounds::Rounds::default(),
 
                     effect_ids: HashMap::new(),
@@ -666,13 +663,6 @@ impl Shared {
         if let Some(divergence) = &state.divergence {
             return Observed::Diverged(divergence.clone());
         }
-        if let Err(error) = state.finish_checks(record, &mut detail) {
-            let reason = format!("replay diverged at record {}: {error}", state.cursor);
-            state.divergence = Some(reason.clone());
-            self.progress
-                .send_modify(|progress| progress.diverged = true);
-            return Observed::Diverged(reason);
-        }
         state.rounds.observe(record, &mut detail);
         if let Some(stop) = state
             .stops
@@ -1022,7 +1012,6 @@ struct State {
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,
 
-    decisions: decisions::Decisions,
     rounds: rounds::Rounds,
 
     effect_ids: HashMap<u64, u64>,

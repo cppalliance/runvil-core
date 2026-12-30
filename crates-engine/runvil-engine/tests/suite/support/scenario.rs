@@ -20,7 +20,10 @@ use std::sync::Arc;
 
 use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
-use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
+use runvil_engine::effect::{
+    Effect, EffectAnswer, EffectId, IssuedEffect, ModelQuery, ModelQueryAnswer, ModelTarget,
+    VfsAsker, VfsReceipt,
+};
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
@@ -182,9 +185,20 @@ impl Scenario {
 
     /// Builds `source`'s params and creates its run, not yet stepped.
     pub(crate) fn start(self, source: &str) -> TestResult<Driver> {
+        let models = match &self.roles {
+            Some(roles) => roles.clone(),
+            None => BTreeMap::from([(
+                ModelRole::Default,
+                match &self.model {
+                    Some(model) => model.clone(),
+                    None => canned()?,
+                },
+            )]),
+        };
         let Built { prompt, ctx } = self.build(source)?;
         Ok(Driver {
             run: Run::new(Arc::new(prompt), &self.args, ctx),
+            models,
             replies: self.replies.into(),
             tool: self.tool,
             hold: self.hold,
@@ -210,6 +224,7 @@ struct Built {
 /// A started run, stepped by hand for a test that acts mid-run.
 pub(crate) struct Driver {
     pub(crate) run: Run,
+    models: BTreeMap<ModelRole, ModelDescriptor>,
     replies: VecDeque<Reply>,
     tool: Option<Tool>,
     hold: Option<fn(&Effect) -> bool>,
@@ -372,6 +387,34 @@ impl Driver {
                 }
             }
             Effect::Timer { .. } => EffectAnswer::Timer,
+            Effect::Models(query) => EffectAnswer::Models(match query {
+                ModelQuery::List { kind } => {
+                    let mut seen = Vec::new();
+                    for info in self.models.values() {
+                        if kind.is_none_or(|expected| info.kind == Some(expected))
+                            && !seen
+                                .iter()
+                                .any(|existing: &ModelDescriptor| existing.id() == info.id())
+                        {
+                            seen.push(info.clone());
+                        }
+                    }
+                    ModelQueryAnswer::List(seen)
+                }
+                ModelQuery::Resolve { target, .. } => {
+                    let desc = match target {
+                        ModelTarget::Role(role) => self
+                            .models
+                            .get(&role)
+                            .or_else(|| self.models.get(&ModelRole::Default))
+                            .cloned(),
+                        ModelTarget::Id(id) => {
+                            self.models.values().find(|info| info.id() == &id).cloned()
+                        }
+                    };
+                    ModelQueryAnswer::Resolved(desc.map(Box::new))
+                }
+            }),
             Effect::Render { offered, .. } => EffectAnswer::Render(offered),
             Effect::Chat { binding, .. } => {
                 let reply = self

@@ -22,8 +22,7 @@
 //!   block coroutine, converts Rust panics into `ErrorCode::Internal`, and maps
 //!   chunk failures onto prompt lines.
 //! - **Caller duties:** Build a `SectionVm<Uninjected>`, apply optional setup
-//!   ([`SectionVm::with_catalog`], [`SectionVm::set_model_checks`],
-//!   [`SectionVm::set_prompt_file`], [`SectionVm::apply_lua_limits`],
+//!   ([`SectionVm::set_prompt_file`], [`SectionVm::apply_lua_limits`],
 //!   [`SectionVm::seed_random`], and [`SectionVm::set_cancel`]), then call
 //!   [`SectionVm::inject_values`] to reach `SectionVm<Injected>`. Next install
 //!   [`SectionVm::install_engine_globals`],
@@ -46,11 +45,9 @@ use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::model_checks::ModelChecks;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_types::{
-    Error, ErrorCode, ModelBinding, ModelBindings, ModelCatalog, PackId, ToolDescriptor, ToolId,
-    place,
+    Error, ErrorCode, ModelBinding, ModelBindings, PackId, ToolDescriptor, ToolId, place,
 };
 use serde_json::Value as Json;
 
@@ -196,7 +193,6 @@ pub struct SectionVm<S = Injected> {
     lua: Lua,
     pub(crate) tool_set: Arc<ToolSet>,
     pub(crate) bound_models: Arc<ModelBindings>,
-    pub(crate) model_catalog: Arc<ModelCatalog>,
     offers: Offers,
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
@@ -231,7 +227,6 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set: Arc::new(ToolSet::default()),
             bound_models: Arc::new(ModelBindings::default()),
-            model_catalog: Arc::new(ModelCatalog::empty()),
             offers: Offers::default(),
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
@@ -287,25 +282,6 @@ impl SectionVm<Uninjected> {
         vm.tool_set = Arc::clone(tools);
         vm.bound_models = Arc::clone(models);
         Ok(vm)
-    }
-
-    /// Attaches the caller's model catalog so `models.available` can list it
-    /// after injection.
-    ///
-    /// Consumes and returns `self` for builder-style setup; if never called,
-    /// the VM uses an empty [`ModelCatalog`].
-    #[must_use]
-    pub fn with_catalog(mut self, catalog: &Arc<ModelCatalog>) -> Self {
-        self.model_catalog = Arc::clone(catalog);
-        self
-    }
-
-    /// Stores the task's ordered [`ModelChecks`] in VM app data so model
-    /// selection and `models.loop` compaction share them.
-    ///
-    /// Read them back after injection with [`SectionVm::model_checks`].
-    pub fn set_model_checks(&self, checks: ModelChecks) {
-        self.lua.set_app_data(checks);
     }
 
     /// Records `file` as the prompt file name where this VM's Lua failures are
@@ -392,14 +368,7 @@ impl SectionVm<Uninjected> {
                 &self.adhoc_tools,
                 &self.messages,
             )?;
-            install_models(
-                &self.lua,
-                &globals,
-                &self.bound_models,
-                &self.model_catalog,
-                selection,
-                &sys_live,
-            )?;
+            install_models(&self.lua, &globals)?;
             install_messages(&self.lua, &self.messages)
         })();
         if let Err(error) = installed {
@@ -412,7 +381,6 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set,
             bound_models,
-            model_catalog,
             offers,
             jump_slot,
             adhoc_handler_depth,
@@ -430,7 +398,6 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set,
             bound_models,
-            model_catalog,
             offers,
             jump_slot,
             adhoc_handler_depth,
@@ -716,12 +683,27 @@ impl SectionVm {
         set_global_function(&self.lua, "jump", &jump_fn).map_err(error::make_lua_error)
     }
 
-    /// Returns the task's ordered [`ModelChecks`] installed on this VM via
-    /// [`SectionVm::set_model_checks`], or the default empty checks if none
-    /// were set.
-    #[must_use]
-    pub fn model_checks(&self) -> ModelChecks {
-        crate::models::model_checks(&self.lua)
+    /// Updates the section's current model selection and keeps `sys.model` in
+    /// sync if `sys.model` has already been installed.
+    ///
+    /// # Errors
+    /// Returns an `ErrorCode::Internal` failure if the selection or live `sys`
+    /// lock is poisoned.
+    pub fn set_current_model(&self, binding: ModelBinding) -> Result<()> {
+        let model_name = binding.deployment().map(|id| id.name().to_owned());
+        let mut selected = self
+            .state
+            .selection
+            .lock()
+            .map_err(|_| error::make_internal_error(SELECTION_POISONED))?;
+        let mut live = self
+            .state
+            .sys_live
+            .lock()
+            .map_err(|_| error::make_internal_error(SYS_LIVE_POISONED))?;
+        *selected = Some(binding);
+        crate::models::set_live_model(&mut live, model_name.as_deref());
+        Ok(())
     }
 
     /// Publishes `model` into the live `sys` slot under `"model"` on the first

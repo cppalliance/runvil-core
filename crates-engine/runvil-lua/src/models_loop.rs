@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex};
 use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
-use runvil_engine_types::model_checks::ModelChecks;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceStopReason, ModelBinding, ToolReply, ToolReplyPart,
 };
@@ -38,7 +37,7 @@ use crate::error::{
 use crate::error_value::{error_table, lua_error_table};
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
-use crate::models::{LuaModelHandle, model_checks, selection_poisoned};
+use crate::models::{LuaModelHandle, selection_poisoned};
 use crate::protocol::{ChatOutcome, ChatResult, ModelResult, ToolCallRecord};
 use runvil_context::{
     Authored, Compaction as CompactionPlan, Conversation, InferenceResponse, MessageContent,
@@ -189,45 +188,23 @@ fn resolve_model(
         )),
         (handle, _) => handle,
     };
-    Ok((
-        handle,
-        Compaction {
-            checks: model_checks(lua),
-            binding,
-        },
-    ))
+    Ok((handle, Compaction { binding }))
 }
 
 #[derive(Debug, Default)]
 struct Compaction {
-    checks: ModelChecks,
     binding: Option<ModelBinding>,
 }
 
 impl Compaction {
-    fn plan(&self, list: &MessageList, reason: Option<OverflowReason>) -> Result<CompactionPlan> {
+    fn plan(&self, list: &MessageList, _reason: Option<OverflowReason>) -> Result<CompactionPlan> {
         let binding = self.binding.as_ref();
-        // The usable input limit is the planner's only deployment-dependent
-        // parameter. The same records and limit reproduce inline pruning,
-        // the exact summary prompt and its splice, or an unchanged list.
-        let budget = self.checks.decide(
-            "compact",
-            binding,
-            || {
-                Ok(serde_json::json!({
-                    "reason": reason.map_or("explicit", |why| why.tag()),
-                    "records": list.input_digest()?,
-                }))
-            },
-            || {
-                if let Some(model) = binding
-                    && model.deployment().is_some()
-                {
-                    model.effective_options(false)?;
-                }
-                Ok(RecordedBudget::from_binding(binding))
-            },
-        )?;
+        if let Some(model) = binding
+            && model.deployment().is_some()
+        {
+            model.effective_options(false)?;
+        }
+        let budget = RecordedBudget::from_binding(binding);
         Ok(list.project()?.compact(budget.budget()))
     }
 }
@@ -898,6 +875,9 @@ impl<V: Clone> Machine<V> {
 
     /// Judges a round's answer.
     fn judge(&mut self, round: ChatResult, compacted: Option<Conversation>) -> Then<V> {
+        if let Some(binding) = round.binding {
+            self.compaction.binding = Some(binding);
+        }
         let detail = match round.outcome {
             ChatOutcome::Overflow(reason) => return self.overflow(reason, compacted),
             ChatOutcome::Reply(reply) => {

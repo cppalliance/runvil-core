@@ -15,7 +15,7 @@
 
 use runvil_context::InferenceResponse;
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{Error, ErrorCode, ToolReply};
+use runvil_types::{Error, ErrorCode, ModelBinding, ModelDescriptor, ToolReply};
 use runvil_vfs::VfsOutcome;
 
 use crate::compactors::OverflowReason;
@@ -140,6 +140,9 @@ pub struct ChatResult {
     /// `models_loop` stores this value when dispatching pending client calls so
     /// each tool call reports under the round that requested it.
     pub turn: u32,
+    /// The resolved binding used for this round, carried back so `models.loop`
+    /// compaction budgets deterministically from the exact deployment.
+    pub binding: Option<ModelBinding>,
 }
 
 impl mlua::UserData for ChatResult {}
@@ -375,4 +378,10 @@ pub enum Answer {
     /// 1-based array-marked Lua sequence, `VfsOutcome::Bool` as a boolean, and
     /// `VfsOutcome::Unit`, `Stat`, `Entries`, and `Bytes` as `nil`.
     Store(VfsOutcome),
+    /// Catalog deployments answering `models.available([kind])`, resumed as
+    /// `(true, table)` of immutable model handles.
+    ModelList(Vec<ModelDescriptor>),
+    /// Resolved binding answering `models.get`, `models.use`, or
+    /// `models.current`, resumed as `(true, userdata)`.
+    ModelHandle(Box<ModelBinding>),
 }

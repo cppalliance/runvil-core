@@ -30,7 +30,7 @@ fn models_vm() -> BuiltVm {
     let mut models = ModelBindings::default();
     models.push(bound_role("default", "m1"));
     models.push(bound_role("strong", "m2"));
-    TestVm::new().models(models).build()
+    TestVm::new().models(models).shims().build()
 }
 
 /// The label of the section's current model, if it has one.
@@ -72,25 +72,16 @@ fn a_prose_lookup_can_read_and_change_live_sys_without_changing_the_snapshot() {
     vm.install_sys_model(Some("m1"))
         .expect("the seed model is visible");
     vm.install_lazy_prose(|state| {
-        let lookup = (state.globals)(&["t", "field"]).map_err(mlua::Error::external)?;
-        let crate::prose::GlobalLookup::Found(serde_json::Value::String(value)) = lookup else {
-            return Err(mlua::Error::runtime("expected a model name"));
-        };
         assert_eq!(state.sys["model"], "m1");
-        Ok(value)
+        Ok(state.sys["model"].as_str().unwrap().to_owned())
     })
     .expect("install a lazy render");
-    let values = vm.eval::<(String, String, String)>(
-        "t = setmetatable({}, {__index = function()
-            local before = sys.model
-            models.use('strong')
-            return before .. '/' .. sys.model
-        end})
-        local rendered = prose
-        t.field = 'changed'
-        return rendered, sys.model, prose",
-    );
-    assert_eq!(values, ("m1/m2".into(), "m2".into(), "m1/m2".into()));
+    let before: String = vm.eval("return prose");
+    vm.set_current_model(bound_role("strong", "m2"))
+        .expect("updating model updates live sys");
+    let values: (String, String) = vm.eval("return prose, sys.model");
+    assert_eq!(before, "m1");
+    assert_eq!(values, ("m1".into(), "m2".into()));
 }
 
 #[test]
@@ -109,12 +100,12 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
             .with_max_output(std::num::NonZeroU32::new(4096).expect("4096 is non-zero"))
             .with_provider("acme"),
     );
-    let vm = TestVm::new().models(models).build();
+    let vm = TestVm::new().models(models).shims().build();
     vm.assert_values(&[
         ("type(models.use)", r#""function""#),
         ("type(models.get)", r#""function""#),
         ("models.stop", "nil"),
-        ("models.infer", "nil"),
+        ("type(models.infer)", r#""function""#),
         ("models.get('default').name", r#""default""#),
         (
             "local h = models.get('default'); \
@@ -124,9 +115,9 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
         ),
     ]);
     for method in ["infer", "loop", "stop"] {
-        let error = vm.eval_err(&format!("return models.get('default').{method}"));
+        let error = vm.refusal(&format!("return models.get('default').{method}"));
         assert!(
-            error.to_string().contains(method),
+            error.contains(method),
             "a handle has no `{method}`: {error}"
         );
     }
@@ -141,7 +132,7 @@ fn models_use_unseals_view_options() {
         "opts": { "temperature": 0.5, "max_tokens": 64 },
         "bad": { "temperature": 3.0 },
     });
-    let vm = TestVm::new().models(models).args(&args).build();
+    let vm = TestVm::new().models(models).args(&args).shims().build();
     vm.exec("var.opts = { temperature = 0.25, max_tokens = 128 }");
     vm.exec("models.use('strong', var.opts)");
     assert_eq!(current_label(&vm).as_deref(), Some("strong"));
@@ -215,7 +206,7 @@ fn models_use_get_and_current_reject_unknown_roles_missing_bindings_and_bad_targ
         "a rejected call must not select"
     );
 
-    let empty = TestVm::new().build();
+    let empty = TestVm::new().shims().build();
     let ghost_role = format!("models.get label \"ghost\" is not a model role: {ROLE_LIST}");
     empty.assert_raises(&[
         (
@@ -426,12 +417,12 @@ fn a_poisoned_selection_raises_the_internal_failure_inside_lua() {
     })
     .join();
 
-    let kinds: (String, String) = vm.eval(
+    vm.assert_values(&[(
         "local _, current = pcall(models.current)\n\
          local _, chosen = pcall(models.use, 'default')\n\
-         return tostring(current.kind), tostring(chosen.kind)",
-    );
-    assert_eq!(kinds, ("internal".to_owned(), "internal".to_owned()));
+         return tostring(current.kind) .. ':' .. tostring(chosen.kind)",
+        r#""internal:internal""#,
+    )]);
 }
 
 #[test]
@@ -459,7 +450,7 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
     .with_voices(vec!["aria".to_owned(), "river".to_owned()]);
 
     let catalog = ModelCatalog::new([chat_info, tts_info]).expect("catalog");
-    let vm = TestVm::new().catalog(catalog).build();
+    let vm = TestVm::new().catalog(catalog).shims().build();
 
     vm.assert_values(&[
         ("return #models.available()", "2"),

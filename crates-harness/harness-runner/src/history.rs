@@ -9,8 +9,8 @@ use runvil_engine::effect::{EffectAnswer, EffectId};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::VfsOp;
 use runvil_types::{
-    BoxFuture, Error, InferenceRoundId, ModelBinding, ModelCatalog, ModelDecisions, ModelSelection,
-    PackId, Timestamp, ToolId,
+    BoxFuture, Error, InferenceRoundId, ModelBinding, ModelCatalog, ModelSelection, PackId,
+    Timestamp, ToolId,
 };
 use serde_json::Value;
 
@@ -101,11 +101,6 @@ pub trait RunHistory: Send + Sync {
 
     /// Save or check the prepared Packs before the first Engine step.
     fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>>;
-
-    /// Record or replay decisions the Engine makes before issuing effects.
-    fn model_decisions(self: Arc<Self>) -> Option<Arc<dyn ModelDecisions>> {
-        None
-    }
 
     /// Identify the actual target immediately before a live inference call.
     /// A dispatch marks an attempt. The answer determines its outcome.

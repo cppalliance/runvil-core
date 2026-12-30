@@ -110,6 +110,6 @@ use crate::error::Result;
 // is re-exported here, so the `runvil-engine` facade names
 // `runvil_runtime::X`, not a module path.
 pub use crate::execute::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, RunLimits, RunParams, Step,
-    VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, ModelQuery, ModelQueryAnswer, ModelTarget,
+    PackToolSets, Run, RunLimits, RunParams, Step, VfsAsker, VfsReceipt,
 };

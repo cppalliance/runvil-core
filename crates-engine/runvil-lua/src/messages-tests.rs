@@ -22,23 +22,6 @@ mod records;
 #[path = "messages-tests-view.rs"]
 mod view;
 
-#[test]
-fn replay_input_keeps_shared_records_in_order_including_repeats() {
-    use runvil_engine_types::model_checks::input_digest;
-
-    let messages = MessageList::new(Arc::default());
-    let first = system("system");
-    let repeated = user("hello");
-    let last = user("world");
-    let expected = [&first, &repeated, &last, &repeated];
-    let original = input_digest(&expected).expect("borrowed records serialize");
-    messages.set_records(vec![first, repeated.clone(), last, repeated]);
-    assert_eq!(
-        messages.input_digest().expect("shared records serialize"),
-        original
-    );
-}
-
 /// Parses `context` through the chat protocol boundary, as a
 /// `models.loop` round's yield would.
 fn chat_parse(lua: &Lua, context: Value) -> YieldParse {

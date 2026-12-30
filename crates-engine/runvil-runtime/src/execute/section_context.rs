@@ -295,9 +295,7 @@ impl SectionContext {
             ctx.model_set(),
             ctx.emitter(),
             section.name(),
-        )?
-        .with_catalog(ctx.model_catalog());
-        vm.set_model_checks(ctx.model_checks());
+        )?;
         vm.set_cancel(ctx.cancel().clone());
         vm.seed_random(ctx.lua_random().entry_seed(&section_id))?;
         vm.apply_lua_limits(ctx.limits().lua_memory_bytes.get())?;
@@ -637,15 +635,8 @@ fn install_first_call_state<'a>(
     ids: impl IntoIterator<Item = &'a ToolId>,
 ) -> Result<ToolCallCounts> {
     let counts = vm.install_tool_call_counts(ids)?;
-    let resolved_model = vm.current_model()?;
-    if let Some(binding) = resolved_model.as_ref() {
-        let model = vm.model_checks().decide(
-            "sys.model",
-            Some(binding),
-            || Ok(serde_json::Value::Null),
-            || Ok(binding.deployment().map(|id| id.name().to_owned())),
-        )?;
-        vm.install_sys_model(model.as_deref())?;
+    if let Some(binding) = vm.current_model()? {
+        vm.install_sys_model(binding.deployment().map(runvil_types::ModelId::name))?;
     }
     Ok(counts)
 }

@@ -32,6 +32,9 @@ auto runvil_engine::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !
 auto runvil_engine::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::IssuedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_engine::effect::ModelQuery: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::effect::ModelQueryAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::effect::ModelTarget: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -84,6 +87,9 @@ derives runvil_engine::effect::Effect: Debug
 derives runvil_engine::effect::EffectAnswer: Debug
 derives runvil_engine::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::effect::IssuedEffect: Debug
+derives runvil_engine::effect::ModelQuery: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::effect::ModelQueryAnswer: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::effect::ModelTarget: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_engine::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
 derives runvil_engine::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
@@ -171,6 +177,9 @@ pub const fn runvil_engine::vfs::Op::is_read_only(self) -> bool
 pub enum runvil_engine::Step
 pub enum runvil_engine::effect::Effect
 pub enum runvil_engine::effect::EffectAnswer
+pub enum runvil_engine::effect::ModelQuery
+pub enum runvil_engine::effect::ModelQueryAnswer
+pub enum runvil_engine::effect::ModelTarget
 pub enum runvil_engine::effect::VfsAsker
 pub enum runvil_engine::packs::RosterEntry
 pub enum runvil_engine::vfs::VfsOp
@@ -190,10 +199,8 @@ pub fn runvil_engine::Run::resume(&mut self, id: runvil_engine::effect::EffectId
 pub fn runvil_engine::Run::step(&mut self) -> runvil_engine::Step
 pub fn runvil_engine::RunParams::new(seed: runvil_engine::RunSeed, started_at: runvil_types::Timestamp) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_cancel(self, handle: runvil_engine::cancel::CancelHandle) -> runvil_engine::RunParams
-pub fn runvil_engine::RunParams::with_catalog(self, catalog: runvil_types::ModelCatalog) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_deferred_models(self) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_limits(self, limits: runvil_engine::RunLimits) -> runvil_engine::RunParams
-pub fn runvil_engine::RunParams::with_model_decisions(self, decisions: alloc::sync::Arc<dyn runvil_types::ModelDecisions>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_models(self, models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_packs(self, roster: impl core::iter::traits::collect::IntoIterator<Item = (runvil_types::PackId, runvil_engine::packs::RosterEntry)>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_preludes(self, preludes: alloc::vec::Vec<runvil_engine::packs::Prelude>) -> runvil_engine::RunParams
@@ -344,6 +351,8 @@ pub runvil_engine::effect::Effect::Chat::frozen_tools: core::option::Option<serd
 pub runvil_engine::effect::Effect::Chat::messages: runvil_context::Projection
 pub runvil_engine::effect::Effect::Chat::round: runvil_types::InferenceRound
 pub runvil_engine::effect::Effect::Chat::tools: alloc::vec::Vec<alloc::sync::Arc<runvil_types::ToolDescriptor>>
+pub runvil_engine::effect::Effect::Models(..)
+pub runvil_engine::effect::Effect::Models::0: runvil_engine::effect::ModelQuery
 pub runvil_engine::effect::Effect::Render { .. }
 pub runvil_engine::effect::Effect::Render::binding: runvil_types::ModelBinding
 pub runvil_engine::effect::Effect::Render::entry: alloc::string::String
@@ -364,6 +373,8 @@ pub runvil_engine::effect::Effect::Vfs::op: runvil_engine::vfs::VfsOp
 pub runvil_engine::effect::EffectAnswer::Chat(..)
 pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::boxed::Box<runvil_context::InferenceResponse>, alloc::boxed::Box<runvil_types::ModelDescriptor>), runvil_types::Error>
 pub runvil_engine::effect::EffectAnswer::Dropped
+pub runvil_engine::effect::EffectAnswer::Models(..)
+pub runvil_engine::effect::EffectAnswer::Models::0: runvil_engine::effect::ModelQueryAnswer
 pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_engine::effect::EffectAnswer::RenderFailed(..)
@@ -378,6 +389,22 @@ pub runvil_engine::effect::EffectAnswer::VfsReceipt::0: core::result::Result<run
 pub runvil_engine::effect::IssuedEffect::effect: runvil_engine::effect::Effect
 pub runvil_engine::effect::IssuedEffect::id: runvil_engine::effect::EffectId
 pub runvil_engine::effect::IssuedEffect::provenance: runvil_engine::ids::Provenance
+pub runvil_engine::effect::ModelQuery::List { .. }
+pub runvil_engine::effect::ModelQuery::List::kind: core::option::Option<runvil_types::ModelWorkload>
+pub runvil_engine::effect::ModelQuery::Resolve { .. }
+pub runvil_engine::effect::ModelQuery::Resolve::minimum_context: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil_engine::effect::ModelQuery::Resolve::options: core::option::Option<runvil_types::ModelBindingOptions>
+pub runvil_engine::effect::ModelQuery::Resolve::required_thinking: core::option::Option<bool>
+pub runvil_engine::effect::ModelQuery::Resolve::reset_thinking: bool
+pub runvil_engine::effect::ModelQuery::Resolve::target: runvil_engine::effect::ModelTarget
+pub runvil_engine::effect::ModelQueryAnswer::List(..)
+pub runvil_engine::effect::ModelQueryAnswer::List::0: alloc::vec::Vec<runvil_types::ModelDescriptor>
+pub runvil_engine::effect::ModelQueryAnswer::Resolved(..)
+pub runvil_engine::effect::ModelQueryAnswer::Resolved::0: core::option::Option<alloc::boxed::Box<runvil_types::ModelDescriptor>>
+pub runvil_engine::effect::ModelTarget::Id(..)
+pub runvil_engine::effect::ModelTarget::Id::0: runvil_types::ModelId
+pub runvil_engine::effect::ModelTarget::Role(..)
+pub runvil_engine::effect::ModelTarget::Role::0: runvil_types::ModelRole
 pub runvil_engine::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_engine::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_engine::effect::PackToolSets::static_set: alloc::vec::Vec<T>

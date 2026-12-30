@@ -318,15 +318,6 @@ impl Emitter {
         self.debug
     }
 
-    /// Cancels the [`CancelHandle`] supplied to [`EventSink::for_run`].
-    ///
-    /// Does not emit an event, close the sink, or set [`EventSink::exhausted`]. Because the
-    /// caller supplies the handle, it must be a private child handle so interrupting stops only
-    /// this run and never the caller or sibling runs.
-    pub fn interrupt(&self) {
-        self.sink.0.interrupt.cancel();
-    }
-
     /// Reserves and returns this task's next [`Provenance`] without pushing an [`Event`].
     ///
     /// Use this instead of [`Self::emit`] when an issued effect or an event returned directly to

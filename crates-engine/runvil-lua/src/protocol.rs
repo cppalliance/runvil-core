@@ -64,6 +64,7 @@ use runvil_vfs::VfsOutcome;
 
 use crate::error::authored;
 use crate::error_value::error_table;
+use crate::models::{LuaModelHandle, catalog_binding};
 use crate::tools::adhoc_handler;
 pub use answer::{
     Answer, Blocked, ChatOutcome, ChatResult, TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome,
@@ -71,7 +72,7 @@ pub use answer::{
 pub use parse::YieldParse;
 pub use record::ToolCallRecord;
 pub(crate) use record::parse_record;
-pub use request::{AdhocToolOutcome, ModelCall, Request};
+pub use request::{AdhocToolOutcome, ModelCall, ModelSelectTarget, Request};
 
 /// An ordered sequence guaranteed to hold at least one `T` element.
 ///
@@ -341,6 +342,18 @@ pub(crate) fn render_envelope(
             Value::UserData(lua.create_userdata(*result)?),
         ],
         Answer::Store(outcome) => vec![Value::Boolean(true), store_value(lua, outcome)?],
+        Answer::ModelList(entries) => {
+            let out = lua.create_table_with_capacity(entries.len(), 0)?;
+            for (idx, info) in entries.iter().enumerate() {
+                let handle = LuaModelHandle::from_binding(catalog_binding(info));
+                out.raw_set(idx + 1, handle)?;
+            }
+            vec![Value::Boolean(true), Value::Table(out)]
+        }
+        Answer::ModelHandle(binding) => vec![
+            Value::Boolean(true),
+            Value::UserData(lua.create_userdata(LuaModelHandle::from_binding(*binding))?),
+        ],
     };
     Ok((MultiValue::from_vec(envelope), retained))
 }

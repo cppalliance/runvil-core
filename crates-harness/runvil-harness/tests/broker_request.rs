@@ -12,7 +12,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
-use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
+use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, ModelQuery, ModelQueryAnswer};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, ToolCatalog};
 use runvil_types::{
     InferenceOptions, MessageBlock, MessageRole, ModelDescriptor, ModelId, ModelRole,
@@ -103,7 +103,7 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let catalog = ToolCatalog::new(tools).expect("the offered tools are distinct");
     let ctx = ctx
         .with_tools(catalog)
-        .with_models(BTreeMap::from([(ModelRole::Default, model)]));
+        .with_models(BTreeMap::from([(ModelRole::Default, model.clone())]));
     let mut run = Run::new(Arc::new(prompt), "{}", ctx);
     let mut rounds = Vec::new();
     let result = loop {
@@ -142,6 +142,12 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
                 Effect::ToolCall { .. } => {
                     EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed: one")))
                 }
+                Effect::Models(query) => EffectAnswer::Models(match query {
+                    ModelQuery::List { .. } => ModelQueryAnswer::List(vec![model.clone()]),
+                    ModelQuery::Resolve { .. } => {
+                        ModelQueryAnswer::Resolved(Some(Box::new(model.clone())))
+                    }
+                }),
                 _ => EffectAnswer::Dropped,
             };
             run.resume(id, answer);

@@ -94,22 +94,27 @@ fn local_choices_preserve_siblings_and_never_substitute_for_missing_ids() {
         Arc::new(Pinned(INSTANT)),
     );
     assert!(format!("{setup:?}").contains("tool_render_override: false"));
-    let (local, _) = setup.local_models();
+    let local = setup.local_models().resolved_roles();
     assert_eq!(local[&ModelRole::Default].id().name(), "selected");
     assert_eq!(local[&ModelRole::Fast].id().name(), "first");
     assert!(!local.contains_key(&ModelRole::Strong));
     let setup = setup.role_model(ModelRole::Default, ModelId::new("test", "missing").unwrap());
-    assert!(!setup.local_models().0.contains_key(&ModelRole::Default));
+    assert!(
+        !setup
+            .local_models()
+            .resolved_roles()
+            .contains_key(&ModelRole::Default)
+    );
     let setup = setup
         .role_models(BTreeMap::new())
         .role_model(ModelRole::Default, ModelId::new("test", "first").unwrap());
-    let (local, _) = setup.local_models();
-    assert_eq!(local.len(), 1);
+    let local = setup.local_models().resolved_roles();
     assert_eq!(local[&ModelRole::Default].id().name(), "first");
+    assert_eq!(local[&ModelRole::Fast].id().name(), "first");
     let setup = setup
         .role_models(BTreeMap::new())
         .selected_model(ModelId::new("test", "missing").unwrap());
-    assert!(setup.local_models().0.is_empty());
+    assert!(setup.local_models().resolved_roles().is_empty());
 }
 
 #[test]

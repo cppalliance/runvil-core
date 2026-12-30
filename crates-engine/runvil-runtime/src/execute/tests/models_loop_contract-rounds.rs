@@ -9,7 +9,7 @@ use runvil_prompt::test_support::{PromptSource, one_section};
 use super::*;
 use crate::execute::tests::fixtures::{echo_tool, failing_tool};
 use crate::execute::tests::tool_call_arm::tool_result_lines;
-use crate::test_support::scenario::{chat_answer, only_effect, pass_through, text_of};
+use crate::test_support::scenario::{chat_answer, pass_through, text_of};
 
 #[test]
 fn a_failing_bound_tool_counts_toward_the_clean_exit() {
@@ -84,16 +84,28 @@ fn a_dropped_model_issued_call_raises_canceled_at_the_loop_call_site() {
          local ok, err = pcall(models.loop)
          return tostring(ok) .. ':' .. err.kind",
     );
-    let mut run = loop_scenario(source).offer("echo", echo_tool()).into_run();
-    let (render, effect) = only_effect(run.step());
+    let mut run = loop_scenario(source).offer("echo", echo_tool()).into_rig();
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect {
+        id: render, effect, ..
+    } = effects.remove(0);
     run.resume(render, pass_through(&effect));
-    let (round, effect) = only_effect(run.step());
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect {
+        id: round, effect, ..
+    } = effects.remove(0);
     assert!(matches!(effect, Effect::Chat { .. }));
     run.resume(
         round,
         chat_answer(&calls(&[("call_1", "echo", r#"{"value":"x"}"#)])),
     );
-    let (call, effect) = only_effect(run.step());
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect {
+        id: call, effect, ..
+    } = effects.remove(0);
     assert!(matches!(&effect, Effect::ToolCall { alias, .. } if alias == "echo"));
     run.resume(call, EffectAnswer::Dropped);
     let result = match run.step() {

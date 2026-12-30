@@ -213,8 +213,9 @@ pub use crate::prelude::native::{
 pub use crate::program::LuaProgram;
 pub use crate::prose::{GlobalLookup, ProseState};
 pub use crate::protocol::{
-    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, ModelCall, NonEmpty, Request,
-    TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome, ToolCallRecord, YieldParse,
+    AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, ModelCall, ModelSelectTarget,
+    NonEmpty, Request, TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome, ToolCallRecord,
+    YieldParse,
 };
 pub use crate::section::{
     Library, LibraryBlock, LibraryKey, LuaBlockResult, SectionRead, SectionText,

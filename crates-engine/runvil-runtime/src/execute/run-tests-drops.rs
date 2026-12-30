@@ -96,7 +96,9 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
          return tostring(loop_ok) .. ':' .. loop_err.kind .. '|' .. models.loop()",
         &cancel,
     );
-    let (id, effect) = only_effect(run.step());
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect { id, effect, .. } = effects.remove(0);
     assert!(
         matches!(
             &effect,
@@ -118,7 +120,9 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
         !cancel.is_canceled(),
         "the drop left the run's cancel flag clear"
     );
-    let (id, effect) = only_effect(run.step());
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect { id, effect, .. } = effects.remove(0);
     assert!(
         matches!(
             &effect,

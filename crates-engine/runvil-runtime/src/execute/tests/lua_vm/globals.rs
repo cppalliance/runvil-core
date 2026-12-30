@@ -149,17 +149,19 @@ fn no_offered_tool_is_a_global_after_section_setup() {
 #[test]
 fn models_get_returns_the_role_handle_after_section_setup() {
     let vm = fully_bound_vm();
+    let models = roles();
     for label in ROLE_LABELS {
-        let (kind, name, model_id): (String, String, String) = vm
-            .lua()
-            .load(format!(
-                "local h = models.get({label:?}) return type(h), h.name, h.model_id"
-            ))
-            .eval()
-            .expect("the handle probe evaluates");
+        let program = super::compile_block(&format!(
+            "local h = models.get({label:?}) return type(h) .. '|' .. h.name .. '|' .. h.model_id"
+        ));
+        let runvil_lua::CoroStep::Done(runvil_lua::LuaBlockResult::Returned(Some(got))) =
+            super::run_models_block(&vm, &models, &program).expect("the handle probe evaluates")
+        else {
+            panic!("expected return string");
+        };
         assert_eq!(
-            (kind.as_str(), name.as_str(), model_id.as_str()),
-            ("userdata", label, "test-model"),
+            got,
+            format!("userdata|{label}|test-model"),
             "models.get({label:?}) hands back the role's handle"
         );
     }

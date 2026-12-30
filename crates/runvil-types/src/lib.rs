@@ -49,7 +49,6 @@ mod inference;
 mod media;
 mod message;
 mod model;
-mod model_decisions;
 mod secret;
 mod thinking;
 mod timestamp;
@@ -81,7 +80,6 @@ pub use crate::model::catalog::{
     ModelId, ModelWorkload,
 };
 pub use crate::model::selection::{ModelRole, ModelSelection};
-pub use crate::model_decisions::ModelDecisions;
 pub use crate::secret::SecretString;
 pub use crate::thinking::{
     ThinkingActivation, ThinkingEffort, ThinkingRequest, ThinkingSupport, is_active_effort_name,

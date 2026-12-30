@@ -59,7 +59,7 @@ async fn broker_receives_messages_options_and_tool_schemas_and_resumes_with_resp
     let replies: Vec<Value> = recorder
         .records(FIRST_RUN)
         .iter()
-        .filter(|record| record.kind == RecordKind::Answer)
+        .filter(|record| record.kind == RecordKind::Answer && record.payload.get("Chat").is_some())
         .map(|record| record.payload.clone())
         .collect();
     assert_eq!(

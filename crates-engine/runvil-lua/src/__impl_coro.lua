@@ -144,6 +144,32 @@ local function run_infer(handle, prompt)
   return result
 end
 
+local function models_available(...)
+  local ok, result = yield({ op = "model_available", kind = (...), argc = select('#', ...) })
+  if not ok then fail(result) end
+  return result
+end
+
+local function models_get(...)
+  local target, options = ...
+  local ok, result = yield({ op = "model_get", target = target, options = options, argc = select('#', ...) })
+  if not ok then fail(result) end
+  return result
+end
+
+local function models_use(...)
+  local target, options = ...
+  local ok, result = yield({ op = "model_use", target = target, options = options, argc = select('#', ...) })
+  if not ok then fail(result) end
+  return result
+end
+
+local function models_current(...)
+  local ok, result = yield({ op = "model_current", argc = select('#', ...) })
+  if not ok then fail(result) end
+  return result
+end
+
 -- models.infer(prompt) runs on the section's current model, and
 -- models.infer(model, prompt) runs on the model handle's frozen binding.
 -- The leading handle is checked first, then the arity for that shape is
@@ -398,6 +424,10 @@ local function store_exists(path)
 end
 
 -- The install passes the VM's `models` and `tools` tables.
+models.available = models_available
+models.get = models_get
+models.use = models_use
+models.current = models_current
 models.infer = infer
 tools.call = tools_call
 

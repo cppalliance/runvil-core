@@ -310,7 +310,11 @@ fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_requ
         "",
         "tools.offer('tools/echo')\ncontext:user('hi')\nreturn models.loop()",
     );
-    let (render, effect) = only_effect(run.step());
+    let (mut effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    let IssuedEffect {
+        id: render, effect, ..
+    } = effects.remove(0);
     assert!(
         matches!(&effect, Effect::Render { .. }),
         "the first round renders its offers before it goes out: {effect:?}"

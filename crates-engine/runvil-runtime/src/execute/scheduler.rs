@@ -14,6 +14,7 @@ mod chain;
 pub(in crate::execute) mod chat;
 mod effects;
 mod inbox;
+mod models;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod test_hooks;
@@ -31,7 +32,7 @@ use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
 
 use crate::execute::context::{ChainState, chain_args, empty_args};
-use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker};
+use crate::execute::run::{Effect, EffectAnswer, EffectId, ModelQueryAnswer, Step, VfsAsker};
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
 use crate::{Result, error};
@@ -120,7 +121,11 @@ enum Phase {
 /// answered inline.
 fn parked_on(request: &Request) -> Option<Parked> {
     match request {
-        Request::Infer { .. } | Request::Chat { .. } => Some(Parked::Simple(Blocked::Chat)),
+        Request::Infer { .. }
+        | Request::Chat { .. }
+        | Request::ModelAvailable { .. }
+        | Request::ModelSelect { .. }
+        | Request::ModelCurrent => Some(Parked::Simple(Blocked::Chat)),
         Request::Call { .. } | Request::Execute { .. } => Some(Parked::Simple(Blocked::Call)),
         Request::JoinAny { .. } => Some(Parked::Tasks(Vec::new())),
         Request::Receive | Request::Reply { .. } => Some(Parked::Inbox { waiting: false }),
@@ -681,6 +686,9 @@ impl Scheduler {
             request,
             Request::Infer { .. }
                 | Request::Chat { .. }
+                | Request::ModelAvailable { .. }
+                | Request::ModelSelect { .. }
+                | Request::ModelCurrent
                 | Request::ToolCall { .. }
                 | Request::ToolCalls { .. }
                 | Request::Store { .. }
@@ -699,7 +707,7 @@ impl Scheduler {
         }
         self.chains[id].parked = parked_on(&request);
         match request {
-            Request::Infer { prompt, binding } => self.dispatch_infer(id, &prompt, binding),
+            Request::Infer { prompt, binding } => self.dispatch_infer(id, prompt, binding),
             Request::Call {
                 target,
                 args,
@@ -769,7 +777,15 @@ impl Scheduler {
             Request::ToolCalls { calls, turn } => self.dispatch_tool_calls(id, calls, turn),
             Request::AdhocToolDone { outcome } => self.dispatch_adhoc_tool_done(id, outcome),
             Request::Store { op } => self.dispatch_vfs(id, op),
-            Request::Chat { list, binding } => self.dispatch_round(id, &list, binding, None),
+            Request::Chat { list, binding } => self.dispatch_round(id, &list, binding, None, false),
+            Request::ModelAvailable { kind } => self.dispatch_model_available(id, kind),
+            Request::ModelSelect {
+                target,
+                changes,
+                reset_thinking,
+                set_current,
+            } => self.dispatch_model_select(id, target, changes, reset_thinking, set_current),
+            Request::ModelCurrent => self.dispatch_model_current(id),
         }
     }
 
@@ -924,6 +940,10 @@ impl Scheduler {
             Continuation::Infer { .. }
             | Continuation::Chat { .. }
             | Continuation::Render(_)
+            | Continuation::ModelAvailable
+            | Continuation::ModelSelect { .. }
+            | Continuation::ModelCurrent(_)
+            | Continuation::ChatResolve { .. }
             | Continuation::Vfs(_)
             | Continuation::ToolVfs
             | Continuation::Timer(_) => None,
@@ -933,7 +953,10 @@ impl Scheduler {
             (Continuation::ToolVfs, EffectAnswer::VfsReceipt(_) | EffectAnswer::Dropped) => {
                 return Ok(());
             }
-            (_, EffectAnswer::Dropped) => Err(Error::canceled()),
+            (_, EffectAnswer::Dropped) => {
+                self.chains[chain].round_binding = None;
+                Err(Error::canceled())
+            }
             (
                 Continuation::Infer {
                     round,
@@ -955,18 +978,39 @@ impl Scheduler {
                 Continuation::Chat {
                     round,
                     debug_request,
+                    binding,
                 },
                 EffectAnswer::Chat(result),
-            ) => self.accept_chat(chain, round, debug_request, result)?,
+            ) => self.accept_chat(chain, round, debug_request, *binding, result)?,
             (Continuation::Render(_), EffectAnswer::RenderFailed(error)) => return Err(error),
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {
                     Ok((list, frozen)) => {
-                        self.dispatch_round(chain, &list, Some(*binding), Some(frozen))
+                        self.dispatch_round(chain, &list, Some(*binding), Some(frozen), true)
                     }
                     Err(error) => self.answer_inline(chain, Err(error)),
                 };
             }
+            (Continuation::ModelAvailable, EffectAnswer::Models(ModelQueryAnswer::List(list))) => {
+                Ok(Answer::ModelList(list))
+            }
+            (
+                Continuation::ModelSelect {
+                    base,
+                    changes,
+                    reset_thinking,
+                    set_current,
+                },
+                EffectAnswer::Models(ModelQueryAnswer::Resolved(info)),
+            ) => self.accept_model_select(chain, &base, changes, reset_thinking, set_current, info),
+            (
+                Continuation::ModelCurrent(base),
+                EffectAnswer::Models(ModelQueryAnswer::Resolved(info)),
+            ) => self.accept_model_current(chain, &base, info),
+            (
+                Continuation::ChatResolve { list, binding },
+                EffectAnswer::Models(ModelQueryAnswer::Resolved(info)),
+            ) => return self.finish_chat_resolve(chain, &list, &binding, info),
             (Continuation::ToolCall(call), EffectAnswer::ToolCall(result)) => self
                 .accept_tool_call(chain, call, result)
                 .map(Answer::ToolCallResult),
@@ -981,6 +1025,10 @@ impl Scheduler {
                 Continuation::Infer { .. }
                 | Continuation::Chat { .. }
                 | Continuation::Render(_)
+                | Continuation::ModelAvailable
+                | Continuation::ModelSelect { .. }
+                | Continuation::ModelCurrent(_)
+                | Continuation::ChatResolve { .. }
                 | Continuation::ToolCall(_)
                 | Continuation::Vfs(_)
                 | Continuation::ToolVfs
@@ -991,7 +1039,8 @@ impl Scheduler {
                 | EffectAnswer::ToolCall(_)
                 | EffectAnswer::Vfs(_)
                 | EffectAnswer::VfsReceipt(_)
-                | EffectAnswer::Timer,
+                | EffectAnswer::Timer
+                | EffectAnswer::Models(_),
             ) => {
                 return Err(error::make_internal_error(
                     "an effect's answer must be of the effect's own kind",

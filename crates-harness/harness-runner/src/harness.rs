@@ -27,7 +27,7 @@ use serde_json::Value;
 use crate::LiveServices;
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
-use crate::models::LiveModels;
+use crate::models::{LiveModels, LocalModels};
 use crate::packs::RunPacks;
 use crate::performers::{Timer, panic_message};
 use crate::recorder::{RecordObserver, Recording, RunId, RunMeta, RunRecorder, StopAt};
@@ -287,29 +287,13 @@ impl RunSetup {
         }
     }
 
-    fn local_models(&self) -> ResolvedModels {
+    fn local_models(&self) -> LocalModels {
         let (base, catalog) = match &self.broker {
             BrokerSource::Deferred(services) => services.local_models(),
             BrokerSource::Ready(broker) => (ModelSelection::default(), broker.local_catalog()),
         };
         let selection = self.selection_resolver()(base);
-        // Choose the default before filtering: an unavailable explicit ID
-        // must not silently select another model from a partial catalog.
-        let mut roles: BTreeMap<_, _> = selection
-            .role_models
-            .iter()
-            .filter_map(|(&role, id)| Some((role, catalog.get(id)?.clone())))
-            .collect();
-        if !selection.role_models.contains_key(&ModelRole::Default) {
-            let default = match selection.selected_model {
-                Some(id) => catalog.get(&id),
-                None => catalog.models().first(),
-            };
-            if let Some(info) = default {
-                roles.insert(ModelRole::Default, info.clone());
-            }
-        }
-        (roles, catalog)
+        LocalModels::from_selection(&selection, catalog)
     }
 
     /// Replaces the Host's resources for this execution, even when empty.
@@ -703,10 +687,12 @@ impl Harness {
         if control.cancel.is_canceled() {
             return finish(Error::canceled()).await;
         }
-        let ((roles, catalog), live) = if saved.is_some() {
+        let (roles, live) = if saved.is_some() {
+            let local = setup.local_models();
+            let roles = local.resolved_roles();
             (
-                setup.local_models(),
-                LiveModels::resumed(&setup, control.cancel.clone()),
+                roles,
+                LiveModels::resumed(&setup, local, control.cancel.clone()),
             )
         } else {
             let BrokerSource::Ready(broker) = &setup.broker else {
@@ -720,7 +706,10 @@ impl Harness {
             match select(control.cancel.canceled(), resolving).await {
                 Either::Left(((), _)) => return finish(Error::canceled()).await,
                 Either::Right((Err(error), _)) => return finish(error).await,
-                Either::Right((Ok(models), _)) => (models, LiveModels::Fresh(Arc::clone(broker))),
+                Either::Right((Ok((roles, catalog)), _)) => {
+                    let local = LocalModels::from_resolved(&roles, catalog);
+                    (roles, LiveModels::fresh(Arc::clone(broker), local))
+                }
             }
         };
 
@@ -733,7 +722,7 @@ impl Harness {
             &host,
             prompt,
             &setup,
-            params.with_models(roles).with_catalog(catalog),
+            params.with_models(roles),
             run_id,
             saved,
             &control.cancel,
@@ -847,7 +836,7 @@ async fn prepare(
     host: &Host,
     prompt: Arc<Prompt>,
     setup: &RunSetup,
-    mut params: RunParams,
+    params: RunParams,
     run_id: RunId,
     saved: Option<Value>,
     cancel: &CancelHandle,
@@ -871,9 +860,6 @@ async fn prepare(
         history.prepared(run_id, manifest).await?;
         if cancel.is_canceled() {
             return Ok(None);
-        }
-        if let Some(decisions) = Arc::clone(history).model_decisions() {
-            params = params.with_model_decisions(decisions);
         }
     }
     let params = params

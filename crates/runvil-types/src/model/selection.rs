@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ModelId;
 
@@ -12,7 +12,7 @@ use crate::ModelId;
 /// select a model for difficult reasoning. A role without its own selection
 /// uses the `default` model. [`Self::ALL`] lists all five roles in a fixed
 /// order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelRole {
     /// The model every other role falls back to.

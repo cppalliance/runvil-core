@@ -1137,7 +1137,7 @@ impl Driver<'_> {
                 };
                 // Dispatch polls this only after history releases the round.
                 let chat = async move {
-                    let recheck = matches!(models, LiveModels::Resumed(_))
+                    let recheck = matches!(models, LiveModels::Resumed { .. })
                         && round.origin == InferenceRoundOrigin::Chat;
                     let resolved = models.bind(binding).await;
                     // Lookup or discovery can cancel in the same poll that returns a result.
@@ -1274,6 +1274,14 @@ impl Driver<'_> {
                     EffectAnswer::Timer
                 };
                 (Target::Other, Box::pin(sleep))
+            }
+            Effect::Models(query) => {
+                let models = self.models.clone();
+                let lookup = async move { EffectAnswer::Models(models.query(&query)) };
+                let answer = dispatch.future(self.setup, Target::Other, Box::pin(lookup));
+                self.flights
+                    .start_with_stop(id, provenance, false, true, answer);
+                return Ok(false);
             }
         };
         let is_round = matches!(target, Target::Chat);
@@ -1451,6 +1459,7 @@ impl Driver<'_> {
                     | (Effect::ToolCall { .. }, EffectAnswer::ToolCall(_))
                     | (Effect::Render { .. }, EffectAnswer::Render(_) | EffectAnswer::RenderFailed(_))
                     | (Effect::Timer { .. }, EffectAnswer::Timer)
+                    | (Effect::Models(_), EffectAnswer::Models(_))
                     // Inline answers are checked against their asker in `file`.
                     | (Effect::Vfs { .. }, _)
             )
@@ -1817,6 +1826,17 @@ impl Flights {
         is_round: bool,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
+        self.start_with_stop(id, provenance, is_round, false, answer);
+    }
+
+    fn start_with_stop(
+        &mut self,
+        id: EffectId,
+        provenance: Provenance,
+        is_round: bool,
+        survives_stop: bool,
+        answer: BoxFuture<'static, EffectAnswer>,
+    ) {
         let abort = launch_future(&self.futures, id, &provenance, answer);
         let state = if is_round {
             FlightState::Round(abort)
@@ -1827,7 +1847,7 @@ impl Flights {
             id,
             Flight {
                 provenance,
-                survives_stop: false,
+                survives_stop,
                 state,
             },
         );

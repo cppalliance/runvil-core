@@ -38,6 +38,7 @@ pub(super) fn round() -> ChatResult {
         outcome: ChatOutcome::Empty(None),
         finish_reason: None,
         turn: 7,
+        binding: None,
     }
 }
 

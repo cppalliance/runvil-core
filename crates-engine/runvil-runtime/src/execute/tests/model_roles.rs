@@ -73,7 +73,7 @@ fn section_vm_with_models(
     emitter: &Emitter,
     section: &str,
 ) -> Result<SectionVm> {
-    SectionVm::new_for_section(
+    let mut vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
         &shared_tools(),
         models,
@@ -81,7 +81,52 @@ fn section_vm_with_models(
         section,
     )?
     .inject_test_values(&json!({}), &json!({}))
-    .map_err(|failure| failure.teardown(emitter, section))
+    .map_err(|failure| failure.teardown(emitter, section))?;
+    vm.install_engine_globals(emitter, section)?;
+    vm.install_coro_shims(24)?;
+    Ok(vm)
+}
+
+fn run_model_chunk(vm: &SectionVm, models: &ModelBindings, source: &str) -> Result<()> {
+    let program = chunk(source);
+    let mut step = vm.start_block_coro(&program)?;
+    loop {
+        let (thread, values) = match step {
+            runvil_lua::CoroStep::Done(_) => return Ok(()),
+            runvil_lua::CoroStep::Yielded(thread, values) => (thread, values),
+        };
+        let answer = match vm.request_from_yield(&values) {
+            runvil_lua::YieldParse::Request(runvil_lua::Request::ModelSelect {
+                target,
+                changes,
+                reset_thinking,
+                set_current,
+            }) => (|| {
+                let base = match target {
+                    runvil_lua::ModelSelectTarget::Role(role) => {
+                        models.binding(role.as_str()).cloned().ok_or_else(|| {
+                            crate::error::make_lua_runtime_error(format!(
+                                "the caller supplied no model for the {} role",
+                                role.as_str()
+                            ))
+                        })?
+                    }
+                    runvil_lua::ModelSelectTarget::Handle(binding) => *binding,
+                };
+                let selected = base.configure(changes, reset_thinking)?;
+                if set_current {
+                    vm.set_current_model(selected.clone())?;
+                }
+                Ok(runvil_lua::Answer::ModelHandle(Box::new(selected)))
+            })(),
+            runvil_lua::YieldParse::Request(other) => {
+                panic!("unexpected model_roles request: {other:?}")
+            }
+            runvil_lua::YieldParse::Refused(refusal) => Err(refusal),
+            runvil_lua::YieldParse::Malformed(failure) => return Err(failure),
+        };
+        step = vm.resume_block_coro_answer(&program, &thread, answer)?;
+    }
 }
 
 fn resolve_section_model(vm: &SectionVm) -> Result<Option<ModelBinding>> {

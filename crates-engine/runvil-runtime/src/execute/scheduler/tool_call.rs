@@ -139,7 +139,7 @@ impl Chain {
     }
 
     /// The chain's section's tool-call counts, which the section's first
-    /// call installs.
+    /// call installs along with `sys.model`.
     pub(super) fn section_call_counts(&mut self) -> Result<&ToolCallCounts> {
         let frame = self.frame()?;
         if frame.frozen_counts().is_some() {

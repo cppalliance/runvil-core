@@ -78,9 +78,11 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 
 ## Replay a choice
 
-If `fast` changes models, replay still returns the saved replies offline. It also repeats the outcome of each recorded choice in task order. If `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay raises the same error and keeps the previous selection, even if the current model accepts `high`. Changing the role or requested options breaks the match.
+`models.available()`, `models.get()`, `models.use()` and `models.current()` record model observations as effects. Each returned handle holds a snapshot of the deployment returned by that lookup, so reading its properties is a local read. To observe updated capabilities after a replay cutoff, call `models.current()` or `models.get(handle)`.
 
-Replay restores recorded `models.available()` lists, model handle properties and `sys.model` observations in task order. New reads after each task's cutoff use current local information. For example, a recorded list of two models still has two entries during offline replay, even if a new query returns an empty list.
+If `fast` changes models, replay still returns the saved replies and observations offline. If `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay receives the same recorded deployment, raises the same error and keeps the previous selection even if today's model accepts `high`. Adding, removing or changing a model query or its requested options inside the recorded prefix stops replay before live work.
+
+New queries after each task's cutoff read current local information. For example, a recorded `models.available()` list of two models still has two entries during offline replay, even if a new query after the cutoff returns an empty list. An explicitly assigned role whose descriptor is absent locally reads `model_id` as `nil` instead of substituting `default`.
 
 After the recorded work and stops match, the next live `fast` request uses today's assignment, even for a request left unanswered at the cutoff. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending.
 

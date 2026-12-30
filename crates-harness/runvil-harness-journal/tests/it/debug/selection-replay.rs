@@ -146,43 +146,210 @@ async fn a_prompt_cannot_catch_a_corrupt_recorded_decision() {
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "answered");
     let records = journal.stored_records(parent.run_id).await.unwrap();
-    let (seq, original) = records
+    let seq = records
         .iter()
         .enumerate()
         .find_map(|(seq, row)| {
-            let fields = row.answer.as_ref()?;
-            fields.pointer("/model_decisions/0/outcome/Err")?;
-            Some((i64::try_from(seq).unwrap(), fields))
+            (row.record.kind == RecordKind::Answer && row.record.payload.get("Models").is_some())
+                .then_some(i64::try_from(seq).unwrap())
         })
         .unwrap();
-    for (field, bad) in [
-        ("/model_decisions/0/outcome/Err/code", json!("unknown_code")),
-        ("/model_decisions/1/outcome/Ok", json!("invalid options")),
+    for bad_payload in [
+        json!({"Models": {"resolved": "not-a-descriptor"}}),
+        json!({"Models": {"unknown_variant": []}}),
     ] {
-        let mut detail = original.clone();
-        *detail.pointer_mut(field).unwrap() = bad;
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute(
-                "UPDATE records SET answer = ?1 WHERE run_id = ?2 AND seq = ?3",
-                rusqlite::params![detail.to_string(), parent.run_id.get(), seq],
+                "UPDATE records SET payload = ?1 WHERE run_id = ?2 AND seq = ?3",
+                rusqlite::params![bad_payload.to_string(), parent.run_id.get(), seq],
             )
             .unwrap();
-        let child = journal
+        let err = journal
             .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
             .await
-            .unwrap();
-        let setup = child.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
-        let error = program("roles.md", source, setup).run().await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::RecorderFailed);
+            .unwrap_err();
         assert!(
-            error.message.contains("replay diverged"),
-            "{field}: {error}"
+            matches!(err, runvil_harness_journal::JournalError::Corrupt(_)),
+            "{bad_payload}: {err:?}"
         );
-        assert!(!child.replayed().await);
     }
     drop(journal);
     remove(&path);
+}
+
+#[tokio::test]
+async fn prompt_edit_inserting_models_available_in_replayed_prefix_diverges() {
+    let original = "---\nname: edit\ndescription: Constant section\nrunvil: 0\n---\n\n\
+        ## Only\n\n```lua\nreturn 'same'\n```\n";
+    let edited = "---\nname: edit\ndescription: Constant section\nrunvil: 0\n---\n\n\
+        ## Only\n\n```lua\nlocal _ = models.available()\nreturn 'same'\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let setup = journal
+        .start(launch())
+        .setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
+    let parent = program("edit.md", original, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "same");
+
+    let child = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let setup = child.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
+    let error = program("edit.md", edited, setup).run().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(error.message.contains("replay diverged"), "{error}");
+    assert!(!child.replayed().await);
+}
+
+#[tokio::test]
+async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_assignment() {
+    let source = "---\nname: roles\ndescription: Explicit unavailable role\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
+        ## Check\n\n```lua\n\
+        local fast = models.get('fast')\n\
+        local creative = models.get('creative')\n\
+        return tostring(fast.model_id) .. ':' .. tostring(creative.model_id) .. ':' .. models.infer(fast, 'check')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let parent_broker = SharedBroker::new(PRO, FLASH);
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup(parent_broker, Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), format!("{FLASH}:{PRO}:{FLASH}"));
+
+    // Fork after Draft with local catalog holding ONLY PRO, while `fast` is
+    // explicitly assigned to FLASH (absent locally) and `creative` is unassigned.
+    let child = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let live_broker = SharedBroker::new(PRO, FLASH);
+    let mut services = Resolver::new(&live_broker, false);
+    let pro_only = ModelDescriptor::new(id(PRO), "pro", None, None);
+    let svc = Arc::get_mut(&mut services).unwrap();
+    svc.local.0.role_models.insert(ModelRole::Default, id(PRO));
+    svc.local.0.role_models.insert(ModelRole::Fast, id(FLASH));
+    svc.local.1 = ModelCatalog::new([pro_only]).unwrap();
+    let setup = child
+        .setup_deferred(services, Arc::new(FixedTimer))
+        .unwrap();
+    let report = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), format!("nil:{PRO}:{FLASH}"));
+}
+
+struct SingleCatalog(ModelDescriptor);
+
+impl InferenceBroker for SingleCatalog {
+    fn local_catalog(&self) -> ModelCatalog {
+        ModelCatalog::new([self.0.clone()]).unwrap()
+    }
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        Box::pin(std::future::ready(Ok(self.local_catalog())))
+    }
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+    fn infer(
+        &self,
+        _: InferenceRequest,
+        _: Option<StreamEventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after_cutoff() {
+    let source = "---\nname: snap\ndescription: Snapshot vs refresh\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        local h = models.available()[1]\n\
+        models.use(h)\n\
+        var.first = h.context\n```\n\n\
+        ## Check\n\n```lua\n\
+        local cur = models.current()\n\
+        local refreshed = models.get(cur)\n\
+        return var.first .. ':' .. cur.context .. ':' .. refreshed.context\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let old_desc = ModelDescriptor::new(id(PRO), "old", NonZeroU32::new(131_072), None);
+    let new_desc = ModelDescriptor::new(id(PRO), "new", NonZeroU32::new(32_768), None);
+    let parent = program(
+        "snap.md",
+        source,
+        journal
+            .start(launch())
+            .setup(Arc::new(SingleCatalog(old_desc)), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), "131072:131072:131072");
+
+    let child = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let report = program(
+        "snap.md",
+        source,
+        child.setup(Arc::new(SingleCatalog(new_desc)), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.result.unwrap(), "131072:32768:32768");
+}
+
+#[tokio::test]
+async fn step_effect_skips_models_effect_and_stops_on_next_chat() {
+    let source = "---\nname: step\ndescription: Step skips Models\nrunvil: 0\n---\n\n\
+        ## Only\n\n```lua\n\
+        local _ = models.available()\n\
+        local h = models.get('default')\n\
+        local a = models.infer(h, 'first')\n\
+        return a .. ':' .. models.infer(h, 'second')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let session = journal.start(launch());
+    session.set_stop_condition(runvil_harness_journal::StopCondition::NextEffect { task_id: None });
+    let broker = SharedBroker::new(PRO, FLASH);
+    let report = program(
+        "step.md",
+        source,
+        session.setup(broker.clone(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert!(report.result.unwrap_err().is_canceled());
+    let hit = session.breakpoint_hit().expect("NextEffect hit");
+    assert!(
+        hit.reason.contains("stepped chat effect"),
+        "expected step to skip Models and stop on chat, got: {}",
+        hit.reason
+    );
+    assert_eq!(broker.calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -309,6 +309,7 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
         )),
         finish_reason: Some("tool_calls".to_owned()),
         turn: 7,
+        binding: None,
     };
     let yielded = resume_with(&vm, &thread, Answer::Chat(Box::new(round)));
     match parse_request(&vm, yielded) {
@@ -415,29 +416,29 @@ fn a_handle_from_models_get_infers_without_a_proxy() {
 fn model_handles_expose_their_fields_and_no_methods() {
     // A model handle is a frozen, inspectable userdata: every documented
     // field reads, and a callable name it does not have raises.
-    let vm = scheduler_vm(&test_models(), None);
-    let (is_userdata, fields, read_failed): (bool, String, bool) = vm
-        .lua()
-        .load(
-            r#"
+    let models = test_models();
+    let vm = scheduler_vm(&models, None);
+    let program = super::compile_block(
+        r##"
             local h = models.get("fast")
             local ok = pcall(function() return h.nothing end)
             local inferred = pcall(function() return h.infer end)
             local looped = pcall(function() return h.loop end)
-            return type(h) == "userdata",
+            return tostring(type(h) == "userdata") .. "#" ..
               type(h.name) .. "|" .. type(h.label) .. "|" .. type(h.model_id)
                 .. "|" .. type(h.description) .. "|" .. type(h.context)
                 .. "|" .. type(h.provider) .. "|" .. tostring(h.thinking)
-                .. "|" .. tostring(h.temperature) .. "|" .. tostring(h.max_tokens),
-              not ok and not inferred and not looped
-            "#,
-        )
-        .eval()
-        .expect("the handle probe evaluates");
-    assert!(is_userdata, "handles install as bare userdata");
-    assert_eq!(fields, "string|string|string|string|number|nil|nil|nil|nil");
-    assert!(
-        read_failed,
-        "a handle has no `nothing`, `infer`, or `loop` field to read"
+                .. "|" .. tostring(h.temperature) .. "|" .. tostring(h.max_tokens)
+                .. "#" .. tostring(not ok and not inferred and not looped)
+            "##,
+    );
+    let runvil_lua::CoroStep::Done(runvil_lua::LuaBlockResult::Returned(Some(got))) =
+        super::run_models_block(&vm, &models, &program).expect("the handle probe evaluates")
+    else {
+        panic!("expected handle probe return");
+    };
+    assert_eq!(
+        got,
+        "true#string|string|string|string|number|nil|nil|nil|nil#true"
     );
 }

@@ -23,15 +23,14 @@ use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
-use runvil_engine_types::model_checks::ModelChecks;
 use runvil_engine_types::packs::Prelude;
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
 use runvil_prompt::{Prompt, RoleRequirements};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDecisions, ModelRole, PackId, ThinkingSupport, is_reserved_pack_id, place,
+    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelRole,
+    PackId, ThinkingSupport, is_reserved_pack_id, place,
 };
 use runvil_vfs::{Store, VfsRef};
 
@@ -84,9 +83,6 @@ struct SharedState {
     /// The run's `started_at` rendered as RFC 3339, stamped into every
     /// section's `sys.when`.
     when: Arc<str>,
-    /// The caller's model catalog, shared across every section VM.
-    catalog: Arc<ModelCatalog>,
-    model_decisions: Option<Arc<dyn ModelDecisions>>,
     resumed: bool,
     /// Test-only: installs the raw `tools.call_as_model` shim in every
     /// section VM, so a fixture section can yield one model-issued
@@ -236,7 +232,7 @@ impl ChainState {
     /// run of `prompt` over `params`, which it consumes.
     #[must_use]
     pub(super) fn root(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Self {
-        let resumed = params.resolution.deferred;
+        let resumed = params.deferred_models;
         let mut requirements = Requirements {
             resumed,
             ..Requirements::default()
@@ -292,8 +288,6 @@ impl ChainState {
                 cancel,
                 refusal,
                 when: Arc::from(params.started_at.to_rfc3339()),
-                catalog: Arc::new(params.catalog),
-                model_decisions: params.resolution.decisions,
                 resumed,
                 #[cfg(test)]
                 raw_shims: false,
@@ -496,23 +490,21 @@ impl ChainState {
         &self.prompt.model_set
     }
 
-    /// The caller's model catalog, shared with every section VM of the run.
-    pub(super) fn model_catalog(&self) -> &Arc<ModelCatalog> {
-        &self.shared.catalog
+    /// Whether startup role checks were deferred for replay/continuation.
+    pub(super) fn resumed(&self) -> bool {
+        self.shared.resumed
     }
 
-    /// Scopes both scheduler and Lua decisions to the reporting task.
-    pub(super) fn model_checks(&self) -> ModelChecks {
-        self.shared.model_decisions.as_ref().map_or_else(
-            || ModelChecks::unrecorded(self.shared.resumed),
-            |log| {
-                ModelChecks::new(
-                    Arc::clone(log),
-                    Arc::clone(self.emitter()),
-                    self.shared.resumed,
-                )
-            },
-        )
+    /// The prompt's base binding for `role` (carrying its declared thinking
+    /// and minimum-context requirements even when startup had no models).
+    pub(super) fn role_base(&self, role: ModelRole) -> ModelBinding {
+        if let Some(binding) = self.prompt.model_set.binding(role.as_str()) {
+            return binding.clone();
+        }
+        let declared = self.prompt.prompt.frontmatter().role_requirements(role);
+        let thinking = declared.and_then(RoleRequirements::thinking);
+        let minimum = declared.and_then(RoleRequirements::min_context);
+        ModelBinding::anonymous(role, thinking).with_minimum_context(minimum)
     }
 
     /// The first argument or requirements failure, if any.
@@ -630,8 +622,6 @@ impl fmt::Debug for SharedState {
             .field("cancel", &self.cancel)
             .field("refusal", &self.refusal)
             .field("when", &self.when)
-            .field("catalog", &self.catalog)
-            .field("model_decisions", &self.model_decisions.is_some())
             .field("resumed", &self.resumed)
             .finish()
     }
@@ -705,7 +695,7 @@ impl Requirements {
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
         let default = params.models.get(&ModelRole::Default);
-        if default.is_none() && !self.resumed && params.resolution.decisions.is_none() {
+        if default.is_none() && !self.resumed {
             return set;
         }
         for role in ModelRole::ALL {

@@ -583,7 +583,7 @@ fn signed_mixed_output_preserves_every_item_and_local_measurement() {
 
 #[test]
 fn only_typed_detail_roots_accept_journal_annotations() {
-    let annotations = json!({"model_decisions":[1], "attribution":{"provider":"test"}});
+    let annotations = json!({"attribution":{"provider":"test"}});
     for kind in [RecordKind::Answer, RecordKind::Effect, RecordKind::Event] {
         assert!(matches_detail(kind, None, Some(&annotations)));
         assert!(matches_detail(kind, Some(&annotations), None));
@@ -617,7 +617,6 @@ fn only_typed_detail_roots_accept_journal_annotations() {
         let plain = row.answer.take().unwrap();
         assert!(matches!(semantic_detail(&plain), Cow::Borrowed(_)));
         let mut annotated = plain.clone();
-        annotated["model_decisions"] = annotations["model_decisions"].clone();
         annotated["attribution"] = annotations["attribution"].clone();
         assert_eq!(semantic_detail(&annotated).as_ref(), &plain);
         assert!(matches_detail(
@@ -721,7 +720,7 @@ fn control_answers_are_self_contained_and_lua_files_recompute() {
     for control in [EffectAnswer::Timer, EffectAnswer::Dropped] {
         let mut row = stored(&control, None);
         assert_eq!(restore(&row).unwrap().record(), row.record.payload);
-        row.answer = Some(json!({"model_decisions": [], "attribution": {"provider": "test"}}));
+        row.answer = Some(json!({"attribution": {"provider": "test"}}));
         assert_eq!(restore(&row).unwrap().record(), row.record.payload);
         row.answer = Some(json!({"Ok": null}));
         assert!(restore(&row).is_err());

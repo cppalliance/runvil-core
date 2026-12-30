@@ -78,16 +78,25 @@ async fn archived_pause_success_and_model_refusal_replay_offline() {
         let outputs = journal.outputs(id).await.unwrap().unwrap();
         assert_eq!(outputs.stores["0"]["note.md"], b"memo");
         let session = journal.fork(id, ForkPoint::PauseOrEnd, None).await.unwrap();
+        if status == RunStatus::Failed {
+            // Run 3 in the frozen pre-effect baseline recorded a legacy
+            // `model_decisions` refusal instead of an `Effect::Models` /
+            // `Effect::Chat` record, so replaying it fails gracefully as a
+            // replay divergence without any schema error.
+            let (entry, sources) = journal.prompt_sources(id).await.unwrap().unwrap();
+            let host = Host::builder(Arc::new(PromptSet::new())).build();
+            let prompt = host.parse_with(&sources, &entry).unwrap();
+            let setup = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+            let err = Harness::new(host, prompt, setup).run().await.unwrap_err();
+            assert_eq!(err.code.tag(), "recorder_failed");
+            assert!(err.message.contains("replay diverged"), "{err}");
+            continue;
+        }
         let report = replay(&journal, id, session).await;
         let copy = journal.run_info(report.run_id).await.unwrap();
         assert_eq!(copy.replayed_records, prefix);
         assert_eq!(copy.parent_run_id, Some(id));
-        if status == RunStatus::Failed {
-            assert_eq!(report.result.unwrap_err().code.tag(), "model_required");
-            assert_eq!(copy.result, info.result);
-        } else {
-            assert_eq!(report.result.unwrap(), "done");
-        }
+        assert_eq!(report.result.unwrap(), "done");
     }
     drop(journal);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();

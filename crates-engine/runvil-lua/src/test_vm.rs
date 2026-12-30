@@ -18,15 +18,18 @@ use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_types::{ErrorCode, ModelBinding, ModelBindings, ToolDescriptor, ToolId, place};
+use runvil_types::{
+    ErrorCode, ModelBinding, ModelBindings, ModelCatalog, ToolDescriptor, ToolId, place,
+};
 use runvil_vfs::{Access, Origin, Store, VfsRef};
 use serde_json::{Value as Json, json};
 
 use crate::error::{Result, UNNAMED_FILE, make_lua_runtime_error};
 use crate::tests::recording::null_emitter;
 use crate::{
-    Answer, CoroStep, LuaBlockResult, LuaProgram, OfferedTool, Request, RosterEntry, SectionRead,
-    SectionVm, ToolSet, YieldParse, make_store_failure_error, store_error_message,
+    Answer, CoroStep, LuaBlockResult, LuaProgram, ModelSelectTarget, OfferedTool, Request,
+    RosterEntry, SectionRead, SectionVm, ToolSet, YieldParse, make_store_failure_error,
+    store_error_message,
 };
 
 /// The one guard-nonce seed of every test VM.
@@ -103,6 +106,16 @@ pub(crate) fn drive_block(
     program: &LuaProgram,
     access: &ScopedAccess,
 ) -> Result<LuaBlockResult> {
+    drive_block_with_catalog(vm, program, access, &ModelCatalog::empty())
+}
+
+#[track_caller]
+pub(crate) fn drive_block_with_catalog(
+    vm: &SectionVm,
+    program: &LuaProgram,
+    access: &ScopedAccess,
+    catalog: &ModelCatalog,
+) -> Result<LuaBlockResult> {
     let view = access.store_view();
     let mut step = vm.start_block_coro(program)?;
     loop {
@@ -118,8 +131,47 @@ pub(crate) fn drive_block(
                     place(failure, UNNAMED_FILE, vm.call_line())
                 })
             }
+            YieldParse::Request(Request::ModelAvailable { kind }) => {
+                let entries = catalog
+                    .models()
+                    .iter()
+                    .filter(|info| kind.is_none_or(|expected| info.kind == Some(expected)))
+                    .cloned()
+                    .collect();
+                Ok(Answer::ModelList(entries))
+            }
+            YieldParse::Request(Request::ModelSelect {
+                target,
+                changes,
+                reset_thinking,
+                set_current,
+            }) => (|| -> Result<Answer> {
+                let base = match target {
+                    ModelSelectTarget::Role(role) => vm
+                        .bound_models
+                        .binding(role.as_str())
+                        .cloned()
+                        .ok_or_else(|| {
+                            make_lua_runtime_error(format!(
+                                "the caller supplied no model for the {} role",
+                                role.as_str()
+                            ))
+                        })?,
+                    ModelSelectTarget::Handle(binding) => *binding,
+                };
+                let selected = base.configure(changes, reset_thinking)?;
+                if set_current {
+                    vm.set_current_model(selected.clone())?;
+                }
+                Ok(Answer::ModelHandle(Box::new(selected)))
+            })(),
+            YieldParse::Request(Request::ModelCurrent) => match vm.current_model() {
+                Ok(Some(binding)) => Ok(Answer::ModelHandle(Box::new(binding))),
+                Ok(None) => Err(make_lua_runtime_error("the caller supplied no model")),
+                Err(error) => Err(error),
+            },
             YieldParse::Request(other) => {
-                panic!("the block driver answers store requests alone, got {other:?}")
+                panic!("the block driver answers store/model requests alone, got {other:?}")
             }
             YieldParse::Refused(refusal) => Err(refusal),
             YieldParse::Malformed(failure) => return Err(failure),
@@ -525,7 +577,7 @@ impl<'a> TestVm<'a> {
     /// Builds the VM, failing the test at the first setup step that fails.
     #[track_caller]
     pub(crate) fn build(mut self) -> BuiltVm {
-        let (mut vm, selection, access) = self.run_injection();
+        let (mut vm, selection, access, catalog) = self.run_injection();
         vm.install_engine_globals(&self.emitter, self.section)
             .expect("the Engine globals install");
         if let Some(item) = self.item {
@@ -575,6 +627,7 @@ impl<'a> TestVm<'a> {
             vm,
             selection,
             access,
+            catalog,
             emitter: self.emitter,
             section: self.section.to_owned(),
             shims,
@@ -585,7 +638,7 @@ impl<'a> TestVm<'a> {
     /// beside its selection (which starts on the default binding, if any)
     /// and the access it shares.
     #[track_caller]
-    fn run_injection(&mut self) -> (SectionVm, Selection, ScopedAccess) {
+    fn run_injection(&mut self) -> (SectionVm, Selection, ScopedAccess, Arc<ModelCatalog>) {
         let tools = Arc::new(std::mem::take(&mut self.tools));
         let set = Arc::new(std::mem::take(&mut self.models));
         let catalog = Arc::new(std::mem::take(&mut self.catalog));
@@ -593,8 +646,7 @@ impl<'a> TestVm<'a> {
         let access = self.access.take().unwrap_or_else(fresh_access);
         let fresh =
             SectionVm::new_for_section(&test_nonce(), &tools, &set, &self.emitter, self.section)
-                .expect("the test VM builds")
-                .with_catalog(&catalog);
+                .expect("the test VM builds");
         if let Some(memory_bytes) = self.limits {
             fresh
                 .apply_lua_limits(memory_bytes)
@@ -609,7 +661,7 @@ impl<'a> TestVm<'a> {
                 &selection,
             )
             .expect("the Engine values inject");
-        (vm, selection, access)
+        (vm, selection, access, catalog)
     }
 }
 
@@ -622,6 +674,7 @@ pub(crate) struct BuiltVm {
     /// The store the block driver answers the VM's store requests in,
     /// beside the access whose identity views it.
     pub(crate) access: ScopedAccess,
+    catalog: Arc<ModelCatalog>,
     emitter: Emitter,
     section: String,
     shims: bool,
@@ -629,14 +682,41 @@ pub(crate) struct BuiltVm {
 
 impl BuiltVm {
     /// Runs `program` as a block to its end, the block driver answering
-    /// its store requests through the VM's access. The VM needs the
-    /// coroutine shims.
+    /// its store and model requests. The VM needs the coroutine shims.
     ///
     /// # Errors
     /// Returns the block's own failure.
     #[track_caller]
     pub(crate) fn drive(&self, program: &LuaProgram) -> Result<LuaBlockResult> {
-        drive_block(&self.vm, program, &self.access)
+        drive_block_with_catalog(&self.vm, program, &self.access, &self.catalog)
+    }
+
+    /// Runs `source` inside a block coroutine when shims are installed,
+    /// returning the JSON-encoded result (or `"nil"`).
+    #[track_caller]
+    fn drive_json(&self, expression: &str) -> String {
+        let wrapped = format!(
+            "local __val = (function()\nreturn {expression}\nend)()\n\
+             if __val == nil then return 'nil' end\n\
+             return json.encode(__val)"
+        );
+        let program = LuaProgram::compile(&wrapped, UNNAMED_FILE, "probe", NonZeroU32::MIN)
+            .or_else(|_| {
+                let stmt = format!(
+                    "local __val = (function()\n{expression}\nend)()\n\
+                     if __val == nil then return 'nil' end\n\
+                     return json.encode(__val)"
+                );
+                LuaProgram::compile(&stmt, UNNAMED_FILE, "probe", NonZeroU32::MIN)
+            })
+            .unwrap_or_else(|error| panic!("{expression}: {error}"));
+        match self
+            .drive(&program)
+            .unwrap_or_else(|error| panic!("{expression}: {error}"))
+        {
+            LuaBlockResult::Returned(Some(text)) => text,
+            other => panic!("{expression}: expected JSON string, got {other:?}"),
+        }
     }
 
     /// Evaluates `source` on the VM's main state under the chunk name
@@ -651,10 +731,17 @@ impl BuiltVm {
             .expect("the test chunk runs")
     }
 
-    /// Runs `source` on the VM's main state under the chunk name `probe`
-    /// for its effects, failing the test when it raises.
+    /// Runs `source` on the VM's main state (or as a block coroutine when shims
+    /// are installed) under the chunk name `probe` for its effects, failing the
+    /// test when it raises.
     #[track_caller]
     pub(crate) fn exec(&self, source: &str) {
+        if self.shims {
+            let program = LuaProgram::compile(source, UNNAMED_FILE, "probe", NonZeroU32::MIN)
+                .expect("the test chunk compiles");
+            self.drive(&program).expect("the test chunk runs");
+            return;
+        }
         self.vm
             .lua()
             .load(source)
@@ -679,6 +766,54 @@ impl BuiltVm {
     /// raises, failing the test when it returns cleanly.
     #[track_caller]
     pub(crate) fn refusal(&self, source: &str) -> String {
+        if self.shims {
+            let expr = format!(
+                "local ok, err = pcall(function()\nreturn {source}\nend)\n\
+                 if ok then return 'OK' end\n\
+                 return json.encode({{ is_table = type(err) == 'table', \
+                   kind = type(err) == 'table' and tostring(err.kind) or 'lua', \
+                   message = tostring(err) }})"
+            );
+            let program = LuaProgram::compile(&expr, UNNAMED_FILE, "probe", NonZeroU32::MIN)
+                .or_else(|_| {
+                    let stmt = format!(
+                        "local ok, err = pcall(function()\n{source}\nend)\n\
+                         if ok then return 'OK' end\n\
+                         return json.encode({{ is_table = type(err) == 'table', \
+                           kind = type(err) == 'table' and tostring(err.kind) or 'lua', \
+                           message = tostring(err) }})"
+                    );
+                    LuaProgram::compile(&stmt, UNNAMED_FILE, "probe", NonZeroU32::MIN)
+                })
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            let out = match self
+                .drive(&program)
+                .unwrap_or_else(|error| panic!("{source}: {error}"))
+            {
+                LuaBlockResult::Returned(Some(text)) => text,
+                other => panic!("{source}: expected error json, got {other:?}"),
+            };
+            assert_ne!(out, "OK", "required {source} to raise, actual a return");
+            let parsed: Json = serde_json::from_str(&out).expect("valid error json");
+            let kind = parsed["kind"].as_str().unwrap_or("");
+            let message = parsed["message"].as_str().unwrap_or("");
+            let is_table = parsed["is_table"].as_bool().unwrap_or(false);
+            assert_eq!(kind, "lua", "{source}: expected kind `lua`, got {message}");
+            if is_table {
+                let suffix = format!(". {}", ErrorCode::LuaRuntime.prose());
+                let body = message.strip_suffix(&suffix).unwrap_or(message);
+                let body = body
+                    .strip_prefix(&format!("{UNNAMED_FILE}:1: "))
+                    .or_else(|| body.strip_prefix(&format!("{UNNAMED_FILE}:2: ")))
+                    .unwrap_or(body);
+                return body.to_owned();
+            }
+            return message
+                .strip_prefix("probe:2: ")
+                .or_else(|| message.strip_prefix("[string \"probe\"]:1: "))
+                .unwrap_or(message)
+                .to_owned();
+        }
         let lua = self.vm.lua();
         let chunk = lua
             .load(format!("return {source}"))
@@ -686,33 +821,6 @@ impl BuiltVm {
             .into_function()
             .or_else(|_| lua.load(source).set_name("probe").into_function())
             .unwrap_or_else(|error| panic!("{source}: {error}"));
-        if self.shims {
-            let (raised, is_table, kind, message): (bool, bool, String, String) = lua
-                .load(
-                    "local chunk = ...\n\
-                     local ok, err = pcall(chunk)\n\
-                     if ok then return false, false, '', '' end\n\
-                     return true, type(err) == 'table', \
-                       type(err) == 'table' and tostring(err.kind) or 'lua', tostring(err)",
-                )
-                .call(chunk)
-                .unwrap_or_else(|error| panic!("{source}: {error}"));
-            assert!(raised, "required {source} to raise, actual a return");
-            assert_eq!(kind, "lua", "{source}: expected kind `lua`, got {message}");
-            if is_table {
-                let suffix = format!(". {}", ErrorCode::LuaRuntime.prose());
-                return message
-                    .strip_suffix(&suffix)
-                    .unwrap_or_else(|| {
-                        panic!("{source}: expected `{suffix}` suffix on {message:?}")
-                    })
-                    .to_owned();
-            }
-            return message
-                .strip_prefix("[string \"probe\"]:1: ")
-                .unwrap_or(&message)
-                .to_owned();
-        }
         let error = chunk
             .call::<mlua::MultiValue>(())
             .expect_err("the test chunk must raise");
@@ -727,6 +835,13 @@ impl BuiltVm {
     /// text names, where `nil` stands for a nil result.
     #[track_caller]
     pub(crate) fn assert_values(&self, cases: &[(&str, &str)]) {
+        if self.shims {
+            for (expression, want) in cases {
+                let got = self.drive_json(expression);
+                assert_eq!(got, *want, "{expression}");
+            }
+            return;
+        }
         let lua = self.vm.lua();
         for (expression, want) in cases {
             let chunk = lua

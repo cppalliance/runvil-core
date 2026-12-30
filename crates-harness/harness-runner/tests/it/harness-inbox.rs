@@ -520,7 +520,7 @@ async fn a_run_that_ends_with_messages_it_never_read_reports_them_unread_oldest_
 struct RenderGate {
     entered: Notify,
     release: Notify,
-    opened: std::sync::atomic::AtomicBool,
+    waits: std::sync::atomic::AtomicUsize,
 }
 
 impl RenderGate {
@@ -557,7 +557,8 @@ impl RunHistory for RenderGate {
     fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()> {
         assert!(at.is_none());
         Box::pin(async move {
-            if !self.opened.swap(true, Ordering::SeqCst) {
+            // Wait 0 is the pre-round Effect::Models lookup; wait 1 is Effect::Render.
+            if self.waits.fetch_add(1, Ordering::SeqCst) == 1 {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
@@ -649,9 +650,11 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
 
     let records = Arc::new(MemoryRecorder::new());
     let mg_hook = Arc::clone(&main_gate);
-    let child_answer = recorded_reply("child-ok");
     let (recorder, slot) = hooked_recorder(&records, move |record, control| {
-        if record.kind == RecordKind::Answer && record.payload == child_answer {
+        if record.kind == RecordKind::Answer
+            && record.task_id == "0.0"
+            && record.payload.get("Models").is_some()
+        {
             mg_hook.notify_one();
         }
         if is_event(record, "inbox_message") && record.task_id == "0.0" {
@@ -1033,7 +1036,11 @@ async fn a_send_behind_two_yielding_effects_does_not_drop_a_ready_chat_completio
     let main_chats: Vec<serde_json::Value> = records
         .records(report.run_id)
         .into_iter()
-        .filter(|record| record.kind == RecordKind::Answer && record.task_id == "0")
+        .filter(|record| {
+            record.kind == RecordKind::Answer
+                && record.task_id == "0"
+                && record.payload.get("Chat").is_some()
+        })
         .map(|record| record.payload)
         .collect();
     assert_eq!(main_chats.len(), 2);

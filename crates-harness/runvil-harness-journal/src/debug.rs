@@ -313,6 +313,7 @@ impl StopCondition {
                     return None;
                 }
                 if record.payload == "Dropped"
+                    || record.payload.get("Models").is_some()
                     || record.payload.get("Render").is_some()
                     || record.payload.get("RenderFailed").is_some()
                 {

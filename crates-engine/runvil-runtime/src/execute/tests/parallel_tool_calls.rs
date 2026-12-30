@@ -58,12 +58,62 @@ fn step_past_renders(run: &mut Run) -> (Vec<(EffectId, Effect)>, Vec<EffectId>) 
             if matches!(effect, Effect::Render { .. }) {
                 run.resume(id, pass_through(&effect));
                 rendered = true;
+            } else if let Effect::Models(query) = &effect {
+                let info = super::models_loop::loop_models()
+                    .binding("default")
+                    .expect("default")
+                    .render_info();
+                let answer = match query {
+                    crate::execute::ModelQuery::List { .. } => {
+                        crate::execute::ModelQueryAnswer::List(vec![info])
+                    }
+                    crate::execute::ModelQuery::Resolve { .. } => {
+                        crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(info)))
+                    }
+                };
+                run.resume(id, EffectAnswer::Models(answer));
+                rendered = true;
             } else {
                 effects.push((id, effect));
             }
         }
         if !rendered {
             return (effects, withdrawn);
+        }
+    }
+}
+
+/// Steps `run` past any `Effect::Models` queries, returning the step's
+/// remaining effects and events.
+fn pending_run(run: &mut Run) -> (Vec<(EffectId, Effect)>, Vec<Event>) {
+    let mut all_events = Vec::new();
+    let mut all_effects = Vec::new();
+    loop {
+        let (effects, events) = pending(run.step());
+        all_events.extend(events);
+        let mut answered = false;
+        for (id, effect) in effects {
+            if let Effect::Models(query) = &effect {
+                let info = super::models_loop::loop_models()
+                    .binding("default")
+                    .expect("default")
+                    .render_info();
+                let answer = match query {
+                    crate::execute::ModelQuery::List { .. } => {
+                        crate::execute::ModelQueryAnswer::List(vec![info])
+                    }
+                    crate::execute::ModelQuery::Resolve { .. } => {
+                        crate::execute::ModelQueryAnswer::Resolved(Some(Box::new(info)))
+                    }
+                };
+                run.resume(id, EffectAnswer::Models(answer));
+                answered = true;
+            } else {
+                all_effects.push((id, effect));
+            }
+        }
+        if !answered {
+            return (all_effects, all_events);
         }
     }
 }
@@ -131,9 +181,9 @@ fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
     let mut events = Vec::new();
-    let (render, effect) = only_effect(run.step());
-    run.resume(render, pass_through(&effect));
-    let (round, _) = only_effect(run.step());
+    let (mut effects, _) = step_past_renders(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (round, _) = effects.remove(0);
     run.resume(
         round,
         calls_reply(&[
@@ -157,7 +207,7 @@ fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
         "the loop waits for c1 before it goes on: {issued:?}"
     );
     run.resume(calls[0].0, tool_text("first"));
-    let (next, step_events) = pending(run.step());
+    let (next, step_events) = pending_run(&mut run);
     events.extend(step_events);
     assert_eq!(next.len(), 1, "the next round is the one effect: {next:?}");
     assert_eq!(
@@ -201,9 +251,9 @@ fn a_failed_batch_waits_for_the_earlier_call() {
          return err.code",
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
-    let (render, effect) = only_effect(run.step());
-    run.resume(render, pass_through(&effect));
-    let (round, _) = only_effect(run.step());
+    let (mut effects, _) = step_past_renders(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (round, _) = effects.remove(0);
     run.resume(
         round,
         calls_reply(&[
@@ -234,9 +284,9 @@ fn adhoc_calls_run_alone_between_their_neighbors() {
          return models.loop()",
     );
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
-    let (render, effect) = only_effect(run.step());
-    run.resume(render, pass_through(&effect));
-    let (round, _) = only_effect(run.step());
+    let (mut effects, _) = step_past_renders(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (round, _) = effects.remove(0);
     run.resume(
         round,
         calls_reply(&[
@@ -260,7 +310,9 @@ fn adhoc_calls_run_alone_between_their_neighbors() {
         "both grab calls answer on the driver thread, then c4 issues"
     );
     run.resume(last, tool_text("echoed d"));
-    let (next, effect) = only_effect(run.step());
+    let (mut effects, _) = pending_run(&mut run);
+    assert_eq!(effects.len(), 1);
+    let (next, effect) = effects.remove(0);
     assert_eq!(
         tool_messages(&effect),
         ["echoed a", "grabbed b", "grabbed c", "echoed d"],

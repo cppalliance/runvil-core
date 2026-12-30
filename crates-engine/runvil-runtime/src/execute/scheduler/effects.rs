@@ -97,6 +97,7 @@ pub(super) enum Continuation {
     Chat {
         round: InferenceRoundId,
         debug_request: Option<Box<serde_json::Value>>,
+        binding: Box<ModelBinding>,
     },
     /// The render a section entry's first `chat` round issued: the
     /// rendered tools are merged into the entry's frozen sets, with the
@@ -106,6 +107,22 @@ pub(super) enum Continuation {
     /// state, and resolving the section's model again could pick a
     /// default another chain set meanwhile.
     Render(Box<ModelBinding>),
+    /// A `models.available([kind])` observation.
+    ModelAvailable,
+    /// A `models.get` or `models.use` observation awaiting deployment lookup.
+    ModelSelect {
+        base: Box<ModelBinding>,
+        changes: runvil_types::ModelBindingOptions,
+        reset_thinking: bool,
+        set_current: bool,
+    },
+    /// A `models.current()` observation awaiting deployment lookup.
+    ModelCurrent(Box<ModelBinding>),
+    /// Pre-dispatch model resolution for `models.loop` (`Request::Chat`).
+    ChatResolve {
+        list: runvil_lua::MessageList,
+        binding: Box<ModelBinding>,
+    },
     /// A bound tool call: the tool's own output goes through the shared
     /// dispatch body (counts already taken at dispatch, then the
     /// succeeded/failed event, the trust rule, and the `ToolResult`).
@@ -323,6 +340,10 @@ impl EffectTable {
             Continuation::Infer { .. }
             | Continuation::Chat { .. }
             | Continuation::Render(_)
+            | Continuation::ModelAvailable
+            | Continuation::ModelSelect { .. }
+            | Continuation::ModelCurrent(_)
+            | Continuation::ChatResolve { .. }
             | Continuation::Vfs(_)
             | Continuation::ToolVfs
             | Continuation::Timer(_) => None,
@@ -446,6 +467,10 @@ mod tests {
             Continuation::Chat {
                 round: InferenceRoundId::new(0),
                 debug_request: None,
+                binding: Box::new(runvil_types::ModelBinding::anonymous(
+                    runvil_types::ModelRole::Default,
+                    None,
+                )),
             },
         )
     }

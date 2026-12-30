@@ -1027,11 +1027,7 @@ fn a_string_argument_that_is_not_utf8_is_refused_in_the_words_of_the_engine() {
             "models.get label must be a valid UTF-8 string",
         ),
     ] {
-        assert_eq!(
-            root_text(&vm.eval_err(&format!("return {call}"))),
-            expected,
-            "{call}"
-        );
+        assert_eq!(vm.refusal(call), expected, "{call}");
     }
 }
 
@@ -1052,11 +1048,15 @@ fn text_arguments_and_model_targets_report_their_distinct_type_requirements() {
             "models.get takes a model role name or a model handle, got number",
         ),
     ] {
-        assert_eq!(
-            root_text(&vm.eval_err(&format!("return {call}"))),
-            expected,
-            "{call}"
-        );
+        if call.starts_with("models.") {
+            assert_eq!(vm.refusal(call), expected, "{call}");
+        } else {
+            assert_eq!(
+                root_text(&vm.eval_err(&format!("return {call}"))),
+                expected,
+                "{call}"
+            );
+        }
     }
 }
 

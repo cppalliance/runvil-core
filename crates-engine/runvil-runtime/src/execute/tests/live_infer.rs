@@ -218,7 +218,10 @@ fn canceled_nested_infer_does_not_report_model_turn_failed() {
     assert!(
         matches!(
             trace.effects(),
-            [(EffectRecord::Chat { .. }, AnswerRecord::Dropped)]
+            [
+                (EffectRecord::Models(_), AnswerRecord::Models(_)),
+                (EffectRecord::Chat { .. }, AnswerRecord::Dropped)
+            ]
         ),
         "the cancellation must occur after infer reached the caller: {:?}",
         trace.effects()

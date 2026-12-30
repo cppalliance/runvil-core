@@ -43,9 +43,10 @@ fn models_get_returns_an_inspectable_handle_without_selecting() {
     ]);
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    vm.run_chunk(
-        &chunk(
-            r#"local model = models.get("default")
+    run_model_chunk(
+        &vm,
+        &models,
+        r#"local model = models.get("default")
                assert(model.label == "default")
                assert(model.name == "default")
                assert(model.model_id == "small")
@@ -53,9 +54,6 @@ fn models_get_returns_an_inspectable_handle_without_selecting() {
                assert(model.context == 8192)
                assert(model.thinking == false)
                models.get("strong")"#,
-        ),
-        &null_emitter(),
-        "Section",
     )
     .expect("the handle exposes the role label and its fields");
     let current = resolve_section_model(&vm)
