@@ -14,6 +14,7 @@ use crate::execute::context::empty_args;
 use crate::execute::run::EffectId;
 use crate::section_path::{SectionIndex, SectionPos};
 
+use super::admission::ChainTree;
 use super::chain::{CallDepth, ChainKind};
 use super::tasks::TaskBacking;
 pub(crate) use super::tasks::TaskState;
@@ -72,7 +73,11 @@ impl Scheduler {
                 "wedge".to_owned(),
                 None,
             );
-            self.admission.hold_for_test(wedge);
+            let tree = ChainTree {
+                chains: &self.chains,
+                tasks: &self.tasks,
+            };
+            self.admission.hold_for_test(wedge, &tree);
         }
     }
 

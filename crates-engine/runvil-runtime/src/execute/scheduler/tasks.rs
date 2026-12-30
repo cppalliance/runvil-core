@@ -640,7 +640,11 @@ impl Scheduler {
         })();
         match prepared {
             Ok((task, child, record)) => {
-                self.admission.enqueue_spawn(child, record);
+                let tree = ChainTree {
+                    chains: &self.chains,
+                    tasks: &self.tasks,
+                };
+                self.admission.enqueue_spawn(child, &tree, record);
                 self.answer_inline(id, Ok(Answer::Spawn(task)))
             }
             Err(error) => self.answer_inline(id, Err(error)),
@@ -768,6 +772,7 @@ impl Scheduler {
             let limit = NonZeroUsize::try_from(limit).unwrap_or(NonZeroUsize::MAX);
             let effective = limit.min(parent_limit);
             self.chains[id].concurrency = effective;
+            self.admission.set_limit(id, effective);
             effective
         } else {
             self.chains[id].concurrency

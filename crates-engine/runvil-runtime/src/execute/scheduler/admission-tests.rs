@@ -14,7 +14,7 @@ use runvil_vfs::{Origin, VfsRef};
 
 use super::super::chain::{Chain, ChainArena, ChainIndex, ChainKind};
 use super::super::tasks::{TaskArena, TaskBacking};
-use super::{Admission, Admit, ChainTree, SlotCounts, SpawnRecord};
+use super::{Admission, Admit, CandidateEntry, ChainTree, SpawnRecord};
 
 /// The arenas a [`ChainTree`] reads, built up one chain at a time.
 struct Tree {
@@ -78,8 +78,83 @@ fn spawn(admission: &mut Admission, tree: &mut Tree, owner: ChainIndex) -> Chain
         has_own_args: false,
         section: format!("spawned {}", id.index()),
     };
-    admission.enqueue_spawn(id, record);
+    admission.enqueue_spawn(id, &tree.view(), record);
     id
+}
+
+/// Checks the structural invariants of `admission` against `tree`.
+fn assert_invariants(admission: &Admission, tree: &Tree) {
+    let view = tree.view();
+    let mut child_counts = std::collections::BTreeMap::<ChainIndex, usize>::new();
+    for node in admission.nodes.values() {
+        if let Some(parent) = node.parent {
+            *child_counts.entry(parent).or_default() += 1;
+        }
+    }
+    let mut used_counts = std::collections::BTreeMap::<ChainIndex, usize>::new();
+    for &holder in admission.holding.keys() {
+        for ancestor in std::iter::successors(view.enclosing(holder), |at| view.enclosing(*at)) {
+            assert!(admission.nodes[&ancestor].used >= 1);
+            *used_counts.entry(ancestor).or_default() += 1;
+        }
+    }
+    for (&id, node) in &admission.nodes {
+        assert_eq!(node.parent, view.enclosing(id));
+        assert_eq!(node.limit, view.limit(id));
+        assert!(!node.is_idle(), "idle nodes leave the table immediately");
+        assert_eq!(
+            node.live_children,
+            child_counts.get(&id).copied().unwrap_or(0)
+        );
+        assert_eq!(node.used, used_counts.get(&id).copied().unwrap_or(0));
+        assert_eq!(node.published, node.compute_best(id));
+        if let Some((key, winner)) = node.published {
+            if let Some(parent) = node.parent {
+                assert_eq!(
+                    admission.nodes[&parent].open_children.get(&key),
+                    Some(&winner)
+                );
+            } else {
+                assert_eq!(admission.open_roots.get(&key), Some(&winner));
+            }
+        }
+    }
+}
+
+/// Queued spawn IDs across `admission`, ordered by arrival sequence.
+fn queued_spawns_in_order(admission: &Admission) -> Vec<ChainIndex> {
+    let mut entries: Vec<_> = admission
+        .nodes
+        .values()
+        .flat_map(|node| &node.own)
+        .chain(&admission.rootless)
+        .filter_map(|(&key, entry)| match (key, entry) {
+            (super::CandidateKey::Spawn { seq, .. }, CandidateEntry::Spawn { chain, .. }) => {
+                Some((seq, *chain))
+            }
+            _ => None,
+        })
+        .collect();
+    entries.sort_unstable_by_key(|&(seq, _)| seq);
+    entries.into_iter().map(|(_, chain)| chain).collect()
+}
+
+/// Queued `(chain, holder)` resumption pairs across `admission`, in wake order.
+fn queued_resumptions_in_order(admission: &Admission) -> Vec<(ChainIndex, ChainIndex)> {
+    let mut entries: Vec<_> = admission
+        .nodes
+        .values()
+        .flat_map(|node| &node.own)
+        .chain(&admission.rootless)
+        .filter_map(|(&key, entry)| match (key, entry) {
+            (super::CandidateKey::Resume(seq), CandidateEntry::Resume { chain, holder }) => {
+                Some((seq, (*chain, *holder)))
+            }
+            _ => None,
+        })
+        .collect();
+    entries.sort_unstable_by_key(|&(seq, _)| seq);
+    entries.into_iter().map(|(_, pair)| pair).collect()
 }
 
 /// What one admission pass admitted, in order.
@@ -90,7 +165,8 @@ enum Admitted {
 }
 
 fn plan(admission: &mut Admission, tree: &Tree) -> Vec<Admitted> {
-    admission
+    assert_invariants(admission, tree);
+    let out = admission
         .plan(&tree.view())
         .expect("every queued chain is a task")
         .into_iter()
@@ -105,7 +181,9 @@ fn plan(admission: &mut Admission, tree: &Tree) -> Vec<Admitted> {
                 Admitted::Started(id)
             }
         })
-        .collect()
+        .collect();
+    assert_invariants(admission, tree);
+    out
 }
 
 #[test]
@@ -116,15 +194,18 @@ fn a_blocked_spawn_queue_needs_no_ranking_storage_and_can_retry() {
     let first = spawn(&mut admission, &mut tree, root);
     let second = spawn(&mut admission, &mut tree, root);
     assert_eq!(plan(&mut admission, &tree), [Admitted::Started(first)]);
+    assert_eq!(admission.plan_steps, 1);
 
-    let mut used = SlotCounts::default();
-    tree.view().count_slot(&mut used, first);
-    assert_eq!(admission.rank_spawns(&tree.view(), &used).capacity(), 0);
     assert!(plan(&mut admission, &tree).is_empty());
+    assert_eq!(
+        admission.plan_steps, 1,
+        "a blocked queue inspects zero waiting spawns"
+    );
     assert!(admission.is_queued(second));
 
     admission.park(first, &tree.view(), true);
     assert_eq!(plan(&mut admission, &tree), [Admitted::Started(second)]);
+    assert_eq!(admission.plan_steps, 2);
 }
 
 #[test]
@@ -160,17 +241,28 @@ fn a_partial_pass_keeps_blocked_resumptions_in_the_original_queue() {
         assert!(admission.wake(id, &tree.view()));
     }
 
-    let front = admission.resuming.as_slices().0.as_ptr();
+    let before = admission.plan_steps;
     assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(middle)]);
-    assert_eq!(admission.resuming, [(first, first), (last, last)]);
-    assert_eq!(admission.resuming.as_slices().0.as_ptr(), front);
+    assert_eq!(
+        admission.plan_steps - before,
+        1,
+        "blocked resumptions under a full parent are skipped"
+    );
+    assert_eq!(
+        queued_resumptions_in_order(&admission),
+        [(first, first), (last, last)]
+    );
     assert!(plan(&mut admission, &tree).is_empty());
+    assert_eq!(admission.plan_steps - before, 1);
 
     admission.release(blocker);
     assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(first)]);
     admission.release(first);
     assert_eq!(plan(&mut admission, &tree), [Admitted::Resumed(last)]);
-    assert_eq!(admission.resuming.capacity(), 0);
+    admission.release(middle);
+    admission.release(last);
+    assert!(admission.nodes.is_empty());
+    assert!(admission.queued_resumptions.is_empty());
 }
 
 #[test]
@@ -186,15 +278,25 @@ fn a_partial_pass_leaves_the_blocked_spawn_prefix_in_place() {
     let front = spawn(&mut admission, &mut tree, busy);
     let selected: [_; 4] = std::array::from_fn(|_| spawn(&mut admission, &mut tree, free));
     let tail: [_; 5] = std::array::from_fn(|_| spawn(&mut admission, &mut tree, free));
-    let address = admission.spawned.as_slices().0.as_ptr();
-    let section = admission.spawned[0].1.section.as_ptr();
+    let front_section_ptr = |adm: &Admission| {
+        let (_, key) = adm.queued_spawns[&front];
+        let CandidateEntry::Spawn { record, .. } = &adm.nodes[&busy].own[&key] else {
+            panic!("front is a spawn");
+        };
+        record.section.as_ptr()
+    };
+    let section = front_section_ptr(&admission);
+    let before = admission.plan_steps;
 
     assert_eq!(plan(&mut admission, &tree), selected.map(Admitted::Started));
-    assert_eq!(admission.spawned.as_slices().0.as_ptr(), address);
-    assert_eq!(admission.spawned[0].1.section.as_ptr(), section);
-    let waiting: Vec<_> = admission.spawned.iter().map(|(id, _)| *id).collect();
     assert_eq!(
-        waiting,
+        admission.plan_steps - before,
+        selected.len(),
+        "only admitted spawns are visited"
+    );
+    assert_eq!(front_section_ptr(&admission), section);
+    assert_eq!(
+        queued_spawns_in_order(&admission),
         [front, tail[0], tail[1], tail[2], tail[3], tail[4]]
     );
     admission.release(blocker);
@@ -245,26 +347,31 @@ fn spawn_membership_survives_priority_removal_abort_and_append() {
 #[test]
 fn slot_counters_only_grow_for_charged_ancestors_beyond_the_root() {
     let mut tree = Tree::new();
+    let mut admission = Admission::default();
     let root = tree.root(1);
-    let running = tree.task(root, 1);
+    for _ in 0..32 {
+        let historical = spawn(&mut admission, &mut tree, root);
+        assert_eq!(plan(&mut admission, &tree), [Admitted::Started(historical)]);
+        admission.release(historical);
+    }
+    assert!(admission.nodes.is_empty());
+
+    let running = spawn(&mut admission, &mut tree, root);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(running)]);
+    assert_eq!(admission.nodes.keys().copied().collect::<Vec<_>>(), [root]);
+
     let owner = tree.task(root, 1);
-    let child = tree.task(owner, 1);
-    let view = tree.view();
-    let mut used = SlotCounts::default();
+    let child = spawn(&mut admission, &mut tree, owner);
+    assert!(plan(&mut admission, &tree).is_empty());
+    assert_eq!(
+        admission.nodes.keys().copied().collect::<Vec<_>>(),
+        [root, owner]
+    );
 
-    view.count_slot(&mut used, running);
-    assert!(!view.can_admit(&used, child));
-    assert_eq!(used.count_at(root), 1);
-    assert_eq!(used.count_at(owner), 0);
-    assert_eq!(used.others.capacity(), 0);
-
-    let mut next = SlotCounts::default();
-    assert!(view.can_admit(&next, child));
-    view.count_slot(&mut next, child);
-    assert_eq!(next.count_at(owner), 1);
-    assert_eq!(next.count_at(root), 1);
-    assert_eq!(next.others.len(), 1);
-    assert!(!view.can_admit(&next, running));
+    admission.release(running);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(child)]);
+    admission.release(child);
+    assert!(admission.nodes.is_empty());
 }
 
 #[test]
@@ -414,7 +521,8 @@ fn a_resumption_whose_slots_belong_to_no_admitted_task_is_an_internal_error() {
         admission.plan(&tree.view()),
         Err(error) if error.code == ErrorCode::Internal
     ));
-    assert!(admission.resuming.contains(&(queued, queued)));
+    assert_invariants(&admission, &tree);
+    assert_eq!(queued_resumptions_in_order(&admission), [(queued, queued)]);
 }
 
 #[test]
@@ -426,6 +534,7 @@ fn a_pass_that_fails_on_an_internal_error_leaves_admission_as_it_found_it() {
     let call = tree.call(root);
     admission.enqueue_spawn(
         call,
+        &tree.view(),
         SpawnRecord {
             has_own_args: false,
             section: "not a task".to_owned(),
@@ -435,8 +544,9 @@ fn a_pass_that_fails_on_an_internal_error_leaves_admission_as_it_found_it() {
         admission.plan(&tree.view()),
         Err(error) if error.code == ErrorCode::Internal
     ));
+    assert_invariants(&admission, &tree);
     assert!(admission.is_queued(task));
-    assert!(!admission.holding.contains(&task));
+    assert!(!admission.holding.contains_key(&task));
 }
 
 #[test]
@@ -452,6 +562,7 @@ fn a_pass_that_fails_after_admitting_a_resumption_leaves_its_slots_given_back() 
     let stray = tree.call(root);
     admission.enqueue_spawn(
         stray,
+        &tree.view(),
         SpawnRecord {
             has_own_args: false,
             section: "not a task".to_owned(),
@@ -461,12 +572,80 @@ fn a_pass_that_fails_after_admitting_a_resumption_leaves_its_slots_given_back() 
         admission.plan(&tree.view()),
         Err(error) if error.code == ErrorCode::Internal
     ));
-    assert!(admission.resuming.contains(&(call, task)));
-    assert!(!admission.holding.contains(&task));
+    assert_invariants(&admission, &tree);
+    assert_eq!(queued_resumptions_in_order(&admission), [(call, task)]);
+    assert!(!admission.holding.contains_key(&task));
     admission.drop_aborted(stray);
     assert_eq!(
         plan(&mut admission, &tree),
         [Admitted::Resumed(call)],
         "the failed pass reached the stray spawn after admitting the resumption"
     );
+}
+
+#[test]
+fn draining_a_wide_spawn_queue_under_a_single_slot_visits_each_task_once() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(1);
+    let spawned: Vec<_> = (0..512)
+        .map(|_| spawn(&mut admission, &mut tree, root))
+        .collect();
+
+    for &expected in &spawned {
+        assert_eq!(plan(&mut admission, &tree), [Admitted::Started(expected)]);
+        assert!(plan(&mut admission, &tree).is_empty());
+        admission.release(expected);
+    }
+    assert_eq!(
+        admission.plan_steps,
+        spawned.len(),
+        "draining 512 tasks inspects each admitted candidate once"
+    );
+    assert!(admission.nodes.is_empty());
+}
+
+#[test]
+fn many_blocked_sibling_owners_add_zero_work_to_an_active_owner() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(1_024);
+    for _ in 0..256 {
+        let busy = tree.task(root, 1);
+        let running = spawn(&mut admission, &mut tree, busy);
+        assert_eq!(plan(&mut admission, &tree), [Admitted::Started(running)]);
+        spawn(&mut admission, &mut tree, busy);
+        spawn(&mut admission, &mut tree, busy);
+    }
+    let active = tree.task(root, 1);
+    let before = admission.plan_steps;
+
+    for _ in 0..256 {
+        let work = spawn(&mut admission, &mut tree, active);
+        assert_eq!(plan(&mut admission, &tree), [Admitted::Started(work)]);
+        assert!(plan(&mut admission, &tree).is_empty());
+        admission.release(work);
+    }
+    assert_eq!(
+        admission.plan_steps - before,
+        256,
+        "blocked sibling subtrees stay unvisited while active work drains"
+    );
+}
+
+#[test]
+fn raising_a_chains_limit_publishes_its_waiting_spawns() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(2);
+    let owner = tree.task(root, 1);
+    let first = spawn(&mut admission, &mut tree, owner);
+    let second = spawn(&mut admission, &mut tree, owner);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(first)]);
+    assert!(plan(&mut admission, &tree).is_empty());
+
+    let raised = NonZeroUsize::new(2).expect("positive limit");
+    tree.chains[owner].concurrency = raised;
+    admission.set_limit(owner, raised);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(second)]);
 }

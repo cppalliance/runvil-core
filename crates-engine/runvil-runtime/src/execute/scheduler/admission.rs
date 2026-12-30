@@ -2,7 +2,7 @@
 //! enclosing ancestor before it runs, and gives back while it waits.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use runvil_engine_types::event::Event;
@@ -34,31 +34,110 @@ enum Admit {
     Started(ChainIndex, SpawnRecord),
 }
 
-/// Usage during one plan. Every task counts against the root, so keep
-/// its count inline. Only charged ancestors need other counters.
-#[derive(Default)]
-struct SlotCounts {
-    root: usize,
-    others: HashMap<ChainIndex, usize>,
+/// Priority key for a waiting resumption or fresh spawn.
+///
+/// Variant order places every resumption ahead of every fresh spawn.
+/// Resumptions follow wake arrival order (`seq`). Fresh spawns prefer
+/// deeper task nesting (`Reverse(depth)`), breaking ties in spawn order
+/// (`seq`). Each arrival takes a distinct `seq`, so keys are unique.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CandidateKey {
+    /// A resumption ticket ordered by arrival sequence.
+    Resume(u64),
+    /// A fresh spawn ordered by deepest ancestor depth first, then arrival sequence.
+    Spawn {
+        /// Negated ancestor count so deeper spawns sort first.
+        depth: Reverse<usize>,
+        /// Arrival sequence for FIFO tie-breaking at equal depth.
+        seq: u64,
+    },
 }
 
-impl SlotCounts {
-    /// Charges one slot to an ancestor.
-    fn charge(&mut self, id: ChainIndex) {
-        if id.index() == 0 {
-            self.root += 1;
-        } else {
-            *self.others.entry(id).or_default() += 1;
+/// One waiting resumption or fresh spawn stored at its enclosing chain.
+#[derive(Debug)]
+enum CandidateEntry {
+    /// A chain waiting to retake its task's slots.
+    Resume {
+        /// Waking chain to push onto the ready queue.
+        chain: ChainIndex,
+        /// Task chain whose slots the waking chain retakes.
+        holder: ChainIndex,
+    },
+    /// A fresh task chain waiting for its first slots.
+    Spawn {
+        /// Task chain to start.
+        chain: ChainIndex,
+        /// Captured spawn metadata for the start event.
+        record: SpawnRecord,
+    },
+}
+
+/// Resumption keys queued for one waking chain.
+#[derive(Debug)]
+enum ResumingTickets {
+    /// One pending ticket at the holder's enclosing chain.
+    One(Option<ChainIndex>, CandidateKey),
+    /// Multiple pending tickets in arrival order.
+    Many(Vec<(Option<ChainIndex>, CandidateKey)>),
+}
+
+/// One candidate provisionally popped during [`Admission::plan`].
+struct Staged {
+    /// Enclosing chain where the candidate sat (`None` when rootless).
+    enclosing: Option<ChainIndex>,
+    /// Priority key of the candidate.
+    key: CandidateKey,
+    /// Popped entry payload.
+    entry: CandidateEntry,
+    /// Whether this candidate charged a fresh slot along `enclosing`.
+    charged: bool,
+}
+
+/// One chain in the active admission tree.
+///
+/// A node stays in `Admission::nodes` only while `used > 0`, `!own.is_empty()`,
+/// or `live_children > 0`; completed subtrees are removed on release or abort.
+#[derive(Debug)]
+struct Node {
+    /// Enclosing chain in the task tree (`None` at a root chain).
+    parent: Option<ChainIndex>,
+    /// Ancestor count for a task directly owned by this chain (`1` at a root).
+    depth: usize,
+    /// Effective concurrency limit (`chains[id].concurrency`).
+    limit: NonZeroUsize,
+    /// Slots currently held against this chain.
+    used: usize,
+    /// Child nodes currently stored in `Admission::nodes`.
+    live_children: usize,
+    /// Waiting resumptions and spawns directly under this chain.
+    own: BTreeMap<CandidateKey, CandidateEntry>,
+    /// Best `(key, owner)` from each open child subtree with an eligible candidate.
+    open_children: BTreeMap<CandidateKey, ChainIndex>,
+    /// Key and winning owner registered in the parent's `open_children`
+    /// (or `Admission::open_roots` when `parent` is `None`).
+    published: Option<(CandidateKey, ChainIndex)>,
+}
+
+impl Node {
+    /// Highest-priority candidate reachable through open chains in this subtree.
+    fn compute_best(&self, id: ChainIndex) -> Option<(CandidateKey, ChainIndex)> {
+        if self.used >= self.limit.get() {
+            return None;
+        }
+        let own = self.own.first_key_value().map(|(&key, _)| (key, id));
+        let child = self
+            .open_children
+            .first_key_value()
+            .map(|(&key, &winner)| (key, winner));
+        match (own, child) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
-    /// Reading a blocked candidate must not allocate counters.
-    fn count_at(&self, id: ChainIndex) -> usize {
-        if id.index() == 0 {
-            self.root
-        } else {
-            self.others.get(&id).copied().unwrap_or_default()
-        }
+    /// Whether this node can be pruned from `Admission::nodes`.
+    fn is_idle(&self) -> bool {
+        self.used == 0 && self.own.is_empty() && self.live_children == 0
     }
 }
 
@@ -101,170 +180,390 @@ impl ChainTree<'_> {
             ChainKind::Root => None,
         }
     }
-
-    /// The chains a slot the task chain `id` holds counts against: its
-    /// owner and every enclosing ancestor.
-    fn ancestors(&self, id: ChainIndex) -> impl Iterator<Item = ChainIndex> + '_ {
-        std::iter::successors(self.enclosing(id), |at| self.enclosing(*at))
-    }
-
-    /// Counts one slot the task chain `id` holds into `used`, at its owner
-    /// and every enclosing ancestor.
-    fn count_slot(&self, used: &mut SlotCounts, id: ChainIndex) {
-        for ancestor in self.ancestors(id) {
-            used.charge(ancestor);
-        }
-    }
-
-    /// Whether `id` can take its slots with the slots `used`: a free slot at
-    /// its owner and at every enclosing ancestor.
-    fn can_admit(&self, used: &SlotCounts, id: ChainIndex) -> bool {
-        self.ancestors(id)
-            .all(|ancestor| used.count_at(ancestor) < self.limit(ancestor).get())
-    }
 }
 
 /// The run's admission state: the chains waiting for slots and the chains
-/// holding them.
+/// holding them, indexed over the active ancestor tree so each pass touches
+/// only the candidates it admits.
 #[derive(Debug, Default)]
 pub(super) struct Admission {
-    /// Each chain waiting to resume and the task whose slots it needs.
-    resuming: VecDeque<(ChainIndex, ChainIndex)>,
-    /// Freshly spawned task chains waiting for admission, in spawn order.
-    spawned: VecDeque<(ChainIndex, SpawnRecord)>,
-    /// The task chains holding their admission slots now.
-    holding: HashSet<ChainIndex>,
+    /// Monotonic sequence stamping wake and spawn arrival order.
+    next_seq: u64,
+    /// Active ancestor tree nodes, keyed by chain index.
+    nodes: BTreeMap<ChainIndex, Node>,
+    /// Best `(key, owner)` from each open root subtree with an eligible candidate.
+    open_roots: BTreeMap<CandidateKey, ChainIndex>,
+    /// Waiting candidates whose chain or holder sits at the top of the tree.
+    rootless: BTreeMap<CandidateKey, CandidateEntry>,
+    /// Pending resumption keys indexed by waking chain.
+    queued_resumptions: BTreeMap<ChainIndex, ResumingTickets>,
+    /// Queued fresh spawns indexed by task chain, for membership and abort removal.
+    queued_spawns: BTreeMap<ChainIndex, (Option<ChainIndex>, CandidateKey)>,
+    /// Task chains holding their slots now, mapped to their enclosing chain.
+    holding: BTreeMap<ChainIndex, Option<ChainIndex>>,
+    /// Candidate inspections performed across [`Self::plan`] calls in tests.
+    #[cfg(test)]
+    plan_steps: usize,
 }
 
 impl Admission {
+    /// Hands out the next arrival sequence number.
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        seq
+    }
+
+    /// Ensures `id` and every enclosing ancestor exist in `nodes`, returning
+    /// `id`'s ancestor depth.
+    fn ensure_node(&mut self, id: ChainIndex, tree: &ChainTree<'_>) -> usize {
+        if let Some(node) = self.nodes.get(&id) {
+            return node.depth;
+        }
+        let mut missing = Vec::new();
+        let mut cur = id;
+        while !self.nodes.contains_key(&cur) {
+            missing.push(cur);
+            let Some(parent) = tree.enclosing(cur) else {
+                break;
+            };
+            cur = parent;
+        }
+        let mut depth = 1;
+        for chain in missing.into_iter().rev() {
+            let parent = tree.enclosing(chain);
+            depth = match parent.and_then(|p| self.nodes.get_mut(&p)) {
+                Some(p_node) => {
+                    p_node.live_children += 1;
+                    p_node.depth + 1
+                }
+                None => 1,
+            };
+            self.nodes.insert(
+                chain,
+                Node {
+                    parent,
+                    depth,
+                    limit: tree.limit(chain),
+                    used: 0,
+                    live_children: 0,
+                    own: BTreeMap::new(),
+                    open_children: BTreeMap::new(),
+                    published: None,
+                },
+            );
+        }
+        depth
+    }
+
+    /// Replaces `old` with `next` in a parent or root best-candidate map.
+    fn update_published_map(
+        map: &mut BTreeMap<CandidateKey, ChainIndex>,
+        old: Option<(CandidateKey, ChainIndex)>,
+        next: Option<(CandidateKey, ChainIndex)>,
+    ) {
+        if old == next {
+            return;
+        }
+        if let Some((old_key, _)) = old {
+            map.remove(&old_key);
+        }
+        if let Some((next_key, winner)) = next {
+            map.insert(next_key, winner);
+        }
+    }
+
+    /// Recomputes `id`'s published candidate, prunes `id` when idle, updates
+    /// its parent or `open_roots`, and returns `id`'s parent.
+    fn sync_node(&mut self, id: ChainIndex) -> Option<ChainIndex> {
+        let node = self.nodes.get_mut(&id)?;
+        let next = node.compute_best(id);
+        let old = std::mem::replace(&mut node.published, next);
+        let parent = node.parent;
+        let idle = node.is_idle();
+        if idle {
+            self.nodes.remove(&id);
+        }
+        if old != next || idle {
+            if let Some(p) = parent {
+                if let Some(p_node) = self.nodes.get_mut(&p) {
+                    Self::update_published_map(&mut p_node.open_children, old, next);
+                    if idle {
+                        p_node.live_children -= 1;
+                    }
+                }
+            } else {
+                Self::update_published_map(&mut self.open_roots, old, next);
+            }
+        }
+        parent
+    }
+
+    /// Propagates candidate or limit changes upward from `start` until the
+    /// published key stabilizes on a live node.
+    fn refresh_from(&mut self, start: ChainIndex) {
+        let mut cur = Some(start);
+        while let Some(id) = cur {
+            let Some(node) = self.nodes.get(&id) else {
+                return;
+            };
+            if node.published == node.compute_best(id) && !node.is_idle() {
+                return;
+            }
+            cur = self.sync_node(id);
+        }
+    }
+
+    /// Charges one slot at `cur` and every enclosing ancestor, refreshing
+    /// published candidates bottom-up.
+    fn charge_from(&mut self, mut cur: Option<ChainIndex>) {
+        while let Some(id) = cur {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.used += 1;
+            }
+            cur = self.sync_node(id);
+        }
+    }
+
+    /// Releases one slot at `cur` and every enclosing ancestor, refreshing
+    /// published candidates and pruning idle nodes bottom-up.
+    fn uncharge_from(&mut self, mut cur: Option<ChainIndex>) {
+        while let Some(id) = cur {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.used -= 1;
+            }
+            cur = self.sync_node(id);
+        }
+    }
+
+    /// Stores `entry` under `key` at `enclosing`.
+    fn insert_entry(
+        &mut self,
+        enclosing: Option<ChainIndex>,
+        key: CandidateKey,
+        entry: CandidateEntry,
+    ) {
+        if let Some(owner) = enclosing {
+            if let Some(node) = self.nodes.get_mut(&owner) {
+                node.own.insert(key, entry);
+            }
+        } else {
+            self.rootless.insert(key, entry);
+        }
+    }
+
+    /// Removes `key` from `enclosing` and refreshes ancestors.
+    fn remove_candidate(&mut self, enclosing: Option<ChainIndex>, key: CandidateKey) {
+        if let Some(owner) = enclosing {
+            if let Some(node) = self.nodes.get_mut(&owner) {
+                node.own.remove(&key);
+            }
+            self.refresh_from(owner);
+        } else {
+            self.rootless.remove(&key);
+        }
+    }
+
+    /// Highest-priority eligible `(key, enclosing)` across the whole tree.
+    fn peek_next(&self) -> Option<(CandidateKey, Option<ChainIndex>)> {
+        let tree_best = self
+            .open_roots
+            .first_key_value()
+            .map(|(&key, &owner)| (key, Some(owner)));
+        let rootless_best = self.rootless.first_key_value().map(|(&key, _)| (key, None));
+        match (tree_best, rootless_best) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Borrows the candidate at `(enclosing, key)`.
+    fn peek_entry(
+        &self,
+        enclosing: Option<ChainIndex>,
+        key: CandidateKey,
+    ) -> Option<&CandidateEntry> {
+        if let Some(owner) = enclosing {
+            self.nodes.get(&owner)?.own.get(&key)
+        } else {
+            self.rootless.get(&key)
+        }
+    }
+
+    /// Removes and returns the candidate at `(enclosing, key)`.
+    fn remove_entry(
+        &mut self,
+        enclosing: Option<ChainIndex>,
+        key: CandidateKey,
+    ) -> Option<CandidateEntry> {
+        if let Some(owner) = enclosing {
+            self.nodes.get_mut(&owner)?.own.remove(&key)
+        } else {
+            self.rootless.remove(&key)
+        }
+    }
+
+    /// Restores provisionally popped candidates when [`Self::plan`] aborts on
+    /// an internal invariant failure.
+    fn rollback(&mut self, staged: Vec<Staged>) {
+        for item in staged.into_iter().rev() {
+            self.insert_entry(item.enclosing, item.key, item.entry);
+            if item.charged {
+                self.uncharge_from(item.enclosing);
+            } else if let Some(owner) = item.enclosing {
+                self.refresh_from(owner);
+            }
+        }
+    }
+
+    /// Removes one committed resumption key from `queued_resumptions`.
+    fn remove_resuming_index(&mut self, id: ChainIndex, target_key: CandidateKey) {
+        match self.queued_resumptions.remove(&id) {
+            None => {}
+            Some(ResumingTickets::One(enc, key)) => {
+                if key != target_key {
+                    self.queued_resumptions
+                        .insert(id, ResumingTickets::One(enc, key));
+                }
+            }
+            Some(ResumingTickets::Many(mut list)) => {
+                if let Some(pos) = list.iter().position(|&(_, k)| k == target_key) {
+                    list.remove(pos);
+                }
+                if list.len() == 1 {
+                    let (enc, k) = list[0];
+                    self.queued_resumptions
+                        .insert(id, ResumingTickets::One(enc, k));
+                } else if !list.is_empty() {
+                    self.queued_resumptions
+                        .insert(id, ResumingTickets::Many(list));
+                }
+            }
+        }
+    }
+
+    /// Updates `id`'s cached concurrency ceiling when `tasks.concurrency`
+    /// changes it.
+    pub(super) fn set_limit(&mut self, id: ChainIndex, limit: NonZeroUsize) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        node.limit = limit;
+        self.refresh_from(id);
+    }
+
     /// Queues the freshly spawned task chain `id` with its spawn record.
-    pub(super) fn enqueue_spawn(&mut self, id: ChainIndex, record: SpawnRecord) {
-        self.spawned.push_back((id, record));
+    pub(super) fn enqueue_spawn(
+        &mut self,
+        id: ChainIndex,
+        tree: &ChainTree<'_>,
+        record: SpawnRecord,
+    ) {
+        let seq = self.alloc_seq();
+        let enclosing = tree.enclosing(id);
+        let depth = match enclosing {
+            Some(owner) => self.ensure_node(owner, tree),
+            None => 0,
+        };
+        let key = CandidateKey::Spawn {
+            depth: Reverse(depth),
+            seq,
+        };
+        self.queued_spawns.insert(id, (enclosing, key));
+        self.insert_entry(enclosing, key, CandidateEntry::Spawn { chain: id, record });
+        if let Some(owner) = enclosing {
+            self.refresh_from(owner);
+        }
     }
 
     /// Whether `id` is a spawn waiting for its first admission.
     pub(super) fn is_queued(&self, id: ChainIndex) -> bool {
-        // Fresh chains have increasing arena indices. Admission and abort
-        // only remove entries and preserve the order of the survivors.
-        self.spawned
-            .binary_search_by_key(&id.index(), |(queued, _)| queued.index())
-            .is_ok()
-    }
-
-    /// Skip the ranking allocation if no spawn can start. The scan only
-    /// takes more slots, so a blocked queue stays blocked for this pass.
-    fn rank_spawns(&self, tree: &ChainTree<'_>, used: &SlotCounts) -> Vec<(Reverse<usize>, usize)> {
-        if !self.spawned.iter().any(|(id, _)| tree.can_admit(used, *id)) {
-            return Vec::new();
-        }
-        let mut ranked: Vec<_> = self
-            .spawned
-            .iter()
-            .enumerate()
-            .map(|(queue_index, (id, _))| (Reverse(tree.ancestors(*id).count()), queue_index))
-            .collect();
-        ranked.sort_unstable();
-        ranked
+        self.queued_spawns.contains_key(&id)
     }
 
     /// Plans one admission pass over every queued chain that can take a
     /// slot now.
     fn plan(&mut self, tree: &ChainTree<'_>) -> Result<Vec<Admit>> {
-        if self.resuming.is_empty() && self.spawned.is_empty() {
+        if self.peek_next().is_none() {
             return Ok(Vec::new());
         }
-        let mut used = SlotCounts::default();
-        for &holder in &self.holding {
-            tree.count_slot(&mut used, holder);
-        }
-        let mut resumed: Vec<(ChainIndex, ChainIndex)> = Vec::new();
-        for &(id, holder) in &self.resuming {
-            if !tree.can_admit(&used, holder) {
-                continue;
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut staged_holders: BTreeSet<ChainIndex> = BTreeSet::new();
+        while let Some((key, enclosing)) = self.peek_next() {
+            #[cfg(test)]
+            {
+                self.plan_steps += 1;
             }
-            if !matches!(tree.kind(holder), ChainKind::Task) || self.is_queued(holder) {
+            match self.peek_entry(enclosing, key) {
+                Some(&CandidateEntry::Resume { holder, .. }) => {
+                    if !matches!(tree.kind(holder), ChainKind::Task) || self.is_queued(holder) {
+                        self.rollback(staged);
+                        return Err(error::make_internal_error(
+                            "a resumed chain's slots belong to an admitted task",
+                        ));
+                    }
+                }
+                Some(&CandidateEntry::Spawn { chain, .. }) => {
+                    if !matches!(tree.kind(chain), ChainKind::Task) {
+                        self.rollback(staged);
+                        return Err(error::make_internal_error("a queued chain backs a task"));
+                    }
+                }
+                None => {
+                    self.rollback(staged);
+                    return Err(error::make_internal_error(
+                        "a published admission key names a queued candidate",
+                    ));
+                }
+            }
+            let Some(entry) = self.remove_entry(enclosing, key) else {
+                self.rollback(staged);
                 return Err(error::make_internal_error(
-                    "a resumed chain's slots belong to an admitted task",
+                    "a published admission key names a queued candidate",
                 ));
-            }
-            tree.count_slot(&mut used, holder);
-            resumed.push((id, holder));
-        }
-        let mut started_order: Vec<usize> = Vec::new();
-        for (_, queue_index) in self.rank_spawns(tree, &used) {
-            let id = self.spawned[queue_index].0;
-            if !tree.can_admit(&used, id) {
-                continue;
-            }
-            if !matches!(tree.kind(id), ChainKind::Task) {
-                return Err(error::make_internal_error("a queued chain backs a task"));
-            }
-            tree.count_slot(&mut used, id);
-            started_order.push(queue_index);
-        }
-        if resumed.is_empty() && started_order.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut admitted = Vec::with_capacity(resumed.len() + started_order.len());
-        self.commit_resumptions(resumed, &mut admitted);
-        for &queue_index in &started_order {
-            let (id, record) = &mut self.spawned[queue_index];
-            let record = SpawnRecord {
-                has_own_args: record.has_own_args,
-                section: std::mem::take(&mut record.section),
             };
-            self.holding.insert(*id);
-            admitted.push(Admit::Started(*id, record));
+            let holder = match &entry {
+                CandidateEntry::Resume { holder, .. } => *holder,
+                CandidateEntry::Spawn { chain, .. } => *chain,
+            };
+            let charged = !self.holding.contains_key(&holder) && staged_holders.insert(holder);
+            if charged {
+                self.charge_from(enclosing);
+            } else if let Some(owner) = enclosing {
+                self.refresh_from(owner);
+            }
+            staged.push(Staged {
+                enclosing,
+                key,
+                entry,
+                charged,
+            });
         }
-        self.remove_started(started_order);
+        let mut admitted = Vec::with_capacity(staged.len());
+        for item in staged {
+            match item.entry {
+                CandidateEntry::Resume { chain, holder } => {
+                    self.remove_resuming_index(chain, item.key);
+                    self.holding.insert(holder, item.enclosing);
+                    admitted.push(Admit::Resumed(chain));
+                }
+                CandidateEntry::Spawn { chain, record } => {
+                    self.queued_spawns.remove(&chain);
+                    self.holding.insert(chain, item.enclosing);
+                    admitted.push(Admit::Started(chain, record));
+                }
+            }
+        }
         Ok(admitted)
-    }
-
-    /// Drop a started prefix directly. Scattered removals use the original
-    /// indices in one pass so the same waiting record never shifts twice.
-    fn remove_started(&mut self, mut started: Vec<usize>) {
-        started.sort_unstable();
-        if started.iter().copied().eq(0..started.len()) {
-            self.spawned.drain(..started.len());
-            return;
-        }
-        let mut selected = started.into_iter().peekable();
-        let mut index = 0;
-        self.spawned.retain(|_| {
-            let keep = selected.next_if_eq(&index).is_none();
-            index += 1;
-            keep
-        });
-    }
-
-    /// After both queues validate, remove the selected pairs in scan
-    /// order. A blocked pair cannot become eligible later in this pass.
-    fn commit_resumptions(
-        &mut self,
-        resumed: Vec<(ChainIndex, ChainIndex)>,
-        admitted: &mut Vec<Admit>,
-    ) {
-        if resumed.is_empty() {
-            return;
-        }
-        let mut selected = resumed.into_iter().peekable();
-        self.resuming.retain(|ticket| {
-            let Some((id, holder)) = selected.next_if_eq(ticket) else {
-                return true;
-            };
-            self.holding.insert(holder);
-            admitted.push(Admit::Resumed(id));
-            false
-        });
-        if self.resuming.is_empty() {
-            self.resuming = VecDeque::new();
-        }
     }
 
     /// Parks `id` on a task wait or an inbox wait.
     pub(super) fn park(&mut self, id: ChainIndex, tree: &ChainTree<'_>, waits_on_tasks: bool) {
-        if waits_on_tasks && let Some(holder) = tree.slot_owner(id) {
-            self.holding.remove(&holder);
+        if waits_on_tasks
+            && let Some(holder) = tree.slot_owner(id)
+            && let Some(enclosing) = self.holding.remove(&holder)
+        {
+            self.uncharge_from(enclosing);
         }
     }
 
@@ -273,46 +572,109 @@ impl Admission {
         let Some(holder) = tree.slot_owner(id) else {
             return false;
         };
-        if self.holding.contains(&holder) {
+        if self.holding.contains_key(&holder) {
             return false;
         }
-        self.resuming.push_back((id, holder));
+        let seq = self.alloc_seq();
+        let key = CandidateKey::Resume(seq);
+        let enclosing = tree.enclosing(holder);
+        if let Some(owner) = enclosing {
+            self.ensure_node(owner, tree);
+        }
+        match self.queued_resumptions.remove(&id) {
+            None => {
+                self.queued_resumptions
+                    .insert(id, ResumingTickets::One(enclosing, key));
+            }
+            Some(ResumingTickets::One(first_enc, first_key)) => {
+                self.queued_resumptions.insert(
+                    id,
+                    ResumingTickets::Many(vec![(first_enc, first_key), (enclosing, key)]),
+                );
+            }
+            Some(ResumingTickets::Many(mut list)) => {
+                list.push((enclosing, key));
+                self.queued_resumptions
+                    .insert(id, ResumingTickets::Many(list));
+            }
+        }
+        self.insert_entry(enclosing, key, CandidateEntry::Resume { chain: id, holder });
+        if let Some(owner) = enclosing {
+            self.refresh_from(owner);
+        }
         true
     }
 
     /// A timer can wake a join between rounds without taking any slots.
     pub(super) fn take_resuming(&mut self, id: ChainIndex) -> bool {
-        let Some(pos) = self.resuming.iter().position(|&(queued, _)| queued == id) else {
-            return false;
+        let ticket = match self.queued_resumptions.remove(&id) {
+            None => return false,
+            Some(ResumingTickets::One(enclosing, key)) => (enclosing, key),
+            Some(ResumingTickets::Many(mut list)) => {
+                let first = list.remove(0);
+                if list.len() == 1 {
+                    let (enc, k) = list[0];
+                    self.queued_resumptions
+                        .insert(id, ResumingTickets::One(enc, k));
+                } else if !list.is_empty() {
+                    self.queued_resumptions
+                        .insert(id, ResumingTickets::Many(list));
+                }
+                first
+            }
         };
-        self.resuming.remove(pos);
+        self.remove_candidate(ticket.0, ticket.1);
         true
     }
 
     /// Releases `id`'s slots at its chain end.
     pub(super) fn release(&mut self, id: ChainIndex) {
-        self.holding.remove(&id);
+        if let Some(enclosing) = self.holding.remove(&id) {
+            self.uncharge_from(enclosing);
+        }
     }
 
     /// Drops an aborted chain.
     pub(super) fn drop_aborted(&mut self, id: ChainIndex) {
-        self.resuming.retain(|(queued, _)| *queued != id);
-        self.spawned.retain(|(queued, _)| *queued != id);
-        self.holding.remove(&id);
+        if let Some(tickets) = self.queued_resumptions.remove(&id) {
+            match tickets {
+                ResumingTickets::One(enclosing, key) => self.remove_candidate(enclosing, key),
+                ResumingTickets::Many(list) => {
+                    for (enclosing, key) in list {
+                        self.remove_candidate(enclosing, key);
+                    }
+                }
+            }
+        }
+        if let Some((enclosing, key)) = self.queued_spawns.remove(&id) {
+            self.remove_candidate(enclosing, key);
+        }
+        if let Some(enclosing) = self.holding.remove(&id) {
+            self.uncharge_from(enclosing);
+        }
     }
 
     /// Drops every queued chain and every held slot: the run's teardown.
     pub(super) fn clear(&mut self) {
-        self.resuming.clear();
-        self.spawned.clear();
+        self.nodes.clear();
+        self.open_roots.clear();
+        self.rootless.clear();
+        self.queued_resumptions.clear();
+        self.queued_spawns.clear();
         self.holding.clear();
     }
 
     /// Marks the task chain `id` holding its slots, so a test can fill a
     /// chain's slots with tasks that never run.
     #[cfg(test)]
-    pub(super) fn hold_for_test(&mut self, id: ChainIndex) {
-        self.holding.insert(id);
+    pub(super) fn hold_for_test(&mut self, id: ChainIndex, tree: &ChainTree<'_>) {
+        let enclosing = tree.enclosing(id);
+        if self.holding.insert(id, enclosing).is_none() {
+            if let Some(owner) = enclosing {
+                self.ensure_node(owner, tree);
+            }
+            self.charge_from(enclosing);
+        }
     }
 }
 

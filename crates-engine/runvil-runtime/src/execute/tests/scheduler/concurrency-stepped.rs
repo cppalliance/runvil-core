@@ -85,3 +85,37 @@ fn a_queued_task_that_can_never_be_admitted_is_reported_as_a_stall() {
         "the run reports the stall: {message}"
     );
 }
+
+#[test]
+fn raising_tasks_concurrency_admits_a_queued_sibling_while_the_first_is_in_flight() {
+    let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
+        ## Main\n\n\
+        ```lua\n\
+        tasks.concurrency(1)\n\
+        local a = tasks.spawn('../Child', { item = 'a' })\n\
+        local b = tasks.spawn('../Child', { item = 'b' })\n\
+        store.write('gate', '1')\n\
+        assert(tasks.status(a).blocked == 'chat', tostring(tasks.status(a).blocked))\n\
+        assert(tasks.status(b).blocked == 'queued', tostring(tasks.status(b).blocked))\n\
+        tasks.concurrency(2)\n\
+        store.write('gate', '2')\n\
+        assert(tasks.status(a).blocked == 'chat', tostring(tasks.status(a).blocked))\n\
+        assert(tasks.status(b).blocked == 'chat', tostring(tasks.status(b).blocked))\n\
+        local r = tasks.join({ a, b })\n\
+        return r[1].result .. '|' .. r[2].result\n\
+        ```\n\n\
+        ## Child\n\n\
+        ```lua\nreturn models.infer(item)\n```\n";
+    let scripted = ScriptedChat::new(vec![text("ra"), text("rb")]);
+    let mut rig = Rig::start(
+        scheduler_scenario(md)
+            .limits(ceiling(2))
+            .chat(&scripted)
+            .hold(|effect| matches!(effect, Effect::Chat { .. })),
+    );
+    rig.settle();
+    rig.release(|_| true);
+    rig.release(|_| true);
+    let done = rig.finish();
+    assert_eq!(done.trace().text(), "ra|rb");
+}

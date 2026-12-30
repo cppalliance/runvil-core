@@ -720,7 +720,7 @@ impl Chain {
 const MAX_CHAINS: usize = u32::MAX as usize;
 
 /// Arena index of a chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::execute::scheduler) struct ChainIndex(u32);
 
 impl ChainIndex {
