@@ -330,7 +330,11 @@ impl DeferredClose {
             self.shared.checkpoint_blocking(&db);
             drop(db);
             if begun {
-                self.shared.notify_run_end(
+                // Journal reads wait for this guard. Release it before an
+                // observer can read the terminal status of the same run.
+                let shared = Arc::clone(&self.shared);
+                drop(self);
+                shared.notify_run_end(
                     RunId::from_raw(run),
                     &Err(make_recorder_error(reason.to_owned())),
                 );
@@ -2055,7 +2059,10 @@ mod tests {
             .fork(parent_id, ForkPoint::Record(0), None)
             .await
             .unwrap();
-        let observer = Arc::new(EndCounter::default());
+        let observer = Arc::new(EndCounter {
+            inspect: Some(journal.clone()),
+            ..EndCounter::default()
+        });
         fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
         let setup = fork_session.setup(
             Arc::new(PendingChatBroker {
@@ -2084,6 +2091,9 @@ mod tests {
 
         drop(held);
 
+        timeout(Duration::from_secs(3), observer.finished.notified())
+            .await
+            .expect("the end observer can read the failed fork before returning");
         assert_eq!(journal.unfinished().await.unwrap(), None);
         let fork_info = journal.run_info(fork_id).await.unwrap();
         assert_eq!(fork_info.status, RunStatus::Failed);
@@ -2100,6 +2110,7 @@ mod tests {
         let next_id = run_one_step(&journal, &launch).await;
         assert_eq!(next_id.get(), fork_id.get() + 1);
 
+        drop(observer);
         drop(fork_session);
         drop(journal);
         remove_temp_journal(&path);
@@ -2226,6 +2237,8 @@ return models.infer('hello')
     #[derive(Default)]
     struct EndCounter {
         ended: AtomicUsize,
+        inspect: Option<Journal>,
+        finished: Notify,
     }
 
     impl RecordObserver for EndCounter {
@@ -2239,8 +2252,16 @@ return models.infer('hello')
         ) {
         }
 
-        fn on_run_end(&self, _run: RunId, _result: &Result<String, Error>) {
+        fn on_run_end(&self, run: RunId, _result: &Result<String, Error>) {
             self.ended.fetch_add(1, Ordering::SeqCst);
+            if let Some(journal) = &self.inspect {
+                let info = tokio::runtime::Handle::current()
+                    .block_on(timeout(Duration::from_secs(1), journal.run_info(run)))
+                    .expect("observer blocked on its own close")
+                    .unwrap();
+                assert_eq!(info.status, RunStatus::Failed);
+            }
+            self.finished.notify_one();
         }
     }
 
