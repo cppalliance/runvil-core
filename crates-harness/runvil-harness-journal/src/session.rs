@@ -162,9 +162,10 @@ impl Session {
     }
 
     /// Returns `true` once all recorded entries and stops match and the
-    /// journal commits the replay, or `false` if replay fails. An empty prefix with no stops settles
-    /// immediately, even before the Harness starts. A fully recorded run
-    /// can also settle without performing any live work.
+    /// journal commits the replay, or `false` if replay fails. This includes
+    /// prompt refusal before startup. Retry a failed replay with a new session.
+    /// An empty prefix with no stops settles immediately, even before the
+    /// Harness starts. A fully recorded run can settle without live work.
     pub async fn replayed(&self) -> bool {
         self.shared.replayed().await
     }

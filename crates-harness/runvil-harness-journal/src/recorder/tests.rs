@@ -7,8 +7,8 @@ use std::time::Duration;
 use runvil_context::OfflineBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{FindTextPrompt, Record, RecordKind, RunId, RunMeta, Timer};
-use runvil_harness::{Harness, Host, RunSeed, RunSetup};
-use runvil_types::{BoxFuture, Error, ErrorCode, Timestamp};
+use runvil_harness::{Harness, Host, Prompt, RunSeed, RunSetup};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -43,6 +43,76 @@ fn harness(setup: RunSetup) -> Harness {
     let host = Host::builder(FindTextPrompt::new("test.md", PROMPT)).build();
     let prompt = host.parse("test.md").unwrap();
     Harness::new(host, prompt, setup)
+}
+
+async fn reject_version(session: &Session) {
+    let host = Host::builder(FindTextPrompt::new("test.md", PROMPT)).build();
+    let source = PROMPT.replace("runvil: 0", "runvil: 42");
+    let prompt = Prompt::parse(&|_: &str| Ok(source.clone()), "test.md").unwrap();
+    let error = Harness::new(host, Arc::new(prompt), setup(session))
+        .run()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert!(!error.facts.contains_key(&ErrorFact::Run));
+}
+
+#[tokio::test]
+async fn unsupported_version_settles_replay_before_opening_a_child() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let parent = harness(setup(&journal.start(launch())))
+        .run()
+        .await
+        .unwrap();
+    let session = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    drop(setup(&session));
+    assert!(session.replaying());
+    let mut pending = std::pin::pin!(session.replayed());
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    reject_version(&session).await;
+    assert_eq!(timeout(Duration::from_secs(1), pending).await, Ok(false));
+    assert!(!session.replaying());
+    assert!(harness(setup(&session)).run().await.is_err());
+    assert!(session.run_id().is_none());
+    assert_eq!(journal.runs().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unsupported_version_on_a_second_setup_leaves_the_first_replay_alone() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let parent = harness(setup(&journal.start(launch())))
+        .run()
+        .await
+        .unwrap();
+    let session = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    // Hold the writer so the first attempt binds control but cannot commit.
+    let recorder = session.test_recorder();
+    let held = recorder.shared.db.lock().await;
+    let mut first = std::pin::pin!(harness(setup(&session)).run());
+    assert!(
+        first
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    reject_version(&session).await;
+    assert!(session.replaying());
+    drop(held);
+    assert_eq!(first.await.unwrap().result.unwrap(), "ok");
+    reject_version(&session).await;
+    assert!(session.replayed().await);
+    assert_eq!(journal.runs().await.unwrap().len(), 2);
 }
 
 #[tokio::test]

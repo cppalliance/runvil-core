@@ -54,6 +54,8 @@ let report = harness.run().await?;
 
 `Session::setup` pairs the recorder and history for one execution. `Harness::run` binds control automatically. Take `harness.control()` before `run` if the application sends messages, stops a round or cancels. Drive journal replay on Tokio with timers enabled. `set_observer` sees replayed and live records; `set_stop_condition` matches only live ones. Check `session.breakpoint_hit()` for a pause and `report.result` for the prompt outcome.
 
+If the Harness rejects a raw prompt's version before startup, `session.replayed().await` returns `false` for a pending replay. Correct the prompt and create a new session to retry. A rejected second attempt leaves an active replay alone.
+
 A replayed prefix uses saved limits and effect answers. The Harness prepares current Packs and checks them against the archive. It runs preludes and Lua again, rebuilding private stores. Recorded model queries, renders, tool calls, nested tool file operations, model requests and sleeps use history.
 
 The journal records the model answer the prompt received: validated output in order, including signed blocks, provider replay data, the stop reason, metrics and diagnostics. The Host handles live previews separately. Network debugging copies stay with the caller. If the stream fails, replay delivers the recorded failure.

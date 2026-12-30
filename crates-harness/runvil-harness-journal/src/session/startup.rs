@@ -89,7 +89,7 @@ impl Shared {
         setup: &mut RunSetup,
     ) -> Result<Option<Timestamp>, Error> {
         let mut state = self.state();
-        if state.control.is_some() || state.begun {
+        if state.control.is_some() || state.begun || self.diverged() {
             return Err(make_recorder_error(JournalError::Begun));
         }
         state.control = Some(control);

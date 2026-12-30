@@ -603,7 +603,11 @@ impl Harness {
     }
 
     async fn run_to_end(self) -> Result<RunReport, Error> {
-        self.prompt.check_version()?;
+        self.prompt.check_version().inspect_err(|_| {
+            if let Some(history) = &self.setup.history {
+                history.refused_before_start();
+            }
+        })?;
         let Harness {
             host,
             prompt,

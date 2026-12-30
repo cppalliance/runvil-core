@@ -422,6 +422,7 @@ pub fn runvil_harness::harness::RunHistory::cancel_at(&self, _point: runvil_harn
 pub fn runvil_harness::harness::RunHistory::dispatched(&self, _id: runvil_harness::effect::EffectId, _round: runvil_types::InferenceRoundId, _binding: &runvil_types::ModelBinding) { .. }
 pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
 pub fn runvil_harness::harness::RunHistory::recorded_packs(&self) -> core::result::Result<core::option::Option<serde_json::value::Value>, runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunHistory::refused_before_start(&self) { .. }
 pub fn runvil_harness::harness::RunHistory::replay(&self, provenance: &runvil_harness::ids::Provenance) -> core::result::Result<(runvil_harness::harness::Replay, alloc::vec::Vec<(usize, runvil_harness::vfs::VfsOp)>), runvil_types::Error>
 pub fn runvil_harness::harness::RunHistory::replayed_prefix_len(&self) -> u64 { .. }
 pub fn runvil_harness::harness::RunHistory::start(&self, control: runvil_harness::RunControl, prompt: &runvil_harness::Prompt, setup: &mut runvil_harness::RunSetup) -> core::result::Result<core::option::Option<runvil_types::Timestamp>, runvil_types::Error>

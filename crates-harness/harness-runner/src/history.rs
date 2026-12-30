@@ -78,6 +78,10 @@ pub trait LiveServices: Send + Sync {
 /// messages precede terminal commit. Refusal interrupts recording. Dropping
 /// the run future can leave an open recording.
 pub trait RunHistory: Send + Sync {
+    /// The Harness rejected the prompt before calling [`Self::start`].
+    /// Settle pending replay waiters without disturbing an active run.
+    fn refused_before_start(&self) {}
+
     /// Capture the program and bind its control before the recorder begins.
     /// Return the original logical start for a replay.
     ///

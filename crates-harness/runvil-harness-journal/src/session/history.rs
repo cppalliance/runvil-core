@@ -20,6 +20,14 @@ use super::Shared;
 use crate::history_codec;
 
 impl RunHistory for Shared {
+    fn refused_before_start(&self) {
+        // Serialize with start_program: another setup may already own this session.
+        let mut state = self.state();
+        if state.control.is_none() && !state.begun && self.completion.borrow().is_none() {
+            self.fail_replay(&mut state);
+        }
+    }
+
     fn start(
         &self,
         control: RunControl,
