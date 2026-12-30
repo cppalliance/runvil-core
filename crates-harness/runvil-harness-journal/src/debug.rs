@@ -46,6 +46,11 @@ impl SafePause {
         self.blocked().is_none()
     }
 
+    /// Pending work can finish. An invalid transition cannot be undone by later records.
+    pub(crate) fn invalid(&self) -> Option<&'static str> {
+        self.invalid
+    }
+
     pub(crate) fn blocked(&self) -> Option<&'static str> {
         if self.invalid.is_some() {
             self.invalid

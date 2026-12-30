@@ -236,47 +236,120 @@ fn matches_request(request: &Record, answer: &Record) -> bool {
     }
 }
 
-/// The prefix and the search for the next safe position follow the same
-/// rules. A stop starts a new group even between two dropped answers.
+/// The same search consumes the selected prefix and, only on rejection,
+/// enough of the remaining history to suggest the next legal cut.
 #[derive(Default)]
-pub(crate) struct Boundary {
+pub(crate) struct CutSearch {
+    cut: usize,
     safe: SafePause,
     previous_drop: bool,
+    earlier: usize,
+    later: Option<usize>,
+    reason: Option<&'static str>,
 }
 
-impl Boundary {
-    pub(crate) fn blocked(&self, dropped: bool, has_stop: bool) -> Option<&'static str> {
-        if self.previous_drop && dropped && !has_stop {
+impl CutSearch {
+    /// Return true once the requested cut or its nearest alternative is known.
+    fn check_position(&mut self, pos: usize, split: bool) -> bool {
+        let blocked = if split {
             Some("between consecutive dropped answers")
         } else {
             self.safe.blocked()
+        };
+        if pos == self.cut {
+            self.reason = blocked;
+            return blocked.is_none();
         }
+        if blocked.is_some() {
+            return false;
+        }
+        if pos < self.cut {
+            self.earlier = pos;
+            return false;
+        }
+        self.later = Some(pos);
+        true
+    }
+
+    pub(crate) fn before(&mut self, pos: usize, record: &Record, has_stop: bool) -> bool {
+        let drop = record.kind == RecordKind::Answer && record.payload == "Dropped";
+        // A fork cuts before a stop. A new stop separates adjacent drop groups.
+        let split = self.previous_drop && drop && !has_stop;
+        self.previous_drop = drop;
+        self.check_position(pos, split)
     }
 
     pub(crate) fn stop(&mut self, stop: StopAt) {
         self.safe.stop(stop);
     }
 
-    pub(crate) fn observe(&mut self, stored: &Stored) -> Result<(), &'static str> {
+    pub(crate) fn observe(&mut self, pos: usize, stored: &Stored) -> bool {
         let record = &stored.record;
         if record.kind == RecordKind::Answer
             && record.payload.get("VfsReceipt").is_some()
             && history_codec::restore(stored).is_err()
         {
-            return Err("missing or inconsistent file receipt detail");
+            self.reason
+                .get_or_insert("missing or inconsistent file receipt detail");
+            return true;
         }
-        self.previous_drop = dropped(record);
-        self.safe.observe(record);
+        let safe = self.safe.observe(record);
+        if let Some(reason) = self.safe.invalid() {
+            self.reason.get_or_insert(reason);
+            return true;
+        }
+        // After a drop the next row may still be part of the same group.
+        if pos >= self.cut && safe && !self.previous_drop {
+            self.later = Some(pos + 1);
+            return true;
+        }
+        false
+    }
+
+    fn scan(
+        &mut self,
+        records: &[Stored],
+        stops: &[StopAt],
+        resume: bool,
+        history: Option<&History<'_>>,
+        clean: usize,
+    ) -> Result<(), JournalError> {
+        let mut notes = stops.iter().peekable();
+        for (pos, item) in records.iter().take(clean).enumerate() {
+            let here = |note: &&StopAt| usize::try_from(note.after) == Ok(pos);
+            if self.before(pos, &item.record, notes.peek().is_some_and(here)) {
+                return Ok(());
+            }
+            while let Some(&stop) = notes.next_if(here) {
+                self.stop(stop);
+            }
+            if self.observe(pos, item) {
+                return Ok(());
+            }
+        }
+        // Resume includes terminal stops, while a fork cuts before them.
+        if resume {
+            for &stop in notes {
+                self.stop(stop);
+            }
+        }
+        let pos = clean.min(records.len());
+        if let Some(history) = history
+            && pos == self.cut
+            && pos < clean
+        {
+            if self.safe.blocked().is_none()
+                && !(self.previous_drop && history.splits_drops(pos)?)
+            {
+                return Ok(());
+            }
+            if history.visit_tail(pos, clean, self)? {
+                return Ok(());
+            }
+        }
+        self.check_position(clean, false);
         Ok(())
     }
-
-    pub(crate) fn safe_without_lookahead(&self) -> bool {
-        !self.previous_drop && self.safe.blocked().is_none()
-    }
-}
-
-pub(crate) fn dropped(record: &Record) -> bool {
-    record.kind == RecordKind::Answer && record.payload == "Dropped"
 }
 
 #[cfg(test)]
@@ -315,64 +388,29 @@ pub(crate) fn check_cut(
         .and_then(|seq| usize::try_from(seq).ok())
         .unwrap_or(total)
         .min(total);
-    let mut reason = if cut > total {
-        "cutoff beyond recorded history"
-    } else {
-        "breakpoint cancellation tail"
-    };
-    let mut earlier = 0;
-    let mut later = None;
-    let mut boundary = Boundary::default();
-    let mut stops = stops.iter().peekable();
-    let positions = records.iter().take(clean).map(Some).chain([None]);
-    for (position, stored) in positions.enumerate() {
-        let has_stop = stops
-            .peek()
-            .is_some_and(|stop| usize::try_from(stop.after) == Ok(position));
-        let next_drop = match (stored, tail) {
-            (Some(item), _) => dropped(&item.record),
-            (None, Some((history, _)))
-                if boundary.previous_drop && position == cut && cut < clean =>
-            {
-                history.splits_drops(cut)?
-            }
-            _ => false,
-        };
-        let mut blocked = boundary.blocked(next_drop, has_stop);
-        while let Some(stop) = stops.next_if(|stop| usize::try_from(stop.after) == Ok(position)) {
-            boundary.stop(*stop);
-        }
-        if fork.is_none() && position == records.len() {
-            blocked = boundary.blocked(false, false);
-        }
-        if let Some(problem) = blocked {
-            if position == cut {
-                reason = problem;
-            }
-        } else if position == cut {
-            return Ok(());
-        } else if position < cut {
-            earlier = position;
+    let mut search = CutSearch {
+        cut,
+        reason: if cut > total {
+            Some("cutoff beyond recorded history")
+        } else if cut > clean {
+            Some("breakpoint cancellation tail")
         } else {
-            later = Some(position);
-            break;
-        }
-        let Some(stored) = stored else {
-            if position == cut
-                && cut < clean
-                && let Some((history, _)) = tail
-            {
-                later = history.next_safe(cut, clean, &mut boundary)?;
-            }
-            break;
-        };
-        if let Err(problem) = boundary.observe(stored) {
-            if position < cut && cut <= clean {
-                reason = problem;
-            }
-            break;
-        }
-    }
+            None
+        },
+        ..CutSearch::default()
+    };
+    search.scan(
+        records,
+        stops,
+        fork.is_none(),
+        tail.map(|(history, _)| history),
+        clean,
+    )?;
+    let Some(reason) = search.reason else {
+        return Ok(());
+    };
+    let earlier = search.earlier;
+    let later = search.later;
     let nearest = later.map_or_else(
         || format!("nearest safe position: {earlier}"),
         |next| format!("nearest safe positions: {earlier} and {next}"),

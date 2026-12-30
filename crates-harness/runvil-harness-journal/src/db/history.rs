@@ -9,7 +9,7 @@ use super::{
 };
 use crate::error::JournalError;
 use crate::inspect::{Materializer, RunInfo, RunRecording};
-use crate::journal::replay::{Boundary, dropped};
+use crate::journal::replay::CutSearch;
 use crate::journal::{self, ForkPoint};
 use runvil_harness::harness::{RecordKind, StopAt};
 
@@ -154,24 +154,16 @@ impl<'a> History<'a> {
         )?)
     }
 
-    /// An unsafe cut needs a forward diagnostic. Continue the same safety
-    /// state, streaming compact rows and only the details of file receipts.
-    pub(crate) fn next_safe(
+    /// Feed the same search from compact rows. Let it inspect a position
+    /// before decoding the stops and file receipt that follow that position.
+    pub(crate) fn visit_tail(
         &self,
         cut: usize,
         end: usize,
-        boundary: &mut Boundary,
-    ) -> Result<Option<usize>, JournalError> {
-        let mut records = self.conn.prepare_cached(
-            "SELECT task_id, task_seq, kind, effect_id, payload,
-                    CASE WHEN kind = 'answer' AND json_type(payload, '$.VfsReceipt') IS NOT NULL
-                         THEN answer END, seq
-             FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
-        )?;
-        let mut stops = self.conn.prepare_cached(
-            "SELECT position, ordinal, place, dropped FROM stops
-             WHERE run_id = ?1 AND position >= ?2 AND position < ?3 ORDER BY position, ordinal",
-        )?;
+        search: &mut CutSearch,
+    ) -> Result<bool, JournalError> {
+        let mut records = self.conn.prepare_cached(DIAGNOSTIC_RECORDS)?;
+        let mut stops = self.conn.prepare_cached(RANGE_STOPS)?;
         let mut pos = cut;
         for part in &self.segments {
             let start = part.start.max(i64::try_from(cut).unwrap_or(i64::MAX));
@@ -182,34 +174,38 @@ impl<'a> History<'a> {
             let bounds = [part.owner, start, limit];
             let mut rows = records.query(bounds)?;
             let mut notes = stops.query(bounds)?;
-            let mut next = notes.next()?.map(stop_row).transpose()?;
+            let mut next = notes.next()?;
             while let Some(row) = rows.next()? {
                 #[cfg(test)]
                 VISITS.with_borrow_mut(|v| v.diagnostic_rows += 1);
                 let record = record_row(row, pos)?;
-                let at = u64::try_from(pos).unwrap_or(u64::MAX);
-                let has_stop = next.is_some_and(|note| note.after == at);
-                if pos > cut && boundary.blocked(dropped(&record), has_stop).is_none() {
-                    return Ok(Some(pos));
+                if search.before(pos, &record, stop_at(next, pos)?) {
+                    return Ok(true);
                 }
-                while let Some(note) = next.filter(|note| note.after == at) {
-                    boundary.stop(note);
-                    next = notes.next()?.map(stop_row).transpose()?;
+                while let Some(note) = next
+                    && stop_at(next, pos)?
+                {
+                    search.stop(stop_row(note)?);
+                    next = notes.next()?;
                 }
-                let answer = row
-                    .get::<_, Option<String>>(5)?
-                    .map(|s| serde_json::from_str(&s))
-                    .transpose()?;
-                if boundary.observe(&Stored { record, answer }).is_err() {
-                    return Ok(None);
+                if search.observe(
+                    pos,
+                    &Stored {
+                        record,
+                        answer: answer_detail(row)?,
+                    },
+                ) {
+                    return Ok(true);
                 }
                 pos += 1;
-                if boundary.safe_without_lookahead() {
-                    return Ok(Some(pos));
-                }
             }
         }
-        Ok((pos == end && pos > cut && boundary.blocked(false, false).is_none()).then_some(pos))
+        if pos != end {
+            return Err(JournalError::Corrupt(format!(
+                "expected records through {end}, found {pos}"
+            )));
+        }
+        Ok(false)
     }
 
     fn records(&self, expected: usize) -> Result<Vec<Stored>, JournalError> {
@@ -232,17 +228,20 @@ impl<'a> History<'a> {
                         v.bytes += bytes;
                     });
                 }
-                let mut record = record_row(row, records.len())?;
-                let answer = row
-                    .get::<_, Option<String>>(5)?
-                    .map(|s| serde_json::from_str::<Value>(&s))
-                    .transpose()?;
-                if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some()
+                let mut item = Stored {
+                    record: record_row(row, records.len())?,
+                    answer: answer_detail(row)?,
+                };
+                if item.record.kind == RecordKind::Answer
+                    && item.record.payload.pointer("/Chat/Ok").is_some()
                 {
-                    record.payload =
-                        checked_chat_payload(&record.payload, answer.as_ref(), records.len())?;
+                    item.record.payload = checked_chat_payload(
+                        &item.record.payload,
+                        item.answer.as_ref(),
+                        records.len(),
+                    )?;
                 }
-                records.push(Stored { record, answer });
+                records.push(item);
             }
         }
         if records.len() != expected {
@@ -258,10 +257,7 @@ impl<'a> History<'a> {
         if expected == Some(0) {
             return Ok(Vec::new());
         }
-        let mut inherited = self.conn.prepare_cached(
-            "SELECT position, ordinal, place, dropped FROM stops
-             WHERE run_id = ?1 AND position >= ?2 AND position < ?3 ORDER BY position, ordinal",
-        )?;
+        let mut inherited = self.conn.prepare_cached(RANGE_STOPS)?;
         // Read the child's own stream through its actual end. A numeric
         // upper bound would silently filter out non-integer SQLite values.
         let mut local = self.conn.prepare_cached(
@@ -356,6 +352,21 @@ impl<'a> History<'a> {
     }
 }
 
+fn stop_at(note: Option<&rusqlite::Row<'_>>, pos: usize) -> Result<bool, JournalError> {
+    let Some(note) = note else { return Ok(false) };
+    let at = note
+        .get::<_, i64>(0)
+        .map_err(|err| corrupt_stop("position", &err))?;
+    Ok(usize::try_from(at) == Ok(pos))
+}
+
+fn answer_detail(row: &rusqlite::Row<'_>) -> Result<Option<Value>, JournalError> {
+    Ok(row
+        .get::<_, Option<String>>(5)?
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?)
+}
+
 pub(crate) struct Snapshot {
     pub(crate) info: RunInfo,
     open: Option<OpenRun>,
@@ -370,6 +381,13 @@ struct OpenRun {
 
 pub(super) const RECORDS: &str = "SELECT task_id, task_seq, kind, effect_id, payload, answer, seq
     FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq";
+
+pub(super) const DIAGNOSTIC_RECORDS: &str = "SELECT task_id, task_seq, kind, effect_id, payload,
+    CASE WHEN kind = 'answer' AND json_type(payload, '$.VfsReceipt') IS NOT NULL THEN answer END, seq
+    FROM records WHERE run_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq";
+
+pub(super) const RANGE_STOPS: &str = "SELECT position, ordinal, place, dropped FROM stops
+    WHERE run_id = ?1 AND position >= ?2 AND position < ?3 ORDER BY position, ordinal";
 
 pub(super) const SECTION_EVENTS: &str =
     "SELECT seq, json_extract(payload, '$.kind'), json_extract(payload, '$.section')

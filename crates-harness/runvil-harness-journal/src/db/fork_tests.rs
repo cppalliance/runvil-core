@@ -9,7 +9,9 @@ use runvil_types::BoxFuture;
 use rusqlite::Connection;
 
 use super::TempDir;
-use crate::db::history::{LAST_STOP, RECORDS, SECTION_EVENTS, VISITS, Visits};
+use crate::db::history::{
+    DIAGNOSTIC_RECORDS, LAST_STOP, RANGE_STOPS, RECORDS, SECTION_EVENTS, VISITS, Visits,
+};
 use crate::{ForkPoint, Journal, RecordObserver};
 
 struct Clock;
@@ -56,6 +58,8 @@ fn selection_queries_seek_to_the_requested_run_without_sorting() {
     let conn = fixture(&dir, 100);
     for sql in [
         RECORDS,
+        DIAGNOSTIC_RECORDS,
+        RANGE_STOPS,
         SECTION_EVENTS,
         LAST_STOP,
         crate::db::SELECT_ONE_RUN_INFO,
@@ -215,6 +219,70 @@ async fn named_cuts_and_unsafe_write_diagnostics_stop_at_the_relevant_position()
 }
 
 #[tokio::test]
+async fn diagnostics_ignore_unreached_stops_and_stop_at_permanent_errors() {
+    let dir = TempDir::new("bounded_diagnostic");
+    let conn = fixture(&dir, 100_000);
+    // The inherited write ends at 5. A malformed stop far beyond that
+    // point must not replace the useful error for a cut at 4.
+    conn.execute_batch(
+        "INSERT INTO stops VALUES(1, 9, 1, 'invalid', 0);
+         INSERT INTO stops VALUES(2, 99990, 1, 'invalid', 0);
+         UPDATE run_snapshots SET stop_count=2 WHERE run_id=2;",
+    )
+    .unwrap();
+    let journal = Journal::open_existing(&dir.db_path())
+        .await
+        .unwrap()
+        .unwrap();
+    let parent = RunId::from_raw(2);
+    VISITS.take();
+    let reason = journal
+        .prepare_fork(parent, ForkPoint::Record(4))
+        .await
+        .unwrap_err();
+    assert!(
+        reason
+            .to_string()
+            .contains("nearest safe positions: 3 and 5"),
+        "{reason}"
+    );
+    assert_eq!(VISITS.take().diagnostic_rows, 1);
+
+    // A dropped nested write is uncertain forever. Searching the remainder
+    // of the recording cannot make that write safe to repeat.
+    conn.execute_batch(
+        "DELETE FROM stops WHERE run_id=1;
+         UPDATE records SET kind='effect', effect_id=1, payload='{\"ToolCall\":{}}'
+             WHERE run_id=1 AND seq=9;
+         UPDATE records SET kind='effect', effect_id=2,
+             payload='{\"Vfs\":{\"call\":1,\"op\":{\"Append\":{\"path\":\"x\",\"contents\":\"!\"}}}}'
+             WHERE run_id=2 AND seq=10;
+         UPDATE records SET kind='answer', effect_id=2, task_seq=9, payload='\"Dropped\"'
+             WHERE run_id=2 AND seq=11;"
+    ).unwrap();
+    for (cut, extra) in [(10, 2), (11, 1), (12, 0)] {
+        VISITS.take();
+        let error = journal
+            .prepare_fork(parent, ForkPoint::Record(cut))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().ends_with("nearest safe position: 9"),
+            "{error}"
+        );
+        if cut == 12 {
+            assert!(
+                error.to_string().contains("uncertain file mutation"),
+                "{error}"
+            );
+        }
+        let visits = VISITS.take();
+        assert_eq!(visits.records, cut);
+        assert_eq!(visits.diagnostic_rows, extra);
+    }
+}
+
+#[tokio::test]
 async fn drop_boundary_probe_crosses_from_inherited_to_local_rows() {
     let dir = TempDir::new("drop_boundary");
     let conn = fixture(&dir, 100);
@@ -238,6 +306,13 @@ async fn drop_boundary_probe_crosses_from_inherited_to_local_rows() {
         .unwrap()
         .unwrap();
     let parent = RunId::from_raw(2);
+    // A lookahead after the final drop needs only the next record's kind.
+    // Its receipt belongs to the unselected tail.
+    conn.execute_batch(
+        "UPDATE records SET kind='answer', payload='{\"VfsReceipt\":{\"Ok\":\"Done\"}}',
+             answer='not json' WHERE run_id=2 AND seq=11;",
+    )
+    .unwrap();
     VISITS.take();
     let error = journal
         .prepare_fork(parent, ForkPoint::Record(10))
@@ -252,6 +327,7 @@ async fn drop_boundary_probe_crosses_from_inherited_to_local_rows() {
     );
     assert_eq!(visits.boundary_probes, 1);
     assert_eq!(visits.records, 10);
+    assert_eq!(visits.diagnostic_rows, 2);
     conn.execute_batch(
         "INSERT INTO stops VALUES(2,10,1,'waiting',1);
          UPDATE run_snapshots SET stop_count=1 WHERE run_id=2;",
