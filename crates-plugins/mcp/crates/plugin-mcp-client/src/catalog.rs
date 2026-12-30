@@ -130,6 +130,7 @@ pub(crate) struct RunCatalog {
     pub(crate) helpers: Vec<ToolInfo>,
     pub(crate) task_recovery: bool,
     pub(crate) conn_keys: BTreeMap<String, (ConnKey, u64, u64, u64)>,
+    restored: bool,
     bytes: usize,
 }
 
@@ -227,9 +228,31 @@ impl Access {
         required: bool,
         resources: &str,
     ) -> Result<RunCatalog, Refusal> {
+        self.prepare_catalog(required, resources, None).await
+    }
+
+    async fn prepare_catalog(
+        &self,
+        required: bool,
+        resources: &str,
+        recorded: Option<&RunCatalog>,
+    ) -> Result<RunCatalog, Refusal> {
         let config = Config::parse(resources)?;
         let parsed = config.resolve_entries()?;
-        let allowed = config.effective_allowed()?;
+        let mut allowed = config.effective_allowed()?;
+        // A continuation may use current credentials, but must not start a
+        // different destination under a recorded server name.
+        if let Some(saved) = recorded {
+            let mut targets = saved.targets.clone();
+            for route in saved.routes.values() {
+                targets
+                    .entry(route.namespace.clone())
+                    .or_insert_with(|| route.identity.clone());
+            }
+            allowed.retain(|ns| {
+                matches!(parsed.get(ns), Some(Ok((_, dest, _))) if targets.get(ns) == Some(&dest.identity()))
+            });
+        }
 
         // Apply interest delta strictly from the authoritative configured set,
         // never from `allowed`.
@@ -258,7 +281,7 @@ impl Access {
             return Err(Refusal::new("superseded MCP selection"));
         }
         for (ns, key, dest, policy) in to_ensure {
-            let start = allowed.contains(&ns) || !config.deferred;
+            let start = allowed.contains(&ns) || (recorded.is_none() && !config.deferred);
             let server = self.servers.ensure_server(key.clone(), dest, policy, start);
             valid_servers.insert(ns, (key, server));
         }
@@ -316,6 +339,16 @@ impl Access {
                 .targets
                 .insert(namespace.clone(), server.identity.clone());
             for original in ready.catalog.values() {
+                if let Some(saved) = recorded
+                    && !saved
+                        .lookup(namespace, &original.name)
+                        .is_some_and(|route| {
+                            route.identity == server.identity
+                                && route.tool.input_schema == original.input_schema
+                        })
+                {
+                    continue;
+                }
                 catalog.insert(
                     namespace,
                     &server.identity,
@@ -328,6 +361,9 @@ impl Access {
             return Err(Refusal::new(failed.join(", ")));
         }
         catalog.add_helpers(None)?;
+        if let Some(saved) = recorded {
+            catalog.helpers.retain(|tool| saved.has_helper(&tool.name));
+        }
         Ok(catalog)
     }
 
@@ -463,6 +499,7 @@ impl Access {
 pub(crate) struct Catalog {
     access: Access,
     snapshot: Arc<OnceLock<RunCatalog>>,
+    live: tokio::sync::OnceCell<RunCatalog>,
 }
 
 impl Catalog {
@@ -470,6 +507,7 @@ impl Catalog {
         Self {
             access,
             snapshot: Arc::default(),
+            live: tokio::sync::OnceCell::new(),
         }
     }
 }
@@ -485,7 +523,11 @@ impl Pack for Catalog {
         let owned_resources = resources.to_owned();
         Some(Box::pin(async move {
             let snapshot = match mode {
-                Preparation::Restore { tools, metadata } => access.restore(tools, &metadata)?,
+                Preparation::Restore { tools, metadata } => {
+                    let mut saved = access.restore(tools, &metadata)?;
+                    saved.restored = true;
+                    saved
+                }
                 other => {
                     access
                         .snapshot(matches!(other, Preparation::Required), &owned_resources)
@@ -541,6 +583,19 @@ impl Pack for Catalog {
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let snapshot = self.snapshot.get().ok_or_else(unavailable)?;
+            // Lua and rendering keep the recorded catalog. Only real calls
+            // need connections, shared by concurrent callers in this run.
+            let snapshot = if snapshot.restored {
+                self.live
+                    .get_or_try_init(|| {
+                        self.access
+                            .prepare_catalog(true, call.resources(), Some(snapshot))
+                    })
+                    .await
+                    .map_err(|_| unavailable())?
+            } else {
+                snapshot
+            };
             if script::is_helper(call.tool()) {
                 return script::call(&self.access, snapshot, call)
                     .await
