@@ -1574,6 +1574,7 @@ html, body {
     busy: Object.create(null)
   };
   let statusSeq = 0;
+  let discoveredSeq = 0;
   let mcpCtrl = null;
   let registryCtrl = null;
 
@@ -2071,22 +2072,33 @@ html, body {
   }
 
   function clearDiscoveredModels() {
+    discoveredSeq += 1;
     state.discovered = [];
+    if (state.filter === 'roles') {
+      refreshLiveModels();
+    } else {
+      state.loadingModels = false;
+    }
   }
 
   async function refreshLiveModels() {
+    const seq = (discoveredSeq += 1);
     state.loadingModels = true;
     render();
     try {
       const res = await api('/api/models', { method: 'GET' });
+      if (seq !== discoveredSeq) return;
       state.discovered = res.providers || [];
       const total = state.discovered.reduce((acc, p) => acc + (p.models ? p.models.length : 0), 0);
       showToast(`Discovered ${total} model(s) across ${state.discovered.length} configured provider(s).`, 'success');
     } catch (err) {
+      if (seq !== discoveredSeq) return;
       showToast(err.message, 'error');
     } finally {
-      state.loadingModels = false;
-      render();
+      if (seq === discoveredSeq) {
+        state.loadingModels = false;
+        render();
+      }
     }
   }
 
