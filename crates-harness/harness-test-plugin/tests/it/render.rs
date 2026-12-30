@@ -43,17 +43,14 @@ struct ModelBroker {
 }
 
 impl InferenceBroker for ModelBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let model = self.model;
-        Box::pin(async move {
-            let info = ModelDescriptor::new(
-                ModelId::new("test", model).expect("a valid model id"),
-                "A model named for what its render does",
-                NonZeroU32::new(8192).expect("a non-zero window"),
-                ThinkingSupport::Never,
-            );
-            Ok(ModelCatalog::new([info]).expect("one model is a catalog"))
-        })
+    fn catalog(&self) -> ModelCatalog {
+        let info = ModelDescriptor::new(
+            ModelId::new("test", self.model).expect("a valid model id"),
+            "A model named for what its render does",
+            NonZeroU32::new(8192).expect("a non-zero window"),
+            ThinkingSupport::Never,
+        );
+        ModelCatalog::new([info]).expect("one model is a catalog")
     }
 
     fn supports_streaming(&self) -> bool {
