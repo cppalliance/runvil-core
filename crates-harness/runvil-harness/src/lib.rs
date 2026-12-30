@@ -111,6 +111,8 @@ pub mod harness {
     pub use harness_runner::RunHistory;
 
     pub use harness_runner::performers::Timer;
+    pub use harness_runner::recorder::Control;
+    pub use harness_runner::recorder::ControlPoint;
     pub use harness_runner::recorder::DiscardRecorder;
     pub use harness_runner::recorder::FileObservation;
     pub use harness_runner::recorder::MemoryRecorder;
@@ -125,7 +127,6 @@ pub mod harness {
     pub use harness_runner::recorder::StopAt;
     pub use harness_runner::recorder::StopCheck;
     pub use harness_runner::recorder::make_recorder_error;
-    pub use harness_runner::recorder::{Control, ControlPoint};
     pub use host_plugins::AttachedPlugins;
     pub use host_plugins::Attachment;
     pub use host_plugins::HostResources;
