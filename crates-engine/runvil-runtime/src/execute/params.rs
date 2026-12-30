@@ -33,13 +33,12 @@ use runvil_vfs::VfsRef;
 /// Start with [`RunParams::new`] to supply the run's seed and start timestamp,
 /// then chain builder methods such as [`with_tools`](Self::with_tools),
 /// [`with_packs`](Self::with_packs), [`with_preludes`](Self::with_preludes),
-/// [`with_models`](Self::with_models), and [`with_catalog`](Self::with_catalog).
+/// and [`with_models`](Self::with_models).
 /// Passing `RunParams` to [`Run::new`](super::Run::new) consumes it for that
 /// single run: building the run populates all five model roles from the role
 /// map when `default` is present or when
-/// [`with_deferred_models`](Self::with_deferred_models) or
-/// [`with_model_decisions`](Self::with_model_decisions) is set (an empty map
-/// without either hook leaves the role set empty), attaches each prompt's Pack
+/// [`with_deferred_models`](Self::with_deferred_models) is set (an empty map
+/// without deferred models leaves the role set empty), attaches each prompt's Pack
 /// and prelude slices, and the first [`Run::step`](super::Run::step) checks the
 /// inputs against what the prompt and its linked prompts require.
 ///
@@ -264,8 +263,8 @@ impl RunParams {
     /// Sets the role map used to populate the five model roles (`default`,
     /// `strong`, `small`, `fast`, and `creative`) when the run is built.
     ///
-    /// When `default` is present or when [`Self::with_deferred_models`] or
-    /// [`Self::with_model_decisions`] is set, each role takes its own entry
+    /// When `default` is present or when [`Self::with_deferred_models`]
+    /// is set, each role takes its own entry
     /// from `models` when present and otherwise falls back to `default`, so a
     /// single `default` entry fills all five roles; every prompt receives all
     /// five roles whether or not it declares them. A role's declared `thinking`
@@ -279,7 +278,7 @@ impl RunParams {
     /// required and actual values for `min_context` and fixed `thinking`
     /// capabilities, or the validation error otherwise).
     ///
-    /// Without [`Self::with_deferred_models`] or [`Self::with_model_decisions`],
+    /// Without [`Self::with_deferred_models`],
     /// an empty `models` map leaves the role set empty and skips those startup
     /// checks (model rounds then fail at run time), while a nonempty map
     /// lacking `default` fails the first step with

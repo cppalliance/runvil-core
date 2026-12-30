@@ -145,10 +145,10 @@ impl Default for EventSink {
 impl EventSink {
     /// Creates a shared sink for a run, naming `section` (the prompt's name for run boundaries,
     /// matching [`Event::RunFailed`]) on any stamp-limit failure and holding `interrupt` to cancel
-    /// on exhaustion or [`Emitter::interrupt`].
+    /// on exhaustion.
     ///
     /// Pass a private child [`CancelHandle`] (for example `parent.child()`) rather than a shared
-    /// parent handle so canceling on exhaustion or [`Emitter::interrupt`] stops only this run and
+    /// parent handle so canceling on exhaustion stops only this run and
     /// never the caller or sibling runs. Use [`Default`] instead only when the section name and
     /// external cancellation do not matter, such as in tests or benchmarks.
     #[must_use]
@@ -171,7 +171,7 @@ impl EventSink {
     /// Reports whether any task hit the `u32::MAX` stamp limit and permanently closed this sink.
     ///
     /// Remains `true` even after [`Self::take`] drains the terminal [`Event::RunFailed`] event.
-    /// Calling [`Emitter::interrupt`] alone does not set this flag.
+    /// Canceling the interrupt handle directly does not set this flag.
     #[must_use]
     pub fn exhausted(&self) -> bool {
         self.lock().closed

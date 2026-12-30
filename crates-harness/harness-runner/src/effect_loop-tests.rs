@@ -902,21 +902,18 @@ async fn recorded_and_stopped_rounds_skip_lookup_and_inference() {
     );
     let report = recorded.harness().run().await.unwrap();
     assert_eq!(report.result.unwrap(), "saved reply");
-    assert_eq!(*recorded.history.waits.lock().unwrap(), [None, Some(7)]);
+    assert_eq!(*recorded.history.waits.lock().unwrap(), [Some(7)]);
     recorded.assert_idle();
 
     let stopped = Resolver::new(Replay::Stopped, Lookup::Return);
     let harness = stopped.harness();
     let control = harness.control();
     let mut run = std::pin::pin!(harness.run());
-    while !stopped.history.script.lock().unwrap().is_empty() {
-        assert!(run.as_mut().now_or_never().is_none());
-        tokio::task::yield_now().await;
-    }
     assert!(run.as_mut().now_or_never().is_none());
+    assert!(stopped.history.script.lock().unwrap().is_empty());
     control.stop_round();
     assert!(run.await.unwrap().result.unwrap_err().is_canceled());
-    assert_eq!(*stopped.history.waits.lock().unwrap(), [None]);
+    assert!(stopped.history.waits.lock().unwrap().is_empty());
     stopped.assert_idle();
 }
 

@@ -2525,7 +2525,7 @@ html, body {
     }
   }
 
-  async function testKey(id) {
+  async function testKey(id, { refreshModels = true } = {}) {
     const candidate = (state.drafts[id] || '').trim();
     const urlDraft = state.urlDrafts[id];
     state.busy[id] = true;
@@ -2545,10 +2545,12 @@ html, body {
       });
       state.probes[id] = res;
       const ok = res.status === 'valid' || res.status === 'valid_rate_limited';
-      if (ok) clearDiscoveredModels();
+      if (ok && refreshModels) clearDiscoveredModels();
       showToast(res.message, ok ? 'success' : 'error');
+      return ok;
     } catch (err) {
       showToast(err.message, 'error');
+      return false;
     } finally {
       state.busy[id] = false;
       render();
@@ -2562,7 +2564,8 @@ html, body {
       return;
     }
     showToast(`Testing ${targets.length} configured credential(s)...`, 'info');
-    await Promise.all(targets.map(p => testKey(p.id)));
+    const results = await Promise.all(targets.map(p => testKey(p.id, { refreshModels: false })));
+    if (results.some(Boolean)) clearDiscoveredModels();
   }
 
   async function startOpenRouterOAuth() {
