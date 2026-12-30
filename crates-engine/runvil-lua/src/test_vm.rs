@@ -803,9 +803,12 @@ impl BuiltVm {
                 let suffix = format!(". {}", ErrorCode::LuaRuntime.prose());
                 let body = message.strip_suffix(&suffix).unwrap_or(message);
                 let body = body
-                    .strip_prefix(&format!("{UNNAMED_FILE}:1: "))
-                    .or_else(|| body.strip_prefix(&format!("{UNNAMED_FILE}:2: ")))
-                    .unwrap_or(body);
+                    .strip_prefix(&format!("{UNNAMED_FILE}:"))
+                    .and_then(|rest| rest.split_once(": "))
+                    .filter(|(line, _)| {
+                        !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+                    })
+                    .map_or(body, |(_, tail)| tail);
                 return body.to_owned();
             }
             return message

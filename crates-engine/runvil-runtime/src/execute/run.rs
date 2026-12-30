@@ -9,7 +9,7 @@
 //! [`PackToolSets`], [`VfsAsker`], [`VfsReceipt`], [`ToolCallOrigin`],
 //! [`InferenceRound`], and [`ToolCaller`](runvil_types::ToolCaller)). When
 //! constructing the inputs passed to [`Run::new`], use
-//! [`RunParams`](super::RunParams) and [`RunLimits`](super::RunLimits) instead.
+//! [`RunParams`] and [`RunLimits`](super::RunLimits) instead.
 //! External callers import these re-exports from `runvil-engine` rather than
 //! from this private module.
 //!

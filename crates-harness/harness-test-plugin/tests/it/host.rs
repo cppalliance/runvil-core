@@ -443,7 +443,10 @@ fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() 
     }
 
     let host = Host::from_plugins(set).build();
-    assert_eq!(host.help(&[]).expect("Host index"), index);
+    assert_eq!(
+        host.help(&["plugins".into()]).expect("Host Pack index"),
+        index
+    );
     assert_eq!(
         host.help(&["test".into()]).expect("Host Pack help"),
         pack_md
