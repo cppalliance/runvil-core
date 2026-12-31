@@ -7,9 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use agent_host::{Diagnostic, HostError, HostFailure, Redactor};
 use runvil_context::OfflineBroker;
 use runvil_harness::{Harness, Host};
-use runvil_harness_journal::{Journal, Launch};
+use runvil_harness_journal::{ForkPoint, Journal, Launch};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -1351,6 +1352,112 @@ fn assert_stale_heal_and_timeout_recovery(journal: &Path, ok_prompt: &Path, slow
     ));
     assert!(final_arr[2]["ended_at_ms"].is_i64());
     assert_eq!(final_arr[3]["status"], json!("completed"));
+}
+
+#[test]
+fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_changed_parent() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let journal = dir.join("contend.db");
+    let ok_prompt = dir.join("ok.md");
+    fs::write(
+        &ok_prompt,
+        "---\nname: ok\ndescription: Quick offline prompt\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn 'parent-ok'\n```\n",
+    )
+    .unwrap();
+
+    let parent = bin()
+        .arg(&ok_prompt)
+        .args(["--offline", "--journal"])
+        .arg(&journal)
+        .args(["--no-user-plugins", "--no-system-plugins"])
+        .output()
+        .unwrap();
+    assert_eq!(parent.status.code(), Some(0), "{parent:?}");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let opened = Journal::open(&journal).unwrap();
+        let session = opened.start(Launch {
+            prompt: String::from("park.md"),
+            args: String::from("{}"),
+            model: None,
+        });
+        let finder: Arc<dyn runvil_harness::PromptFinder> = Arc::new(|_: &str| {
+            Ok(String::from(
+                "---\nname: park\ndescription: Park\nrunvil: 0\n---\n\n## Wait\n\n```lua\nreturn tasks.receive()\n```\n",
+            ))
+        });
+        let setup = session.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
+        let host = Host::builder(finder).build();
+        let parsed_prompt = host.parse("park.md").unwrap();
+        let mut run_future = Box::pin(Harness::new(Arc::clone(&host), Arc::clone(&parsed_prompt), setup).run());
+
+        tokio::select! {
+            _ = &mut run_future => panic!("parked prompt should stay parked on tasks.receive()"),
+            () = async {
+                while session.run_id().is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        let parked_id = session.run_id().unwrap();
+        assert_eq!(opened.runs().unwrap().len(), 2);
+
+        let contended = bin()
+            .args(["replay", "1", "--offline", "--journal"])
+            .arg(&journal)
+            .args([
+                "--no-user-plugins",
+                "--no-system-plugins",
+                "--error-format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(contended.status.code(), Some(1));
+        let contended_diag =
+            serde_json::from_str::<Value>(&String::from_utf8(contended.stderr).unwrap()).unwrap();
+        assert_eq!(contended_diag["code"], json!("journal.in_use"), "{contended_diag}");
+        assert!(
+            contended_diag["message"]
+                .as_str()
+                .unwrap()
+                .contains("another session writes to this journal"),
+            "{contended_diag}"
+        );
+        assert_eq!(opened.runs().unwrap().len(), 2);
+
+        drop(run_future);
+
+        let stale = opened.fork(parked_id, ForkPoint::Record(0), None).unwrap();
+        opened.abandon(parked_id, "settled elsewhere").unwrap();
+        let stale_setup = stale.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
+        let stale_err = Harness::new(host, parsed_prompt, stale_setup)
+            .run()
+            .await
+            .unwrap_err();
+        let stale_diag = Diagnostic::from_host_failure(&HostFailure::new(
+            HostError::Runtime {
+                error: Box::new(stale_err),
+                notes: Vec::new(),
+                extra_facts: Vec::new(),
+            },
+            Redactor::default(),
+            String::from("park.md"),
+            true,
+        ));
+        assert_eq!(stale_diag.code(), "recorder_failed");
+        assert!(
+            stale_diag.message().contains("changed after selection"),
+            "{}",
+            stale_diag.message()
+        );
+        assert_eq!(opened.runs().unwrap().len(), 2);
+    });
 }
 
 #[test]

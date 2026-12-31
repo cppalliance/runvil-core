@@ -1256,9 +1256,7 @@ async fn build_run_setup(
         extra_facts: Vec::new(),
     })?;
 
-    let setup = routing
-        .setup(env.jstate.session.as_ref(), args_json)
-        .map_err(|error| enrich_parse_error(error, &env.assets.discovery, &[], &[]))?;
+    let setup = routing.setup(env.jstate.session.as_ref(), args_json);
     let trace = trace_recorder
         .as_ref()
         .map(|rec| rec.clone() as Arc<dyn RecordObserver>);

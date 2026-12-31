@@ -141,13 +141,9 @@ impl Routing {
         Ok(resources)
     }
 
-    pub(super) fn setup(
-        self,
-        session: Option<&Session>,
-        args_json: String,
-    ) -> Result<RunSetup, Error> {
+    pub(super) fn setup(self, session: Option<&Session>, args_json: String) -> RunSetup {
         let timer = Arc::new(tokio::time::sleep);
-        Ok(match (session, self.broker) {
+        match (session, self.broker) {
             (Some(session), Ok(broker)) => session.setup(broker, timer),
             (Some(session), Err(reason)) => session.setup_offline(reason, timer),
             (None, Ok(broker)) => {
@@ -157,7 +153,7 @@ impl Routing {
                 RunSetup::offline(Arc::new(DiscardRecorder::default()), reason, timer)
                     .args(args_json)
             }
-        })
+        }
     }
 }
 

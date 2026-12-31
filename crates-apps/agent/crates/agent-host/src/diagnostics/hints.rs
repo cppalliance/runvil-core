@@ -137,6 +137,13 @@ fn classify_host_or_provider_reason(
             String::from("journal.policy_conflict"),
             String::from("Check the recording, workspace permissions and workdir."),
         )),
+        "journal_in_use" if error.code == ErrorCode::RecorderFailed => Some((
+            ExitKind::Runtime,
+            String::from("journal.in_use"),
+            String::from(
+                "Wait for the active `runvil` session using this journal to finish, or pass a separate `--journal <PATH>`.",
+            ),
+        )),
         "ambiguous_route" => Some((
             ExitKind::Provider,
             String::from("provider.config"),
@@ -596,5 +603,28 @@ mod tests {
         let plain = Error::empty_reply_for(false, Some("stop"));
         let (_, _, plain_fix) = classify_runvil(&plain, Stage::Runtime, false, "test.md");
         assert_eq!(plain_fix, ErrorCode::EmptyReply.prose());
+    }
+
+    #[test]
+    fn journal_in_use_reason_maps_only_recorder_failures() {
+        let mut contended = Error::specific(ErrorCode::RecorderFailed, "busy");
+        contended
+            .facts
+            .insert(ErrorFact::Reason, "journal_in_use".into());
+        let (exit, code, fix) = classify_runvil(&contended, Stage::Runtime, false, "test.md");
+        assert_eq!(exit, ExitKind::Runtime);
+        assert_eq!(code, "journal.in_use");
+        assert!(fix.contains("active `runvil` session"), "{fix}");
+
+        let changed = Error::specific(ErrorCode::RecorderFailed, "changed after selection");
+        let (_, changed_code, _) = classify_runvil(&changed, Stage::Runtime, false, "test.md");
+        assert_eq!(changed_code, "recorder_failed");
+
+        let mut non_recorder = Error::specific(ErrorCode::LuaRuntime, "spoofed");
+        non_recorder
+            .facts
+            .insert(ErrorFact::Reason, "journal_in_use".into());
+        let (_, lua_code, _) = classify_runvil(&non_recorder, Stage::Runtime, false, "test.md");
+        assert_eq!(lua_code, "lua.runtime");
     }
 }

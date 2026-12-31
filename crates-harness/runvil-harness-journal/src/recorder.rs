@@ -7,7 +7,7 @@ use runvil_harness::harness::{
     Control, ControlPoint, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt,
     make_recorder_error,
 };
-use runvil_types::Error;
+use runvil_types::{Error, ErrorFact, with_fact};
 use serde_json::Value;
 
 use crate::answer;
@@ -127,7 +127,15 @@ impl RunRecorder for JournalRecorder {
             .shared
             .begin(&meta)
             .inspect_err(|_| self.shared.release())
-            .map_err(make_recorder_error)?;
+            .map_err(|error| {
+                let in_use = matches!(error, JournalError::InUse);
+                let mapped = make_recorder_error(error);
+                if in_use {
+                    with_fact(mapped, ErrorFact::Reason, "journal_in_use")
+                } else {
+                    mapped
+                }
+            })?;
         self.run
             .set(run)
             .map_err(|_| make_recorder_error(JournalError::Begun))?;
