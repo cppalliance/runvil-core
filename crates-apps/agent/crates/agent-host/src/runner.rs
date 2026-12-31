@@ -482,7 +482,7 @@ impl JournalState {
 struct SharedHooks {
     runtime: SharedRuntime,
     cancel: Option<RunCancel>,
-    caller_drop: Option<RunCancel>,
+    caller_drop: Option<worker::CallerDrop>,
     progress: Option<RunProgress>,
 }
 
@@ -492,7 +492,7 @@ impl SharedHooks {
             || self
                 .caller_drop
                 .as_ref()
-                .is_some_and(RunCancel::is_canceled)
+                .is_some_and(worker::CallerDrop::is_canceled)
         {
             return Err(HostError::Interrupted { signal: "CANCEL" });
         }
