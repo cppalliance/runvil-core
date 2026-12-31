@@ -69,6 +69,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "offline",
             "input",
             "source",
+            "stdin",
             "output",
             "workdir",
             "include-dir",
@@ -361,12 +362,12 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "check" => (
             "hello.md",
             r#"{"prompt":"hello.md"}"#,
-            "Use `runvil hello.md --check` locally. Every linked prompt needs `runvil: 0`. Supply `input` to validate actual arguments. Checking skips execution and recording. An `offline` run still executes Lua, tools and writes. For a complete file, request `quickstart`.",
+            "Use `runvil hello.md --check` (or `--source \"<markdown>\"` / `-`) locally. Every linked prompt needs `runvil: 0`. Supply `input` to validate actual arguments. Checking skips execution and recording. An `offline` run still executes Lua, tools and writes. For a complete file, request `quickstart`.",
         ),
         "run" => (
             "hello.md --input Ada --offline",
             r#"{"prompt":"hello.md","input":"Ada","offline":true}"#,
-            "Use `runvil hello.md --input Ada --offline` locally. Request `quickstart` for the file. For a live run replace `offline` with `model` or role bindings (see `models`). For static validation use `check`. For a collection see `workspaces`.\n\nSet `journal` to keep a recording. Save a private `retry_key` before submitting work you might need to recover. If the reply is lost, use `runvil_get_job` with that key. See `jobs` for recovery and cancellation.",
+            "Use `runvil hello.md --input Ada --offline` (or `--source \"<markdown>\"` / `-`) locally. Request `quickstart` for the file. For a live run replace `offline` with `model` or role bindings (see `models`). For static validation use `check`. For a collection see `workspaces`.\n\nSet `journal` to keep a recording. Save a private `retry_key` before submitting work you might need to recover. If the reply is lost, use `runvil_get_job` with that key. See `jobs` for recovery and cancellation.",
         ),
         "doc" => (
             "quickstart replay",

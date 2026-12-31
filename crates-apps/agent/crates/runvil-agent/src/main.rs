@@ -140,9 +140,10 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
         }
         ParseOutcome::Run {
             request,
+            stdin_prompt,
             no_keyring,
             error_format,
-        } => run_with_credentials(*request, no_keyring, error_format).await,
+        } => run_with_credentials(*request, stdin_prompt, no_keyring, error_format).await,
     }
 }
 
@@ -188,30 +189,22 @@ async fn help_model() -> ExitCode {
 }
 
 async fn run_with_credentials(
-    request: RunRequest,
+    mut request: RunRequest,
+    stdin_prompt: bool,
     no_keyring: bool,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let stdin_error = |message: &str| {
-        let diag = Diagnostic::new(
-            ExitKind::UsageOrCheck,
-            "cli.usage",
-            message.to_owned(),
-            ErrorCode::InvalidValue.prose(),
-            "Pass a UTF-8 prompt on stdin without --workspace or --input-file -.",
-        );
-        render_error(&diag, error_format, &Redactor::default())
-    };
-    let mut request = request;
-    if request.prompt.as_deref() == Some(std::path::Path::new("-")) {
-        if request.input == Some(agent_host::InputSource::Stdin)
-            || request.origin != agent_host::Origin::File
-        {
-            return stdin_error("stdin prompt conflicts with --input-file - or --workspace");
-        }
+    if stdin_prompt {
         let mut source = String::new();
-        if std::io::Read::read_to_string(&mut std::io::stdin(), &mut source).is_err() {
-            return stdin_error("cannot read UTF-8 prompt from stdin");
+        if io::Read::read_to_string(&mut io::stdin(), &mut source).is_err() {
+            let diag = Diagnostic::new(
+                ExitKind::UsageOrCheck,
+                "cli.usage",
+                String::from("cannot read UTF-8 prompt from stdin"),
+                ErrorCode::InvalidValue.prose(),
+                "Pass a UTF-8 prompt on stdin without --workspace, --include-dir, or --input-file -.",
+            );
+            return render_error(&diag, error_format, &Redactor::default());
         }
         request.origin = agent_host::Origin::Source(source);
         request.prompt = Some("inline.md".into());

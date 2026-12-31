@@ -897,3 +897,364 @@ fn workspace_and_stdin_usage_errors_are_json() {
         assert!(diag.to_string().contains(code), "{diag}");
     }
 }
+
+const INLINE_GREET_MARKDOWN: &str = concat!(
+    "---\n",
+    "name: inline_greet\n",
+    "description: Inline source test\n",
+    "runvil: 0\n",
+    "---\n\n",
+    "## Greet\n\n",
+    "Hello {{args.text}}\n\n",
+    "```lua\n",
+    "return prose\n",
+    "```\n",
+);
+
+#[test]
+fn inline_source_runs_and_checks() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let broken_lua = concat!(
+        "---\n",
+        "name: broken_inline\n",
+        "description: Broken inline Lua\n",
+        "runvil: 0\n",
+        "---\n\n",
+        "## Fail\n\n",
+        "```lua\n",
+        "if x == then return end\n",
+        "```\n",
+    );
+
+    let run_out = bin()
+        .current_dir(dir)
+        .env_remove("RUNVIL_JOURNAL")
+        .args([
+            "--source",
+            INLINE_GREET_MARKDOWN,
+            "--input",
+            "World",
+            "--offline",
+            "--no-keyring",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8(run_out.stdout).unwrap(), "Hello World\n");
+    assert_eq!(String::from_utf8(run_out.stderr).unwrap(), "");
+
+    let ok_check = bin()
+        .current_dir(dir)
+        .args(["--check", "--source", INLINE_GREET_MARKDOWN, "--no-keyring"])
+        .output()
+        .unwrap();
+    assert_eq!(ok_check.status.code(), Some(0));
+    assert_eq!(String::from_utf8(ok_check.stdout).unwrap(), "");
+    assert!(
+        String::from_utf8(ok_check.stderr)
+            .unwrap()
+            .contains("ok: inline.md"),
+    );
+
+    let bad_check = bin()
+        .current_dir(dir)
+        .args([
+            "--check",
+            "--source",
+            broken_lua,
+            "--no-keyring",
+            "--error-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_check.status.code(), Some(2));
+    assert!(bad_check.stdout.is_empty());
+    let bad_diag: Value = serde_json::from_slice(&bad_check.stderr).unwrap();
+    assert_eq!(bad_diag["code"], "lua.compile");
+
+    let missing_version = "---\nname: noversion\ndescription: Missing version\n---\n\nHi\n";
+    let bad_md = bin()
+        .current_dir(dir)
+        .args([
+            "--check",
+            "--source",
+            missing_version,
+            "--no-keyring",
+            "--error-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_md.status.code(), Some(2));
+    let bad_md_diag: Value = serde_json::from_slice(&bad_md.stderr).unwrap();
+    assert_eq!(bad_md_diag["code"], "prompt.structure_invalid");
+}
+
+#[test]
+fn piped_stdin_prompts_run_and_check() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+
+    let mut stdin_run = bin()
+        .current_dir(dir)
+        .env_remove("RUNVIL_JOURNAL")
+        .args(["-", "--input", "Ada", "--offline", "--no-keyring"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin_run
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(INLINE_GREET_MARKDOWN.as_bytes())
+        .unwrap();
+    let stdin_run_out = stdin_run.wait_with_output().unwrap();
+    assert_eq!(
+        stdin_run_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&stdin_run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(stdin_run_out.stdout).unwrap(),
+        "Hello Ada\n"
+    );
+
+    let mut stdin_check = bin()
+        .current_dir(dir)
+        .args(["--source", "-", "--check", "--no-keyring"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin_check
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(INLINE_GREET_MARKDOWN.as_bytes())
+        .unwrap();
+    let stdin_check_out = stdin_check.wait_with_output().unwrap();
+    assert_eq!(
+        stdin_check_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&stdin_check_out.stderr)
+    );
+    assert!(
+        String::from_utf8(stdin_check_out.stderr)
+            .unwrap()
+            .contains("ok: inline.md"),
+    );
+
+    let mut source_with_stdin_input = bin()
+        .current_dir(dir)
+        .env_remove("RUNVIL_JOURNAL")
+        .args([
+            "--source",
+            INLINE_GREET_MARKDOWN,
+            "--input-file",
+            "-",
+            "--offline",
+            "--no-keyring",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    source_with_stdin_input
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"text":"Piped"}"#)
+        .unwrap();
+    let source_with_stdin_out = source_with_stdin_input.wait_with_output().unwrap();
+    assert_eq!(
+        source_with_stdin_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&source_with_stdin_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(source_with_stdin_out.stdout).unwrap(),
+        "Hello Piped\n"
+    );
+}
+
+#[test]
+fn inline_and_stdin_prompts_archive_sources_in_journal() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let journal = dir.join("inline.db");
+
+    let recorded_inline = bin()
+        .current_dir(dir)
+        .env_remove("RUNVIL_JOURNAL")
+        .args([
+            "--source",
+            INLINE_GREET_MARKDOWN,
+            "--input",
+            "ArchiveOne",
+            "--offline",
+            "--no-keyring",
+            "--journal",
+        ])
+        .arg(&journal)
+        .output()
+        .unwrap();
+    assert_eq!(
+        recorded_inline.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&recorded_inline.stderr)
+    );
+
+    let mut recorded_stdin = bin()
+        .current_dir(dir)
+        .env_remove("RUNVIL_JOURNAL")
+        .args([
+            "-",
+            "--input",
+            "ArchiveTwo",
+            "--offline",
+            "--no-keyring",
+            "--journal",
+        ])
+        .arg(&journal)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    recorded_stdin
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(INLINE_GREET_MARKDOWN.as_bytes())
+        .unwrap();
+    let recorded_stdin_out = recorded_stdin.wait_with_output().unwrap();
+    assert_eq!(
+        recorded_stdin_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&recorded_stdin_out.stderr)
+    );
+
+    for run_id in ["1", "2"] {
+        let inspect_sources = bin()
+            .current_dir(dir)
+            .args(["inspect", run_id, "--journal"])
+            .arg(&journal)
+            .args(["--sources"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            inspect_sources.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&inspect_sources.stderr)
+        );
+        let sources_text = String::from_utf8(inspect_sources.stdout).unwrap();
+        assert!(sources_text.contains("inline.md"), "{sources_text}");
+        assert!(
+            sources_text.contains("name: inline_greet"),
+            "{sources_text}"
+        );
+
+        let inspect_json = bin()
+            .current_dir(dir)
+            .args(["inspect", run_id, "--journal"])
+            .arg(&journal)
+            .args(["--source", "inline.md", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            inspect_json.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&inspect_json.stderr)
+        );
+        let body: Value = serde_json::from_slice(&inspect_json.stdout).unwrap();
+        assert!(
+            body["sources"]["inline.md"]
+                .as_str()
+                .unwrap()
+                .contains("name: inline_greet"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn source_and_stdin_conflicts_fail_fast_without_reading_stdin() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let markdown = "---\nname: conflict\ndescription: Conflict\nrunvil: 0\n---\n\nHi\n";
+
+    let conflict_cases: &[&[&str]] = &[
+        &["prompt.md", "--source", markdown],
+        &["--prompt", "prompt.md", "--source", markdown],
+        &["--source", markdown, "--workspace", "."],
+        &["--source", markdown, "--include-dir", "."],
+        &["-", "--workspace", "."],
+        &["-", "--include-dir", "."],
+        &["--source", "-", "--workspace", "."],
+        &["--source", "-", "--include-dir", "."],
+        &["-", "--input-file", "-"],
+        &["--source", "-", "--input-file", "-"],
+    ];
+
+    for args in conflict_cases {
+        // Text mode
+        let text_out = bin()
+            .current_dir(dir)
+            .args(args.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(text_out.status.code(), Some(2), "text for {args:?}");
+        assert!(text_out.stdout.is_empty(), "text stdout for {args:?}");
+        let stderr = String::from_utf8(text_out.stderr).unwrap();
+        assert!(stderr.contains("error[cli.usage]:"), "{args:?}: {stderr}");
+
+        // JSON mode with an OPEN stdin pipe to prove conflict checks run before reading stdin
+        let mut child = bin()
+            .current_dir(dir)
+            .args(args.iter().copied())
+            .args(["--error-format", "json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Hold stdin open so any attempt to read stdin would hang.
+        let keep_stdin_open = child.stdin.take().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "process hung waiting on stdin for {args:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        drop(keep_stdin_open);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(status.code(), Some(2), "json for {args:?}");
+        assert!(output.stdout.is_empty(), "json stdout for {args:?}");
+        let diag: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diag["code"], "cli.usage", "json for {args:?}: {diag}");
+    }
+}

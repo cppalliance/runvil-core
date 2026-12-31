@@ -36,6 +36,7 @@ pub(crate) enum ParseOutcome {
     Service(Box<ServiceArgs>),
     Run {
         request: Box<RunRequest>,
+        stdin_prompt: bool,
         no_keyring: bool,
         error_format: ErrorFormat,
     },
@@ -534,6 +535,7 @@ pub(crate) struct CommonRunArgs {
 impl CommonRunArgs {
     fn into_request(
         self,
+        origin: agent_host::Origin,
         prompt: Option<PathBuf>,
         check: bool,
         replay: Option<ReplaySpec>,
@@ -541,9 +543,7 @@ impl CommonRunArgs {
         let error_format = self.error_format;
         let no_keyring = self.no_keyring;
         let req = RunRequest {
-            origin: self
-                .workspace
-                .map_or(agent_host::Origin::File, agent_host::Origin::Directory),
+            origin,
             prompt,
             check,
             input: self.input,
@@ -913,25 +913,7 @@ fn prepare_argv(cmd: &Command, raw_args: Vec<String>) -> (Vec<String>, ErrorForm
 
 fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
     match command {
-        RawCommand::Run(raw) => {
-            let common = raw.common.into_common(raw.stop)?;
-            let Some(prompt) = raw.prompt.into_path() else {
-                return Err(CliError {
-                    message: String::from("missing required prompt file"),
-                    fix: String::from(
-                        "Pass a Runvil prompt path: `runvil <PROMPT_FILE> [OPTIONS]`.",
-                    ),
-                    error_format: common.error_format,
-                });
-            };
-            let (req, no_keyring, error_format) =
-                common.into_request(Some(prompt), raw.check, None);
-            Ok(ParseOutcome::Run {
-                request: Box::new(req),
-                no_keyring,
-                error_format,
-            })
-        }
+        RawCommand::Run(raw) => finish_run(*raw),
         RawCommand::Replay(raw) | RawCommand::Continue(raw) => finish_replay(raw.replay, raw.stop),
         RawCommand::Step(raw) => finish_replay(
             raw.replay,
@@ -991,17 +973,111 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
     }
 }
 
+fn finish_run(raw: RawRunArgs) -> Result<ParseOutcome, CliError> {
+    let mut common = raw.common.into_common(raw.stop)?;
+    let Some(prompt_input) = raw.prompt.into_input() else {
+        return Err(CliError {
+            message: String::from("missing required prompt file"),
+            fix: String::from(
+                "Pass a Runvil prompt path (`runvil <PROMPT_FILE>`), `-` for stdin, or `--source <MARKDOWN>`.",
+            ),
+            error_format: common.error_format,
+        });
+    };
+    if matches!(
+        prompt_input,
+        RunPromptInput::Source(_) | RunPromptInput::Stdin
+    ) {
+        if common.workspace.is_some() {
+            return Err(CliError {
+                message: String::from(
+                    "--source and stdin `-` prompts cannot be used with --workspace",
+                ),
+                fix: String::from(
+                    "Use `--source` or `-` alone, or pass a workspace prompt name with `--workspace DIR <NAME>`.",
+                ),
+                error_format: common.error_format,
+            });
+        }
+        if !common.include_dirs.is_empty() {
+            return Err(CliError {
+                message: String::from(
+                    "--source and stdin `-` prompts cannot be used with --include-dir",
+                ),
+                fix: String::from(
+                    "Use `--source` or `-` for standalone prompts, or pass a prompt file path to use `--include-dir`.",
+                ),
+                error_format: common.error_format,
+            });
+        }
+    }
+    if matches!(prompt_input, RunPromptInput::Stdin) && common.input == Some(InputSource::Stdin) {
+        return Err(CliError {
+            message: String::from(
+                "stdin prompt (`-` or `--source -`) cannot be used with `--input-file -`",
+            ),
+            fix: String::from(
+                "Pass input with `--input` or `--input-file <PATH>`, or pass the prompt as a file or inline `--source`.",
+            ),
+            error_format: common.error_format,
+        });
+    }
+    let (origin, prompt, stdin_prompt) = match prompt_input {
+        RunPromptInput::File(path) => (
+            common
+                .workspace
+                .take()
+                .map_or(agent_host::Origin::File, agent_host::Origin::Directory),
+            Some(path),
+            false,
+        ),
+        RunPromptInput::Source(markdown) => (
+            agent_host::Origin::Source(markdown),
+            Some(PathBuf::from("inline.md")),
+            false,
+        ),
+        RunPromptInput::Stdin => (
+            agent_host::Origin::File,
+            Some(PathBuf::from("inline.md")),
+            true,
+        ),
+    };
+    let (req, no_keyring, error_format) = common.into_request(origin, prompt, raw.check, None);
+    Ok(ParseOutcome::Run {
+        request: Box::new(req),
+        stdin_prompt,
+        no_keyring,
+        error_format,
+    })
+}
+
 fn finish_replay(raw: RawReplayBaseArgs, stop: RawStopArgs) -> Result<ParseOutcome, CliError> {
+    let mut common = raw.common.into_common(stop)?;
+    let prompt = raw.prompt.into_path();
+    if prompt.as_deref() == Some(std::path::Path::new("-")) {
+        return Err(CliError {
+            message: String::from(
+                "stdin prompt `-` is not supported for replay, continue, or step",
+            ),
+            fix: String::from(
+                "Pass a prompt file path with `--prompt <PATH>`, or omit it to replay archived sources.",
+            ),
+            error_format: common.error_format,
+        });
+    }
     let spec = ReplaySpec {
         parent_run_id: raw.run_id,
         fork_point: raw.cutoff.into_fork_point(),
     };
+    let origin = common
+        .workspace
+        .take()
+        .map_or(agent_host::Origin::File, agent_host::Origin::Directory);
     let (request, no_keyring, error_format) =
-        raw.common
-            .into_common(stop)?
-            .into_request(raw.prompt.into_path(), false, Some(spec));
+        common.into_request(origin, prompt, false, Some(spec));
     Ok(ParseOutcome::Run {
         request: Box::new(request),
+        stdin_prompt: false,
         no_keyring,
         error_format,
     })
@@ -1011,7 +1087,7 @@ fn finish_replay(raw: RawReplayBaseArgs, stop: RawStopArgs) -> Result<ParseOutco
 #[command(
     name = "runvil",
     about = "Run and debug Runvil .md prompts from the CLI or MCP. Use `--help-model` for a working example and topic index.",
-    override_usage = "runvil <PROMPT_FILE> [OPTIONS]\n       runvil <COMMAND>",
+    override_usage = "runvil <PROMPT_FILE | -> [OPTIONS]\n       runvil --source <MARKDOWN | -> [OPTIONS]\n       runvil <COMMAND>",
     version = agent_host::DISPLAY_VERSION
 )]
 struct RawCli {
@@ -1065,6 +1141,57 @@ enum RawCommand {
     Service(Box<ServiceArgs>),
 }
 
+enum RunPromptInput {
+    File(PathBuf),
+    Source(String),
+    Stdin,
+}
+
+#[derive(Args)]
+#[group(id = "prompt_input", multiple = false)]
+struct RawRunPromptArg {
+    #[arg(
+        value_name = "PROMPT_FILE",
+        value_parser = parse_non_empty_path,
+        help = "Runvil .md prompt file, or - to read Runvil Markdown from stdin"
+    )]
+    prompt_pos: Option<PathBuf>,
+    #[arg(
+        long = "prompt",
+        value_name = "PATH",
+        value_parser = parse_non_empty_path,
+        help = "Runvil .md prompt file, or - to read from stdin (alias for <PROMPT_FILE>)"
+    )]
+    prompt_flag: Option<PathBuf>,
+    #[arg(
+        long = "source",
+        value_name = "MARKDOWN",
+        allow_hyphen_values = true,
+        value_parser = parse_non_empty_string,
+        help = "Standalone Runvil Markdown inline, or - to read from stdin"
+    )]
+    source: Option<String>,
+}
+
+impl RawRunPromptArg {
+    fn into_input(self) -> Option<RunPromptInput> {
+        if let Some(source) = self.source {
+            return if source == "-" {
+                Some(RunPromptInput::Stdin)
+            } else {
+                Some(RunPromptInput::Source(source))
+            };
+        }
+        self.prompt_pos.or(self.prompt_flag).map(|path| {
+            if path.as_os_str() == "-" {
+                RunPromptInput::Stdin
+            } else {
+                RunPromptInput::File(path)
+            }
+        })
+    }
+}
+
 #[derive(Args)]
 struct RawPromptArg {
     #[arg(
@@ -1092,7 +1219,7 @@ impl RawPromptArg {
 #[derive(Args)]
 struct RawRunArgs {
     #[command(flatten)]
-    prompt: RawPromptArg,
+    prompt: RawRunPromptArg,
     #[arg(
         long,
         help = "Validate prompt, includes, plugins, and input offline. Every prompt must declare `runvil: 0`"
@@ -1708,13 +1835,13 @@ fn normalize_trace_args(cmd: &Command, raw_args: &[String]) -> Vec<String> {
                 out.push(pos.to_owned());
             }
             ArgStep::FlagWithInline(arg) => {
-                if arg.starts_with("--prompt=") {
+                if arg.starts_with("--prompt=") || arg.starts_with("--source=") {
                     seen_positional = true;
                 }
                 out.push(arg.to_owned());
             }
             ArgStep::FlagWithNext(flag, val) => {
-                if flag == "--prompt" {
+                if matches!(flag, "--prompt" | "--source") {
                     seen_positional = true;
                 }
                 out.push(flag.to_owned());
@@ -1749,9 +1876,13 @@ fn has_positional_after(cmd: &Command, remaining: &[String]) -> bool {
     while let Some(step) = cursor.next_step() {
         match step {
             ArgStep::Positional(_)
-            | ArgStep::FlagWithNext("--prompt", _)
-            | ArgStep::BareFlag("--prompt") => return true,
-            ArgStep::FlagWithInline(arg) if arg.starts_with("--prompt=") => return true,
+            | ArgStep::FlagWithNext("--prompt" | "--source", _)
+            | ArgStep::BareFlag("--prompt" | "--source") => return true,
+            ArgStep::FlagWithInline(arg)
+                if arg.starts_with("--prompt=") || arg.starts_with("--source=") =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
@@ -1888,6 +2019,7 @@ mod tests {
                     },
                     journal: JournalOptions::default(),
                 }),
+                stdin_prompt: false,
                 no_keyring: false,
                 error_format: ErrorFormat::Json,
             }
@@ -2256,6 +2388,197 @@ mod tests {
                     err.message.contains("--max-concurrency"),
                     "unexpected error for {prefix:?} {bad:?}: {}",
                     err.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parses_inline_source_and_stdin_prompts() {
+        let markdown = "---\nname: smoke\ndescription: Inline\nrunvil: 0\n---\n\nHello\n";
+
+        let ParseOutcome::Run {
+            request,
+            stdin_prompt,
+            ..
+        } = parse(["--source", markdown, "--offline"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(!stdin_prompt);
+        assert_eq!(request.origin, agent_host::Origin::Source(markdown.into()));
+        assert_eq!(request.prompt, Some(PathBuf::from("inline.md")));
+        assert!(!request.check);
+        assert!(request.model.offline);
+
+        let ParseOutcome::Run {
+            request,
+            stdin_prompt,
+            ..
+        } = parse(["--check", "--source", markdown, "--input-file", "-"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(!stdin_prompt);
+        assert!(request.check);
+        assert_eq!(request.origin, agent_host::Origin::Source(markdown.into()));
+        assert_eq!(request.input, Some(InputSource::Stdin));
+
+        let inline_eq = format!("--source={markdown}");
+        let ParseOutcome::Run {
+            request,
+            stdin_prompt,
+            ..
+        } = parse(["run", &inline_eq, "--check"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(!stdin_prompt);
+        assert!(request.check);
+        assert_eq!(request.origin, agent_host::Origin::Source(markdown.into()));
+
+        for args in [
+            &["-"][..],
+            &["run", "-"],
+            &["--source", "-"],
+            &["--source=-"],
+            &["--prompt", "-"],
+        ] {
+            let ParseOutcome::Run {
+                request,
+                stdin_prompt,
+                ..
+            } = parse(args.iter().copied()).unwrap()
+            else {
+                panic!("expected Run for {args:?}");
+            };
+            assert!(stdin_prompt, "expected stdin_prompt for {args:?}");
+            assert_eq!(request.prompt, Some(PathBuf::from("inline.md")));
+        }
+    }
+
+    #[test]
+    fn normalizes_trace_args_with_source_and_stdin() {
+        let markdown = "---\nname: smoke\nrunvil: 0\n---\n";
+        let source_eq = format!("--source={markdown}");
+
+        for (args, expected_trace, expected_stdin) in [
+            (
+                vec!["--trace", "--source", markdown],
+                TraceTarget::Stderr,
+                false,
+            ),
+            (
+                vec!["--trace", "out.jsonl", "--source", markdown],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                false,
+            ),
+            (
+                vec!["--trace", "out.jsonl", &source_eq],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                false,
+            ),
+            (
+                vec!["--source", markdown, "--trace"],
+                TraceTarget::Stderr,
+                false,
+            ),
+            (
+                vec!["--source", markdown, "--trace", "out.jsonl"],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                false,
+            ),
+            (vec!["--source", "-", "--trace"], TraceTarget::Stderr, true),
+            (
+                vec!["--source", "-", "--trace", "out.jsonl"],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                true,
+            ),
+            (vec!["--trace", "--source", "-"], TraceTarget::Stderr, true),
+            (
+                vec!["--trace", "out.jsonl", "--source", "-"],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                true,
+            ),
+            (vec!["-", "--trace"], TraceTarget::Stderr, true),
+            (
+                vec!["--trace", "out.jsonl", "-"],
+                TraceTarget::File(PathBuf::from("out.jsonl")),
+                true,
+            ),
+        ] {
+            let ParseOutcome::Run {
+                request,
+                stdin_prompt,
+                ..
+            } = parse(args.iter().copied()).unwrap()
+            else {
+                panic!("expected Run for {args:?}");
+            };
+            assert_eq!(request.trace, Some(expected_trace), "for {args:?}");
+            assert_eq!(stdin_prompt, expected_stdin, "for {args:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_source_and_stdin_conflicts_and_preserves_json_format() {
+        let markdown = "---\nname: smoke\nrunvil: 0\n---\n";
+        let cases: &[&[&str]] = &[
+            &["a.md", "--prompt", "b.md"],
+            &["a.md", "--source", markdown],
+            &["--prompt", "a.md", "--source", markdown],
+            &["-", "--source", markdown],
+            &["a.md", "--source", "-"],
+            &["--source", ""],
+            &["--source", markdown, "--workspace", "."],
+            &["--source", "-", "--workspace", "."],
+            &["-", "--workspace", "."],
+            &["--prompt", "-", "--workspace", "."],
+            &["--source", markdown, "--include-dir", "./prompts"],
+            &["--source", "-", "--include-dir", "./prompts"],
+            &["-", "--include-dir", "./prompts"],
+            &["-", "--prompts-dir", "./prompts"],
+            &["--prompt", "-", "--include-dir", "./prompts"],
+            &["-", "--input-file", "-"],
+            &["--source", "-", "--input-file", "-"],
+            &["--prompt", "-", "--input-file", "-"],
+        ];
+
+        for args in cases {
+            let text_err = parse(args.iter().copied()).unwrap_err();
+            assert_eq!(text_err.error_format, ErrorFormat::Text, "for {args:?}");
+            let diag = text_err.into_diagnostic();
+            assert_eq!(diag.code(), "cli.usage", "for {args:?}");
+            assert_eq!(diag.exit_kind(), ExitKind::UsageOrCheck, "for {args:?}");
+
+            let json_err =
+                parse(args.iter().copied().chain(["--error-format", "json"])).unwrap_err();
+            assert_eq!(json_err.error_format, ErrorFormat::Json, "for {args:?}");
+        }
+    }
+
+    #[test]
+    fn replay_continue_and_step_reject_source_and_stdin_prompt() {
+        let markdown = "---\nname: smoke\nrunvil: 0\n---\n";
+        for verb in ["replay", "continue", "step"] {
+            for extra in [
+                &["--source", markdown][..],
+                &["--source", "-"],
+                &["-"],
+                &["--prompt", "-"],
+            ] {
+                let err = parse(
+                    [verb, "1"]
+                        .into_iter()
+                        .chain(extra.iter().copied())
+                        .chain(["--error-format", "json"]),
+                )
+                .unwrap_err();
+                assert_eq!(err.error_format, ErrorFormat::Json, "{verb} {extra:?}");
+                assert_eq!(
+                    err.into_diagnostic().exit_kind(),
+                    ExitKind::UsageOrCheck,
+                    "{verb} {extra:?}"
                 );
             }
         }

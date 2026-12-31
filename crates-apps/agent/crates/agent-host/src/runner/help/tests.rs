@@ -345,7 +345,8 @@ fn replay_and_cli_help_explain_upfront_routing_and_retry_after_published_writes(
     let cli = docs(&set, &["agent/cli"]);
 
     assert!(
-        !replay.contains("If model setup fails, correct the settings and replay from the same parent"),
+        !replay
+            .contains("If model setup fails, correct the settings and replay from the same parent"),
         "{replay}"
     );
     assert!(
@@ -357,4 +358,19 @@ fn replay_and_cli_help_explain_upfront_routing_and_retry_after_published_writes(
     assert!(replay.contains("before publishing its prefix"), "{replay}");
     assert!(replay.contains("original parent"), "{replay}");
     assert!(replay.contains("unavoidable"), "{replay}");
+}
+
+#[test]
+fn inline_source_and_stdin_help_is_wired_across_agent_pages() {
+    let (set, _) = PluginSet::builder().build();
+    let run = docs(&set, &["run"]);
+    assert_eq!(docs(&set, &["source"]), run);
+    assert_eq!(docs(&set, &["stdin"]), run);
+    for topic in ["agent/model-card", "agent/cli", "check", "run"] {
+        let page = docs(&set, &[topic]);
+        assert!(page.contains("--source"), "{topic}: {page}");
+    }
+    let cli = docs(&set, &["agent/cli"]);
+    assert!(cli.contains("--input-file -"), "{cli}");
+    assert!(cli.contains("reject `--source` and `-`"), "{cli}");
 }

@@ -29,11 +29,11 @@ return prose
 
 Expect **Hello, Ada!** Choose one:
 
-- Local: `runvil hello.md --input Ada --offline`
+- Local: `runvil hello.md --input Ada --offline` (or `--source "<markdown>"` / `-` on stdin)
 - Daemon: `runvil daemon run hello.md --input Ada --offline`
 - MCP: `runvil_run({"prompt":"hello.md","input":"Ada","offline":true})` with a path the daemon can read. For inline Markdown use `source` instead of `prompt`.
 
-To validate only, use `runvil hello.md --check` or `runvil_check({"prompt":"hello.md"})`. Offline runs execute Lua and can write files.
+To validate only, use `runvil hello.md --check`, `runvil --check --source "<markdown>"` or `runvil_check({"prompt":"hello.md"})`. Offline runs execute Lua and can write files.
 
 List model bindings with `runvil models --json role`. Clear one with `runvil models role fast --clear`. For `auth`, `models` and `service`, `--error-format json` works before or after the subcommand.
 

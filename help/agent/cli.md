@@ -13,7 +13,7 @@ To check syntax, includes, Plugins and supplied input **without execution**, use
 
 ### Files and arguments
 
-- Use `runvil -` for one complete UTF-8 document on stdin. For MCP check or run, send its text as `source` instead of `prompt`. Inline Markdown gets no implicit file lookup.
+- Use `runvil --source "<markdown>"` for one complete inline UTF-8 document, or `runvil -` / `runvil --source -` to read it from stdin. For MCP check or run, send its text as `source` instead of `prompt`. Inline and stdin prompts get no implicit file lookup and reject `--workspace` and `--include-dir`; stdin prompts also reject `--input-file -`.
 - `--input` takes a JSON object or text for the sole string parameter or `text`. Use `--input-file PATH` instead for a UTF-8 JSON object, or `--input-file -` if stdin is free. `-o, --output PATH` writes the result atomically instead of printing it.
 - For standalone includes, repeat `--include-dir DIR` (alias `--prompts-dir`) to add search paths between the prompt directory and `RUNVIL_INCLUDE_DIRS`.
 - `runvil --workspace DIR main.md` selects a prompt by name from a directory. Use `runvil daemon open DIR` to reuse a snapshot, then `runvil daemon run main.md --workspace-id WORKSPACE_ID --offline`. See `runvil doc workspaces` for file grants and how to refresh after edits.
@@ -50,7 +50,7 @@ runvil replay 1 --journal runs.db --prompt hello.md --until-after Prepare --offl
 
 Use `run.paused_at_seq` as `--at N` to exclude cleanup. At 16 you see records 0 through 15. For failures, use `facts.run_id` and `facts.journal` from JSON diagnostics. `run.result` precedes any output write failure.
 
-Replay forks a child in a writable journal. Omit `--prompt` to reuse archived sources and input. Supply it even for in-place edits. Lua restarts and checks the recorded prefix. Mismatches stop replay. The default cutoff is the parent's clean pause or end. `--until-record 0` repeats **all** work, including writes.
+Replay forks a child in a writable journal. Omit `--prompt` to reuse archived sources and input. Supply a file path even for in-place edits; `replay`, `continue` and `step` reject `--source` and `-`. Lua restarts and checks the recorded prefix. Mismatches stop replay. The default cutoff is the parent's clean pause or end. `--until-record 0` repeats **all** work, including writes.
 
 With `--until-record 16`, replay checks the cutoff and loads details only for records 0 through 15 if the cutoff is safe. The child shares those records and earlier stops. Inspection and usage include that history. The first new record is 16.
 
