@@ -306,15 +306,20 @@ const INTERRUPTED_ENV: &str = "RUNVIL_INTERRUPTED_STEP_WATCHDOG";
 #[test]
 fn interrupted_lua_step_rejects_crossing_cuts_and_keeps_earlier_cuts_usable() -> TestResult<()> {
     if std::env::var_os(INTERRUPTED_ENV).is_none() {
-        let mut child = std::process::Command::new(std::env::current_exe()?)
+        let exe = std::env::current_exe().map_err(|e| format!("locate test executable: {e}"))?;
+        let mut child = std::process::Command::new(&exe)
             .arg("--exact")
             .arg("interrupted_lua_step_rejects_crossing_cuts_and_keeps_earlier_cuts_usable")
             .arg("--nocapture")
             .env(INTERRUPTED_ENV, "1")
-            .spawn()?;
+            .spawn()
+            .map_err(|e| format!("spawn watchdog {}: {e}", exe.display()))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         loop {
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|e| format!("poll watchdog {}: {e}", exe.display()))?
+            {
                 assert!(status.success(), "watchdog child failed with {status}");
                 return Ok(());
             }
@@ -330,7 +335,8 @@ fn interrupted_lua_step_rejects_crossing_cuts_and_keeps_earlier_cuts_usable() ->
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(|e| format!("build tokio runtime for watchdog test: {e}"))?;
     rt.block_on(run_interrupted_step_cases())
 }
 
