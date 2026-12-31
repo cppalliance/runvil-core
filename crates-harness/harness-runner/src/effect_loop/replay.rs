@@ -138,8 +138,15 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// The recorder publishes the prefix as it accepts its last row. Move
-    /// outstanding work in issue order, without repeating the request commit.
+    /// Phase boundary between **replay** (`self.replay.is_some()`) and **live handoff**:
+    /// - During **replay**, unanswered effects stay inert as `FlightKind::Pending` data;
+    ///   never construct, submit or poll live inference, render, tool or timer futures
+    ///   while `self.replay.is_some()`.
+    /// - At **live handoff**, once every prefix record and control matches, clear
+    ///   `self.replay`, apply any live catalog change, and release pending effects to
+    ///   the scheduler via `perform_live` in issue order without re-recording requests.
+    ///
+    /// Keep these two phases strictly separate; never interleave live futures into replay.
     pub(super) fn handoff(&mut self, phase: StopCheck) -> Result<(), DriveError> {
         if self.control.cancel.is_canceled() {
             return Ok(());

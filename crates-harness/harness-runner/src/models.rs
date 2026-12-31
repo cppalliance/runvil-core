@@ -6,6 +6,8 @@ use runvil_types::{
 };
 use std::sync::Arc;
 
+/// Pre-resolved live routing so `Effect::Chat` binds synchronously and calls
+/// `broker.infer` on its first poll; keep async awaits out of `bind` and Chat dispatch.
 #[derive(Clone)]
 pub(crate) enum LiveRouting {
     Ready {
