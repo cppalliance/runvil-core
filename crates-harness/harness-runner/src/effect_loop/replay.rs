@@ -16,6 +16,7 @@ use crate::recorder::{Control, ControlPoint};
 pub(super) struct ReplayDriver {
     pub(super) end: u64,
     pub(super) turns: BTreeMap<u64, Turn>,
+    pub(super) inbox: Option<(u64, Vec<String>)>,
 }
 
 pub(super) enum Turn {
@@ -29,6 +30,7 @@ impl ReplayDriver {
         Some(Self {
             end,
             turns: BTreeMap::new(),
+            inbox: None,
         })
     }
 
@@ -94,9 +96,17 @@ impl ReplayDriver {
 }
 
 impl Driver<'_> {
-    pub(super) fn replay_inbox(&self) -> Vec<String> {
+    pub(super) fn replay_inbox(&mut self) -> Vec<String> {
         if self.log.blocked() {
             return Vec::new();
+        }
+        let position = self.log.position();
+        if let Some((_, texts)) = self
+            .replay
+            .as_mut()
+            .and_then(|r| r.inbox.take_if(|(at, _)| *at == position))
+        {
+            return texts;
         }
         self.log
             .setup
@@ -143,6 +153,7 @@ impl Driver<'_> {
                 return Err(self.log.missed());
             }
             if !replay.turns.is_empty()
+                || replay.inbox.is_some()
                 || self
                     .flights
                     .slots
@@ -251,12 +262,25 @@ impl Driver<'_> {
         if self.log.blocked() {
             return Ok(None);
         }
+        if self
+            .replay
+            .as_ref()
+            .is_none_or(|r| !matches!(r.turns.get(&position), Some(Turn::Answer(..))))
+        {
+            return Ok(None);
+        }
+        // An external inbox batch released at this position belongs to the next
+        // wake so its `send_after` boundary stays aligned with this answer.
+        let due = self.replay_inbox();
+        if !due.is_empty() {
+            if let Some(replay) = &mut self.replay {
+                replay.inbox = Some((position, due));
+            }
+            return Ok(None);
+        }
         let Some(replay) = &mut self.replay else {
             return Ok(None);
         };
-        if !matches!(replay.turns.get(&position), Some(Turn::Answer(..))) {
-            return Ok(None);
-        }
         let Some(Turn::Answer(id, answer)) = replay.turns.remove(&position) else {
             unreachable!()
         };

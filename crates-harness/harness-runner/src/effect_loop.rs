@@ -594,11 +594,9 @@ impl Driver<'_> {
                     unread.extend(std::mem::take(&mut self.pending_sends));
                     unread.extend(self.control.sends.end());
                     self.log.events(events)?;
-                    if self
-                        .replay
-                        .as_ref()
-                        .is_some_and(|r| self.log.position() < r.end || !r.turns.is_empty())
-                        && !self.control.cancel.is_canceled()
+                    if self.replay.as_ref().is_some_and(|r| {
+                        self.log.position() < r.end || !r.turns.is_empty() || r.inbox.is_some()
+                    }) && !self.control.cancel.is_canceled()
                     {
                         return Err(self.invalid_history("run ended before cutoff"));
                     }

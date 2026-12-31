@@ -613,3 +613,134 @@ async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) ->
     assert_eq!(replayed.result, Ok("yes:yes".to_owned()));
     Ok(())
 }
+
+#[tokio::test]
+async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult<()> {
+    struct ManualTimer {
+        started: Notify,
+        fire: Arc<Notify>,
+    }
+    impl Timer for ManualTimer {
+        fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
+            self.started.notify_one();
+            let fire = Arc::clone(&self.fire);
+            Box::pin(async move {
+                fire.notified().await;
+            })
+        }
+    }
+    struct TimerObserver {
+        answered: Notify,
+    }
+    impl RecordObserver for TimerObserver {
+        fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+            if !replayed && record.kind == RecordKind::Answer && record.payload == "Timer" {
+                self.answered.notify_one();
+            }
+        }
+    }
+
+    let source = "---\nname: adjacent\ndescription: adjacent\nrunvil: 0\nuses: [user]\n---\n\n\
+        ## Only\n\n```lua\n\
+        local t = tasks.spawn('Child')\n\
+        assert(tasks.join_any({ t }, { timeout = 0.05 }) == nil)\n\
+        local done, ok, reply = tasks.join_any({ t })\n\
+        assert(done and ok)\n\
+        return reply .. '|' .. tasks.receive()\n\
+        ```\n\n\
+        ### Child\n\n```lua\nreturn models.infer('hello')\n```\n";
+    let build = |session: &Session,
+                 gate: &Arc<Gate>,
+                 timer: Arc<dyn Timer>,
+                 obs: Option<Arc<dyn RecordObserver>>| {
+        let host = Host::builder(FindTextPrompt::new("adjacent.md", source.to_owned())).build();
+        let prompt = host.parse("adjacent.md")?;
+        let mut setup = session.setup(gate.clone(), timer).has_user(true);
+        if let Some(obs) = obs {
+            setup = setup.observe(obs);
+        }
+        Ok::<_, Error>(Harness::new(host, prompt, setup))
+    };
+
+    let journal = Journal::open(Path::new(":memory:"))?;
+    let gate = Arc::new(Gate::new()?);
+    let timer = Arc::new(ManualTimer {
+        started: Notify::new(),
+        fire: Arc::new(Notify::new()),
+    });
+    let observer = Arc::new(TimerObserver {
+        answered: Notify::new(),
+    });
+    let session = journal.start(Launch {
+        prompt: "adjacent.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    });
+    let run = build(&session, &gate, timer.clone(), Some(observer.clone()))?;
+    let control = run.control();
+    let driver = async {
+        // Wait for both Child's Chat and Only's join timer to be in flight.
+        gate.started.notified().await;
+        timer.started.notified().await;
+        // Fire only the timer so Only silently reparks on tasks.join_any({ t }).
+        timer.fire.notify_one();
+        observer.answered.notified().await;
+        tokio::task::yield_now().await;
+        // Release Child's reply and external input together at the exact next position.
+        gate.release.notify_one();
+        assert!(control.send("arrived".to_owned()));
+    };
+    let (report, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(run.run(), driver)
+    })
+    .await?;
+    let report = report?;
+    assert_eq!(report.result, Ok("first|arrived".to_owned()));
+
+    let rows = journal.stored_records(report.run_id)?;
+    let timer_ans = rows
+        .iter()
+        .position(|r| r.record.kind == RecordKind::Answer && r.record.payload == "Timer")
+        .ok_or("missing Timer answer")?;
+    let chat_ans = rows
+        .iter()
+        .position(|r| {
+            r.record.kind == RecordKind::Answer
+                && r.answer
+                    .as_ref()
+                    .is_some_and(|a| a["Ok"]["output"][0]["blocks"][0]["text"] == "first")
+        })
+        .ok_or("missing Child Chat answer")?;
+    let inbox = rows
+        .iter()
+        .position(|r| r.record.payload["kind"] == "inbox_message")
+        .ok_or("missing inbox_message")?;
+    assert_eq!(
+        chat_ans,
+        timer_ans + 1,
+        "Timer and Chat answers must be adjacent"
+    );
+    assert_eq!(
+        rows[inbox].answer,
+        Some(serde_json::json!({"send_after": chat_ans})),
+        "inbox batch must release right between the two adjacent answers"
+    );
+
+    // Replay twice through PauseOrEnd; both must preserve result and records.
+    let calls = gate.calls.load(Ordering::SeqCst);
+    let mut parent = report.run_id;
+    for _ in 0..2 {
+        let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None)?;
+        let replay = timeout(
+            Duration::from_secs(5),
+            build(&fork, &gate, gate.clone(), None)?.run(),
+        )
+        .await??;
+        assert_eq!(replay.result, report.result);
+        assert_eq!(replay.unread, report.unread);
+        assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(journal.stored_records(replay.run_id)?, rows);
+        parent = replay.run_id;
+    }
+    Ok(())
+}
