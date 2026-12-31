@@ -192,7 +192,7 @@ impl<'a> History<'a> {
         search: &mut CutSearch,
     ) -> Result<bool, JournalError> {
         for pos in cut..end {
-            let item = decode(&self.entry_at(pos)?, pos)?;
+            let item = super::decode_header(&self.entry_at(pos)?, pos)?;
             let notes: Vec<_> = self
                 .notes_at(pos)?
                 .into_iter()
@@ -202,6 +202,7 @@ impl<'a> History<'a> {
             if search.before(pos, &item.record, !notes.is_empty()) {
                 return Ok(true);
             }
+            let (item, _) = super::finish_decode(item, pos)?;
             for note in notes {
                 search.stop(decode_stop(&note)?);
             }

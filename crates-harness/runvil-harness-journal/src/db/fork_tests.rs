@@ -478,6 +478,60 @@ fn a_drop_probe_does_not_restore_the_next_model_answer() {
 }
 
 #[test]
+fn split_drop_diagnostics_stop_before_restoring_a_following_model_answer() {
+    let db = Db::memory();
+    let mut writer = begin(&db, Origin::Root);
+    for id in 1..=2 {
+        let timer = record(RecordKind::Effect, id, json!({"Timer":{"seconds":1.0}}));
+        writer.append(u64::from(id - 1), &timer, None).unwrap();
+    }
+    let chat = record(RecordKind::Effect, 3, json!({"Chat":{}}));
+    writer.append(2, &chat, None).unwrap();
+    let dropped = |id| record(RecordKind::Answer, id, json!("Dropped"));
+    writer.append(3, &dropped(1), None).unwrap();
+    for after in [4, 5] {
+        writer
+            .switch(
+                runvil_harness::harness::ControlPoint {
+                    after,
+                    check: 0,
+                    at: StopCheck::Waiting,
+                },
+                &runvil_types::ModelCatalog::empty(),
+                &runvil_types::ModelSelection::default(),
+            )
+            .unwrap();
+        if after == 4 {
+            writer.append(4, &dropped(2), None).unwrap();
+        }
+    }
+    let incomplete = record(RecordKind::Answer, 3, json!({"Chat":{"Ok":null}}));
+    writer.append(5, &incomplete, None).unwrap();
+
+    let reason = rejected(&bounded(&db, 6), writer.id(), 4);
+    assert!(
+        reason.contains("between consecutive dropped answers"),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("nearest safe positions: 3 and 5"),
+        "{reason}"
+    );
+    for cut in [3, 5] {
+        let selected = bounded(&db, 6)
+            .select_replay(writer.id(), &ForkPoint::Record(cut))
+            .unwrap();
+        assert_eq!(selected.records.len(), cut);
+    }
+    for point in [ForkPoint::Record(6), ForkPoint::PauseOrEnd] {
+        assert!(matches!(
+            db.select_replay(writer.id(), &point),
+            Err(JournalError::Corrupt(reason)) if reason.contains("inconsistent model answer at record 5")
+        ));
+    }
+}
+
+#[test]
 fn ordered_stops_change_the_revision_without_moving_the_cut() {
     let db = Db::memory();
     let mut writer = begin(&db, Origin::Root);

@@ -336,11 +336,7 @@ fn encode(record: &Record, answer: Option<&Value>) -> Result<Entry, JournalError
     })
 }
 
-fn decode(entry: &Entry, index: usize) -> Result<Stored, JournalError> {
-    Ok(decode_row(entry, index)?.0)
-}
-
-fn decode_row(entry: &Entry, index: usize) -> Result<(Stored, Option<EffectAnswer>), JournalError> {
+fn decode_header(entry: &Entry, index: usize) -> Result<Stored, JournalError> {
     let kind = RecordKind::parse(&entry.kind).ok_or_else(|| {
         JournalError::Corrupt(format!(
             "unexpected kind {:?} at record {index}",
@@ -351,36 +347,48 @@ fn decode_row(entry: &Entry, index: usize) -> Result<(Stored, Option<EffectAnswe
         task_id,
         task_seq,
         effect_id,
-        mut payload,
+        payload,
         answer,
     } = serde_json::from_str(&entry.body)?;
+    Ok(Stored {
+        record: Record {
+            task_id,
+            task_seq,
+            effect_id,
+            kind,
+            payload,
+        },
+        answer,
+    })
+}
+
+fn finish_decode(
+    mut item: Stored,
+    index: usize,
+) -> Result<(Stored, Option<EffectAnswer>), JournalError> {
     let mut decoded = None;
-    if kind == RecordKind::Answer && payload.pointer("/Chat/Ok").is_some() {
+    if item.record.kind == RecordKind::Answer && item.record.payload.pointer("/Chat/Ok").is_some() {
         let invalid =
             || JournalError::Corrupt(format!("inconsistent model answer at record {index}"));
-        if payload != json!({"Chat":{"Ok":null}}) {
+        if item.record.payload != json!({"Chat":{"Ok":null}}) {
             return Err(invalid());
         }
-        let detail = history_codec::semantic_detail(answer.as_ref().ok_or_else(invalid)?);
+        let detail = history_codec::semantic_detail(item.answer.as_ref().ok_or_else(invalid)?);
         let Ok(chat @ EffectAnswer::Chat(Ok(_))) = answer::chat(&detail) else {
             return Err(invalid());
         };
-        payload = chat.record();
+        item.record.payload = chat.record();
         decoded = Some(chat);
     }
-    Ok((
-        Stored {
-            record: Record {
-                task_id,
-                task_seq,
-                effect_id,
-                kind,
-                payload,
-            },
-            answer,
-        },
-        decoded,
-    ))
+    Ok((item, decoded))
+}
+
+fn decode(entry: &Entry, index: usize) -> Result<Stored, JournalError> {
+    Ok(decode_row(entry, index)?.0)
+}
+
+fn decode_row(entry: &Entry, index: usize) -> Result<(Stored, Option<EffectAnswer>), JournalError> {
+    finish_decode(decode_header(entry, index)?, index)
 }
 
 #[derive(Serialize, Deserialize)]
