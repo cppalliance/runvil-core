@@ -139,6 +139,10 @@ impl RunRecorder for JournalRecorder {
         self.run
             .set(run)
             .map_err(|_| make_recorder_error(JournalError::Begun))?;
+        if let Err(error) = self.shared.run_admit_hook(run, &meta) {
+            self.shared.release();
+            return Err(error);
+        }
         self.publish_if_matched(run)?;
         Ok(run)
     }

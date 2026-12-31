@@ -1256,18 +1256,31 @@ async fn build_run_setup(
         extra_facts: Vec::new(),
     })?;
 
-    let setup = routing.setup(env.jstate.session.as_ref(), args_json);
     let trace = trace_recorder
         .as_ref()
         .map(|rec| rec.clone() as Arc<dyn RecordObserver>);
-    let setup = match (&env.hooks.progress, trace) {
-        (Some(progress), trace) => setup.observe(Arc::new(ProgressObserver::new(
+    let observer = match (&env.hooks.progress, trace) {
+        (Some(progress), trace) => Some(Arc::new(ProgressObserver::new(
             trace,
             progress.clone(),
             env.redactor.clone(),
-        ))),
-        (None, Some(trace)) => setup.observe(trace),
-        (None, None) => setup,
+        )) as Arc<dyn RecordObserver>),
+        (None, Some(trace)) => Some(trace),
+        (None, None) => None,
+    };
+    if let Some(session) = &env.jstate.session {
+        if let Some(observer) = &observer {
+            session.set_observer(Arc::clone(observer));
+        }
+        if let Some(rec) = &trace_recorder {
+            let rec = Arc::clone(rec);
+            session.on_admit(move |run, meta| rec.activate(run, meta));
+        }
+    }
+    let setup = routing.setup(env.jstate.session.as_ref(), args_json);
+    let setup = match (&env.jstate.session, observer) {
+        (None, Some(observer)) => setup.observe(observer),
+        _ => setup,
     };
     let setup = if env.request.model.offline || env.jstate.playback {
         setup.live_services(Arc::new(workspace::Offline))
@@ -1538,7 +1551,12 @@ fn open_trace_recorder(
         offline: env.request.model.offline,
         plugins,
     };
-    let recorder = TraceRecorder::open(target, env.redactor.clone(), header)?;
+    let recorder = TraceRecorder::open(
+        target,
+        env.redactor.clone(),
+        header,
+        env.jstate.session.is_some(),
+    )?;
     for plugin in active_plugins {
         recorder.emit_plugin_loaded(plugin.name(), plugin.version(), plugin.source())?;
     }

@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,7 +51,9 @@ pub(crate) struct TraceRecorder {
 #[derive(Debug)]
 enum TraceSink {
     Stderr,
+    Pending { path: PathBuf, staged: Vec<u8> },
     File(File),
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,7 +95,32 @@ struct TraceState {
     sink: TraceSink,
     seq: u64,
     active_run_id: Option<RunId>,
+    started: bool,
     ended: bool,
+}
+
+fn trace_open_error(path: &Path, error: io::Error) -> Error {
+    let io_text = error.to_string();
+    let mut err = harness::make_recorder_error(error);
+    err.message = format!("cannot open trace file {}: {io_text}", path.display());
+    let err = with_fact(err, ErrorFact::Path, path.to_string_lossy().into_owned());
+    with_fact(err, ErrorFact::Reason, "trace_open")
+}
+
+fn trace_write_error(error: io::Error) -> Error {
+    let io_text = error.to_string();
+    let mut err = harness::make_recorder_error(error);
+    err.message = format!("cannot write trace record: {io_text}");
+    with_fact(err, ErrorFact::Reason, "trace_write")
+}
+
+fn open_trace_file(path: &Path) -> Result<File, Error> {
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|error| trace_open_error(path, error))
 }
 
 impl TraceRecorder {
@@ -101,6 +128,7 @@ impl TraceRecorder {
         target: &TraceTarget,
         redactor: Redactor,
         header: TraceRunHeader,
+        defer_file: bool,
     ) -> Result<Self, Error> {
         let sink = match target {
             TraceTarget::Stderr => TraceSink::Stderr,
@@ -116,21 +144,14 @@ impl TraceRecorder {
                         with_fact(err, ErrorFact::Path, parent.to_string_lossy().into_owned());
                     with_fact(err, ErrorFact::Reason, "trace_dir")
                 })?;
-                let file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(path)
-                    .map_err(|error| {
-                        let io_text = error.to_string();
-                        let mut err = harness::make_recorder_error(error);
-                        err.message =
-                            format!("cannot open trace file {}: {io_text}", path.display());
-                        let err =
-                            with_fact(err, ErrorFact::Path, path.to_string_lossy().into_owned());
-                        with_fact(err, ErrorFact::Reason, "trace_open")
-                    })?;
-                TraceSink::File(file)
+                if defer_file {
+                    TraceSink::Pending {
+                        path: path.clone(),
+                        staged: Vec::new(),
+                    }
+                } else {
+                    TraceSink::File(open_trace_file(path)?)
+                }
             }
         };
 
@@ -141,8 +162,42 @@ impl TraceRecorder {
                 sink,
                 seq: 0,
                 active_run_id: None,
+                started: false,
                 ended: false,
             }),
+        })
+    }
+
+    pub(crate) fn activate(&self, run: RunId, meta: &RunMeta) -> Result<(), Error> {
+        let mut state = self.lock();
+        if matches!(state.sink, TraceSink::Pending { .. }) {
+            let TraceSink::Pending { path, staged } =
+                std::mem::replace(&mut state.sink, TraceSink::Closed)
+            else {
+                unreachable!()
+            };
+            let mut file = open_trace_file(&path).inspect_err(|_| state.ended = true)?;
+            if !staged.is_empty() {
+                file.write_all(&staged)
+                    .and_then(|()| file.flush())
+                    .map_err(trace_write_error)
+                    .inspect_err(|_| state.ended = true)?;
+            }
+            state.sink = TraceSink::File(file);
+        }
+        state.active_run_id = Some(run);
+        state.started = true;
+        state.ended = false;
+        write_entry(
+            &mut state,
+            &self.redactor,
+            EntryMeta::host(meta.started_at, Some(run.get()), "run_start"),
+            self.run_start_payload(),
+        )
+        .map_err(trace_write_error)
+        .inspect_err(|_| {
+            state.sink = TraceSink::Closed;
+            state.ended = true;
         })
     }
 
@@ -181,7 +236,8 @@ impl TraceRecorder {
 
     pub(crate) fn emit_forced_cancel(&self, reason: &str) {
         let mut state = self.lock();
-        if state.ended {
+        if state.ended || matches!(state.sink, TraceSink::Pending { .. } | TraceSink::Closed) {
+            state.ended = true;
             return;
         }
         state.ended = true;
@@ -207,12 +263,7 @@ impl TraceRecorder {
             EntryMeta::host(now_timestamp(), run_id, kind),
             payload,
         )
-        .map_err(|error| {
-            let io_text = error.to_string();
-            let mut err = harness::make_recorder_error(error);
-            err.message = format!("cannot write trace record: {io_text}");
-            with_fact(err, ErrorFact::Reason, "trace_write")
-        })
+        .map_err(trace_write_error)
     }
 
     fn run_start_payload(&self) -> Value {
@@ -261,7 +312,11 @@ impl TraceRecorder {
 impl RecordObserver for TraceRecorder {
     fn on_run_start(&self, run: RunId, meta: &RunMeta) {
         let mut state = self.lock();
+        if state.started || state.ended {
+            return;
+        }
         state.active_run_id = Some(run);
+        state.started = true;
         state.ended = false;
         let _ = write_entry(
             &mut state,
@@ -371,6 +426,9 @@ fn write_entry(
     meta: EntryMeta<'_>,
     payload: Value,
 ) -> io::Result<()> {
+    if matches!(state.sink, TraceSink::Closed) {
+        return Ok(());
+    }
     state.seq += 1;
     let mut entry = Map::new();
     entry.insert(String::from("seq"), Value::from(state.seq));
@@ -405,10 +463,15 @@ fn write_entry(
             stderr.write_all(line.as_bytes())?;
             stderr.flush()
         }
+        TraceSink::Pending { staged, .. } => {
+            staged.extend_from_slice(line.as_bytes());
+            Ok(())
+        }
         TraceSink::File(file) => {
             file.write_all(line.as_bytes())?;
             file.flush()
         }
+        TraceSink::Closed => Ok(()),
     }
 }
 
@@ -439,29 +502,36 @@ mod tests {
             model: None,
             args: "{}".into(),
         });
-        let setups = [
-            RunSetup::new(
-                Arc::new(harness::DiscardRecorder::default()),
-                Arc::new(OfflineBroker),
-                Arc::new(tokio::time::sleep),
-            ),
-            session.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep)),
-        ];
         let mut traces = Vec::new();
-        for (index, setup) in setups.into_iter().enumerate() {
+        for index in 0..2 {
             let path = temp.path().join(format!("{index}.jsonl"));
-            let trace = TraceRecorder::open(
-                &TraceTarget::File(path.clone()),
-                Redactor::new(["secret-42".to_owned()]),
-                TraceRunHeader {
-                    prompt: "demo.md".into(),
-                    model_origin: None,
-                    offline: true,
-                    plugins: Vec::new(),
-                },
-            )
-            .unwrap();
-            let report = Harness::new(host.clone(), prompt.clone(), setup.observe(Arc::new(trace)))
+            let trace = Arc::new(
+                TraceRecorder::open(
+                    &TraceTarget::File(path.clone()),
+                    Redactor::new(["secret-42".to_owned()]),
+                    TraceRunHeader {
+                        prompt: "demo.md".into(),
+                        model_origin: None,
+                        offline: true,
+                        plugins: Vec::new(),
+                    },
+                    index == 1,
+                )
+                .unwrap(),
+            );
+            let setup = if index == 0 {
+                RunSetup::new(
+                    Arc::new(harness::DiscardRecorder::default()),
+                    Arc::new(OfflineBroker),
+                    Arc::new(tokio::time::sleep),
+                )
+                .observe(trace)
+            } else {
+                session.set_observer(trace.clone());
+                session.on_admit(move |run, meta| trace.activate(run, meta));
+                session.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep))
+            };
+            let report = Harness::new(host.clone(), prompt.clone(), setup)
                 .run()
                 .await
                 .unwrap();
@@ -498,6 +568,7 @@ mod tests {
                     offline: true,
                     plugins: vec![String::from("std@0.1.0")],
                 },
+                false,
             )
             .unwrap(),
         );
@@ -570,5 +641,158 @@ mod tests {
         let r2 = Harness::new(host, prompt, setup2).run().await.unwrap();
         assert_eq!(r1.run_id.get(), 1);
         assert_eq!(r2.run_id.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn refused_admission_preserves_existing_trace_and_validates_open_errors() {
+        use std::time::Duration;
+
+        use runvil_harness_journal::{ForkPoint, Journal, Launch};
+
+        let temp = TempDir::new().unwrap();
+        let dir_err = TraceRecorder::open(
+            &TraceTarget::File(temp.path().to_path_buf()),
+            Redactor::default(),
+            TraceRunHeader {
+                prompt: String::from("park.md"),
+                model_origin: None,
+                offline: true,
+                plugins: Vec::new(),
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            dir_err
+                .facts
+                .get(&ErrorFact::Reason)
+                .and_then(Value::as_str),
+            Some("trace_open")
+        );
+
+        let existing = temp.path().join("existing.jsonl");
+        let missing = temp.path().join("missing.jsonl");
+        fs::write(&existing, "sentinel-bytes\n").unwrap();
+
+        let journal = Journal::open(&temp.path().join("refuse.db")).unwrap();
+        let source = "---\nname: park\ndescription: Park\nrunvil: 0\n---\n\n## Wait\n\n```lua\nreturn tasks.receive()\n```\n";
+        let host = Host::builder(FindTextPrompt::new("park.md", source)).build();
+        let prompt = host.parse("park.md").unwrap();
+        let session = journal.start(Launch {
+            prompt: "park.md".into(),
+            args: "{}".into(),
+            model: None,
+        });
+        let setup = session.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
+        let mut parked = Box::pin(Harness::new(host.clone(), prompt.clone(), setup).run());
+        tokio::select! {
+            _ = &mut parked => panic!("parked prompt should stay parked"),
+            () = async {
+                while session.run_id().is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        let run_id = session.run_id().unwrap();
+        drop(parked);
+
+        let stale1 = journal.fork(run_id, ForkPoint::Record(0), None).unwrap();
+        let stale2 = journal.fork(run_id, ForkPoint::Record(0), None).unwrap();
+        journal.abandon(run_id, "settled elsewhere").unwrap();
+
+        for (fork, path) in [(stale1, &existing), (stale2, &missing)] {
+            let recorder = Arc::new(
+                TraceRecorder::open(
+                    &TraceTarget::File(path.clone()),
+                    Redactor::default(),
+                    TraceRunHeader {
+                        prompt: String::from("park.md"),
+                        model_origin: None,
+                        offline: true,
+                        plugins: Vec::new(),
+                    },
+                    true,
+                )
+                .unwrap(),
+            );
+            recorder
+                .emit_plugin_loaded("std", "0.1.0", &PluginSource::Linked)
+                .unwrap();
+            recorder.emit_prompt_parsed("park.md", "park", 0).unwrap();
+            fork.set_observer(recorder.clone());
+            fork.on_admit(move |run, meta| recorder.activate(run, meta));
+            let setup = fork.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
+            let err = Harness::new(host.clone(), prompt.clone(), setup)
+                .run()
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RecorderFailed);
+        }
+
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "sentinel-bytes\n");
+        assert!(!missing.exists());
+    }
+
+    #[tokio::test]
+    async fn post_admission_trace_open_failure_stops_before_live_work_and_releases_lease() {
+        use runvil_harness_journal::{Journal, Launch, RunStatus};
+
+        let temp = TempDir::new().unwrap();
+        let journal = Journal::open(&temp.path().join("post_admit.db")).unwrap();
+        let blocked_dir = temp.path().join("blocked_trace");
+        fs::create_dir(&blocked_dir).unwrap();
+        let fail_source = "---\nname: boom\ndescription: Boom\nrunvil: 0\n---\n\n## Run\n\n```lua\nerror('must not execute')\n```\n";
+        let fail_host = Host::builder(FindTextPrompt::new("boom.md", fail_source)).build();
+        let fail_prompt = fail_host.parse("boom.md").unwrap();
+        let fresh = journal.start(Launch {
+            prompt: "boom.md".into(),
+            args: "{}".into(),
+            model: None,
+        });
+        let bad_trace = Arc::new(
+            TraceRecorder::open(
+                &TraceTarget::File(blocked_dir),
+                Redactor::default(),
+                TraceRunHeader {
+                    prompt: String::from("boom.md"),
+                    model_origin: None,
+                    offline: true,
+                    plugins: Vec::new(),
+                },
+                true,
+            )
+            .unwrap(),
+        );
+        bad_trace
+            .emit_plugin_loaded("std", "0.1.0", &PluginSource::Linked)
+            .unwrap();
+        bad_trace.emit_prompt_parsed("boom.md", "boom", 0).unwrap();
+        fresh.set_observer(bad_trace.clone());
+        fresh.on_admit({
+            let bad_trace = bad_trace.clone();
+            move |run, meta| bad_trace.activate(run, meta)
+        });
+        let post_admit_err = Harness::new(
+            fail_host,
+            fail_prompt,
+            fresh.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep)),
+        )
+        .run()
+        .await
+        .unwrap_err();
+        assert_eq!(post_admit_err.code, ErrorCode::RecorderFailed);
+        assert_eq!(
+            post_admit_err
+                .facts
+                .get(&ErrorFact::Reason)
+                .and_then(Value::as_str),
+            Some("trace_open")
+        );
+        let admitted_id = fresh.run_id().expect("admitted run id retained");
+        journal.abandon(admitted_id, "trace open failed").unwrap();
+        assert_eq!(
+            journal.run_info(admitted_id).unwrap().status,
+            RunStatus::Failed
+        );
     }
 }

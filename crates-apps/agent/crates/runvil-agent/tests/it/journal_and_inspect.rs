@@ -1359,10 +1359,11 @@ fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_change
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
     let journal = dir.join("contend.db");
+    let trace_path = dir.join("trace.jsonl");
     let ok_prompt = dir.join("ok.md");
     fs::write(
         &ok_prompt,
-        "---\nname: ok\ndescription: Quick offline prompt\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn 'parent-ok'\n```\n",
+        "---\nname: ok\ndescription: Quick offline prompt\nrunvil: 0\n---\n\n## Step1\n\n```lua\nstore.write('k', 'v1')\n```\n\n## Step2\n\n```lua\nreturn store.read('k')\n```\n",
     )
     .unwrap();
 
@@ -1374,6 +1375,9 @@ fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_change
         .output()
         .unwrap();
     assert_eq!(parent.status.code(), Some(0), "{parent:?}");
+
+    let sentinel = b"sentinel-trace-before-refusal\n";
+    fs::write(&trace_path, sentinel).unwrap();
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1394,7 +1398,8 @@ fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_change
         let setup = session.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
         let host = Host::builder(finder).build();
         let parsed_prompt = host.parse("park.md").unwrap();
-        let mut run_future = Box::pin(Harness::new(Arc::clone(&host), Arc::clone(&parsed_prompt), setup).run());
+        let mut run_future =
+            Box::pin(Harness::new(Arc::clone(&host), Arc::clone(&parsed_prompt), setup).run());
 
         tokio::select! {
             _ = &mut run_future => panic!("parked prompt should stay parked on tasks.receive()"),
@@ -1410,6 +1415,8 @@ fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_change
         let contended = bin()
             .args(["replay", "1", "--offline", "--journal"])
             .arg(&journal)
+            .arg("--trace")
+            .arg(&trace_path)
             .args([
                 "--no-user-plugins",
                 "--no-system-plugins",
@@ -1430,34 +1437,192 @@ fn contended_parent_replay_surfaces_in_use_without_adding_runs_or_masking_change
             "{contended_diag}"
         );
         assert_eq!(opened.runs().unwrap().len(), 2);
+        assert_eq!(fs::read(&trace_path).unwrap(), sentinel);
 
         drop(run_future);
 
         let stale = opened.fork(parked_id, ForkPoint::Record(0), None).unwrap();
         opened.abandon(parked_id, "settled elsewhere").unwrap();
-        let stale_setup = stale.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
-        let stale_err = Harness::new(host, parsed_prompt, stale_setup)
-            .run()
-            .await
-            .unwrap_err();
-        let stale_diag = Diagnostic::from_host_failure(&HostFailure::new(
-            HostError::Runtime {
-                error: Box::new(stale_err),
-                notes: Vec::new(),
-                extra_facts: Vec::new(),
-            },
-            Redactor::default(),
-            String::from("park.md"),
-            true,
-        ));
-        assert_eq!(stale_diag.code(), "recorder_failed");
-        assert!(
-            stale_diag.message().contains("changed after selection"),
-            "{}",
-            stale_diag.message()
-        );
-        assert_eq!(opened.runs().unwrap().len(), 2);
+        assert_changed_parent_keeps_recorder_failed_diagnostic(
+            &opened,
+            stale,
+            host,
+            parsed_prompt,
+        )
+        .await;
     });
+
+    assert_diverged_replay_writes_single_ordered_trace_header(dir, &journal, &trace_path);
+}
+
+async fn assert_changed_parent_keeps_recorder_failed_diagnostic(
+    opened: &Journal,
+    stale: runvil_harness_journal::Session,
+    host: Arc<Host>,
+    parsed_prompt: Arc<runvil_harness::Prompt>,
+) {
+    let stale_setup = stale.setup(Arc::new(OfflineBroker), Arc::new(tokio::time::sleep));
+    let stale_err = Harness::new(host, parsed_prompt, stale_setup)
+        .run()
+        .await
+        .unwrap_err();
+    let stale_diag = Diagnostic::from_host_failure(&HostFailure::new(
+        HostError::Runtime {
+            error: Box::new(stale_err),
+            notes: Vec::new(),
+            extra_facts: Vec::new(),
+        },
+        Redactor::default(),
+        String::from("park.md"),
+        true,
+    ));
+    assert_eq!(stale_diag.code(), "recorder_failed");
+    assert!(
+        stale_diag.message().contains("changed after selection"),
+        "{}",
+        stale_diag.message()
+    );
+    assert_eq!(opened.runs().unwrap().len(), 2);
+}
+
+fn assert_diverged_replay_writes_single_ordered_trace_header(
+    dir: &Path,
+    journal: &Path,
+    trace_path: &Path,
+) {
+    let diverged_prompt = dir.join("diverged.md");
+    fs::write(
+        &diverged_prompt,
+        "---\nname: ok\ndescription: Quick offline prompt\nrunvil: 0\n---\n\n## Step1\n\n```lua\nstore.write('k', 'v2-diverged')\n```\n\n## Step2\n\n```lua\nreturn store.read('k')\n```\n",
+    )
+    .unwrap();
+
+    let diverged = bin()
+        .args(["replay", "1"])
+        .arg(&diverged_prompt)
+        .args(["--until-after", "Step1", "--offline", "--journal"])
+        .arg(journal)
+        .arg("--trace")
+        .arg(trace_path)
+        .args([
+            "--no-user-plugins",
+            "--no-system-plugins",
+            "--error-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(diverged.status.code(), Some(1), "{diverged:?}");
+
+    let raw = fs::read_to_string(trace_path).unwrap();
+    let rows: Vec<Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (idx, row) in rows.iter().enumerate() {
+        assert_eq!(row["seq"], json!(idx + 1), "{raw}");
+    }
+    let plugin_count = rows
+        .iter()
+        .take_while(|row| row["kind"] == "plugin_loaded")
+        .count();
+    assert!(plugin_count > 0, "{raw}");
+    assert_eq!(rows[plugin_count]["kind"], json!("prompt_parsed"), "{raw}");
+    assert_eq!(rows[plugin_count + 1]["kind"], json!("run_start"), "{raw}");
+    assert_eq!(rows[plugin_count + 1]["run_id"], json!(3), "{raw}");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["kind"] == "prompt_parsed")
+            .count(),
+        1,
+        "{raw}"
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row["kind"] == "run_start").count(),
+        1,
+        "{raw}"
+    );
+    assert_eq!(rows.last().unwrap()["kind"], json!("run_end"), "{raw}");
+    assert_eq!(
+        rows.last().unwrap()["payload"]["status"],
+        json!("failed"),
+        "{raw}"
+    );
+    assert_post_admission_trace_open_failure(dir, journal);
+}
+
+fn assert_post_admission_trace_open_failure(dir: &Path, journal: &Path) {
+    // Post-admission trace open failure stops before live work and abandons
+    // the admitted SQLite run as Failed rather than Canceled.
+    let blocked_trace = dir.join("trace_dir");
+    fs::create_dir(&blocked_trace).unwrap();
+    let workdir = dir.join("work");
+    fs::create_dir(&workdir).unwrap();
+    let write_prompt = dir.join("write_guard.md");
+    fs::write(
+        &write_prompt,
+        "---\nname: guard\ndescription: Guard\nrunvil: 0\nuses: [std]\n---\n\n## Run\n\n```lua\ntools.call('std/write', { path = 'ran.txt', content = 'oops' })\nreturn 'done'\n```\n",
+    )
+    .unwrap();
+    let blocked_out = bin()
+        .arg(&write_prompt)
+        .args(["--offline", "--journal"])
+        .arg(journal)
+        .arg("--workdir")
+        .arg(&workdir)
+        .arg("--trace")
+        .arg(&blocked_trace)
+        .args([
+            "--no-user-plugins",
+            "--no-system-plugins",
+            "--error-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(blocked_out.status.code(), Some(1), "{blocked_out:?}");
+    let blocked_diag: Value = serde_json::from_slice(&blocked_out.stderr).unwrap();
+    assert_eq!(
+        blocked_diag["code"],
+        json!("trace.io_error"),
+        "{blocked_diag}"
+    );
+    assert!(!workdir.join("ran.txt").exists());
+    let opened = runvil_harness_journal::Journal::open_existing(journal)
+        .unwrap()
+        .unwrap();
+    let latest_id = opened.runs().unwrap().last().unwrap().id;
+    assert_eq!(
+        opened.run_info(latest_id).unwrap().status,
+        runvil_harness_journal::RunStatus::Failed
+    );
+    assert!(
+        opened
+            .manifest(latest_id)
+            .unwrap()
+            .is_none_or(|m| m.get("cancel").is_none())
+    );
+    drop(opened);
+
+    // Journaled `--trace -` (stderr) still emits `run_start` and `run_end`.
+    let stderr_out = bin()
+        .args(["replay", "1", "--offline", "--journal"])
+        .arg(journal)
+        .args(["--trace", "-", "--no-user-plugins", "--no-system-plugins"])
+        .output()
+        .unwrap();
+    assert!(stderr_out.status.success(), "{stderr_out:?}");
+    let stderr_rows: Vec<Value> = std::str::from_utf8(&stderr_out.stderr)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        stderr_rows.iter().any(|r| r["kind"] == "run_start"),
+        "{stderr_rows:?}"
+    );
+    assert_eq!(stderr_rows.last().unwrap()["kind"], json!("run_end"));
 }
 
 #[test]

@@ -30,6 +30,8 @@ pub struct Session {
     shared: Arc<Shared>,
 }
 
+type AdmitHook = Box<dyn FnOnce(RunId, &RunMeta) -> Result<(), Error> + Send>;
+
 // The recorder notifies this listener of terminal commits, including
 // failed comparisons. The Harness publishes the other notifications.
 struct SessionObserver(Arc<dyn RecordObserver>);
@@ -118,6 +120,15 @@ impl Session {
     /// execution prefer [`RunSetup::observe`].
     pub fn set_observer(&self, observer: Arc<dyn RecordObserver>) {
         self.shared.state().observer = Some(observer);
+    }
+
+    /// Install a fallible startup hook executed once inside `begin_run`
+    /// immediately after journal admission succeeds.
+    pub fn on_admit(
+        &self,
+        hook: impl FnOnce(RunId, &RunMeta) -> Result<(), Error> + Send + 'static,
+    ) {
+        self.shared.state().admit_hook = Some(Box::new(hook));
     }
 
     /// Returns the breakpoint that paused this run, if any.
@@ -247,6 +258,7 @@ impl Session {
                     breakpoint_hit: None,
                     live_records: 0,
                     observer: None,
+                    admit_hook: None,
                 }),
             }),
         }
@@ -432,6 +444,14 @@ impl Shared {
         let mut state = self.state();
         if !state.published || state.pending().is_some() {
             state.failed = true;
+        }
+    }
+
+    pub(crate) fn run_admit_hook(&self, run: RunId, meta: &RunMeta) -> Result<(), Error> {
+        let hook = self.state().admit_hook.take();
+        match hook {
+            Some(hook) => hook(run, meta),
+            None => Ok(()),
         }
     }
 
@@ -751,6 +771,7 @@ struct State {
     breakpoint_hit: Option<BreakpointHit>,
     live_records: usize,
     observer: Option<Arc<dyn RecordObserver>>,
+    admit_hook: Option<AdmitHook>,
 }
 
 impl State {
