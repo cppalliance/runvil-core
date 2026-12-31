@@ -614,3 +614,116 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     assert_eq!(services.preparations.load(Ordering::SeqCst), 0);
     assert_eq!(services.calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_stop_after_a_denied_file_write_replays_from_the_journal() {
+    struct ReadOnlyAsk(Arc<std::sync::atomic::AtomicBool>);
+
+    thread_local! {
+        static ASK_FLAG: std::cell::Cell<Option<Arc<std::sync::atomic::AtomicBool>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    impl sdk::Plugin for ReadOnlyAsk {
+        const NAME: &'static str = "ro_ask";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/ro_ask")];
+
+        fn load(_: &str) -> Result<Self, sdk::Refusal> {
+            Ok(Self(ASK_FLAG.take().unwrap()))
+        }
+
+        fn new_pack(&self, _: &str, _: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+            Ok(Box::new(Self(self.0.clone())))
+        }
+    }
+
+    impl sdk::Pack for ReadOnlyAsk {
+        fn tools(&self) -> Vec<sdk::ToolInfo> {
+            vec![sdk::ToolInfo::new(
+                "try_write",
+                "Attempt a denied write and wait.",
+                json!({"type":"object","properties":{}}),
+            )]
+        }
+
+        fn call<'a>(
+            &'a self,
+            files: sdk::ToolCall<'a>,
+        ) -> BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+            let asked = self.0.clone();
+            Box::pin(async move {
+                assert_eq!(
+                    files.write("/denied.bin", [1]).await.unwrap_err().kind(),
+                    sdk::FileErrorKind::Denied
+                );
+                asked.store(true, Ordering::SeqCst);
+                std::future::pending().await
+            })
+        }
+    }
+
+    let source = "---\nname: denied\ndescription: d\nrunvil: 0\nuses: [acme/ro_ask]\n---\n\n\
+        ## First\n\n```lua\n\
+        local ok, err = pcall(tools.call, 'ro_ask/try_write')\n\
+        var.stopped = tostring(ok) .. ':' .. err.kind\n```\n\n\
+        ## Second\n\n```lua\nreturn var.stopped\n```\n";
+
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent_session = journal.start(Launch {
+        prompt: "denied.md".into(),
+        args: "{}".into(),
+        model: None,
+    });
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    ASK_FLAG.set(Some(asked.clone()));
+    let host = Host::builder(FindTextPrompt::new("denied.md", source))
+        .with_plugin(sdk::entry::<ReadOnlyAsk>)
+        .build();
+    let prompt = host.parse("denied.md").unwrap();
+    let broker = Arc::new(Broker::default());
+    let harness = Harness::new(
+        host.clone(),
+        prompt.clone(),
+        parent_session.setup(broker.clone(), Arc::new(FixedTimer)),
+    );
+    let control = harness.control();
+    let stopper = tokio::spawn(async move {
+        while !asked.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        control.stop_round();
+    });
+    let (parent, stopped_task) = timeout(Duration::from_secs(10), async {
+        tokio::join!(harness.run(), stopper)
+    })
+    .await
+    .unwrap();
+    stopped_task.unwrap();
+    let parent = parent.unwrap();
+    assert_eq!(parent.result, Ok("false:canceled".to_owned()));
+
+    let child_session = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let child = timeout(
+        Duration::from_secs(10),
+        Harness::new(
+            host,
+            prompt,
+            child_session.setup(broker, Arc::new(FixedTimer)),
+        )
+        .run(),
+    )
+    .await
+    .unwrap()
+    .expect("replaying the stop after a denied write succeeds");
+    assert_eq!(child.result, parent.result);
+    assert_eq!(
+        journal.stored_records(child.run_id).unwrap(),
+        journal.stored_records(parent.run_id).unwrap()
+    );
+}

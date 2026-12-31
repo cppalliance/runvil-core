@@ -307,6 +307,144 @@ async fn a_wait_that_takes_no_file_request_keeps_the_check_its_stop_is_noted_at(
 }
 
 #[tokio::test]
+async fn a_denied_file_write_keeps_the_check_its_stop_and_cancel_are_noted_at() {
+    struct CapturesControls {
+        inner: MemoryRecorder,
+        controls: std::sync::Mutex<Vec<(ControlPoint, Control)>>,
+    }
+
+    impl RunRecorder for CapturesControls {
+        fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
+            self.inner.begin_run(meta)
+        }
+
+        fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+            self.inner.append(run, record)
+        }
+
+        fn record_control(
+            &self,
+            run: RunId,
+            point: ControlPoint,
+            control: &Control,
+        ) -> Result<(), Error> {
+            self.controls.lock().unwrap().push((point, control.clone()));
+            self.inner.record_control(run, point, control)
+        }
+
+        fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
+            self.inner.end_run(run, result)
+        }
+    }
+
+    let asked = Arc::new(AtomicBool::new(false));
+    let memory = Arc::new(MemoryRecorder::new());
+    let harness = launch(
+        asks_host(Asking::DeniedWrites(40), &asked),
+        ASKS_ONCE,
+        setup(memory.clone(), calls_ask_once()),
+    );
+    let first = run_beside(harness, |control| async move {
+        until("the call observed its denied writes", || {
+            asked.load(Ordering::SeqCst)
+        })
+        .await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        control.stop_round();
+    })
+    .await
+    .expect("the run is reported");
+    let recorded = memory.records(first.run_id);
+    let stops = memory.stops(first.run_id);
+    assert_eq!(
+        stops,
+        [StopAt {
+            after: first_dropped(&recorded).expect("the stop dropped the call"),
+            check: 1,
+            at: StopCheck::Waiting,
+            reached: 1,
+        }]
+    );
+
+    let again = Arc::new(MemoryRecorder::new());
+    let seed = memory.meta(FIRST_RUN).expect("the run began").seed;
+    let harness = launch(
+        asks_host(Asking::Never, &Arc::default()),
+        ASKS_ONCE,
+        setup(again.clone(), calls_ask_once())
+            .seed(seed)
+            .controls(crate::support::stop_controls(stops.clone())),
+    );
+    let second = run_beside(harness, |_control| async {})
+        .await
+        .expect("the run replays the stop");
+    assert_eq!(
+        (
+            second.result,
+            again.records(second.run_id),
+            again.stops(second.run_id)
+        ),
+        (first.result, recorded, stops)
+    );
+
+    let asked = Arc::new(AtomicBool::new(false));
+    let canceled = Arc::new(CapturesControls {
+        inner: MemoryRecorder::new(),
+        controls: std::sync::Mutex::new(Vec::new()),
+    });
+    let harness = launch(
+        asks_host(Asking::DeniedWrites(3), &asked),
+        ASKS_ONCE,
+        setup(canceled.clone(), calls_ask_once()),
+    );
+    let first_canceled = run_beside(harness, |control| async move {
+        until("the call observed its denied writes", || {
+            asked.load(Ordering::SeqCst)
+        })
+        .await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        control.cancel();
+    })
+    .await
+    .expect("the canceled run is reported");
+    assert_canceled(&first_canceled.result);
+    let saved_controls = canceled.controls.lock().unwrap().clone();
+    assert!(
+        matches!(
+            saved_controls.as_slice(),
+            [(
+                ControlPoint {
+                    check: 1,
+                    at: StopCheck::Waiting,
+                    ..
+                },
+                Control::Cancel
+            )]
+        ),
+        "unexpected controls: {saved_controls:?}"
+    );
+    let replay_canceled = Arc::new(MemoryRecorder::new());
+    let seed = canceled.inner.meta(FIRST_RUN).expect("the run began").seed;
+    let harness = launch(
+        asks_host(Asking::Never, &Arc::default()),
+        ASKS_ONCE,
+        setup(replay_canceled.clone(), calls_ask_once())
+            .seed(seed)
+            .controls(saved_controls),
+    );
+    let replayed = harness.run().await.expect("the canceled run replays");
+    assert_canceled(&replayed.result);
+    assert_eq!(
+        replay_canceled.records(replayed.run_id),
+        canceled.inner.records(first_canceled.run_id)
+    );
+}
+
+#[tokio::test]
 async fn a_stop_raised_as_a_call_asks_for_a_file_is_noted_at_the_wait_and_the_request_never_goes_out()
  {
     let control = Arc::new(OnceLock::new());
@@ -1193,6 +1331,7 @@ const ASKS_ONCE: &str = "---\nname: asks\ndescription: d\nrunvil: 0\n\
 enum Asking {
     Never,
     Once,
+    DeniedWrites(usize),
     AfterAStop(Arc<OnceLock<RunControl>>),
     Survives(Arc<Notify>),
     SurvivesAStop(Arc<OnceLock<RunControl>>),
@@ -1219,6 +1358,14 @@ impl Pack for Asks {
                 Asking::Never => {}
                 Asking::Once => {
                     let _ = cx.stat("/note.md").now_or_never();
+                }
+                Asking::DeniedWrites(count) => {
+                    for _ in 0..*count {
+                        assert_eq!(
+                            cx.write("/note.md", b"denied").await.unwrap_err().kind(),
+                            sdk::FileErrorKind::Denied
+                        );
+                    }
                 }
                 Asking::AfterAStop(control) => {
                     if let Some(control) = control.get() {

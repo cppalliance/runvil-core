@@ -42,6 +42,8 @@
 //! backend failure, appends the answer's record, resumes the run with
 //! the receipt of the outcome, and hands the whole outcome to the call's
 //! desk, which wakes the call. The tool call stays in flight throughout.
+//! When `Run::request_file` refuses the operation, the loop hands the
+//! refusal to the desk and stays in the current wait.
 //! When the loop sees a stop and no cancel as it takes a request, it
 //! leaves the request at the call's desk and acts on the stop instead.
 //! A request from a call that has landed or was aborted is dropped, and a
@@ -841,7 +843,6 @@ impl Driver<'_> {
                                 if let Some(desk) = self.flights.desk(call) {
                                     desk.deliver_ticket(ticket, Err(error));
                                 }
-                                return Ok(());
                             }
                         }
                     }
