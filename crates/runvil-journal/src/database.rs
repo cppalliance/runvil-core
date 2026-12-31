@@ -234,8 +234,24 @@ impl SqliteJournal {
         // SQLite normally checkpoints and deletes the WAL when its last
         // writable handle closes, even after a read-only schema query.
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        let initialized = schema(&*db.transaction()?, create)?;
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+        let initialized = match db
+            .transaction()
+            .map_err(Failure::from)
+            .and_then(|tx| schema(&tx, create))
+        {
+            Ok(initialized) => initialized,
+            Err(Failure(Error::Storage { source, .. }))
+                if name.is_some()
+                    && source
+                        .downcast_ref::<rusqlite::Error>()
+                        .and_then(rusqlite::Error::sqlite_error_code)
+                        == Some(rusqlite::ErrorCode::ReadOnly)
+                    && !db.is_readonly(rusqlite::MAIN_DB)? =>
+            {
+                return Err(Error::Busy(None).into());
+            }
+            Err(err) => return Err(err),
+        };
         if name.is_some() {
             let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
             db.execute_batch("PRAGMA synchronous=FULL")?;
@@ -246,7 +262,29 @@ impl SqliteJournal {
                 ))
                 .into());
             }
+            // An earlier read-only WAL inspector in this process leaves the
+            // shared index mapping read-only while `is_readonly` stays false.
+            // Probe write capability with `Duration::ZERO` so read-only WAL/SHM
+            // errors report `Error::Busy`, while plain `SQLITE_BUSY` means
+            // `sqlite3WalBeginWriteTransaction` passed the read-only check.
+            db.busy_timeout(Duration::ZERO)?;
+            let probe = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .and_then(Transaction::rollback);
+            db.busy_timeout(TIMEOUT)?;
+            match probe {
+                Ok(()) => {}
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::ReadOnly =>
+                {
+                    return Err(Error::Busy(None).into());
+                }
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.extended_code.get() == rusqlite::ffi::SQLITE_BUSY => {}
+                Err(err) => return Err(err.into()),
+            }
         }
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         if !initialized {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if !schema(&tx, true)? {

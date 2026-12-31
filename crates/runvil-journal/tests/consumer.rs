@@ -152,15 +152,29 @@ fn worker(file: &Path, stage: &str) -> Test<Command> {
     Ok(cmd)
 }
 
-fn kill_at(file: &Path, stage: &str) -> Test {
-    let mut process = worker(file, stage)?
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|err| io_err("spawn child for", stage, &err))?;
-    let stdout = process.stdout.take().ok_or("child pipe")?;
-    for line in BufReader::new(stdout).lines() {
-        let line = line.map_err(|err| io_err("read child output for", stage, &err))?;
-        if line.contains("READY") {
+struct ParkedChild(Option<process::Child>);
+
+impl ParkedChild {
+    fn spawn(file: &Path, stage: &str) -> Test<Self> {
+        let mut process = worker(file, stage)?
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|err| io_err("spawn child for", stage, &err))?;
+        let stdout = process.stdout.take().ok_or("child pipe")?;
+        for line in BufReader::new(stdout).lines() {
+            let line = line.map_err(|err| io_err("read child output for", stage, &err))?;
+            if line.contains("READY") {
+                return Ok(Self(Some(process)));
+            }
+        }
+        let status = process
+            .wait()
+            .map_err(|err| io_err("wait for child", stage, &err))?;
+        Err(format!("child stopped before {stage}: {status}").into())
+    }
+
+    fn kill(&mut self, stage: &str) -> Test {
+        if let Some(mut process) = self.0.take() {
             process
                 .kill()
                 .map_err(|err| io_err("kill child for", stage, &err))?;
@@ -168,13 +182,51 @@ fn kill_at(file: &Path, stage: &str) -> Test {
                 .wait()
                 .map_err(|err| io_err("wait for child", stage, &err))?;
             assert!(!status.success());
-            return Ok(());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ParkedChild {
+    fn drop(&mut self) {
+        if let Some(mut process) = self.0.take() {
+            let _ = process.kill();
+            let _ = process.wait();
         }
     }
-    let status = process
-        .wait()
-        .map_err(|err| io_err("wait for child", stage, &err))?;
-    Err(format!("child stopped before {stage}: {status}").into())
+}
+
+fn kill_at(file: &Path, stage: &str) -> Test {
+    ParkedChild::spawn(file, stage)?.kill(stage)
+}
+
+#[test]
+fn inspector_first_live_wal_never_yields_unwritable_journal() -> Test {
+    let file = Store::new("inspector-wal")?;
+    let mut child = ParkedChild::spawn(&file.0, "intent")?;
+    let mut inspector = Some(SqliteJournal::open_read_only(&file.0)?);
+    let writable = match SqliteJournal::open_existing(&file.0) {
+        Ok(writable) => writable,
+        Err(Error::Busy(None)) => {
+            assert!(matches!(
+                SqliteJournal::open_or_create(&file.0),
+                Err(Error::Busy(None))
+            ));
+            inspector.take();
+            SqliteJournal::open_existing(&file.0)?
+        }
+        Err(other) => return Err(format!("unexpected open error: {other}").into()),
+    };
+    let mut writer = writable.start("after inspector")?;
+    writer.commit(&runvil_journal::Batch {
+        state: Some("committed".into()),
+        ..runvil_journal::Batch::default()
+    })?;
+    let mut stream_writer = admit(&writable, "second")?;
+    stream_writer.commit(&StreamBatch::new("intent".parse()?, "after inspector"))?;
+    drop((stream_writer, writer, writable, inspector));
+    child.kill("intent")?;
+    Ok(())
 }
 
 #[test]

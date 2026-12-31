@@ -248,3 +248,63 @@ fn reject_invalid_page_bounds_and_deleted_cursor_anchor() -> Test {
     ));
     Ok(())
 }
+
+#[test]
+fn initialize_rejects_readonly_shm_mapping_before_returning_journal() -> Test {
+    let source = tempfile::tempdir().map_err(|e| format!("create source tempdir: {e}"))?;
+    let (origin_journal, mut origin_writer) = setup(&source)?;
+    origin_writer.commit(&StreamBatch::new("one".parse()?, "live wal frame"))?;
+    let dir = tempfile::tempdir().map_err(|e| format!("create target tempdir: {e}"))?;
+    let path = dir.path().join("journal.db");
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(
+            source.path().join(format!("journal.db{suffix}")),
+            dir.path().join(format!("journal.db{suffix}")),
+        )
+        .map_err(|e| format!("copy journal{suffix}: {e}"))?;
+    }
+    drop((origin_writer, origin_journal));
+    let inspector = SqliteJournal::open_read_only(&path)?;
+    assert!(inspector.runs()?.is_empty());
+    // Canonicalize and strip the Windows verbatim prefix so `winOpenSharedMemory`
+    // matches `reader_uri` even when `%TEMP%` contains 8.3 segments, matching
+    // inode-keyed sharing on Unix.
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("canonicalize journal: {e}"))?;
+    let name = canonical.to_str().ok_or("utf-8 path")?;
+    #[cfg(windows)]
+    let plain = name.strip_prefix(r"\\?\").unwrap_or(name);
+    #[cfg(not(windows))]
+    let plain = name;
+    let db = rusqlite::Connection::open_with_flags(
+        plain,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let result = super::operation(None, || {
+        SqliteJournal::initialize(db, Some(name.to_owned()), false)
+    });
+    assert!(
+        matches!(result, Err(Error::Busy(None))),
+        "expected Busy(None) on shared readonly_shm mapping, got {result:?}"
+    );
+    drop(inspector);
+    let writable = SqliteJournal::open_existing(&path)?;
+    let mut writer = writable.start("after inspector dropped")?;
+    writer.commit(&crate::Batch {
+        state: Some("ok".into()),
+        ..crate::Batch::default()
+    })?;
+    let blocker = rusqlite::Connection::open(&path)?;
+    blocker.execute_batch("BEGIN IMMEDIATE")?;
+    let started = std::time::Instant::now();
+    let concurrent = SqliteJournal::open_existing(&path)?;
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    blocker.execute_batch("ROLLBACK")?;
+    let mut writer = concurrent.start("after external writer")?;
+    writer.commit(&crate::Batch {
+        state: Some("ready".into()),
+        ..crate::Batch::default()
+    })?;
+    Ok(())
+}
