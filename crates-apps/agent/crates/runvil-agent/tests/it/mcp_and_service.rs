@@ -673,3 +673,177 @@ fn assert_modern_bridge(
         agent_host::operations().len()
     );
 }
+
+struct ChildGuard(Option<std::process::Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn http_get_loopback(port: u16, path: &str) -> (u16, String, Vec<u8>) {
+    use std::io::Read as _;
+    use std::net::TcpStream;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect loopback daemon");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("read timeout");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write GET");
+    stream.flush().expect("flush GET");
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read HTTP response");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP header separator");
+    let head = String::from_utf8(raw[..split].to_vec()).expect("UTF-8 headers");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("HTTP status code");
+    let content_type = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-type")
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default();
+    (status, content_type, raw[split + 4..].to_vec())
+}
+
+#[test]
+fn schema_subcommand_exports_offline_and_matches_live_serve_openapi() {
+    let temp = TempDir::new().unwrap();
+
+    // 1. Offline `runvil schema` prints valid OpenAPI 3.1 JSON to stdout.
+    let stdout_run = isolated_bin(temp.path()).arg("schema").output().unwrap();
+    assert_eq!(stdout_run.status.code(), Some(0), "{stdout_run:?}");
+    assert!(stdout_run.stderr.is_empty(), "{stdout_run:?}");
+    let doc: Value = serde_json::from_slice(&stdout_run.stdout).expect("stdout JSON");
+    assert_eq!(doc["openapi"], "3.1.0");
+    for path in ["/health", "/mcp", "/internal/shutdown", "/openapi.json"] {
+        assert!(doc["paths"][path].is_object(), "missing path {path}");
+    }
+    let tools = doc["x-runvil-mcp-tools"]
+        .as_array()
+        .expect("x-runvil-mcp-tools");
+    assert_eq!(tools.len(), agent_host::operations().len());
+    for expected in ["runvil_run", "runvil_check", "runvil_doc", "runvil_get_job"] {
+        assert!(
+            tools.iter().any(|t| t["name"] == expected),
+            "missing tool {expected}"
+        );
+    }
+
+    // 2. `runvil schema --out <FILE>` writes matching JSON, overwrites cleanly,
+    // and leaves no temporary files behind.
+    let out_dir = temp.path().join("schema-out");
+    fs::create_dir(&out_dir).unwrap();
+    let out_file = out_dir.join("openapi.json");
+    let file_run = isolated_bin(temp.path())
+        .args(["schema", "--out"])
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    assert_eq!(file_run.status.code(), Some(0), "{file_run:?}");
+    assert!(file_run.stdout.is_empty(), "{file_run:?}");
+    assert!(file_run.stderr.is_empty(), "{file_run:?}");
+    let written = fs::read(&out_file).expect("read written schema");
+    assert_eq!(written, stdout_run.stdout);
+    let parsed_file: Value = serde_json::from_slice(&written).expect("file JSON");
+    assert_eq!(parsed_file, doc);
+
+    fs::write(&out_file, b"{\"stale\":true}\n").unwrap();
+    let overwrite_run = isolated_bin(temp.path())
+        .args(["schema", "--out"])
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    assert_eq!(overwrite_run.status.code(), Some(0), "{overwrite_run:?}");
+    assert!(overwrite_run.stdout.is_empty(), "{overwrite_run:?}");
+    assert!(overwrite_run.stderr.is_empty(), "{overwrite_run:?}");
+    assert_eq!(
+        fs::read(&out_file).expect("read overwritten"),
+        stdout_run.stdout
+    );
+    let entries: Vec<String> = fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["openapi.json"]);
+
+    // 3. Invalid output path fails cleanly with exit code 1 and JSON diagnostic.
+    let bad_path = temp.path().join("missing-parent").join("openapi.json");
+    let failed = isolated_bin(temp.path())
+        .args(["schema", "--out"])
+        .arg(&bad_path)
+        .args(["--error-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    let diag: Value = serde_json::from_slice(&failed.stderr).expect("JSON diagnostic");
+    assert_eq!(diag["code"], "output.io_error");
+    assert!(diag["message"].is_string());
+    assert!(diag["fix"].is_string());
+
+    // 4. Live `runvil serve` returns value-identical JSON on GET /openapi.json.
+    assert_live_serve_openapi_matches(temp.path(), &doc);
+}
+
+fn assert_live_serve_openapi_matches(base: &Path, expected: &Value) {
+    let run_dir = base.join("run");
+    let mut serve_child = ChildGuard(Some(
+        isolated_bin(base)
+            .args(["serve", "--port", "0", "--no-keyring"])
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+
+    let daemon_file = run_dir.join("daemon.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let port = loop {
+        if let Ok(raw) = fs::read_to_string(&daemon_file)
+            && let Ok(info) = serde_json::from_str::<Value>(&raw)
+            && let Some(port) = info["port"].as_u64().and_then(|p| u16::try_from(p).ok())
+        {
+            break port;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for runvil serve daemon.json"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+
+    let (status, content_type, body) = http_get_loopback(port, "/openapi.json");
+    assert_eq!(status, 200);
+    assert_eq!(content_type, "application/json");
+    let live_doc: Value = serde_json::from_slice(&body).expect("live openapi JSON");
+    assert_eq!(&live_doc, expected);
+
+    let stop_out = isolated_bin(base)
+        .args(["service", "stop", "--json"])
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(stop_out.status.code(), Some(0), "{stop_out:?}");
+    let serve_exit = serve_child.0.take().unwrap().wait().unwrap();
+    assert!(serve_exit.success(), "{serve_exit:?}");
+}

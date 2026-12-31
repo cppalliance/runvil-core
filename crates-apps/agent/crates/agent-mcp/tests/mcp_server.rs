@@ -2223,3 +2223,112 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
     );
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn openapi_endpoint_serves_live_schema_enforces_dns_rebinding_and_matches_health() {
+    use std::collections::BTreeSet;
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: true,
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start");
+    let client = loopback_client();
+    let openapi_url = format!("{}/openapi.json", handle.base_url());
+
+    let resp = client.get(&openapi_url).send().await.expect("GET openapi");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    let live_doc: Value = resp.json().await.expect("openapi JSON");
+    assert_eq!(live_doc, agent_mcp::openapi_document());
+
+    // Live `x-runvil-mcp-tools` must match live MCP `tools/list` field-for-field.
+    let mcp_list = modern_rpc(&client, &handle, 1, "tools/list", json!({}), false).await;
+    let mcp_tools = mcp_list["tools"].as_array().expect("tools/list array");
+    let openapi_tools = live_doc["x-runvil-mcp-tools"]
+        .as_array()
+        .expect("x-runvil-mcp-tools array");
+    assert_eq!(openapi_tools.len(), mcp_tools.len());
+    for (openapi_tool, mcp_tool) in openapi_tools.iter().zip(mcp_tools) {
+        for field in [
+            "name",
+            "title",
+            "description",
+            "inputSchema",
+            "outputSchema",
+            "annotations",
+        ] {
+            assert_eq!(
+                openapi_tool[field], mcp_tool[field],
+                "{}: {field}",
+                mcp_tool["name"]
+            );
+        }
+    }
+
+    // Live GET /health must conform to components.schemas.HealthResponse.
+    let health: Value = client
+        .get(format!("{}/health", handle.base_url()))
+        .send()
+        .await
+        .expect("GET health")
+        .json()
+        .await
+        .expect("health JSON");
+    let health_schema = &live_doc["components"]["schemas"]["HealthResponse"];
+    let required: BTreeSet<&str> = health_schema["required"]
+        .as_array()
+        .expect("required array")
+        .iter()
+        .map(|k| k.as_str().expect("key"))
+        .collect();
+    let props = health_schema["properties"]
+        .as_object()
+        .expect("properties object");
+    let health_obj = health.as_object().expect("health object");
+    let actual_keys: BTreeSet<&str> = health_obj.keys().map(String::as_str).collect();
+    let prop_keys: BTreeSet<&str> = props.keys().map(String::as_str).collect();
+    assert_eq!(actual_keys, required);
+    assert_eq!(actual_keys, prop_keys);
+    for (key, prop) in props {
+        match prop["type"].as_str().expect("type") {
+            "string" => assert!(health_obj[key].is_string(), "{key}"),
+            "integer" => assert!(health_obj[key].is_u64(), "{key}"),
+            other => panic!("unexpected schema type {other} for {key}"),
+        }
+    }
+
+    // DNS-rebinding guards must reject non-loopback Origin and Host headers.
+    let bad_origin = client
+        .get(&openapi_url)
+        .header("origin", "https://evil.example.com")
+        .send()
+        .await
+        .expect("bad origin");
+    assert_eq!(bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let bad_host = client
+        .get(&openapi_url)
+        .header("host", "evil.example.com:8190")
+        .send()
+        .await
+        .expect("bad host");
+    assert_eq!(bad_host.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let post_not_found = client
+        .post(&openapi_url)
+        .send()
+        .await
+        .expect("POST openapi");
+    assert_eq!(post_not_found.status(), reqwest::StatusCode::NOT_FOUND);
+
+    handle.shutdown().await;
+}

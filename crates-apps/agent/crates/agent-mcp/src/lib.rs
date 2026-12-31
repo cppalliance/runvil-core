@@ -19,6 +19,7 @@ mod error;
 mod jobs;
 mod protocol;
 mod resources;
+mod schema;
 mod server;
 mod tools;
 
@@ -27,6 +28,7 @@ pub use crate::bridge::run_stdio_bridge;
 pub use crate::client::CallToolResult;
 pub use crate::client::call_daemon;
 pub use crate::error::McpError;
+pub use crate::schema::openapi_document;
 pub use crate::server::ServeOptions;
 pub use crate::server::ServerHandle;
 pub use crate::server::serve;

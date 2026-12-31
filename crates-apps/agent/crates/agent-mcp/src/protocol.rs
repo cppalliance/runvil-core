@@ -38,6 +38,10 @@ Pass prompt to apply edits. Repeat workdir to grant disk access. Follow the chil
 static TOOLS: LazyLock<Vec<Tool>> =
     LazyLock::new(|| operations().iter().map(result::definition).collect());
 
+pub(crate) fn tool_definitions() -> &'static [Tool] {
+    &TOOLS
+}
+
 #[derive(Clone)]
 pub(crate) struct Handler {
     ctx: ToolContext,

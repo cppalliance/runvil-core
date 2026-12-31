@@ -1,15 +1,166 @@
-//! CLI execution handlers for `runvil serve`, `runvil mcp`, and `runvil service`.
+//! CLI execution handlers for `runvil serve`, `runvil mcp`, `runvil service`,
+//! and `runvil schema`.
 
 use std::fmt::{self, Write as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_mcp::{BridgeOptions, McpError, ServeOptions, run_stdio_bridge, serve};
 use agent_service::{
     ServiceConfig, ServiceError, cursor_http_mcp_snippet, default_port, ensure_running,
     install_service, run_dir, service_status, stop_daemon, uninstall_service,
 };
+use runvil_types::ErrorCode;
 
-use crate::cli::{McpArgs, ServeArgs, ServiceAction, ServiceArgs};
+use crate::cli::{McpArgs, SchemaArgs, ServeArgs, ServiceAction, ServiceArgs};
 use crate::diagnostics::{Diagnostic, ExitKind};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn execute_schema(args: SchemaArgs) -> Result<Option<String>, Diagnostic> {
+    let mut rendered =
+        serde_json::to_string_pretty(&agent_mcp::openapi_document()).map_err(|error| {
+            Diagnostic::new(
+                ExitKind::Runtime,
+                "schema.serialize",
+                format!("cannot serialize OpenAPI document: {error}"),
+                ErrorCode::Internal.prose(),
+                "Rebuild `runvil` and retry `runvil schema`.",
+            )
+        })?;
+    rendered.push('\n');
+
+    let Some(path) = args.output else {
+        return Ok(Some(rendered));
+    };
+    write_file_atomic(&path, &rendered)?;
+    Ok(None)
+}
+
+fn write_file_atomic(path: &Path, content: &str) -> Result<(), Diagnostic> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (temp_path, mut file) = create_temp_file_in(parent).map_err(|error| {
+        output_diagnostic(
+            path,
+            "output_temp",
+            format!(
+                "cannot create temporary file in {}: {error}",
+                parent.display()
+            ),
+            format!(
+                "Verify that parent directory {} exists and is writable.",
+                parent.display()
+            ),
+        )
+    })?;
+
+    let write_result = (|| -> io::Result<()> {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    })();
+    drop(file);
+
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(output_diagnostic(
+            path,
+            "output_write",
+            format!("cannot write output file {}: {error}", path.display()),
+            format!(
+                "Verify disk space and write permissions for {}.",
+                path.display()
+            ),
+        ));
+    }
+
+    if let Err(error) = rename_replacing(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(output_diagnostic(
+            path,
+            "output_rename",
+            format!(
+                "cannot move temporary file into {}: {error}",
+                path.display()
+            ),
+            format!(
+                "Verify {} is not a directory and its parent directory is writable.",
+                path.display()
+            ),
+        ));
+    }
+
+    #[cfg(unix)]
+    if let Ok(folder) = File::open(parent) {
+        let _ = folder.sync_all();
+    }
+
+    Ok(())
+}
+
+fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut retries = 3;
+        loop {
+            match fs::rename(from, to) {
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied && retries > 0 => {
+                    retries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
+fn output_diagnostic(
+    path: &Path,
+    reason: &'static str,
+    message: String,
+    fix: String,
+) -> Diagnostic {
+    Diagnostic::new(
+        ExitKind::Runtime,
+        "output.io_error",
+        message,
+        ErrorCode::Io.prose(),
+        fix,
+    )
+    .with_fact(
+        "path",
+        serde_json::Value::from(path.to_string_lossy().into_owned()),
+    )
+    .with_fact("reason", serde_json::Value::from(reason))
+}
+
+fn create_temp_file_in(parent: &Path) -> io::Result<(PathBuf, File)> {
+    let pid = process::id();
+    for _ in 0..64 {
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".runvil-schema-{pid}-{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique temporary output file",
+    ))
+}
 
 pub(crate) async fn execute_serve(args: ServeArgs) -> Result<(), Diagnostic> {
     let options = ServeOptions {

@@ -26,7 +26,7 @@ use rmcp::transport::common::http_header::{
     EVENT_STREAM_MIME_TYPE, HEADER_MCP_PROTOCOL_VERSION, JSON_MIME_TYPE,
 };
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
-use serde_json::{Value, json};
+use serde_json::Value;
 use subtle::ConstantTimeEq as _;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -37,6 +37,10 @@ use self::sessions::Sessions;
 use crate::error::McpError;
 use crate::jobs::JobRegistry;
 use crate::protocol::Handler;
+use crate::schema::{
+    HttpRoute, ROUTE_HEALTH, ROUTE_INTERNAL_SHUTDOWN, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_OPENAPI,
+    health_payload, openapi_bytes, shutdown_payload,
+};
 use crate::tools::ToolContext;
 
 const MAX_POST_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -349,6 +353,16 @@ async fn run_accept_loop(
     }
 }
 
+pub(crate) fn match_route(method: &Method, path: &str) -> Option<HttpRoute> {
+    match (method, path) {
+        (&Method::GET, ROUTE_HEALTH) => Some(HttpRoute::Health),
+        (&Method::GET, ROUTE_OPENAPI) => Some(HttpRoute::OpenApi),
+        (_, ROUTE_MCP | ROUTE_MCP_SLASH) => Some(HttpRoute::Mcp),
+        (&Method::POST, ROUTE_INTERNAL_SHUTDOWN) => Some(HttpRoute::InternalShutdown),
+        _ => None,
+    }
+}
+
 async fn handle_http(
     mut req: Request<Incoming>,
     state: Arc<DaemonState>,
@@ -358,22 +372,30 @@ async fn handle_http(
     }
     state.touch();
 
-    match (req.method(), req.uri().path()) {
-        (&Method::GET, "/health") => Ok(handle_health(&state)),
-        (_, "/mcp" | "/mcp/") => {
+    match match_route(req.method(), req.uri().path()) {
+        Some(HttpRoute::Health) => Ok(handle_health(&state)),
+        Some(HttpRoute::OpenApi) => Ok(handle_openapi()),
+        Some(HttpRoute::Mcp) => {
             if req.method() == Method::POST {
                 accept_legacy_sse(req.headers_mut());
             }
             Ok(state.mcp.handle(req).await)
         }
-        (&Method::POST, "/internal/shutdown") => Ok(handle_internal_shutdown(
+        Some(HttpRoute::InternalShutdown) => Ok(handle_internal_shutdown(
             req.headers(),
             &state.daemon_token,
             &state.shutdown_tx,
             state.jobs.active_count() > 0,
         )),
-        _ => Ok(empty_response(StatusCode::NOT_FOUND)),
+        None => Ok(empty_response(StatusCode::NOT_FOUND)),
     }
+}
+
+fn handle_openapi() -> Response<RespBody> {
+    let mut resp = Response::new(Full::new(openapi_bytes()).boxed());
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MIME_TYPE));
+    resp
 }
 
 // Some legacy proxies advertise only SSE. The SDK requires both media types
@@ -395,17 +417,14 @@ fn accept_legacy_sse(headers: &mut HeaderMap) {
 }
 
 fn handle_health(state: &DaemonState) -> Response<RespBody> {
-    let payload = json!({
-        "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
-        "built_at": agent_host::BUILT_AT,
-        "build_id": state.build_id,
-        "pid": std::process::id(),
-        "active_jobs": state.jobs.active_count(),
-        "completed_jobs": state.jobs.completed_count(),
-        "uptime_secs": state.started_at.elapsed().as_secs(),
-        "protocol_version": ProtocolVersion::LATEST,
-    });
+    let payload = health_payload(
+        &state.build_id,
+        std::process::id(),
+        state.jobs.active_count(),
+        state.jobs.completed_count(),
+        state.started_at.elapsed().as_secs(),
+        &ProtocolVersion::LATEST,
+    );
     json_response(&payload)
 }
 
@@ -422,7 +441,7 @@ fn handle_internal_shutdown(
         return empty_response(StatusCode::CONFLICT);
     }
     let _ = shutdown.send(true);
-    json_response(&json!({ "status": "shutting_down" }))
+    json_response(&shutdown_payload())
 }
 
 fn valid_bearer(headers: &HeaderMap, expected: &str) -> bool {

@@ -34,6 +34,7 @@ pub(crate) enum ParseOutcome {
     Serve(Box<ServeArgs>),
     Mcp(Box<McpArgs>),
     Service(Box<ServiceArgs>),
+    Schema(SchemaArgs),
     Run {
         request: Box<RunRequest>,
         stdin_prompt: bool,
@@ -206,6 +207,27 @@ pub(crate) enum ServiceAction {
         about = "Force-stop all local servers and discovered bridges using this executable, interrupting jobs"
     )]
     Kill,
+}
+
+#[derive(Debug, PartialEq, Eq, Args)]
+pub(crate) struct SchemaArgs {
+    #[arg(
+        short = 'o',
+        long = "output",
+        visible_alias = "out",
+        value_name = "PATH",
+        value_parser = parse_non_empty_path,
+        help = "Write the OpenAPI 3.1 JSON document atomically to PATH (default: stdout)"
+    )]
+    pub(crate) output: Option<PathBuf>,
+    #[arg(
+        long = "error-format",
+        value_enum,
+        default_value_t = ErrorFormat::Text,
+        value_name = "FMT",
+        help = "Diagnostic format on stderr: text (default) or json"
+    )]
+    pub(crate) error_format: ErrorFormat,
 }
 
 #[derive(Debug, PartialEq, Eq, Args)]
@@ -950,6 +972,7 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Serve(serve) => Ok(ParseOutcome::Serve(serve)),
         RawCommand::Mcp(mcp) => Ok(ParseOutcome::Mcp(mcp)),
         RawCommand::Service(service) => Ok(ParseOutcome::Service(service)),
+        RawCommand::Schema(schema) => Ok(ParseOutcome::Schema(schema)),
         RawCommand::Login(login) => {
             let action = match login.provider.as_deref() {
                 Some(p) if p.eq_ignore_ascii_case("openrouter") => {
@@ -1139,6 +1162,8 @@ enum RawCommand {
         about = "Install, inspect, start, stop, or remove `runvil serve` as an OS user background service"
     )]
     Service(Box<ServiceArgs>),
+    #[command(about = "Export the OpenAPI 3.1 and MCP tool schema document offline as JSON")]
+    Schema(SchemaArgs),
 }
 
 enum RunPromptInput {
@@ -2581,6 +2606,56 @@ mod tests {
                     "{verb} {extra:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn parses_schema_subcommand_and_rejects_empty_output_path() {
+        assert_eq!(
+            parse(["schema"]).unwrap(),
+            ParseOutcome::Schema(SchemaArgs {
+                output: None,
+                error_format: ErrorFormat::Text,
+            })
+        );
+
+        for args in [
+            &["schema", "--out", "path.json"][..],
+            &["schema", "-o", "path.json"],
+            &["schema", "--output", "path.json"],
+            &["schema", "--out=path.json"],
+            &["schema", "--output=path.json"],
+        ] {
+            assert_eq!(
+                parse(args.iter().copied()).unwrap(),
+                ParseOutcome::Schema(SchemaArgs {
+                    output: Some(PathBuf::from("path.json")),
+                    error_format: ErrorFormat::Text,
+                }),
+                "{args:?}"
+            );
+        }
+
+        assert_eq!(
+            parse(["schema", "--out", "api.json", "--error-format", "json"]).unwrap(),
+            ParseOutcome::Schema(SchemaArgs {
+                output: Some(PathBuf::from("api.json")),
+                error_format: ErrorFormat::Json,
+            })
+        );
+
+        for bad in [
+            &["schema", "--out", ""][..],
+            &["schema", "--output", ""],
+            &["schema", "-o", ""],
+        ] {
+            let err = parse(bad.iter().copied().chain(["--error-format", "json"])).unwrap_err();
+            assert_eq!(err.error_format, ErrorFormat::Json, "{bad:?}");
+            assert_eq!(
+                err.into_diagnostic().exit_kind(),
+                ExitKind::UsageOrCheck,
+                "{bad:?}"
+            );
         }
     }
 }

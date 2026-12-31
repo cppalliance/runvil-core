@@ -49,6 +49,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let ParseOutcome::Schema(args) = outcome {
+        return finish_command(args.error_format, mcp_cmd::execute_schema(args));
+    }
+
     // `runvil serve` uses a multi-thread Tokio runtime so concurrent multi-hour
     // prompt jobs never block control-plane HTTP RPCs; `runvil mcp` and CLI
     // commands stay lean on a single-thread runtime.
@@ -77,7 +81,7 @@ fn main() -> ExitCode {
 
 async fn dispatch(outcome: ParseOutcome) -> ExitCode {
     match outcome {
-        ParseOutcome::Help(_) => ExitCode::SUCCESS,
+        ParseOutcome::Help(_) | ParseOutcome::Schema(_) => ExitCode::SUCCESS,
         ParseOutcome::Daemon(args) => daemon_cmd::execute(*args).await,
         ParseOutcome::Mcp(args) => {
             finish_server(args.error_format, mcp_cmd::execute_mcp(*args).await)

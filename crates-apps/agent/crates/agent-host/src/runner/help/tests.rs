@@ -374,3 +374,20 @@ fn inline_source_and_stdin_help_is_wired_across_agent_pages() {
     assert!(cli.contains("--input-file -"), "{cli}");
     assert!(cli.contains("reject `--source` and `-`"), "{cli}");
 }
+
+#[test]
+fn schema_and_openapi_help_keywords_resolve_and_document_routes() {
+    let (set, _) = PluginSet::builder().build();
+    let mcp_server = docs(&set, &["mcp-server"]);
+    assert_eq!(docs(&set, &["schema"]), mcp_server);
+    assert_eq!(docs(&set, &["openapi"]), mcp_server);
+    assert_eq!(docs(&set, &["openapi.json"]), mcp_server);
+    assert!(mcp_server.contains("GET /openapi.json"), "{mcp_server}");
+    assert!(
+        mcp_server.contains("runvil schema [--out PATH]"),
+        "{mcp_server}"
+    );
+    let cli = docs(&set, &["agent/cli"]);
+    assert!(cli.contains("runvil schema [--out PATH]"), "{cli}");
+    assert!(cli.contains("GET /openapi.json"), "{cli}");
+}

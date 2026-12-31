@@ -48,7 +48,7 @@ Replace `runvil_continue` with `runvil_replay` and `runvil_step` with `runvil_re
 
 ## Service management
 
-`runvil serve` listens on loopback (`/mcp`, `/health`). `runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Both accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
+`runvil serve` listens on loopback (`/mcp`, `/openapi.json`, `/health`). Use `GET /openapi.json` on a running daemon or `runvil schema [--out PATH]` offline to inspect the OpenAPI 3.1 routes and MCP tool schemas. `runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Both accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
 
 `runvil service install` accepts `--port`, `--search-rps`, `--max-concurrency` and `--no-keyring`. Use `runvil service status`, `start`, `stop` or `uninstall`. Service commands accept `--json`. Before restarting to pick up changed credentials, outbound servers or Plugins, finish outstanding jobs and save any results you need. A restart invalidates daemon handles.
 
