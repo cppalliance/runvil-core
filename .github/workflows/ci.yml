@@ -376,7 +376,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rev="$(grep -oE 'dylints", rev = "[0-9a-f]+"' Cargo.toml | grep -oE '[0-9a-f]{40}' || echo unknown)"
+          rev="$(awk '
+            /^\[\[?workspace\.metadata\.dylint(\.libraries)?\]\]?[ \t]*(#.*)?$/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && !/^[ \t]*#/ {
+              s = " " $0
+              if (s ~ /[^A-Za-z0-9_-]rev[ \t]*=[ \t]*"[0-9a-fA-F]+"/) {
+                sub(/^.*[^A-Za-z0-9_-]rev[ \t]*=[ \t]*"/, "", s)
+                sub(/".*/, "", s)
+                print s
+              }
+            }
+          ' Cargo.toml)"
+          if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "expected one 40-char dylint rev in [workspace.metadata.dylint] in Cargo.toml, found: '$rev'"
+            exit 1
+          fi
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Cache dylint tools, driver and lint library
