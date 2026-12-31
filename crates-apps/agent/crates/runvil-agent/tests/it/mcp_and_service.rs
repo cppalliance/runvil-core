@@ -1462,3 +1462,109 @@ fn mcp_catalog_without_live_daemon_fails_without_autostarting() {
     );
     assert!(!run_dir.join("daemon.json").exists());
 }
+
+#[test]
+fn bare_runvil_renders_read_only_onboarding_for_stopped_and_live_daemon() {
+    let temp = TempDir::new().unwrap();
+    let run_dir = temp.path().join("run");
+    let daemon_file = run_dir.join("daemon.json");
+
+    // Stopped daemon: read-only onboarding card with stdio snippet and setup commands.
+    let stopped_out = isolated_bin(temp.path())
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(stopped_out.status.code(), Some(0), "{stopped_out:?}");
+    assert!(
+        stopped_out.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&stopped_out.stderr)
+    );
+    let stopped_stdout = String::from_utf8(stopped_out.stdout).unwrap();
+    assert!(!stopped_stdout.is_empty());
+    for needle in [
+        "# Runvil ",
+        r#"{"mcpServers":{"runvil":{"command":"runvil","args":["mcp"]}}}"#,
+        "runvil service install",
+        "runvil --help-model",
+    ] {
+        assert!(
+            stopped_stdout.contains(needle),
+            "missing `{needle}` in stopped onboarding:\n{stopped_stdout}"
+        );
+    }
+    assert!(
+        !daemon_file.exists(),
+        "bare `runvil` must stay read-only and never create daemon.json"
+    );
+
+    // Live daemon with a public prompt catalog: exact ephemeral URL, catalog tools, no secret token.
+    let catalog_dir = temp.path().join("demo-prompts");
+    write_sample_catalog_workspace(&catalog_dir);
+    let mut serve_child = ChildGuard(Some(
+        isolated_bin(temp.path())
+            .args(["serve", "--port", "0", "--no-keyring", "--catalog"])
+            .arg(format!("demo={}", catalog_dir.display()))
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let (port, token) = loop {
+        if let Ok(raw) = fs::read_to_string(&daemon_file)
+            && let Ok(info) = serde_json::from_str::<Value>(&raw)
+            && let Some(port) = info["port"].as_u64().and_then(|p| u16::try_from(p).ok())
+            && let Some(token) = info["token"].as_str().filter(|t| !t.is_empty())
+        {
+            break (port, token.to_owned());
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for runvil serve daemon.json"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+
+    let live_out = isolated_bin(temp.path())
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(live_out.status.code(), Some(0), "{live_out:?}");
+    assert!(
+        live_out.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&live_out.stderr)
+    );
+    let live_stdout = String::from_utf8(live_out.stdout).unwrap();
+    let expected_http_mcp = format!("http://127.0.0.1:{port}/mcp");
+    let expected_catalog = format!("http://127.0.0.1:{port}/mcp/demo");
+    let expected_openapi = format!("GET http://127.0.0.1:{port}/openapi.json");
+    for needle in [
+        "# Runvil ",
+        expected_http_mcp.as_str(),
+        expected_catalog.as_str(),
+        "check_overload_lifetimes",
+        expected_openapi.as_str(),
+    ] {
+        assert!(
+            live_stdout.contains(needle),
+            "missing `{needle}` in live onboarding:\n{live_stdout}"
+        );
+    }
+    assert!(
+        !live_stdout.contains(&token),
+        "daemon bearer token leaked to stdout:\n{live_stdout}"
+    );
+
+    let stop_out = isolated_bin(temp.path())
+        .args(["service", "stop", "--json"])
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(stop_out.status.code(), Some(0), "{stop_out:?}");
+    let serve_exit = serve_child.0.take().unwrap().wait().unwrap();
+    assert!(serve_exit.success(), "{serve_exit:?}");
+}

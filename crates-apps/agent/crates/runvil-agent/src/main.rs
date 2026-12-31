@@ -15,6 +15,7 @@ mod daemon_cmd;
 mod diagnostics;
 mod inspect;
 mod mcp_cmd;
+mod onboarding;
 
 use std::env;
 use std::io::{self, Write};
@@ -85,6 +86,10 @@ fn main() -> ExitCode {
 
 async fn dispatch(outcome: ParseOutcome) -> ExitCode {
     match outcome {
+        ParseOutcome::Onboarding => {
+            let markdown = onboarding::render_live().await;
+            emit_stdout(&markdown, ErrorFormat::Text)
+        }
         ParseOutcome::Help(_) => ExitCode::SUCCESS,
         ParseOutcome::Schema(args) => {
             finish_command(args.error_format, mcp_cmd::execute_schema(args).await)

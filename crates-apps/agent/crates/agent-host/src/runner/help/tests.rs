@@ -462,3 +462,15 @@ fn catalog_and_publish_help_keywords_resolve_and_document_prompt_catalog_mcp() {
     assert!(cli.contains("--catalog <slug>=<dir>"), "{cli}");
     assert!(cli.contains("RUNVIL_CATALOG_TOKEN"), "{cli}");
 }
+
+#[test]
+fn bare_invocation_onboarding_guide_is_documented_in_cli_help() {
+    let (set, _) = PluginSet::builder().build();
+    let cli = docs(&set, &["agent/cli"]);
+    assert!(
+        cli.contains(
+            "`runvil` with no arguments prints a live, read-only connection and setup guide"
+        ),
+        "{cli}"
+    );
+}

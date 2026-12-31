@@ -25,6 +25,7 @@ pub(crate) use daemon::DaemonArgs;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ParseOutcome {
+    Onboarding,
     Help(String),
     HelpModel,
     Daemon(Box<DaemonArgs>),
@@ -944,6 +945,9 @@ where
     S: Into<String>,
 {
     let raw_args: Vec<String> = arguments.into_iter().map(Into::into).collect();
+    if raw_args.is_empty() {
+        return Ok(ParseOutcome::Onboarding);
+    }
     if raw_args.len() == 1 && raw_args[0] == "--help-model" {
         return Ok(ParseOutcome::HelpModel);
     }
@@ -3030,6 +3034,23 @@ mod tests {
                 ExitKind::UsageOrCheck,
                 "{bad_mcp:?}"
             );
+        }
+    }
+
+    #[test]
+    fn parses_zero_arguments_as_onboarding_and_preserves_missing_prompt_errors() {
+        assert_eq!(parse([] as [&str; 0]).unwrap(), ParseOutcome::Onboarding);
+
+        for args in [
+            &["run"][..],
+            &["--offline"][..],
+            &["--error-format", "json"][..],
+        ] {
+            let err = parse(args.iter().copied()).unwrap_err();
+            assert_eq!(err.message, "missing required prompt file", "{args:?}");
+            let diag = err.into_diagnostic();
+            assert_eq!(diag.exit_kind(), ExitKind::UsageOrCheck, "{args:?}");
+            assert_eq!(diag.message(), "missing required prompt file", "{args:?}");
         }
     }
 }

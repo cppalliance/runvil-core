@@ -22,7 +22,7 @@ To check syntax, includes, Plugins and supplied input **without execution**, use
 
 ### Find a command or topic
 
-`runvil doc` lists the installed topics. `runvil --help-model` adds a worked prompt. Combine topics with `runvil doc manual reference/models`. Request a Pack (`std` or `runvil/std`), one tool (`std/read`), an option (`until_before`) or a task (`debug`). Use `all` for the manual.
+`runvil` with no arguments prints a live, read-only connection and setup guide showing whether `runvil serve` is running and how to connect over MCP or HTTP. `runvil doc` lists the installed topics. `runvil --help-model` adds a worked prompt. Combine topics with `runvil doc manual reference/models`. Request a Pack (`std` or `runvil/std`), one tool (`std/read`), an option (`until_before`) or a task (`debug`). Use `all` for the manual.
 
 `runvil doc replay`, `runvil_doc({"topics":["runvil_replay"]})` and `runvil://docs/replay` show the same examples and daemon arguments on matching builds. `runvil daemon doc replay` queries the connected daemon. If a Pack owns a keyword, add `agent/` as in `agent/replay`. For local flags use `runvil help replay`. Check the local version and build time with `runvil --version` or `-V`.
 
