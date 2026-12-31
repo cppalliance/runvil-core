@@ -145,9 +145,10 @@ fn write_recovery(out: &mut String, view: &InspectReport, failure: &Value) {
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())
         .map_or_else(String::new, |path| format!(" --journal \"{path}\""));
-    if let Some(section) = failure["failing_section"]
-        .as_str()
-        .filter(|s| !s.is_empty())
+    if failure["replay_hint"].is_string()
+        && let Some(section) = failure["failing_section"]
+            .as_str()
+            .filter(|s| !s.is_empty())
         && let Some(task) = failure["failing_task"].as_str()
         && let Some(n) = failure["occurrence"].as_u64()
     {
