@@ -95,27 +95,10 @@ impl Shared {
     }
     pub(crate) fn diverged(&self, run: RunId, reason: String) -> Error {
         let error = make_recorder_error(reason);
-        let cleared = self.clear_cancel_metadata(run);
         if let Err(write) = self.finalize(run, &Err(error.clone()), None) {
             return write.with_cause(&error);
         }
-        if let Err(write) = cleared {
-            return write.with_cause(&error);
-        }
         error
-    }
-
-    pub(crate) fn clear_cancel_metadata(&self, run: RunId) -> Result<(), Error> {
-        let mut manifest = self.manifest.lock().unwrap_or_else(PoisonError::into_inner);
-        if manifest
-            .as_object_mut()
-            .and_then(|fields| fields.remove("cancel"))
-            .is_none()
-        {
-            return Ok(());
-        }
-        self.write(run, |writer| writer.set_metadata(&manifest))
-            .map_err(make_recorder_error)
     }
 
     fn finalize(
@@ -259,31 +242,22 @@ impl RunRecorder for JournalRecorder {
         if let Err(reason) = self.shared.ending(&result) {
             return Err(self.shared.diverged(run, reason));
         }
-        let cleared = if result
-            .as_ref()
-            .is_err_and(|error| error.code == runvil_types::ErrorCode::RecorderFailed)
-        {
-            self.shared.clear_cancel_metadata(run)
-        } else {
-            Ok(())
-        };
-        let finalized = self
-            .shared
-            .finalize(run, &result, self.shared.breakpoint_hit());
-        cleared?;
-        finalized
+        self.shared
+            .finalize(run, &result, self.shared.breakpoint_hit())
     }
 }
 
 impl JournalRecorder {
     fn record_cancel(&self, run: RunId, point: ControlPoint) -> Result<(), Error> {
         self.check_run(run)?;
-        let persist = self
-            .shared
-            .accept_cancel(point)
-            .map_err(|reason| self.shared.diverged(run, reason))?;
-        if !persist {
-            return Ok(());
+        if self.shared.has_post_publish_control() {
+            return Err(self.shared.diverged(
+                run,
+                format!(
+                    "replay diverged at record {}: unexpected cancellation before a recorded control",
+                    point.after
+                ),
+            ));
         }
         let mut manifest = self
             .shared

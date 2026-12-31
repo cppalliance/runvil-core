@@ -435,34 +435,9 @@ impl Shared {
         }
     }
 
-    pub(crate) fn accept_cancel(&self, point: ControlPoint) -> Result<bool, String> {
-        let mut state = self.state();
-        if let Some(divergence) = &state.divergence {
-            return Err(divergence.clone());
-        }
-        let pos = state.position();
-        if let Some((expected, Control::Cancel)) = state.controls.get(state.consumed)
-            && *expected == point
-            && point.after == pos
-        {
-            state.consumed += 1;
-            return Ok(true);
-        }
-        if !state.published {
-            // Defer pre-publish live-cancel mismatch to `observe` or `ending`
-            // without writing `cancel` metadata onto the unpublished child.
-            state.failed = true;
-            return Ok(false);
-        }
-        if state.controls.get(state.consumed).is_some() {
-            let divergence = format!(
-                "replay diverged at record {pos}: unexpected cancellation before a recorded control"
-            );
-            state.divergence = Some(divergence.clone());
-            state.failed = true;
-            return Err(divergence);
-        }
-        Ok(true)
+    pub(crate) fn has_post_publish_control(&self) -> bool {
+        let state = self.state();
+        state.published && state.pending().is_some()
     }
 
     pub(crate) fn checkpoint(&self) {
@@ -498,40 +473,34 @@ impl Shared {
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
-        // The driver detected a mismatch before the recorder could compare
-        // the next entry. Keep its diagnostic and seal the child as failed.
-        if result
-            .as_ref()
-            .is_err_and(|error| error.code == ErrorCode::RecorderFailed)
-        {
-            state.failed = true;
-            return Ok(());
-        }
         if state.published && state.matched() {
             return Ok(());
         }
         state.failed = true;
+        // The driver detected a mismatch before the recorder could compare
+        // the next entry. Keep its diagnostic and seal the unpublished child.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::RecorderFailed)
+        {
+            return Ok(());
+        }
         let ended = match result {
             Ok(_) => "a result".to_owned(),
             Err(error) => format!("the error: {}", error.located_message()),
         };
-        let pending = state
-            .pending_control()
-            .map_or_else(String::new, |(stop, kind)| {
-                format!(
-                    ", before its {kind} at check {} {} after record {}",
-                    stop.check,
-                    stop.at.as_str(),
-                    stop.after
-                )
-            });
-        let (replayed, total) = if state.published {
-            (self.replayed_prefix_len, self.replayed_prefix_len)
-        } else {
-            (state.cursor, state.old.len())
-        };
+        let pending = state.next_stop().map_or_else(String::new, |stop| {
+            format!(
+                ", before its stop at check {} {} after record {}",
+                stop.check,
+                stop.at.as_str(),
+                stop.after
+            )
+        });
         Err(format!(
-            "the run ended after replaying {replayed} of the journal's {total} records{pending}; it ended with {ended}",
+            "the run ended after replaying {} of the journal's {} records{pending}; it ended with {ended}",
+            state.cursor,
+            state.old.len()
         ))
     }
 
@@ -568,15 +537,17 @@ impl Shared {
         }
         state.rounds.observe(record, &mut detail);
         let pos = state.position();
-        if let Some((stop, kind)) = state
-            .pending_control()
-            .filter(|(stop, _)| stop.after <= pos)
-        {
+        if let Some(stop) = state.pending().filter(|stop| stop.after <= pos) {
             let divergence = format!(
-                "replay diverged at record {} of run {}: the run produced {} before its {kind} at check {} {} after record {}",
+                "replay diverged at record {} of run {}: the run produced {} before its {} at check {} {} after record {}",
                 pos,
                 state.run.unwrap_or_default(),
                 render(record),
+                if state.next_stop().is_some() {
+                    "stop"
+                } else {
+                    "catalog switch"
+                },
                 stop.check,
                 stop.at.as_str(),
                 stop.after
@@ -849,19 +820,10 @@ impl State {
         history_codec::matches_payload(current.kind, &current.payload, &saved.payload)
     }
 
-    fn pending_control(&self) -> Option<(ControlPoint, &'static str)> {
-        let (point, control) = self.controls.get(self.consumed)?;
-        let kind = match control {
-            Control::Stop(_) => "stop",
-            Control::Catalog(..) => "catalog switch",
-            Control::Refusal(_) | Control::Fail(_) => "handoff refusal",
-            Control::Cancel => "cancellation",
-        };
-        Some((*point, kind))
-    }
-
     fn pending(&self) -> Option<ControlPoint> {
-        self.controls.get(self.consumed).map(|(point, _)| *point)
+        self.controls
+            .get(self.consumed)
+            .and_then(|(point, c)| (!matches!(c, Control::Cancel)).then_some(*point))
     }
     fn next_stop(&self) -> Option<StopAt> {
         let (point, Control::Stop(reached)) = self.controls.get(self.consumed)? else {

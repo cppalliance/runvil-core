@@ -236,28 +236,6 @@ impl<'a> CommitLog<'a> {
     pub(super) fn remaining(&self) -> bool {
         !self.controls.is_empty()
     }
-    pub(super) fn control_ahead(&self, point: ControlPoint, run_ended: bool) -> bool {
-        let Some((next, control)) = self.controls.first() else {
-            return false;
-        };
-        if next.after != point.after {
-            return false;
-        }
-        match point.at {
-            StopCheck::BeforeStep => {
-                next.check > point.check
-                    || (next.check == point.check && next.at != StopCheck::BeforeStep)
-            }
-            StopCheck::Waiting => {
-                run_ended
-                    && (next.check > point.check
-                        || (next.check == point.check
-                            && next.at == StopCheck::BeforeStep
-                            && matches!(control, Control::Cancel)))
-            }
-            StopCheck::AfterStep => false,
-        }
-    }
     pub(crate) fn take_cancel(&mut self, p: ControlPoint) -> bool {
         if matches!(self.controls.first(),Some((next,Control::Cancel)) if *next==p) {
             self.controls = &self.controls[1..];

@@ -734,7 +734,6 @@ impl Driver<'_> {
         }
         if let Some(next) = self.log.next_stop()
             && next.after == waiting.after
-            && !self.run.is_ended()
             && !self.control.cancel.is_canceled()
         {
             return Err(differs(next, &place(waiting)));

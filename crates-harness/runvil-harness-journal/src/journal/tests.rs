@@ -390,8 +390,8 @@ fn an_interrupted_comparison_cannot_become_a_fresh_run() {
     assert_eq!(journal.unfinished().unwrap(), None);
 }
 
-#[tokio::test]
-async fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
+#[test]
+fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
     let journal = Journal::from_db(Db::memory());
     let stop = StopAt {
         after: 0,
@@ -399,120 +399,20 @@ async fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
         at: StopCheck::BeforeStep,
         reached: 0,
     };
-    let catalog = runvil_types::ModelCatalog::empty();
-    let selection = runvil_types::ModelSelection::default();
-    let prompt_src = "---\nname: entry\ndescription: Cancel boundary\nrunvil: 0\n---\n\n## Run\n\n```lua\nerror('must not run')\n```\n";
-    let host = runvil_harness::Host::builder(runvil_harness::harness::FindTextPrompt::new(
-        "entry.md",
-        prompt_src.to_owned(),
-    ))
-    .build();
-    let prompt = host.parse("entry.md").unwrap();
-    let template = Journal::from_db(Db::memory());
-    let seed_host = runvil_harness::Host::builder(runvil_harness::harness::FindTextPrompt::new(
-        "entry.md",
-        "---\nname: entry\ndescription: Seed\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn 'ok'\n```\n",
-    ))
-    .build();
-    let seed_prompt = seed_host.parse("entry.md").unwrap();
-    let seed_id = runvil_harness::Harness::new(
-        seed_host,
-        seed_prompt,
-        template
-            .start(launch())
-            .setup(Arc::new(OfflineBroker), Arc::new(NoTimer)),
-    )
-    .run()
-    .await
-    .unwrap()
-    .run_id;
-    let packs = template.manifest(seed_id).unwrap().unwrap()["packs"].clone();
-
     let mut saved = setup();
-    saved["sources"] = json!({"entry.md": prompt_src});
-    saved["packs"] = packs;
     saved["cancel"] = json!({
         "after":stop.after,"checks_done":stop.check,"at":stop.at.as_str()
     });
     let run = {
-        let mut writer = journal
-            .db
-            .begin_archive(
-                &launch(),
-                RunSeed::from_bytes([1; 32]),
-                Timestamp::from_unix_millis(10),
-                Origin::Root,
-                &saved,
-            )
-            .unwrap();
+        let mut writer = begin(&journal.db);
         writer.stop(stop).unwrap();
         saved.as_object_mut().unwrap().remove("sources");
-        writer.ready(&mut saved, &catalog, &selection).unwrap();
+        writer.set_metadata(&saved).unwrap();
         RunId::from_raw(writer.id())
     };
     let end = journal.prepare_fork(run, ForkPoint::PauseOrEnd).unwrap();
-    assert_eq!(end.selection.controls.len(), 1);
-    assert!(matches!(
-        end.selection.controls[0].1,
-        runvil_harness::harness::Control::Stop(0)
-    ));
-    assert_eq!(
-        end.selection.manifest.as_ref().unwrap()["cancel"],
-        saved["cancel"]
-    );
-    let child_session = end.session(None);
-    assert!(child_session.replaying());
-    let child = runvil_harness::Harness::new(
-        host.clone(),
-        prompt.clone(),
-        child_session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer)),
-    )
-    .run()
-    .await
-    .unwrap();
-    assert!(!child_session.replaying());
-    assert!(child.result.unwrap_err().is_canceled());
-    let child_records = journal.records(child.run_id).unwrap();
-    assert!(
-        !child_records
-            .iter()
-            .any(|r| r.payload["kind"] == "lua_chunk_started")
-    );
-    assert_eq!(journal.db.stops(child.run_id.get()).unwrap(), [stop]);
-    let grandchild = journal
-        .fork(child.run_id, ForkPoint::PauseOrEnd, None)
-        .unwrap();
-    let replay = runvil_harness::Harness::new(
-        host.clone(),
-        prompt.clone(),
-        grandchild.setup(Arc::new(OfflineBroker), Arc::new(NoTimer)),
-    )
-    .run()
-    .await
-    .unwrap();
-    assert!(replay.result.unwrap_err().is_canceled());
-    assert_eq!(journal.records(replay.run_id).unwrap(), child_records);
-
-    // Diverging before the cut-position control must not leave `manifest["cancel"]` behind.
-    let diverged_session = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap();
-    let mut skipped_controls = diverged_session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
-    skipped_controls.controls.clear();
-    let err = runvil_harness::Harness::new(host, prompt, skipped_controls)
-        .run()
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, runvil_types::ErrorCode::RecorderFailed);
-    let diverged_id = diverged_session.run_id().unwrap();
-    assert!(
-        journal
-            .manifest(diverged_id)
-            .unwrap()
-            .unwrap()
-            .get("cancel")
-            .is_none()
-    );
-    assert!(!diverged_session.replaying());
-
+    assert!(end.selection.controls.is_empty());
+    assert_eq!(end.selection.manifest.unwrap()["cancel"], saved["cancel"]);
     let fresh = journal.prepare_fork(run, ForkPoint::Record(0)).unwrap();
     assert!(fresh.selection.controls.is_empty());
     assert!(fresh.selection.manifest.unwrap().get("cancel").is_none());
