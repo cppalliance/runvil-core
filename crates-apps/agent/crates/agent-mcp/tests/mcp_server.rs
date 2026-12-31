@@ -22,6 +22,8 @@ use rmcp::model::TASKS_EXTENSION_ID;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "it/gateway.rs"]
+mod gateway;
 #[path = "it/replay.rs"]
 mod replay;
 

@@ -371,7 +371,7 @@ impl ModelsListResponse {
 }
 
 /// Structured JSON error envelope returned for non-2xx responses from
-/// `/runvil/v1/infer` and `/v1/models`.
+/// `/runvil/v1/infer`, `/runvil/v1/search`, and `/v1/models`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

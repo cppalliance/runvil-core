@@ -48,9 +48,21 @@ Replace `runvil_continue` with `runvil_replay` and `runvil_step` with `runvil_re
 
 ## Service management
 
-`runvil serve` listens on loopback (`/mcp`, `/openapi.json`, `/health`). Use `GET /openapi.json` on a running daemon or `runvil schema [--out PATH]` offline to inspect the OpenAPI 3.1 routes and MCP tool schemas. `runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Both accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
+`runvil serve` listens on one loopback port (`127.0.0.1:8190` by default) and serves both MCP and the local gateway API:
 
-`runvil service install` accepts `--port`, `--search-rps`, `--max-concurrency` and `--no-keyring`. Use `runvil service status`, `start`, `stop` or `uninstall`. Service commands accept `--json`. Before restarting to pick up changed credentials, outbound servers or Plugins, finish outstanding jobs and save any results you need. A restart invalidates daemon handles.
+- `POST /mcp`, `GET /mcp`, `DELETE /mcp`: Streamable HTTP MCP server.
+- `GET /v1/models`: standard model listing (`?provider=<id>&discover=true|false`) with Runvil capability descriptors and role selection.
+- `POST /runvil/v1/infer`: lossless Runvil inference RPC returning JSON (`stream: false`) or Server-Sent Events (`stream: true`).
+- `POST /runvil/v1/search`: rate-limited Brave web search sharing one per-key pacer across concurrent gateway requests.
+- `POST /runvil/v1/shutdown`: graceful daemon shutdown (`X-Runvil-If-Idle: 1` returns `409 Conflict` while MCP jobs or gateway calls are active).
+- `GET /openapi.json`: OpenAPI 3.1 document covering all HTTP routes, JSON Schemas, and embedded MCP tools (`runvil schema [--out PATH]` emits the same document offline).
+- `GET /health`: unauthenticated liveness, build fingerprint, and active-job count probe.
+
+`GET /v1/models`, `POST /runvil/v1/infer`, `POST /runvil/v1/search`, and `POST /runvil/v1/shutdown` require an `Authorization` header with the `Bearer` scheme using the `token` recorded in `~/.runvil/run/daemon.json`. Gateway HTTP routes (`/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`) read current credentials, custom endpoints, and role bindings on each request so edits saved via `runvil auth` or `runvil login` apply without restarting `runvil serve`. MCP prompt runs, installed Plugins, and outbound MCP servers keep the daemon's startup snapshot until restart.
+
+`runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Both `runvil serve` and `runvil mcp` accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
+
+`runvil service install` accepts `--port`, `--search-rps`, `--max-concurrency` and `--no-keyring`. Use `runvil service status`, `start`, `stop` or `uninstall`. Service commands accept `--json`. Before restarting to pick up changed MCP run credentials, outbound servers or Plugins, finish outstanding jobs and save any results you need. A restart invalidates daemon handles.
 
 ### Shutting down during development
 

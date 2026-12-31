@@ -62,6 +62,8 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "schema",
             "openapi",
             "openapi.json",
+            "gateway",
+            "infer",
         ],
     ),
     ("mcp-client", &["client", "mcp", "outbound", "mcp-servers"]),

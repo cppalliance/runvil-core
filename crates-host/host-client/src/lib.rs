@@ -96,7 +96,7 @@ pub use crate::gateway::{
 };
 pub use crate::pool::BrokerPool;
 pub use crate::search::{
-    DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFailure, SearchFreshness, SearchRequest,
-    SearchResult, SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
-    canonicalize_web_url, clean_web_url, provide_web_search,
+    DEFAULT_BRAVE_BASE_URL, ROUTE_SEARCH, RateLimit, SafeSearch, SearchFailure, SearchFreshness,
+    SearchRequest, SearchResult, SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient,
+    WebSearchResource, canonicalize_web_url, clean_web_url, provide_web_search,
 };

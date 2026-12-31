@@ -6,13 +6,22 @@ use agent_host::operations;
 use agent_service::DEFAULT_PORT;
 use bytes::Bytes;
 use rmcp::model::ProtocolVersion;
+use runvil_context::InferenceResponse;
+use runvil_host::client::{
+    GatewayErrorResponse, InferWireEvent, InferWireRequest, ModelsListResponse, SearchRequest,
+    SearchResults,
+};
+use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 pub(crate) const ROUTE_HEALTH: &str = "/health";
 pub(crate) const ROUTE_OPENAPI: &str = "/openapi.json";
 pub(crate) const ROUTE_MCP: &str = "/mcp";
 pub(crate) const ROUTE_MCP_SLASH: &str = "/mcp/";
-pub(crate) const ROUTE_INTERNAL_SHUTDOWN: &str = "/internal/shutdown";
+pub(crate) const ROUTE_MODELS: &str = runvil_host::client::ROUTE_MODELS;
+pub(crate) const ROUTE_INFER: &str = runvil_host::client::ROUTE_INFER;
+pub(crate) const ROUTE_SEARCH: &str = runvil_host::client::ROUTE_SEARCH;
+pub(crate) const ROUTE_SHUTDOWN: &str = agent_service::ROUTE_SHUTDOWN;
 
 const HEALTH_STATUS_OK: &str = "ok";
 const SHUTDOWN_STATUS: &str = "shutting_down";
@@ -23,7 +32,10 @@ pub(crate) enum HttpRoute {
     Health,
     OpenApi,
     Mcp,
-    InternalShutdown,
+    Models,
+    Infer,
+    Search,
+    Shutdown,
 }
 
 /// One canonical HTTP route and its supported lowercase OpenAPI method keys.
@@ -52,8 +64,23 @@ pub(crate) const HTTP_ROUTES: &[HttpRouteSpec] = &[
         methods: &["post", "get", "delete"],
     },
     HttpRouteSpec {
-        route: HttpRoute::InternalShutdown,
-        path: ROUTE_INTERNAL_SHUTDOWN,
+        route: HttpRoute::Models,
+        path: ROUTE_MODELS,
+        methods: &["get"],
+    },
+    HttpRouteSpec {
+        route: HttpRoute::Infer,
+        path: ROUTE_INFER,
+        methods: &["post"],
+    },
+    HttpRouteSpec {
+        route: HttpRoute::Search,
+        path: ROUTE_SEARCH,
+        methods: &["post"],
+    },
+    HttpRouteSpec {
+        route: HttpRoute::Shutdown,
+        path: ROUTE_SHUTDOWN,
         methods: &["post"],
     },
 ];
@@ -73,6 +100,7 @@ static OPENAPI_BYTES: LazyLock<Bytes> =
 /// let doc = agent_mcp::openapi_document();
 /// assert_eq!(doc["openapi"], "3.1.0");
 /// assert!(doc["paths"]["/openapi.json"]["get"].is_object());
+/// assert!(doc["paths"]["/runvil/v1/infer"]["post"].is_object());
 /// ```
 #[must_use]
 pub fn openapi_document() -> Value {
@@ -82,7 +110,7 @@ pub fn openapi_document() -> Value {
         "info": {
             "title": "Runvil Agent API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Loopback HTTP and Streamable HTTP MCP API served by `runvil serve`."
+            "description": "Loopback HTTP gateway and Streamable HTTP MCP API served by `runvil serve`."
         },
         "servers": [
             {
@@ -140,11 +168,28 @@ fn path_item(route: HttpRoute) -> Value {
         HttpRoute::Health => health_path_item(),
         HttpRoute::OpenApi => openapi_path_item(),
         HttpRoute::Mcp => mcp_path_item(),
-        HttpRoute::InternalShutdown => shutdown_path_item(),
+        HttpRoute::Models => models_path_item(),
+        HttpRoute::Infer => infer_path_item(),
+        HttpRoute::Search => search_path_item(),
+        HttpRoute::Shutdown => shutdown_path_item(),
     }
 }
 
 const LOOPBACK_FORBIDDEN_REF: &str = "#/components/responses/LoopbackForbidden";
+const GATEWAY_ERROR_REF: &str = "#/components/schemas/GatewayErrorResponse";
+
+fn gateway_error_content(description: &str) -> Value {
+    json!({
+        "description": description,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "$ref": GATEWAY_ERROR_REF
+                }
+            }
+        }
+    })
+}
 
 fn health_path_item() -> Value {
     json!({
@@ -329,10 +374,167 @@ fn mcp_header_parameters() -> Value {
     ])
 }
 
+fn models_path_item() -> Value {
+    json!({
+        "get": {
+            "operationId": "getModels",
+            "summary": "List configured and discovered models with Runvil capability metadata",
+            "security": [
+                {
+                    "bearerAuth": []
+                }
+            ],
+            "parameters": [
+                {
+                    "name": "provider",
+                    "in": "query",
+                    "required": false,
+                    "description": "Optional canonical provider or custom endpoint identifier filter.",
+                    "schema": {
+                        "type": "string"
+                    }
+                },
+                {
+                    "name": "discover",
+                    "in": "query",
+                    "required": false,
+                    "description": "When true (default), query configured providers over HTTP; when false, return local selection descriptors without network calls.",
+                    "schema": {
+                        "type": "boolean",
+                        "default": true
+                    }
+                }
+            ],
+            "responses": {
+                "200": {
+                    "description": "Standard model listing carrying Runvil descriptors and role selection.",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ModelsListResponse"
+                            }
+                        }
+                    }
+                },
+                "400": gateway_error_content("Invalid query parameter or unknown provider identifier."),
+                "401": gateway_error_content("Missing or invalid bearer token, or upstream credential rejected."),
+                "403": {
+                    "$ref": LOOPBACK_FORBIDDEN_REF
+                },
+                "429": gateway_error_content("Upstream provider rate limit or quota exhausted."),
+                "502": gateway_error_content("Upstream provider transport or protocol error."),
+                "503": gateway_error_content("Provider or credential store unavailable."),
+                "504": gateway_error_content("Upstream model discovery timed out.")
+            }
+        }
+    })
+}
+
+fn infer_path_item() -> Value {
+    json!({
+        "post": {
+            "operationId": "postInfer",
+            "summary": "Execute one lossless Runvil inference turn as JSON or Server-Sent Events",
+            "security": [
+                {
+                    "bearerAuth": []
+                }
+            ],
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/InferWireRequest"
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": {
+                    "description": "Non-streaming InferenceResponse JSON or SSE stream of InferWireEvent frames.",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/InferenceResponse"
+                            }
+                        },
+                        "text/event-stream": {
+                            "schema": {
+                                "type": "string",
+                                "description": "Server-Sent Events stream where each data frame encodes an InferWireEvent JSON object."
+                            },
+                            "x-runvil-event-schema": {
+                                "$ref": "#/components/schemas/InferWireEvent"
+                            }
+                        }
+                    }
+                },
+                "400": gateway_error_content("Malformed JSON payload, invalid request, or unknown endpoint."),
+                "401": gateway_error_content("Missing or invalid bearer token, or upstream credential rejected."),
+                "403": {
+                    "$ref": LOOPBACK_FORBIDDEN_REF
+                },
+                "413": gateway_error_content("Request body exceeded the 16 MiB limit."),
+                "429": gateway_error_content("Upstream provider rate limit or quota exhausted."),
+                "502": gateway_error_content("Upstream provider transport or protocol error."),
+                "503": gateway_error_content("Model route or credentials are not configured, or upstream is overloaded."),
+                "504": gateway_error_content("Upstream model inference timed out.")
+            }
+        }
+    })
+}
+
+fn search_path_item() -> Value {
+    json!({
+        "post": {
+            "operationId": "postSearch",
+            "summary": "Execute a rate-limited web search through the daemon's shared Brave pacer",
+            "security": [
+                {
+                    "bearerAuth": []
+                }
+            ],
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/SearchRequest"
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": {
+                    "description": "Cleaned web search results.",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SearchResults"
+                            }
+                        }
+                    }
+                },
+                "400": gateway_error_content("Malformed JSON payload or invalid search parameters."),
+                "401": gateway_error_content("Missing or invalid bearer token."),
+                "403": {
+                    "$ref": LOOPBACK_FORBIDDEN_REF
+                },
+                "413": gateway_error_content("Request body exceeded the 1 MiB limit."),
+                "429": gateway_error_content("Search backend rate limit exceeded."),
+                "502": gateway_error_content("Search backend transport or protocol error."),
+                "503": gateway_error_content("Web search credentials are not configured."),
+                "504": gateway_error_content("Search request timed out.")
+            }
+        }
+    })
+}
+
 fn shutdown_path_item() -> Value {
     json!({
         "post": {
-            "operationId": "postInternalShutdown",
+            "operationId": "postShutdown",
             "summary": "Request graceful daemon shutdown",
             "security": [
                 {
@@ -344,7 +546,7 @@ fn shutdown_path_item() -> Value {
                     "name": "X-Runvil-If-Idle",
                     "in": "header",
                     "required": false,
-                    "description": "When present, reject shutdown with 409 Conflict if any jobs are active.",
+                    "description": "When present, reject shutdown with 409 Conflict if any jobs or gateway calls are active.",
                     "schema": {
                         "type": "string"
                     }
@@ -368,7 +570,7 @@ fn shutdown_path_item() -> Value {
                     "$ref": LOOPBACK_FORBIDDEN_REF
                 },
                 "409": {
-                    "description": "Daemon has active jobs and X-Runvil-If-Idle was set."
+                    "description": "Daemon has active jobs or gateway calls and X-Runvil-If-Idle was set."
                 }
             }
         }
@@ -377,10 +579,7 @@ fn shutdown_path_item() -> Value {
 
 fn components_object() -> Value {
     json!({
-        "schemas": {
-            "HealthResponse": health_response_schema(),
-            "ShutdownResponse": shutdown_response_schema(),
-        },
+        "schemas": build_component_schemas(),
         "responses": {
             "LoopbackForbidden": {
                 "description": "Non-loopback Host or Origin header rejected by DNS-rebinding protection."
@@ -393,6 +592,62 @@ fn components_object() -> Value {
             }
         }
     })
+}
+
+fn build_component_schemas() -> Value {
+    let mut schemas = Map::new();
+    schemas.insert("HealthResponse".into(), health_response_schema());
+    schemas.insert("ShutdownResponse".into(), shutdown_response_schema());
+
+    register_schema::<InferWireRequest>(&mut schemas, "InferWireRequest");
+    register_schema::<InferenceResponse>(&mut schemas, "InferenceResponse");
+    register_schema::<InferWireEvent>(&mut schemas, "InferWireEvent");
+    register_schema::<ModelsListResponse>(&mut schemas, "ModelsListResponse");
+    register_schema::<GatewayErrorResponse>(&mut schemas, "GatewayErrorResponse");
+    register_schema::<SearchRequest>(&mut schemas, "SearchRequest");
+    register_schema::<SearchResults>(&mut schemas, "SearchResults");
+
+    Value::Object(schemas)
+}
+
+fn register_schema<T: schemars::JsonSchema>(schemas: &mut Map<String, Value>, name: &str) {
+    let mut settings = SchemaSettings::draft2020_12();
+    settings.meta_schema = None;
+    let generator = settings.into_generator();
+    let root = generator.into_root_schema_for::<T>();
+    let mut value = serde_json::to_value(root).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("$schema");
+        if let Some(Value::Object(defs)) = obj.remove("$defs") {
+            for (def_name, mut def_val) in defs {
+                rewrite_defs_refs(&mut def_val);
+                schemas.entry(def_name).or_insert(def_val);
+            }
+        }
+    }
+    rewrite_defs_refs(&mut value);
+    schemas.insert(name.into(), value);
+}
+
+fn rewrite_defs_refs(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(ref_str)) = map.get_mut("$ref")
+                && let Some(rest) = ref_str.strip_prefix("#/$defs/")
+            {
+                *ref_str = format!("#/components/schemas/{rest}");
+            }
+            for child in map.values_mut() {
+                rewrite_defs_refs(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_defs_refs(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn health_response_schema() -> Value {
@@ -517,6 +772,25 @@ mod tests {
         }
     }
 
+    fn collect_refs<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(ref_str)) = map.get("$ref") {
+                    out.push(ref_str.as_str());
+                }
+                for child in map.values() {
+                    collect_refs(child, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_refs(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn openapi_paths_match_server_route_table_exactly() {
         let doc = openapi_document();
@@ -580,7 +854,23 @@ mod tests {
             None
         );
         assert_eq!(
-            crate::server::match_route(&http::Method::GET, ROUTE_INTERNAL_SHUTDOWN),
+            crate::server::match_route(&http::Method::POST, ROUTE_MODELS),
+            None
+        );
+        assert_eq!(
+            crate::server::match_route(&http::Method::GET, ROUTE_INFER),
+            None
+        );
+        assert_eq!(
+            crate::server::match_route(&http::Method::GET, ROUTE_SEARCH),
+            None
+        );
+        assert_eq!(
+            crate::server::match_route(&http::Method::GET, ROUTE_SHUTDOWN),
+            None
+        );
+        assert_eq!(
+            crate::server::match_route(&http::Method::POST, "/internal/shutdown"),
             None
         );
     }
@@ -638,7 +928,7 @@ mod tests {
             "#/components/schemas/HealthResponse"
         );
         assert_eq!(
-            doc["paths"]["/internal/shutdown"]["post"]["responses"]["200"]["content"]["application/json"]
+            doc["paths"]["/runvil/v1/shutdown"]["post"]["responses"]["200"]["content"]["application/json"]
                 ["schema"]["$ref"],
             "#/components/schemas/ShutdownResponse"
         );
@@ -653,6 +943,18 @@ mod tests {
                     "{method} {path} must declare 403 LoopbackForbidden"
                 );
             }
+        }
+        for (path, method) in [
+            (ROUTE_MODELS, "get"),
+            (ROUTE_INFER, "post"),
+            (ROUTE_SEARCH, "post"),
+            (ROUTE_SHUTDOWN, "post"),
+        ] {
+            assert_eq!(
+                doc["paths"][path][method]["security"],
+                json!([{"bearerAuth": []}]),
+                "{method} {path} must require bearerAuth"
+            );
         }
         let mcp_headers: BTreeSet<&str> = doc["paths"]["/mcp"]["post"]["parameters"]
             .as_array()
@@ -673,12 +975,55 @@ mod tests {
             doc["components"]["securitySchemes"]["bearerAuth"],
             json!({"type": "http", "scheme": "bearer"})
         );
-        assert_eq!(
-            doc["paths"]["/internal/shutdown"]["post"]["security"],
-            json!([{"bearerAuth": []}])
-        );
 
         let parsed: Value = serde_json::from_slice(&openapi_bytes()).expect("cached bytes JSON");
         assert_eq!(parsed, doc);
+    }
+
+    #[test]
+    fn every_json_ref_in_openapi_document_resolves_cleanly() {
+        let doc = openapi_document();
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("components.schemas object");
+
+        for required in [
+            "HealthResponse",
+            "ShutdownResponse",
+            "InferWireRequest",
+            "InferenceResponse",
+            "InferWireEvent",
+            "ModelsListResponse",
+            "GatewayErrorResponse",
+            "SearchRequest",
+            "SearchResults",
+        ] {
+            assert!(
+                schemas.get(required).is_some_and(Value::is_object),
+                "missing schema `components.schemas.{required}`"
+            );
+        }
+
+        let mut refs = Vec::new();
+        collect_refs(&doc, &mut refs);
+        assert!(
+            !refs.is_empty(),
+            "expected $ref pointers in OpenAPI document"
+        );
+
+        for reference in refs {
+            assert!(
+                reference.starts_with("#/"),
+                "non-local $ref pointer `{reference}`"
+            );
+            assert!(
+                !reference.starts_with("#/$defs/"),
+                "unhoisted $defs pointer `{reference}`"
+            );
+            assert!(
+                doc.pointer(&reference[1..]).is_some(),
+                "dangling $ref pointer `{reference}`"
+            );
+        }
     }
 }

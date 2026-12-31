@@ -334,9 +334,11 @@ pub const fn runvil_host::vfs::Op::is_read_only(self) -> bool
 pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
 pub const runvil_host::client::ROUTE_INFER: &str
 pub const runvil_host::client::ROUTE_MODELS: &str
+pub const runvil_host::client::ROUTE_SEARCH: &str
 pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
 pub const runvil_host::daemon::DEFAULT_IDLE_TIMEOUT_SECS: u64
 pub const runvil_host::daemon::DEFAULT_PORT: u16
+pub const runvil_host::daemon::ROUTE_SHUTDOWN: &str
 pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
 pub const runvil_host::keys::VALID_ROLES: [&str; 5]
 pub enum runvil_host::client::Dialect

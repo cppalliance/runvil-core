@@ -1528,3 +1528,14 @@ fn provide_web_search_reads_live_settings_rejects_duplicates_and_redacts_keys() 
     assert!(!format!("{duplicate:?}").contains(KEY));
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 }
+
+#[cfg(feature = "schema")]
+#[test]
+fn search_wire_json_schemas_generate_cleanly() {
+    let req = serde_json::to_value(schemars::schema_for!(SearchRequest)).expect("request schema");
+    assert_eq!(req["title"], "SearchRequest");
+    assert_eq!(req["additionalProperties"], false);
+
+    let res = serde_json::to_value(schemars::schema_for!(SearchResults)).expect("results schema");
+    assert_eq!(res["title"], "SearchResults");
+}

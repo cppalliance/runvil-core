@@ -44,5 +44,6 @@ pub use crate::lifecycle::spawn_detached_daemon;
 pub use crate::lifecycle::stop_daemon;
 pub use crate::lifecycle::wait_for_daemon_ready;
 pub use crate::probe::HealthSnapshot;
+pub use crate::probe::ROUTE_SHUTDOWN;
 pub use crate::probe::probe_health;
 pub use crate::probe::request_shutdown;

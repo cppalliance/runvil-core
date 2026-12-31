@@ -1,6 +1,7 @@
 //! End-to-end prompt verification, recording, replay, and execution driver.
 
 mod broker;
+mod gateway;
 mod help;
 mod journal;
 mod live;
@@ -25,7 +26,7 @@ use runvil_harness::harness::{RecordObserver, RunId};
 use runvil_harness::vfs::{RealBackend, VfsRef};
 use runvil_harness::{Harness, Host, Prompt, RunReport, RunSetup};
 use runvil_harness_journal::{BreakpointHit, Journal, JournalError, Launch, Session, TokenTotals};
-use runvil_host::client::{Broker, BrokerPool};
+use runvil_host::client::{Broker, BrokerPool, WebSearchClient};
 use runvil_types::{Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
 use serde_json::Value;
 
@@ -87,6 +88,7 @@ pub struct SharedRuntime {
     continuation_error: Option<Error>,
     pool: BrokerPool,
     default_broker: Arc<tokio::sync::Mutex<Option<Arc<Broker>>>>,
+    search_client: Arc<Mutex<Option<WebSearchClient>>>,
     active_journals: Arc<Mutex<HashSet<PathBuf>>>,
 }
 

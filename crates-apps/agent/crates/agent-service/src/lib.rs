@@ -25,6 +25,7 @@ pub use crate::daemon::DaemonError;
 pub use crate::daemon::DaemonInfo;
 pub use crate::daemon::DaemonLock;
 pub use crate::daemon::HealthSnapshot;
+pub use crate::daemon::ROUTE_SHUTDOWN;
 pub use crate::daemon::ServiceConfig;
 pub use crate::daemon::current_build_id;
 pub use crate::daemon::default_port;

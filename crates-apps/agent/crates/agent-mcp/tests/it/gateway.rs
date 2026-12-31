@@ -1,0 +1,855 @@
+//! End-to-end integration tests for single-port `/v1/models`,
+//! `/runvil/v1/infer`, `/runvil/v1/search`, and `/runvil/v1/shutdown`:
+//! `GatewayBroker`, live credential reload, shared `BrokerPool` pacing with
+//! `/mcp`, shared per-key Brave Search RPS pacing, SSE cancellation on client
+//! disconnect, and idle-aware graceful shutdown.
+
+use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agent_auth::{CredentialStore, Dialect, parse_role};
+use agent_mcp::{ServeOptions, start_server};
+use runvil_context::{InferenceBroker as _, InferenceRequest};
+use runvil_host::client::{
+    GatewayBroker, GatewayConfig, GatewayErrorResponse, ROUTE_INFER, ROUTE_MODELS, ROUTE_SEARCH,
+    SearchRequest, SearchResults,
+};
+use runvil_host::daemon::ROUTE_SHUTDOWN;
+use runvil_types::{ErrorFact, ModelId, ModelRole, SecretString, StreamDelta, StreamEvent};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::{MockHttp, call_tool, http_ok, init_session, loopback_client, read_req};
+
+fn isolated(test: &str) -> bool {
+    if std::env::var_os("RUNVIL_TEST_GATEWAY_ISOLATED").is_some() {
+        return true;
+    }
+    let home = TempDir::new().expect("isolated home");
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", &format!("gateway::{test}")])
+        .env_clear()
+        .envs(
+            [
+                "PATH",
+                "SystemRoot",
+                "TEMP",
+                "TMP",
+                "TMPDIR",
+                "LD_LIBRARY_PATH",
+                "DYLD_FALLBACK_LIBRARY_PATH",
+            ]
+            .into_iter()
+            .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+        )
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("RUNVIL_TEST_GATEWAY_ISOLATED", "1")
+        .env("NO_PROXY", "*")
+        .output()
+        .expect("isolated gateway test");
+    assert!(child.status.success(), "{child:?}");
+    false
+}
+
+fn header_value<'a>(raw_req: &'a str, name: &str) -> Option<&'a str> {
+    let head = raw_req.split("\r\n\r\n").next().unwrap_or(raw_req);
+    head.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+fn openai_sse_body(chunks: &[&str], prompt_tokens: u64, completion_tokens: u64) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for chunk in chunks {
+        let payload = json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": chunk },
+                "finish_reason": null
+            }]
+        });
+        let _ = write!(out, "data: {payload}\n\n");
+    }
+    out.push_str(
+        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    );
+    let usage = json!({
+        "id": "chatcmpl-1",
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens
+        }
+    });
+    let _ = write!(out, "data: {usage}\n\n");
+    out.push_str("data: [DONE]\n\n");
+    out
+}
+
+#[tokio::test]
+async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_reload() {
+    const KEY_A: &str = "sk-gateway-initial-aaa";
+    const KEY_B: &str = "sk-gateway-rotated-bbb";
+    const KEY_C: &str = "sk-gateway-second-ccc";
+
+    if !isolated("gateway_broker_connect_streaming_non_streaming_and_live_credential_reload") {
+        return;
+    }
+
+    let seen_models = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+    let seen_chats = Arc::new(Mutex::new(Vec::<(String, Option<String>, String)>::new()));
+    let models_log = Arc::clone(&seen_models);
+    let chats_log = Arc::clone(&seen_chats);
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let first_line = raw.lines().next().unwrap_or("");
+        let auth = header_value(&raw, "authorization").map(str::to_owned);
+        if first_line.starts_with("GET /custom/v1/models ") {
+            models_log
+                .lock()
+                .expect("models lock")
+                .push(("/custom/v1/models".into(), auth));
+            let body = r#"{"data":[{"id":"alpha"}]}"#;
+            let _ = stream.write_all(&http_ok("application/json", body));
+        } else if first_line.starts_with("GET /custom2/v1/models ") {
+            models_log
+                .lock()
+                .expect("models lock")
+                .push(("/custom2/v1/models".into(), auth));
+            let body = r#"{"data":[{"id":"beta"}]}"#;
+            let _ = stream.write_all(&http_ok("application/json", body));
+        } else if first_line.starts_with("POST /custom/v1/chat/completions ")
+            || first_line.starts_with("POST /custom2/v1/chat/completions ")
+        {
+            let path = first_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_owned();
+            let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            let parsed: Value = serde_json::from_str(body).expect("chat body JSON");
+            let prompt = parsed["messages"][0]["content"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            chats_log
+                .lock()
+                .expect("chats lock")
+                .push((path, auth, prompt));
+            let sse = openai_sse_body(&["Hello ", "Gateway!"], 10, 5);
+            let _ = stream.write_all(&http_ok("text/event-stream", &sse));
+        } else {
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/custom/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some(KEY_A),
+        )
+        .expect("initial endpoint");
+    store
+        .set_role(
+            parse_role("default").expect("default"),
+            Some("mock-ep/alpha"),
+        )
+        .expect("default role");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let token = SecretString::new(handle.daemon_token()).expect("token");
+    let broker = GatewayBroker::connect(
+        GatewayConfig::from_url(&handle.base_url())
+            .expect("gateway url")
+            .with_token(token),
+    )
+    .await
+    .expect("GatewayBroker::connect");
+
+    let alpha_id = ModelId::new("mock-ep", "alpha").expect("alpha id");
+    assert!(
+        broker
+            .catalog()
+            .models()
+            .iter()
+            .any(|m| m.id() == &alpha_id)
+    );
+    assert_eq!(
+        broker.model_selection().selected_model,
+        Some(alpha_id.clone())
+    );
+
+    // Non-streaming inference via GatewayBroker.
+    let reply = broker
+        .infer(
+            InferenceRequest::prompt(alpha_id.clone(), "non-stream"),
+            None,
+        )
+        .await
+        .expect("non-streaming infer");
+    assert_eq!(reply.visible_text(), "Hello Gateway!");
+    assert_eq!(reply.usage().map(|u| u.prompt_tokens), Some(10));
+    assert_eq!(reply.usage().map(|u| u.completion_tokens), Some(5));
+
+    // Streaming inference via GatewayBroker delivers live preview events + terminal response.
+    let deltas = Arc::new(Mutex::new(Vec::<String>::new()));
+    let deltas_sink = Arc::clone(&deltas);
+    let stream_reply = broker
+        .infer(
+            InferenceRequest::prompt(alpha_id.clone(), "streaming"),
+            Some(Arc::new(move |ev| {
+                if let StreamEvent::BlockDelta {
+                    piece: StreamDelta::Text(chunk),
+                    ..
+                } = ev
+                {
+                    deltas_sink.lock().expect("deltas").push(chunk);
+                }
+            })),
+        )
+        .await
+        .expect("streaming infer");
+    assert_eq!(stream_reply.visible_text(), "Hello Gateway!");
+    assert_eq!(*deltas.lock().expect("deltas"), vec!["Hello ", "Gateway!"]);
+
+    // Live credential reload WITHOUT restarting runvil serve:
+    // rotate mock-ep key to KEY_B, add mock-ep2 with KEY_C, bind role `fast`.
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/custom/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some(KEY_B),
+        )
+        .expect("rotate key");
+    store
+        .upsert_custom_endpoint(
+            "mock-ep2",
+            "Mock Ep 2",
+            &format!("http://{}/custom2/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some(KEY_C),
+        )
+        .expect("add second endpoint");
+    store
+        .set_role(parse_role("fast").expect("fast"), Some("mock-ep2/beta"))
+        .expect("fast role");
+
+    // 1. Live filtered discovery picks up new endpoint immediately.
+    let ep2_models = broker
+        .fetch_models(Some("mock-ep2"), Some(true))
+        .await
+        .expect("fetch mock-ep2");
+    assert_eq!(ep2_models.data.len(), 1);
+    assert_eq!(ep2_models.data[0].id, "mock-ep2/beta");
+
+    // 2. discover=false returns updated roles and local descriptors with zero new /models calls.
+    let models_count_before = seen_models.lock().expect("models").len();
+    let offline_list = broker
+        .fetch_models(None, Some(false))
+        .await
+        .expect("discover=false");
+    assert_eq!(
+        seen_models.lock().expect("models").len(),
+        models_count_before
+    );
+    let (_, selection) = offline_list.into_parts().expect("valid list");
+    let beta_id = ModelId::new("mock-ep2", "beta").expect("beta id");
+    assert_eq!(selection.role_models.get(&ModelRole::Fast), Some(&beta_id));
+
+    // 3. Subsequent inference uses rotated KEY_B on mock-ep and KEY_C on mock-ep2.
+    let rotated = broker
+        .infer(InferenceRequest::prompt(alpha_id, "after-rotate"), None)
+        .await
+        .expect("infer after rotate");
+    assert_eq!(rotated.visible_text(), "Hello Gateway!");
+
+    let second = broker
+        .infer(InferenceRequest::prompt(beta_id, "second-ep"), None)
+        .await
+        .expect("infer second endpoint");
+    assert_eq!(second.visible_text(), "Hello Gateway!");
+
+    handle.shutdown().await;
+    llm_mock.stop();
+
+    let chats = seen_chats.lock().expect("chats");
+    assert_eq!(chats.len(), 4);
+    assert_eq!(
+        chats[0],
+        (
+            "/custom/v1/chat/completions".into(),
+            Some(format!("Bearer {KEY_A}")),
+            "non-stream".into()
+        )
+    );
+    assert_eq!(
+        chats[1],
+        (
+            "/custom/v1/chat/completions".into(),
+            Some(format!("Bearer {KEY_A}")),
+            "streaming".into()
+        )
+    );
+    assert_eq!(
+        chats[2],
+        (
+            "/custom/v1/chat/completions".into(),
+            Some(format!("Bearer {KEY_B}")),
+            "after-rotate".into()
+        )
+    );
+    assert_eq!(
+        chats[3],
+        (
+            "/custom2/v1/chat/completions".into(),
+            Some(format!("Bearer {KEY_C}")),
+            "second-ep".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn gateway_auth_dns_rebinding_validation_and_body_limits() {
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: true,
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+    let client = loopback_client();
+    let base = handle.base_url();
+    let token = handle.daemon_token().to_owned();
+
+    // Missing and invalid bearer token -> 401 across all 4 authenticated routes.
+    for auth in [None, Some("Bearer wrong-token")] {
+        let mut req = client.get(format!("{base}{ROUTE_MODELS}"));
+        if let Some(h) = auth {
+            req = req.header("authorization", h);
+        }
+        let resp = req.send().await.expect("models 401");
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let env: GatewayErrorResponse = resp.json().await.expect("gateway error json");
+        assert!(env.error.message.contains("bearer token"));
+        assert_eq!(
+            env.error.facts.get(&ErrorFact::HttpStatus),
+            Some(&json!(401))
+        );
+
+        for route in [ROUTE_INFER, ROUTE_SEARCH] {
+            let mut req = client.post(format!("{base}{route}")).json(&json!({}));
+            if let Some(h) = auth {
+                req = req.header("authorization", h);
+            }
+            let resp = req.send().await.expect("post 401");
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{route}");
+            let _: GatewayErrorResponse = resp.json().await.expect("gateway error json");
+        }
+
+        let mut shutdown_req = client.post(format!("{base}{ROUTE_SHUTDOWN}"));
+        if let Some(h) = auth {
+            shutdown_req = shutdown_req.header("authorization", h);
+        }
+        let resp = shutdown_req.send().await.expect("shutdown 401");
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    // DNS-rebinding guards -> 403 on non-loopback Origin or Host across all 4 routes.
+    for (method, route) in [
+        (reqwest::Method::GET, ROUTE_MODELS),
+        (reqwest::Method::POST, ROUTE_INFER),
+        (reqwest::Method::POST, ROUTE_SEARCH),
+        (reqwest::Method::POST, ROUTE_SHUTDOWN),
+    ] {
+        let bad_origin = client
+            .request(method.clone(), format!("{base}{route}"))
+            .bearer_auth(&token)
+            .header("origin", "https://evil.example.com")
+            .send()
+            .await
+            .expect("bad origin");
+        assert_eq!(
+            bad_origin.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{route}"
+        );
+
+        let bad_host = client
+            .request(method, format!("{base}{route}"))
+            .bearer_auth(&token)
+            .header("host", "evil.example.com:8190")
+            .send()
+            .await
+            .expect("bad host");
+        assert_eq!(bad_host.status(), reqwest::StatusCode::FORBIDDEN, "{route}");
+    }
+
+    // Invalid query parameters on /v1/models -> 400 + GatewayErrorResponse.
+    for query in ["discover=maybe", "provider=%20", "unexpected=1"] {
+        let resp = client
+            .get(format!("{base}{ROUTE_MODELS}?{query}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("bad models query");
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{query}");
+        let _: GatewayErrorResponse = resp.json().await.expect("gateway error json");
+    }
+
+    // Invalid JSON bodies on /runvil/v1/infer and /runvil/v1/search -> 400 + GatewayErrorResponse.
+    let bad_infer = client
+        .post(format!("{base}{ROUTE_INFER}"))
+        .bearer_auth(&token)
+        .json(&json!({"unknown_field": true}))
+        .send()
+        .await
+        .expect("bad infer");
+    assert_eq!(bad_infer.status(), reqwest::StatusCode::BAD_REQUEST);
+    let _: GatewayErrorResponse = bad_infer.json().await.expect("gateway error json");
+
+    let bad_search = client
+        .post(format!("{base}{ROUTE_SEARCH}"))
+        .bearer_auth(&token)
+        .json(&json!({"query": "   "}))
+        .send()
+        .await
+        .expect("bad search");
+    assert_eq!(bad_search.status(), reqwest::StatusCode::BAD_REQUEST);
+    let _: GatewayErrorResponse = bad_search.json().await.expect("gateway error json");
+
+    // Oversized /runvil/v1/search (> 1 MiB) -> 413 Payload Too Large + GatewayErrorResponse.
+    let oversized_search = client
+        .post(format!("{base}{ROUTE_SEARCH}"))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(format!(
+            "{{\"query\":\"{}\"}}",
+            "x".repeat(1024 * 1024 + 64)
+        ))
+        .send()
+        .await
+        .expect("oversized search");
+    assert_eq!(
+        oversized_search.status(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let _: GatewayErrorResponse = oversized_search.json().await.expect("gateway error json");
+
+    // Legacy /internal/shutdown is gone (404).
+    let legacy = client
+        .post(format!("{base}/internal/shutdown"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("legacy shutdown");
+    assert_eq!(legacy.status(), reqwest::StatusCode::NOT_FOUND);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_mcp_and_gateway_infer_share_port_and_broker_pool_pacer() {
+    if !isolated("concurrent_mcp_and_gateway_infer_share_port_and_broker_pool_pacer") {
+        return;
+    }
+
+    let first_429_at = Arc::new(Mutex::new(None::<Instant>));
+    let ok_arrivals = Arc::new(Mutex::new(Vec::<(Instant, String)>::new()));
+    let hit_count = Arc::new(AtomicUsize::new(0));
+    let first_429_srv = Arc::clone(&first_429_at);
+    let ok_srv = Arc::clone(&ok_arrivals);
+    let count_srv = Arc::clone(&hit_count);
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        let parsed: Value = serde_json::from_str(body).expect("chat json");
+        let prompt = parsed["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let n = count_srv.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            *first_429_srv.lock().expect("429 ts") = Some(Instant::now());
+            let body = r#"{"error":{"message":"rate limited"}}"#;
+            let resp = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        ok_srv.lock().expect("ok ts").push((Instant::now(), prompt));
+        let sse = openai_sse_body(&["SHARED_OK"], 8, 2);
+        let _ = stream.write_all(&http_ok("text/event-stream", &sse));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/custom/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some("sk-shared-pool-key"),
+        )
+        .expect("endpoint");
+    store
+        .set_role(parse_role("default").expect("default"), Some("mock-ep/pro"))
+        .expect("default");
+
+    let prompt_file = temp.path().join("shared.md");
+    std::fs::write(
+        &prompt_file,
+        "---\nname: shared\ndescription: Shared pool\nrunvil: 0\n---\n\n\
+         ## Ask\n\n```lua\nreturn models.infer(models.get('default'), 'from-mcp')\n```\n",
+    )
+    .expect("write prompt");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+    let broker = GatewayBroker::new(
+        GatewayConfig::from_url(&handle.base_url())
+            .expect("url")
+            .with_token(SecretString::new(handle.daemon_token()).expect("token")),
+    )
+    .expect("gateway broker");
+
+    let mcp_fut = call_tool(
+        &client,
+        &handle,
+        &sid,
+        10,
+        "runvil_run",
+        json!({ "prompt": prompt_file, "wait_seconds": 30 }),
+    );
+    let model_id = ModelId::new("mock-ep", "pro").expect("model id");
+    let gateway_fut = broker.infer(
+        InferenceRequest::prompt(model_id, "from-gateway"),
+        Some(Arc::new(|_| {})),
+    );
+
+    let (mcp_reply, gateway_reply) = tokio::join!(mcp_fut, gateway_fut);
+    assert_eq!(
+        mcp_reply["result"]["structuredContent"]["output"], "SHARED_OK",
+        "{mcp_reply}"
+    );
+    assert_eq!(
+        gateway_reply.expect("gateway infer").visible_text(),
+        "SHARED_OK"
+    );
+
+    handle.shutdown().await;
+    llm_mock.stop();
+
+    let t0 = first_429_at
+        .lock()
+        .expect("429 ts")
+        .expect("first request hit 429");
+    let arrivals = ok_arrivals.lock().expect("ok arrivals");
+    assert_eq!(
+        arrivals.len(),
+        2,
+        "expected both MCP and gateway calls to succeed"
+    );
+    for (at, prompt) in arrivals.iter() {
+        let elapsed = at.saturating_duration_since(t0);
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "expected shared BrokerPool Retry-After cooldown (>=800ms) for `{prompt}`, got {elapsed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn concurrent_gateway_search_shares_brave_rps_pacer_and_reloads_credentials() {
+    const KEY_1: &str = "BSA-gateway-search-111";
+    const KEY_2: &str = "BSA-gateway-search-222";
+
+    if !isolated("concurrent_gateway_search_shares_brave_rps_pacer_and_reloads_credentials") {
+        return;
+    }
+
+    let arrivals = Arc::new(Mutex::new(Vec::<(Instant, String)>::new()));
+    let arrivals_srv = Arc::clone(&arrivals);
+    let brave_mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let token = header_value(&raw, "x-subscription-token")
+            .unwrap_or("")
+            .to_owned();
+        arrivals_srv
+            .lock()
+            .expect("arrivals")
+            .push((Instant::now(), token));
+        let body = r#"{"web":{"results":[{"title":"Runvil Search","url":"https://example.com/search","description":"Cleaned snippet"}]}}"#;
+        let _ = stream.write_all(&http_ok("application/json", body));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store.set("brave", KEY_1).expect("brave key");
+    store
+        .set_base_url("brave", Some(&format!("http://{}", brave_mock.addr)))
+        .expect("brave url");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        search_rps: Some(5.0),
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let url = format!("{}{ROUTE_SEARCH}", handle.base_url());
+    let token = handle.daemon_token().to_owned();
+
+    let mut set = tokio::task::JoinSet::new();
+    for idx in 0..5 {
+        let c = client.clone();
+        let u = url.clone();
+        let t = token.clone();
+        set.spawn(async move {
+            let mut req = SearchRequest::new(format!("runvil query {idx}"));
+            req.count = Some(1);
+            let resp = c
+                .post(&u)
+                .bearer_auth(&t)
+                .json(&req)
+                .send()
+                .await
+                .expect("send search");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<SearchResults>().await.expect("search results")
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        let results = res.expect("join");
+        assert_eq!(results.results.len(), 1);
+        assert_eq!(results.results[0].title, "Runvil Search");
+    }
+
+    // Rotate Brave key in credentials_dir without restarting runvil serve.
+    store.set("brave", KEY_2).expect("rotate brave key");
+    let after_resp = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&SearchRequest::new("after reload"))
+        .send()
+        .await
+        .expect("search after reload");
+    assert_eq!(after_resp.status(), reqwest::StatusCode::OK);
+    let after_results: SearchResults = after_resp.json().await.expect("results");
+    assert_eq!(after_results.results.len(), 1);
+
+    handle.shutdown().await;
+    brave_mock.stop();
+
+    let log = arrivals.lock().expect("arrivals");
+    assert_eq!(log.len(), 6);
+    for (_, key) in &log[..5] {
+        assert_eq!(key, KEY_1);
+    }
+    assert_eq!(log[5].1, KEY_2);
+
+    let span = log[4].0.saturating_duration_since(log[0].0);
+    assert!(
+        span >= Duration::from_millis(700),
+        "expected shared 5 RPS Brave spacing (>=700ms across 5 calls), got {span:?}"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_enforces_if_idle_during_active_gateway_stream_cancels_on_drop_and_drains() {
+    if !isolated(
+        "shutdown_enforces_if_idle_during_active_gateway_stream_cancels_on_drop_and_drains",
+    ) {
+        return;
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_srv = Arc::clone(&entered);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        if read_req(&mut stream).is_none() {
+            return;
+        }
+        entered_srv.notify_one();
+        // Hold the upstream response open until released or timed out.
+        let _ = release_rx
+            .lock()
+            .expect("release lock")
+            .recv_timeout(Duration::from_secs(10));
+        let sse = openai_sse_body(&["LATE"], 2, 1);
+        let _ = stream.write_all(&http_ok("text/event-stream", &sse));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/custom/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some("sk-stream-cancel"),
+        )
+        .expect("endpoint");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let base = handle.base_url();
+    let token = handle.daemon_token().to_owned();
+
+    // Start a streaming /runvil/v1/infer request that blocks on the mock upstream.
+    let stream_resp = client
+        .post(format!("{base}{ROUTE_INFER}"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "model": {"server": "mock-ep", "name": "slow"},
+            "messages": [{"role": "user", "blocks": [{"type": "text", "text": "hold"}]}],
+            "stream": true
+        }))
+        .send()
+        .await
+        .expect("open SSE stream");
+    assert_eq!(stream_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        stream_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("upstream entered");
+
+    // /health must report active_jobs == 1 while the SSE stream is in flight.
+    let health: Value = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .expect("health")
+        .json()
+        .await
+        .expect("health json");
+    assert_eq!(health["active_jobs"], 1, "{health}");
+
+    // POST /runvil/v1/shutdown with X-Runvil-If-Idle must reject with 409 Conflict!
+    let conflict = client
+        .post(format!("{base}{ROUTE_SHUTDOWN}"))
+        .bearer_auth(&token)
+        .header("x-runvil-if-idle", "1")
+        .send()
+        .await
+        .expect("if-idle shutdown while busy");
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+
+    // Dropping the SSE client response must abort the in-flight inference task
+    // and release the active_gateway_calls guard even before the mock unblocks!
+    drop(stream_resp);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let health: Value = client
+                .get(format!("{base}/health"))
+                .send()
+                .await
+                .expect("health poll")
+                .json()
+                .await
+                .expect("health json");
+            if health["active_jobs"] == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("active_jobs must return to 0 after client drop");
+
+    // Now idle: POST /runvil/v1/shutdown with X-Runvil-If-Idle succeeds and drains cleanly.
+    let ok = client
+        .post(format!("{base}{ROUTE_SHUTDOWN}"))
+        .bearer_auth(&token)
+        .header("x-runvil-if-idle", "1")
+        .send()
+        .await
+        .expect("if-idle shutdown when idle");
+    assert_eq!(ok.status(), reqwest::StatusCode::OK);
+    let body: Value = ok.json().await.expect("shutdown json");
+    assert_eq!(body["status"], "shutting_down");
+
+    tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .expect("daemon drained cleanly");
+
+    let _ = release_tx.send(());
+    llm_mock.stop();
+}

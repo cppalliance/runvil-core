@@ -1,10 +1,14 @@
-//! Loopback HTTP daemon. Both MCP paths share one `rmcp` service and job registry.
+//! Loopback HTTP daemon sharing one port across `/mcp`, `/v1/models`,
+//! `/runvil/v1/infer`, `/runvil/v1/search`, `/runvil/v1/shutdown`,
+//! `/openapi.json`, and `/health`.
 
+mod gateway;
 mod sessions;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,8 +42,8 @@ use crate::error::McpError;
 use crate::jobs::JobRegistry;
 use crate::protocol::Handler;
 use crate::schema::{
-    HttpRoute, ROUTE_HEALTH, ROUTE_INTERNAL_SHUTDOWN, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_OPENAPI,
-    health_payload, openapi_bytes, shutdown_payload,
+    HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS, ROUTE_OPENAPI,
+    ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes, shutdown_payload,
 };
 use crate::tools::ToolContext;
 
@@ -116,7 +120,7 @@ impl ServerHandle {
         format!("http://127.0.0.1:{}/mcp", self.addr.port())
     }
 
-    /// Bearer token recorded in `daemon.json` for `/internal/shutdown`.
+    /// Bearer token recorded in `daemon.json` for authenticated daemon routes.
     #[must_use]
     pub fn daemon_token(&self) -> &str {
         &self.daemon_token
@@ -145,9 +149,11 @@ struct DaemonState {
     started_at: Instant,
     build_id: String,
     daemon_token: String,
+    runtime: SharedRuntime,
     mcp: StreamableHttpService<Handler, Sessions>,
     jobs: Arc<JobRegistry>,
-    last_request: Mutex<Instant>,
+    active_gateway_calls: Arc<AtomicU64>,
+    last_request: Arc<Mutex<Instant>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -160,7 +166,14 @@ impl DaemonState {
         *last = Instant::now();
     }
 
+    fn active_jobs(&self) -> u64 {
+        self.jobs.active_count() + self.active_gateway_calls.load(Ordering::Acquire)
+    }
+
     fn idle_secs(&self) -> u64 {
+        if self.active_gateway_calls.load(Ordering::Acquire) > 0 {
+            return 0;
+        }
         let last = self
             .last_request
             .lock()
@@ -219,6 +232,7 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
         default_max_concurrency: options.max_concurrency,
         credentials_dir: options.credentials_dir,
     };
+    let runtime = tools.runtime.clone();
     let jobs = Arc::clone(&tools.jobs);
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(true)
@@ -238,9 +252,11 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
         started_at: Instant::now(),
         build_id: build_id.clone(),
         daemon_token: daemon_token.clone(),
+        runtime,
         mcp,
         jobs,
-        last_request: Mutex::new(Instant::now()),
+        active_gateway_calls: Arc::new(AtomicU64::new(0)),
+        last_request: Arc::new(Mutex::new(Instant::now())),
         shutdown_tx: shutdown_tx.clone(),
     });
 
@@ -280,7 +296,7 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
 }
 
 /// Runs the loopback MCP HTTP daemon in the foreground until `Ctrl+C`,
-/// `POST /internal/shutdown`, or optional `--idle-timeout` elapses.
+/// `POST /runvil/v1/shutdown`, or optional `--idle-timeout` elapses.
 ///
 /// # Errors
 /// Returns [`McpError`] if binding or `daemon.json` publication fails.
@@ -358,7 +374,10 @@ pub(crate) fn match_route(method: &Method, path: &str) -> Option<HttpRoute> {
         (&Method::GET, ROUTE_HEALTH) => Some(HttpRoute::Health),
         (&Method::GET, ROUTE_OPENAPI) => Some(HttpRoute::OpenApi),
         (_, ROUTE_MCP | ROUTE_MCP_SLASH) => Some(HttpRoute::Mcp),
-        (&Method::POST, ROUTE_INTERNAL_SHUTDOWN) => Some(HttpRoute::InternalShutdown),
+        (&Method::GET, ROUTE_MODELS) => Some(HttpRoute::Models),
+        (&Method::POST, ROUTE_INFER) => Some(HttpRoute::Infer),
+        (&Method::POST, ROUTE_SEARCH) => Some(HttpRoute::Search),
+        (&Method::POST, ROUTE_SHUTDOWN) => Some(HttpRoute::Shutdown),
         _ => None,
     }
 }
@@ -381,11 +400,14 @@ async fn handle_http(
             }
             Ok(state.mcp.handle(req).await)
         }
-        Some(HttpRoute::InternalShutdown) => Ok(handle_internal_shutdown(
+        Some(HttpRoute::Models) => Ok(gateway::handle_models(req, &state).await),
+        Some(HttpRoute::Infer) => Ok(gateway::handle_infer(req, &state).await),
+        Some(HttpRoute::Search) => Ok(gateway::handle_search(req, &state).await),
+        Some(HttpRoute::Shutdown) => Ok(handle_shutdown(
             req.headers(),
             &state.daemon_token,
             &state.shutdown_tx,
-            state.jobs.active_count() > 0,
+            state.active_jobs() > 0,
         )),
         None => Ok(empty_response(StatusCode::NOT_FOUND)),
     }
@@ -420,7 +442,7 @@ fn handle_health(state: &DaemonState) -> Response<RespBody> {
     let payload = health_payload(
         &state.build_id,
         std::process::id(),
-        state.jobs.active_count(),
+        state.active_jobs(),
         state.jobs.completed_count(),
         state.started_at.elapsed().as_secs(),
         &ProtocolVersion::LATEST,
@@ -428,7 +450,7 @@ fn handle_health(state: &DaemonState) -> Response<RespBody> {
     json_response(&payload)
 }
 
-fn handle_internal_shutdown(
+fn handle_shutdown(
     headers: &HeaderMap,
     token: &str,
     shutdown: &watch::Sender<bool>,
@@ -536,11 +558,11 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture"));
         headers.insert("x-runvil-if-idle", HeaderValue::from_static("1"));
-        let reply = handle_internal_shutdown(&headers, "fixture", &tx, true);
+        let reply = handle_shutdown(&headers, "fixture", &tx, true);
         assert_eq!(reply.status(), StatusCode::CONFLICT);
         assert!(!*rx.borrow());
         headers.remove("x-runvil-if-idle");
-        let reply = handle_internal_shutdown(&headers, "fixture", &tx, true);
+        let reply = handle_shutdown(&headers, "fixture", &tx, true);
         assert_eq!(reply.status(), StatusCode::OK);
         assert!(*rx.borrow());
     }

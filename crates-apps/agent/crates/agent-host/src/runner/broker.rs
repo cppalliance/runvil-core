@@ -18,8 +18,8 @@ use url::Url;
 use crate::progress::RunCancel;
 use crate::redact::Redactor;
 
-const MODEL_RECEIVE_TIMEOUT: Duration = Duration::from_secs(300);
-const MODEL_MAX_RESPONSE_BYTES: NonZeroU64 = {
+pub(super) const MODEL_RECEIVE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(super) const MODEL_MAX_RESPONSE_BYTES: NonZeroU64 = {
     let Some(bytes) = NonZeroU64::new(16 * 1024 * 1024) else {
         panic!("16 MiB response cap is non-zero");
     };
@@ -355,7 +355,7 @@ pub(super) fn direct_parts(slug: &str) -> Option<(&str, &str)> {
     BrokerConfig::selector_parts(slug)
 }
 
-fn canonical_server(id: &str) -> &str {
+pub(super) fn canonical_server(id: &str) -> &str {
     runvil_host::keys::catalog()
         .iter()
         .find(|entry| {

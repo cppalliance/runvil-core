@@ -391,3 +391,27 @@ fn schema_and_openapi_help_keywords_resolve_and_document_routes() {
     assert!(cli.contains("runvil schema [--out PATH]"), "{cli}");
     assert!(cli.contains("GET /openapi.json"), "{cli}");
 }
+
+#[test]
+fn gateway_and_infer_help_keywords_resolve_and_document_single_port_routes() {
+    let (set, _) = PluginSet::builder().build();
+    let mcp_server = docs(&set, &["mcp-server"]);
+    assert_eq!(docs(&set, &["gateway"]), mcp_server);
+    assert_eq!(docs(&set, &["infer"]), mcp_server);
+    for route in [
+        "GET /v1/models",
+        "POST /runvil/v1/infer",
+        "POST /runvil/v1/search",
+        "POST /runvil/v1/shutdown",
+        "`Authorization`",
+        "`Bearer`",
+    ] {
+        assert!(
+            mcp_server.contains(route),
+            "missing `{route}` in {mcp_server}"
+        );
+    }
+    let cli = docs(&set, &["agent/cli"]);
+    assert!(cli.contains("/runvil/v1/infer"), "{cli}");
+    assert!(cli.contains("/runvil/v1/search"), "{cli}");
+}

@@ -14,6 +14,10 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const READ_CHUNK_BYTES: usize = 4096;
 
+/// Canonical loopback HTTP route path for authenticated graceful daemon
+/// shutdown.
+pub const ROUTE_SHUTDOWN: &str = "/runvil/v1/shutdown";
+
 /// JSON payload returned by the local daemon's `GET /health` endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthSnapshot {
@@ -74,7 +78,7 @@ async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, DaemonError> {
     serde_json::from_slice(&body).map_err(DaemonError::Json)
 }
 
-/// Sends `POST http://127.0.0.1:<port>/internal/shutdown` with a bearer token.
+/// Sends `POST http://127.0.0.1:<port>/runvil/v1/shutdown` with a bearer token.
 ///
 /// Returns `Ok(true)` if the daemon accepted the shutdown with a 2xx HTTP
 /// status, or `Ok(false)` if the port refused the connection.
@@ -114,7 +118,7 @@ pub(crate) async fn shutdown(
         .await
         .map_err(|_| {
             DaemonError::Timeout(format!(
-                "POST /internal/shutdown on 127.0.0.1:{port} timed out after {}ms",
+                "POST {ROUTE_SHUTDOWN} on 127.0.0.1:{port} timed out after {}ms",
                 timeout.as_millis()
             ))
         })?
@@ -138,7 +142,7 @@ async fn request_shutdown_inner(
         Shutdown::IfIdle => "X-Runvil-If-Idle: 1\r\n",
     };
     let request = format!(
-        "POST /internal/shutdown HTTP/1.1\r\n\
+        "POST {ROUTE_SHUTDOWN} HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Authorization: Bearer {token}\r\n\
          {condition}Content-Length: 0\r\n\
@@ -156,7 +160,7 @@ async fn request_shutdown_inner(
     }
     if !(200..300).contains(&status) {
         return Err(DaemonError::Protocol(format!(
-            "POST /internal/shutdown returned HTTP {status}"
+            "POST {ROUTE_SHUTDOWN} returned HTTP {status}"
         )));
     }
     Ok(true)
@@ -507,7 +511,7 @@ mod tests {
                 let mut req = [0_u8; 1024];
                 let n = sock.read(&mut req).await.expect("read req");
                 let text = std::str::from_utf8(&req[..n]).expect("utf8 req");
-                assert!(text.starts_with("POST /internal/shutdown HTTP/1.1\r\n"));
+                assert!(text.starts_with("POST /runvil/v1/shutdown HTTP/1.1\r\n"));
                 assert!(text.contains(&format!("Host: 127.0.0.1:{port}\r\n")));
                 let authorized = text.contains("Authorization: Bearer secret-tok\r\n");
                 assert_eq!(authorized, expected_ok, "{text}");

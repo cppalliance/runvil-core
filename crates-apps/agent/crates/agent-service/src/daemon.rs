@@ -9,6 +9,7 @@ pub use host_daemon::DaemonError;
 pub use host_daemon::DaemonInfo;
 pub use host_daemon::DaemonLock;
 pub use host_daemon::HealthSnapshot;
+pub use host_daemon::ROUTE_SHUTDOWN;
 pub use host_daemon::current_build_id;
 pub use host_daemon::default_port;
 pub use host_daemon::ensure_running;

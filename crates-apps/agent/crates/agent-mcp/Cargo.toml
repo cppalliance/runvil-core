@@ -21,10 +21,13 @@ hyper-util.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server", "transport-streamable-http-client-reqwest", "reqwest", "transport-io"] }
+runvil-context = { workspace = true, features = ["schema"] }
 runvil-harness.workspace = true
-runvil-host.workspace = true
+runvil-host = { workspace = true, features = ["schema"] }
 runvil-harness-journal.workspace = true
-runvil-types.workspace = true
+runvil-types = { workspace = true, features = ["schema"] }
+schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
@@ -32,6 +35,7 @@ thiserror.workspace = true
 time = { workspace = true, features = ["formatting"] }
 tokio.workspace = true
 tokio-util.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

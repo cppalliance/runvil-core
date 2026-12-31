@@ -734,9 +734,18 @@ fn schema_subcommand_exports_offline_and_matches_live_serve_openapi() {
     assert!(stdout_run.stderr.is_empty(), "{stdout_run:?}");
     let doc: Value = serde_json::from_slice(&stdout_run.stdout).expect("stdout JSON");
     assert_eq!(doc["openapi"], "3.1.0");
-    for path in ["/health", "/mcp", "/internal/shutdown", "/openapi.json"] {
+    for path in [
+        "/health",
+        "/mcp",
+        "/v1/models",
+        "/runvil/v1/infer",
+        "/runvil/v1/search",
+        "/runvil/v1/shutdown",
+        "/openapi.json",
+    ] {
         assert!(doc["paths"][path].is_object(), "missing path {path}");
     }
+    assert!(doc["paths"].get("/internal/shutdown").is_none());
     let tools = doc["x-runvil-mcp-tools"]
         .as_array()
         .expect("x-runvil-mcp-tools");

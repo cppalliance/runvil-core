@@ -21,6 +21,9 @@ use crate::retry::{
     MAX_RETRY_BODY_BYTES, extract_retry_delay, search_rate_limit_reason, search_retry_delay,
 };
 
+/// Canonical route path for rate-limited web search forwarding.
+pub const ROUTE_SEARCH: &str = "/runvil/v1/search";
+
 /// Maximum accepted `query` length in characters (Brave's documented cap).
 const MAX_QUERY_LEN: usize = 400;
 
@@ -123,6 +126,7 @@ impl RateLimit {
 
 /// Freshness window filter for [`SearchRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SearchFreshness {
     /// Past day (`"pd"`).
     #[serde(rename = "pd")]
@@ -153,6 +157,7 @@ impl SearchFreshness {
 
 /// SafeSearch filtering level for [`SearchRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SafeSearch {
     /// Filtering turned off (`"off"`).
@@ -177,6 +182,7 @@ impl SafeSearch {
 
 /// Validated web-search arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SearchRequest {
     /// The search query.
@@ -322,6 +328,7 @@ impl SearchRequest {
 
 /// Cleaned web-search results for the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SearchResults {
     /// Normalized query string.
     pub query: String,
@@ -331,6 +338,7 @@ pub struct SearchResults {
 
 /// One cleaned result entry inside [`SearchResults`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SearchResult {
     /// Result title (`""` when absent).
     #[serde(default)]

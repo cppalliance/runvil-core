@@ -800,7 +800,7 @@ mod tests {
                         health_json.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
-                } else if text.starts_with("POST /internal/shutdown ")
+                } else if text.starts_with("POST /runvil/v1/shutdown ")
                     && text.contains(&format!("Authorization: Bearer {token}\r\n"))
                 {
                     let _ = sock
@@ -903,7 +903,7 @@ mod tests {
                     let mut req = [0; 1024];
                     let n = sock.read(&mut req).await.expect("read");
                     let shutdown = matches!(status, 401 | 500);
-                    assert_eq!(req[..n].starts_with(b"POST /internal/shutdown "), shutdown);
+                    assert_eq!(req[..n].starts_with(b"POST /runvil/v1/shutdown "), shutdown);
                     let body = if status == 200 { health.as_str() } else { "" };
                     let resp = format!(
                         "HTTP/1.1 {status} test\r\nContent-Length: {}\r\n\r\n{body}",
@@ -960,7 +960,7 @@ mod tests {
                     let mut req = [0; 1024];
                     let n = sock.read(&mut req).await.expect("read");
                     let text = String::from_utf8_lossy(&req[..n]);
-                    assert!(text.starts_with("POST /internal/shutdown "));
+                    assert!(text.starts_with("POST /runvil/v1/shutdown "));
                     assert!(text.contains("X-Runvil-If-Idle: 1\r\n"));
                     let reply = format!("HTTP/1.1 {status} fixture\r\nContent-Length: 0\r\n\r\n");
                     sock.write_all(reply.as_bytes()).await.expect("write");

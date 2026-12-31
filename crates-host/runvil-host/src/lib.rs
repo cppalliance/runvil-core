@@ -102,6 +102,7 @@ pub mod client {
     pub use host_client::ModelsListResponse;
     pub use host_client::ROUTE_INFER;
     pub use host_client::ROUTE_MODELS;
+    pub use host_client::ROUTE_SEARCH;
     pub use host_client::RateLimit;
     pub use host_client::SafeSearch;
     pub use host_client::SearchFailure;
@@ -208,6 +209,7 @@ pub mod daemon {
     pub use host_daemon::DaemonInfo;
     pub use host_daemon::DaemonLock;
     pub use host_daemon::HealthSnapshot;
+    pub use host_daemon::ROUTE_SHUTDOWN;
     pub use host_daemon::current_build_id;
     pub use host_daemon::default_port;
     pub use host_daemon::ensure_running;
