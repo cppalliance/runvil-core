@@ -16,7 +16,7 @@ use clap::{Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
 use runvil_harness::harness::RunId;
 use runvil_harness_journal::{ForkPoint, StopCondition};
 use runvil_host::client::RateLimit;
-use runvil_types::ErrorCode;
+use runvil_types::{ErrorCode, SecretString};
 use serde_json::{Map, Value};
 
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
@@ -81,6 +81,20 @@ pub(crate) struct ServeArgs {
     )]
     pub(crate) no_keyring: bool,
     #[arg(
+        long = "catalog",
+        value_name = "SLUG=DIR",
+        value_parser = parse_catalog_mount_spec,
+        help = "Mount prompt directory DIR as a published MCP catalog at /mcp/<SLUG> (repeatable)"
+    )]
+    pub(crate) catalogs: Vec<(String, PathBuf)>,
+    #[arg(
+        long = "catalog-token",
+        value_name = "SLUG=TOKEN",
+        value_parser = parse_catalog_token_spec,
+        help = "Require scoped Bearer TOKEN on /mcp/<SLUG> (repeatable; SLUG must match a --catalog)"
+    )]
+    pub(crate) catalog_tokens: Vec<(String, SecretString)>,
+    #[arg(
         long = "error-format",
         value_enum,
         default_value_t = ErrorFormat::Text,
@@ -95,10 +109,35 @@ pub(crate) struct McpArgs {
     #[arg(
         long,
         value_name = "URL",
+        conflicts_with_all = ["catalog", "workspace", "no_daemon"],
         value_parser = parse_non_empty_string,
         help = "Connect directly to an existing MCP HTTP endpoint instead of daemon discovery"
     )]
     pub(crate) url: Option<String>,
+    #[arg(
+        long,
+        value_name = "SLUG",
+        conflicts_with_all = ["url", "workspace", "no_daemon"],
+        value_parser = parse_catalog_slug,
+        help = "Bridge stdio to the mounted prompt catalog `/mcp/<SLUG>` on `runvil serve`"
+    )]
+    pub(crate) catalog: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["url", "catalog", "token", "no_autostart"],
+        value_parser = parse_non_empty_path,
+        help = "Serve prompt directory DIR directly over stdio as a standalone prompt-catalog MCP server"
+    )]
+    pub(crate) workspace: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        conflicts_with = "workspace",
+        value_parser = parse_secret_token,
+        help = "Bearer token sent when bridging to a token-protected catalog (also RUNVIL_CATALOG_TOKEN)"
+    )]
+    pub(crate) token: Option<SecretString>,
     #[arg(
         long,
         value_name = "PORT",
@@ -107,9 +146,16 @@ pub(crate) struct McpArgs {
     pub(crate) port: Option<u16>,
     #[arg(
         long = "no-autostart",
+        conflicts_with_all = ["workspace", "no_daemon"],
         help = "Fail instead of auto-starting a detached `runvil serve` daemon"
     )]
     pub(crate) no_autostart: bool,
+    #[arg(
+        long = "no-daemon",
+        conflicts_with_all = ["url", "catalog", "no_autostart"],
+        help = "Run `--workspace` live inference in-process without contacting `runvil serve` (also RUNVIL_NO_DAEMON=1)"
+    )]
+    pub(crate) no_daemon: bool,
     #[arg(
         long = "idle-timeout",
         value_name = "SECONDS",
@@ -133,7 +179,7 @@ pub(crate) struct McpArgs {
     pub(crate) max_concurrency: Option<NonZeroUsize>,
     #[arg(
         long = "no-keyring",
-        help = "Skip OS keyring lookups when auto-starting `runvil serve`"
+        help = "Skip OS keyring lookups when auto-starting `runvil serve` or serving `--workspace`"
     )]
     pub(crate) no_keyring: bool,
     #[arg(
@@ -221,6 +267,13 @@ pub(crate) struct SchemaArgs {
         help = "Write the OpenAPI 3.1 JSON document atomically to PATH (default: stdout)"
     )]
     pub(crate) output: Option<PathBuf>,
+    #[arg(
+        long = "catalog",
+        value_name = "SLUG=DIR",
+        value_parser = parse_catalog_mount_spec,
+        help = "Include offline prompt-catalog `/mcp/<SLUG>` routes and tool schemas from DIR (repeatable)"
+    )]
+    pub(crate) catalogs: Vec<(String, PathBuf)>,
     #[arg(
         long = "error-format",
         value_enum,
@@ -852,6 +905,12 @@ enum CliValueError {
     NonPositiveRunId(i64),
     #[error("expected `ROLE=MODEL` (for example `strong=anthropic/claude-opus-4-6`), got {0:?}")]
     InvalidRoleSpec(String),
+    #[error("expected `SLUG=DIR` (for example `wg21=./wg21-prompts`), got {0:?}")]
+    InvalidCatalogSpec(String),
+    #[error("expected `SLUG=TOKEN` with a non-empty token")]
+    InvalidCatalogTokenSpec,
+    #[error("{0}")]
+    InvalidCatalogSlug(String),
 }
 
 pub(crate) const NO_DAEMON_ENV: &str = "RUNVIL_NO_DAEMON";
@@ -1001,10 +1060,10 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
             })
         }
         RawCommand::Models(models) => Ok(ParseOutcome::Models(models)),
-        RawCommand::Serve(serve) => Ok(ParseOutcome::Serve(serve)),
+        RawCommand::Serve(serve) => finish_serve(*serve),
         RawCommand::Mcp(mcp) => Ok(ParseOutcome::Mcp(mcp)),
         RawCommand::Service(service) => Ok(ParseOutcome::Service(service)),
-        RawCommand::Schema(schema) => Ok(ParseOutcome::Schema(schema)),
+        RawCommand::Schema(schema) => finish_schema(schema),
         RawCommand::Login(login) => {
             let action = match login.provider.as_deref() {
                 Some(p) if p.eq_ignore_ascii_case("openrouter") => {
@@ -1026,6 +1085,51 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
             })))
         }
     }
+}
+
+fn finish_serve(serve: ServeArgs) -> Result<ParseOutcome, CliError> {
+    let mut slugs = std::collections::BTreeSet::new();
+    for (slug, _) in &serve.catalogs {
+        if !slugs.insert(slug.as_str()) {
+            return Err(CliError {
+                message: format!("duplicate `--catalog` slug `{slug}`"),
+                fix: String::from("Specify each catalog slug at most once."),
+                error_format: serve.error_format,
+            });
+        }
+    }
+    let mut token_slugs = std::collections::BTreeSet::new();
+    for (slug, _) in &serve.catalog_tokens {
+        if !token_slugs.insert(slug.as_str()) {
+            return Err(CliError {
+                message: format!("duplicate `--catalog-token` slug `{slug}`"),
+                fix: String::from("Specify at most one `--catalog-token` per catalog slug."),
+                error_format: serve.error_format,
+            });
+        }
+        if !slugs.contains(slug.as_str()) {
+            return Err(CliError {
+                message: format!("`--catalog-token` slug `{slug}` has no matching `--catalog`"),
+                fix: format!("Pass `--catalog {slug}=<DIR>` alongside `--catalog-token`."),
+                error_format: serve.error_format,
+            });
+        }
+    }
+    Ok(ParseOutcome::Serve(Box::new(serve)))
+}
+
+fn finish_schema(schema: SchemaArgs) -> Result<ParseOutcome, CliError> {
+    let mut slugs = std::collections::BTreeSet::new();
+    for (slug, _) in &schema.catalogs {
+        if !slugs.insert(slug.as_str()) {
+            return Err(CliError {
+                message: format!("duplicate `--catalog` slug `{slug}`"),
+                fix: String::from("Specify each catalog slug at most once."),
+                error_format: schema.error_format,
+            });
+        }
+    }
+    Ok(ParseOutcome::Schema(schema))
 }
 
 fn finish_run(raw: RawRunArgs) -> Result<ParseOutcome, CliError> {
@@ -1760,6 +1864,42 @@ fn parse_role_spec(raw: &str) -> Result<(String, String), CliValueError> {
     Ok((role, model))
 }
 
+fn parse_catalog_slug(raw: &str) -> Result<String, CliValueError> {
+    agent_mcp::validate_catalog_slug(raw)
+        .map_err(|err| CliValueError::InvalidCatalogSlug(err.to_string()))?;
+    Ok(raw.to_owned())
+}
+
+fn parse_catalog_mount_spec(raw: &str) -> Result<(String, PathBuf), CliValueError> {
+    let Some((slug, dir)) = raw.split_once('=') else {
+        return Err(CliValueError::InvalidCatalogSpec(raw.to_owned()));
+    };
+    if dir.is_empty() {
+        return Err(CliValueError::InvalidCatalogSpec(raw.to_owned()));
+    }
+    let slug = parse_catalog_slug(slug)?;
+    Ok((slug, PathBuf::from(dir)))
+}
+
+fn parse_catalog_token_spec(raw: &str) -> Result<(String, SecretString), CliValueError> {
+    let Some((slug, token)) = raw.split_once('=') else {
+        return Err(CliValueError::InvalidCatalogTokenSpec);
+    };
+    let slug = parse_catalog_slug(slug)?;
+    if token.trim().is_empty() || token.chars().any(char::is_control) {
+        return Err(CliValueError::InvalidCatalogTokenSpec);
+    }
+    let secret = SecretString::new(token).map_err(|_| CliValueError::InvalidCatalogTokenSpec)?;
+    Ok((slug, secret))
+}
+
+fn parse_secret_token(raw: &str) -> Result<SecretString, CliValueError> {
+    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+        return Err(CliValueError::EmptyValue);
+    }
+    SecretString::new(raw).map_err(|_| CliValueError::EmptyValue)
+}
+
 fn role_bindings(roles: Vec<(String, String)>) -> Result<BTreeMap<String, String>, String> {
     let mut values = Map::new();
     for (role, target) in roles {
@@ -2396,6 +2536,8 @@ mod tests {
                 search_rps: Some(2.5),
                 max_concurrency: NonZeroUsize::new(20),
                 no_keyring: true,
+                catalogs: Vec::new(),
+                catalog_tokens: Vec::new(),
                 error_format: ErrorFormat::Text,
             }))
         );
@@ -2411,8 +2553,12 @@ mod tests {
             mcp,
             ParseOutcome::Mcp(Box::new(McpArgs {
                 url: Some(String::from("http://127.0.0.1:8190/mcp")),
+                catalog: None,
+                workspace: None,
+                token: None,
                 port: None,
                 no_autostart: true,
+                no_daemon: false,
                 idle_timeout: None,
                 search_rps: None,
                 max_concurrency: None,
@@ -2657,6 +2803,7 @@ mod tests {
             parse(["schema"]).unwrap(),
             ParseOutcome::Schema(SchemaArgs {
                 output: None,
+                catalogs: Vec::new(),
                 error_format: ErrorFormat::Text,
             })
         );
@@ -2672,6 +2819,7 @@ mod tests {
                 parse(args.iter().copied()).unwrap(),
                 ParseOutcome::Schema(SchemaArgs {
                     output: Some(PathBuf::from("path.json")),
+                    catalogs: Vec::new(),
                     error_format: ErrorFormat::Text,
                 }),
                 "{args:?}"
@@ -2682,6 +2830,7 @@ mod tests {
             parse(["schema", "--out", "api.json", "--error-format", "json"]).unwrap(),
             ParseOutcome::Schema(SchemaArgs {
                 output: Some(PathBuf::from("api.json")),
+                catalogs: Vec::new(),
                 error_format: ErrorFormat::Json,
             })
         );
@@ -2750,6 +2899,136 @@ mod tests {
             assert!(
                 !parse_no_daemon_env(disabled),
                 "expected disabled for {disabled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_serve_and_schema_catalog_flags() {
+        let ParseOutcome::Serve(serve) = parse([
+            "serve",
+            "--catalog",
+            "wg21=./wg21-prompts",
+            "--catalog",
+            "mrdocs=./mrdocs-checks",
+            "--catalog-token",
+            "wg21=secret-tok",
+        ])
+        .unwrap() else {
+            panic!("expected Serve");
+        };
+        assert_eq!(
+            serve.catalogs,
+            vec![
+                (String::from("wg21"), PathBuf::from("./wg21-prompts")),
+                (String::from("mrdocs"), PathBuf::from("./mrdocs-checks")),
+            ]
+        );
+        assert_eq!(serve.catalog_tokens.len(), 1);
+        assert_eq!(serve.catalog_tokens[0].0, "wg21");
+        assert_eq!(serve.catalog_tokens[0].1.expose_secret(), "secret-tok");
+
+        for bad in [
+            &["serve", "--catalog", "missing_equals"][..],
+            &["serve", "--catalog", "wg21="],
+            &["serve", "--catalog", "BadSlug=./dir"],
+            &["serve", "--catalog", "mcp=./dir"],
+            &["serve", "--catalog", "wg21=./a", "--catalog", "wg21=./b"],
+            &["serve", "--catalog-token", "wg21=orphan-secret"],
+            &["serve", "--catalog", "wg21=./a", "--catalog-token", "wg21="],
+            &[
+                "serve",
+                "--catalog",
+                "wg21=./a",
+                "--catalog-token",
+                "wg21=t1",
+                "--catalog-token",
+                "wg21=t2",
+            ],
+        ] {
+            let err = parse(bad.iter().copied()).unwrap_err();
+            assert!(!err.message.contains("orphan-secret"), "{}", err.message);
+            assert_eq!(err.into_diagnostic().exit_kind(), ExitKind::UsageOrCheck);
+        }
+
+        let ParseOutcome::Schema(schema) = parse([
+            "schema",
+            "--catalog",
+            "wg21=./wg21-prompts",
+            "--catalog",
+            "mrdocs=./mrdocs",
+            "--out",
+            "api.json",
+        ])
+        .unwrap() else {
+            panic!("expected Schema");
+        };
+        assert_eq!(schema.output, Some(PathBuf::from("api.json")));
+        assert_eq!(
+            schema.catalogs,
+            vec![
+                (String::from("wg21"), PathBuf::from("./wg21-prompts")),
+                (String::from("mrdocs"), PathBuf::from("./mrdocs")),
+            ]
+        );
+        for bad_schema in [
+            &["schema", "--catalog", "wg21=./a", "--catalog", "wg21=./b"][..],
+            &["schema", "--catalog", "BadSlug=./a"],
+            &["schema", "--catalog", "wg21="],
+        ] {
+            assert!(parse(bad_schema.iter().copied()).is_err(), "{bad_schema:?}");
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_mcp_catalog_and_workspace_flags() {
+        let ParseOutcome::Mcp(mcp_cat) =
+            parse(["mcp", "--catalog", "wg21", "--token", "cat-secret"]).unwrap()
+        else {
+            panic!("expected Mcp");
+        };
+        assert_eq!(mcp_cat.catalog.as_deref(), Some("wg21"));
+        assert_eq!(
+            mcp_cat.token.as_ref().map(SecretString::expose_secret),
+            Some("cat-secret")
+        );
+
+        let ParseOutcome::Mcp(mcp_ws) =
+            parse(["mcp", "--workspace", "./prompts", "--no-daemon"]).unwrap()
+        else {
+            panic!("expected Mcp");
+        };
+        assert_eq!(mcp_ws.workspace, Some(PathBuf::from("./prompts")));
+        assert!(mcp_ws.no_daemon);
+
+        for bad_mcp in [
+            &[
+                "mcp",
+                "--catalog",
+                "wg21",
+                "--url",
+                "http://127.0.0.1:8190/mcp",
+            ][..],
+            &["mcp", "--catalog", "wg21", "--workspace", "./prompts"],
+            &[
+                "mcp",
+                "--url",
+                "http://127.0.0.1:8190/mcp",
+                "--workspace",
+                "./prompts",
+            ],
+            &["mcp", "--workspace", "./prompts", "--token", "abc"],
+            &["mcp", "--workspace", "./prompts", "--no-autostart"],
+            &["mcp", "--catalog", "wg21", "--no-daemon"],
+            &["mcp", "--catalog", "BadSlug"],
+            &["mcp", "--token", ""],
+            &["mcp", "--workspace", ""],
+        ] {
+            let err = parse(bad_mcp.iter().copied()).unwrap_err();
+            assert_eq!(
+                err.into_diagnostic().exit_kind(),
+                ExitKind::UsageOrCheck,
+                "{bad_mcp:?}"
             );
         }
     }

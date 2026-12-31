@@ -12,7 +12,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::result::JobState;
-use super::{COMPLETED_RETENTION, Job, JobRecord, JobRegistry, MAX_TASKS};
+use super::{COMPLETED_RETENTION, Job, JobRecord, JobRegistry, MAX_TASKS, TaskScope};
+use crate::catalog::format_catalog_result;
 use crate::protocol::format_result;
 
 pub(super) struct Lease {
@@ -89,17 +90,26 @@ impl JobRegistry {
             .map(CreateTaskResult::new)
     }
 
-    fn task_job(&self, task_id: &str) -> Option<Arc<Job>> {
-        let index = self.index();
-        index.jobs.get(index.tasks.get(task_id)?).cloned()
+    fn task_job(&self, task_id: &str, scope: &TaskScope) -> Option<Arc<Job>> {
+        let job = {
+            let index = self.index();
+            index.jobs.get(index.tasks.get(task_id)?).cloned()?
+        };
+        let matches = job.record().spec.scope == *scope;
+        matches.then_some(job)
     }
 
-    pub(crate) fn has_task(&self, task_id: &str) -> bool {
-        self.index().tasks.contains_key(task_id)
+    pub(crate) fn has_task(&self, task_id: &str, scope: &TaskScope) -> bool {
+        self.task_job(task_id, scope).is_some()
     }
 
-    pub(crate) fn get_task(&self, task_id: &str) -> Option<GetTaskResult> {
-        let job = self.task_job(task_id)?;
+    pub(crate) fn get_task(
+        &self,
+        task_id: &str,
+        scope: &TaskScope,
+        redactor: &Redactor,
+    ) -> Option<GetTaskResult> {
+        let job = self.task_job(task_id, scope)?;
         let lease = job.task.get()?;
         let record = job.record();
         let payload = match record.finished.as_ref().map(|f| f.result.state) {
@@ -108,7 +118,12 @@ impl JobRegistry {
             Some(JobState::Internal) => internal_error(),
             Some(JobState::Completed | JobState::Paused | JobState::Failed) => {
                 let (body, is_error) = record.snapshot(&job);
-                match serde_json::to_value(format_result(body, is_error)) {
+                let redacted = redactor.redact_json(&body);
+                let call_result = match scope {
+                    TaskScope::Authoring => format_result(redacted, is_error),
+                    TaskScope::Catalog(_) => format_catalog_result(&redacted, is_error),
+                };
+                match serde_json::to_value(call_result) {
                     Ok(Value::Object(result)) => TaskPayload::Completed { result },
                     _ => internal_error(),
                 }
@@ -119,8 +134,8 @@ impl JobRegistry {
     }
 
     /// Acknowledge a known task even if completion won the race.
-    pub(crate) fn cancel_task(&self, task_id: &str) -> bool {
-        let Some(job) = self.task_job(task_id) else {
+    pub(crate) fn cancel_task(&self, task_id: &str, scope: &TaskScope) -> bool {
+        let Some(job) = self.task_job(task_id, scope) else {
             return false;
         };
         job.request_cancel();

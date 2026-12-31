@@ -1170,3 +1170,225 @@ fn cli_live_runs_and_models_route_through_autostarted_daemon_by_default_and_resp
     assert_eq!(chat_hits.load(std::sync::atomic::Ordering::SeqCst), 5);
     mock.stop();
 }
+
+fn write_sample_catalog_workspace(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("_helper.md"),
+        "---\nrunvil: 0\nname: helper\ndescription: Private helper\n---\n\n\
+         ## Run\n\n```lua\nreturn 'HELPER:' .. tostring(args.text)\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("check-overloads.md"),
+        concat!(
+            "---\n",
+            "runvil: 0\n",
+            "name: check_overload_lifetimes\n",
+            "title: Check C++ overloads\n",
+            "description: Verify view vs owned lifetime wording.\n",
+            "prompts: [_helper.md]\n",
+            "args:\n",
+            "  type: object\n",
+            "  properties:\n",
+            "    declaration:\n",
+            "      type: string\n",
+            "      description: Declaration to review\n",
+            "  required: [declaration]\n",
+            "annotations:\n",
+            "  readOnlyHint: true\n",
+            "  destructiveHint: false\n",
+            "  idempotentHint: true\n",
+            "  openWorldHint: false\n",
+            "---\n\n",
+            "## Run\n\n",
+            "```lua\n",
+            "return execute('_helper.md', { text = args.declaration })\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn schema_subcommand_includes_offline_catalog_routes_and_tool_schemas() {
+    let temp = TempDir::new().unwrap();
+    let catalog_dir = temp.path().join("wg21-prompts");
+    write_sample_catalog_workspace(&catalog_dir);
+
+    let out = isolated_bin(temp.path())
+        .args(["schema", "--catalog"])
+        .arg(format!("wg21={}", catalog_dir.display()))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).expect("schema JSON");
+    assert!(doc["paths"]["/mcp/wg21"]["post"].is_object());
+    assert!(doc["paths"]["/mcp/wg21"]["get"].is_object());
+    assert!(doc["paths"]["/mcp/wg21"]["delete"].is_object());
+    let entry = &doc["x-runvil-mcp-catalogs"]["wg21"];
+    assert_eq!(entry["path"], "/mcp/wg21");
+    assert_eq!(entry["authenticated"], false);
+    let tools = entry["tools"].as_array().expect("catalog tools");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "check_overload_lifetimes");
+    assert_eq!(tools[0]["title"], "Check C++ overloads");
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[0]["annotations"]["openWorldHint"], false);
+    assert!(!doc.to_string().contains("\"helper\""));
+}
+
+#[test]
+fn mcp_workspace_serves_prompt_directory_directly_over_stdio() {
+    let temp = TempDir::new().unwrap();
+    let catalog_dir = temp.path().join("wg21-prompts");
+    write_sample_catalog_workspace(&catalog_dir);
+
+    let mut child = isolated_bin(temp.path())
+        .args(["mcp", "--workspace"])
+        .arg(&catalog_dir)
+        .arg("--no-keyring")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init = initialize(&mut stdin, &mut stdout);
+    assert_eq!(
+        init["result"]["serverInfo"]["name"],
+        "runvil-catalog-wg21-prompts"
+    );
+
+    let list = exchange(
+        &mut stdin,
+        &mut stdout,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "check_overload_lifetimes");
+    assert_eq!(tools[0]["title"], "Check C++ overloads");
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+
+    let call = exchange(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "check_overload_lifetimes",
+                "arguments": { "declaration": "void g() &&;" }
+            }
+        }),
+    );
+    assert_ne!(call["result"]["isError"], true, "{call}");
+    assert_eq!(call["result"]["content"][0]["text"], "HELPER:void g() &&;");
+
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn serve_catalog_and_mcp_catalog_bridge_with_scoped_token() {
+    let temp = TempDir::new().unwrap();
+    let run_dir = temp.path().join("run");
+    let catalog_dir = temp.path().join("wg21-prompts");
+    write_sample_catalog_workspace(&catalog_dir);
+    let token = "scoped-wg21-cli-token";
+
+    let mut serve_child = ChildGuard(Some(
+        isolated_bin(temp.path())
+            .args(["serve", "--port", "0", "--no-keyring", "--catalog"])
+            .arg(format!("wg21={}", catalog_dir.display()))
+            .args(["--catalog-token", &format!("wg21={token}")])
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+
+    let daemon_file = run_dir.join("daemon.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let port = loop {
+        if let Ok(raw) = fs::read_to_string(&daemon_file)
+            && let Ok(info) = serde_json::from_str::<Value>(&raw)
+            && let Some(port) = info["port"].as_u64().and_then(|p| u16::try_from(p).ok())
+        {
+            break port;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for runvil serve daemon.json"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+
+    // Unauthenticated GET /openapi.json hides token-protected `wg21`.
+    let (status, _, body) = http_get_loopback(port, "/openapi.json");
+    assert_eq!(status, 200);
+    let anon_doc: Value = serde_json::from_slice(&body).unwrap();
+    assert!(anon_doc["x-runvil-mcp-catalogs"].get("wg21").is_none());
+
+    // Bridge over stdio using `runvil mcp --catalog wg21` with `RUNVIL_CATALOG_TOKEN`.
+    let mut bridge = isolated_bin(temp.path())
+        .args(["mcp", "--catalog", "wg21", "--no-autostart"])
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .env("RUNVIL_CATALOG_TOKEN", token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = bridge.stdin.take().unwrap();
+    let mut stdout = BufReader::new(bridge.stdout.take().unwrap());
+
+    let init = initialize(&mut stdin, &mut stdout);
+    assert_eq!(init["result"]["serverInfo"]["name"], "runvil-catalog-wg21");
+
+    let list = exchange(
+        &mut stdin,
+        &mut stdout,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
+    assert_eq!(
+        list["result"]["tools"][0]["name"],
+        "check_overload_lifetimes"
+    );
+
+    let call = exchange(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "check_overload_lifetimes",
+                "arguments": { "declaration": "std::string name() &&;" }
+            }
+        }),
+    );
+    assert_ne!(call["result"]["isError"], true, "{call}");
+    assert_eq!(
+        call["result"]["content"][0]["text"],
+        "HELPER:std::string name() &&;"
+    );
+
+    drop(stdin);
+    assert_eq!(bridge.wait().unwrap().code(), Some(0));
+
+    let stop_out = isolated_bin(temp.path())
+        .args(["service", "stop", "--json"])
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(stop_out.status.code(), Some(0), "{stop_out:?}");
+    let serve_exit = serve_child.0.take().unwrap().wait().unwrap();
+    assert!(serve_exit.success(), "{serve_exit:?}");
+}

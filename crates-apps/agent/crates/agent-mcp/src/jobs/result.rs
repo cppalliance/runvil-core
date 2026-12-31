@@ -187,6 +187,7 @@ impl JobSpec {
             label: clean(&self.label),
             journal_path: self.journal_path.as_deref().map(clean),
             no_journal_note: self.no_journal_note.as_deref().map(clean),
+            scope: self.scope.clone(),
         }
     }
 }

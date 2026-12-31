@@ -17,6 +17,7 @@ fn spec() -> JobSpec {
         label: "work.md".into(),
         journal_path: Some("state.db".into()),
         no_journal_note: None,
+        scope: TaskScope::Authoring,
     }
 }
 
@@ -36,7 +37,9 @@ fn submit(registry: &Arc<JobRegistry>, key: Option<Retry>) -> Result<String, Adm
 }
 
 fn task_result(registry: &JobRegistry, id: &str) -> Value {
-    let detail = registry.get_task(id).unwrap();
+    let detail = registry
+        .get_task(id, &TaskScope::Authoring, &Redactor::default())
+        .unwrap();
     assert!(detail.result_type.is_complete());
     assert_eq!(detail.task.task.task_id, id);
     assert_eq!(detail.task.status(), TaskStatus::Completed);
@@ -62,7 +65,7 @@ async fn offline_worker_scrubs_output_and_updates_progress() {
     let id = registry
         .spawn_run(request, SharedRuntime::new(), labels, None)
         .unwrap();
-    let (body, error) = registry.wait_job(&id, WAIT, None).await.unwrap();
+    let (body, error) = registry.wait_job(&id, Some(WAIT), None).await.unwrap();
     assert!(!error, "{body}");
     assert_eq!(body["status"], "completed");
     assert_eq!(body["output"], "done: [REDACTED]");
@@ -113,7 +116,7 @@ async fn simultaneous_preflight_misses_start_one_job_and_reject_conflicts() {
         Err(AdmissionError::Conflict)
     );
     registry.cancel_job(&id).unwrap();
-    let (body, error) = registry.wait_job(&id, WAIT, None).await.unwrap();
+    let (body, error) = registry.wait_job(&id, Some(WAIT), None).await.unwrap();
     assert!(error);
     assert!(!body.to_string().contains(KEY));
     assert_eq!(registry.active_count(), 0);
@@ -141,7 +144,7 @@ async fn full_queue_allows_recovery_and_refuses_unbound_submissions() {
         registry.cancel_job(job).unwrap();
     }
     for job in &jobs {
-        assert!(registry.wait_job(job, WAIT, None).await.unwrap().1);
+        assert!(registry.wait_job(job, Some(WAIT), None).await.unwrap().1);
     }
     assert_eq!(registry.active_count(), 0);
 }
@@ -152,13 +155,17 @@ async fn dropping_a_wait_stops_progress_and_only_explicit_cancel_stops_queued_wo
     let id = submit(&registry, None).unwrap();
     let task = registry.create_task(&id).unwrap().task;
     assert_ne!(task.task_id, id);
-    assert!(!registry.has_task(&id));
-    assert!(registry.get_task(&id).is_none());
-    assert!(!registry.cancel_task(&id));
+    assert!(!registry.has_task(&id, &TaskScope::Authoring));
+    assert!(
+        registry
+            .get_task(&id, &TaskScope::Authoring, &Redactor::default())
+            .is_none()
+    );
+    assert!(!registry.cancel_task(&id, &TaskScope::Authoring));
     assert!(registry.cancel_job(&task.task_id).is_none());
     assert!(
         registry
-            .wait_job(&task.task_id, Duration::ZERO, None)
+            .wait_job(&task.task_id, Some(Duration::ZERO), None)
             .await
             .is_none()
     );
@@ -166,7 +173,7 @@ async fn dropping_a_wait_stops_progress_and_only_explicit_cancel_stops_queued_wo
     let (tx, mut rx) = mpsc::channel(2);
     progress.note("waiting");
     tokio::select! {
-        _ = registry.wait_job(&id, WAIT, Some(&tx)) => panic!("expected live progress"),
+        _ = registry.wait_job(&id, Some(WAIT), Some(&tx)) => panic!("expected live progress"),
         Some(frame) = rx.recv() => {
             assert_eq!(frame.progress, 1);
             assert_eq!(frame.message, "waiting");
@@ -174,7 +181,7 @@ async fn dropping_a_wait_stops_progress_and_only_explicit_cancel_stops_queued_wo
     }
     progress.note("still running");
     let (body, error) = registry
-        .wait_job(&id, Duration::ZERO, Some(&tx))
+        .wait_job(&id, Some(Duration::ZERO), Some(&tx))
         .await
         .unwrap();
     assert!(!error);
@@ -182,15 +189,19 @@ async fn dropping_a_wait_stops_progress_and_only_explicit_cancel_stops_queued_wo
     assert_eq!(body["cancel_requested"], false);
     assert!(!body.to_string().contains(&task.task_id));
     assert!(rx.try_recv().is_err());
-    assert!(registry.cancel_task(&task.task_id));
+    assert!(registry.cancel_task(&task.task_id, &TaskScope::Authoring));
     let pending = registry.cancel_job(&id).unwrap();
     assert_eq!(pending["status"], "queued");
     assert_eq!(pending["cancel_requested"], true);
     assert_eq!(
-        registry.get_task(&task.task_id).unwrap().task.status(),
+        registry
+            .get_task(&task.task_id, &TaskScope::Authoring, &Redactor::default())
+            .unwrap()
+            .task
+            .status(),
         TaskStatus::Working
     );
-    let (body, error) = registry.wait_job(&id, WAIT, None).await.unwrap();
+    let (body, error) = registry.wait_job(&id, Some(WAIT), None).await.unwrap();
     assert!(error);
     assert_eq!(body["status"], "canceled");
     assert_eq!(body["diagnostic"]["code"], "run.canceled");
@@ -198,7 +209,11 @@ async fn dropping_a_wait_stops_progress_and_only_explicit_cancel_stops_queued_wo
     assert_eq!(registry.workers.available_permits(), 0);
     assert!(registry.create_task(&id).is_none());
     assert!(matches!(
-        registry.get_task(&task.task_id).unwrap().task.payload,
+        registry
+            .get_task(&task.task_id, &TaskScope::Authoring, &Redactor::default())
+            .unwrap()
+            .task
+            .payload,
         TaskPayload::Cancelled
     ));
 }
@@ -237,7 +252,7 @@ async fn ordinary_and_embedded_answers_share_redaction_and_recovery_handles() {
         JobResult::success(outcome, &progress, None),
     );
     let (body, error) = registry
-        .wait_job(&job.id, Duration::ZERO, None)
+        .wait_job(&job.id, Some(Duration::ZERO), None)
         .await
         .unwrap();
     assert!(!error);
@@ -250,12 +265,16 @@ async fn ordinary_and_embedded_answers_share_redaction_and_recovery_handles() {
         registry.cancel_job(&job.id).unwrap()["cancel_requested"],
         false
     );
-    assert!(registry.cancel_task(&task.task_id));
+    assert!(registry.cancel_task(&task.task_id, &TaskScope::Authoring));
     let result = task_result(&registry, &task.task_id);
     assert_eq!(result["structuredContent"], body);
     assert!(!result.to_string().contains(&task.task_id));
     assert!(!result.to_string().contains(secret));
-    let final_task = registry.get_task(&task.task_id).unwrap().task.task;
+    let final_task = registry
+        .get_task(&task.task_id, &TaskScope::Authoring, &Redactor::default())
+        .unwrap()
+        .task
+        .task;
     assert_eq!(final_task.created_at, task.created_at);
     assert!(final_task.poll_interval_ms.is_none());
 }
@@ -316,7 +335,11 @@ fn breakpoints_and_timeouts_complete_but_protocol_failures_fail() {
     }
     let id = project(JobResult::internal());
     assert!(matches!(
-        registry.get_task(&id).unwrap().task.payload,
+        registry
+            .get_task(&id, &TaskScope::Authoring, &Redactor::default())
+            .unwrap()
+            .task
+            .payload,
         TaskPayload::Failed { .. }
     ));
 }
@@ -345,12 +368,12 @@ fn reservations_survive_count_pressure_and_expiry_releases_every_handle() {
     assert_eq!(registry.completed_count(), MAX_RETAINED_COMPLETED as u64);
     assert_eq!(registry.active_count(), 0);
     assert_eq!(registry.recover(&other), Ok(None));
-    assert!(registry.has_task(&first));
+    assert!(registry.has_task(&first, &TaskScope::Authoring));
     let original = registry.lookup_key(KEY).unwrap();
     registry.index().completed.front_mut().unwrap().0 = Instant::now();
     assert_eq!(registry.recover(&key), Ok(None));
     assert!(registry.cancel_job(&original).is_none());
-    assert!(!registry.has_task(&first));
+    assert!(!registry.has_task(&first, &TaskScope::Authoring));
     assert!(registry.lookup_key(KEY).is_none());
     let replacement = registry
         .index()

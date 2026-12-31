@@ -17,14 +17,14 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use tokio::sync::mpsc;
 
-use crate::jobs::ProgressFrame;
+use crate::jobs::{ProgressFrame, TaskScope};
 use crate::resources;
 use crate::tools::{ToolContext, ToolOutcome};
 
 pub(crate) use result::format_result;
 
-type Context = RequestContext<RoleServer>;
-const CATALOG_TTL_MS: u64 = 60_000;
+pub(crate) type Context = RequestContext<RoleServer>;
+pub(crate) const CATALOG_TTL_MS: u64 = 60_000;
 const INSTRUCTIONS: &str = "Write, check, run and debug Markdown prompts. \
 Call runvil_doc for the index or pass topics such as quickstart, manual, guide/practices, jobs, replay or an exact tool name. \
 Use runvil_check to validate without execution. Run a file with prompt or inline Markdown with source. \
@@ -47,12 +47,80 @@ pub(crate) struct Handler {
     ctx: ToolContext,
 }
 
-fn modern(ctx: &Context) -> bool {
+pub(crate) fn modern(ctx: &Context) -> bool {
     ctx.protocol_version().is_some_and(|v| !v.has_initialize())
 }
 
-fn unknown_task() -> ErrorData {
+pub(crate) fn unknown_task() -> ErrorData {
     ErrorData::invalid_params("Unknown or expired task on this daemon.", None)
+}
+
+pub(crate) async fn run_with_progress<T, F>(ctx: &Context, work: F) -> T
+where
+    F: FnOnce(
+        Option<mpsc::Sender<ProgressFrame>>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = T> + Send>>,
+{
+    let Some(token) = ctx.meta.get_progress_token() else {
+        return work(None).await;
+    };
+    // Keep the progress sender scoped to the request, never to the
+    // detached job. A client can reuse a token after receiving a reply.
+    let (tx, mut rx) = mpsc::channel::<ProgressFrame>(4);
+    let mut fut = work(Some(tx));
+    loop {
+        tokio::select! {
+            result = &mut fut => return result,
+            Some(frame) = rx.recv() => {
+                let seq = u32::try_from(frame.progress).unwrap_or(u32::MAX);
+                let progress = ProgressNotificationParam::new(token.clone(), f64::from(seq))
+                    .with_message(frame.message);
+                let _ = ctx.peer.notify_progress(progress).await;
+            }
+        }
+    }
+}
+
+pub(crate) fn get_scoped_task(
+    jobs: &crate::jobs::JobRegistry,
+    params: &GetTaskParams,
+    ctx: &Context,
+    scope: &TaskScope,
+    redactor: &agent_host::Redactor,
+) -> Result<GetTaskResult, ErrorData> {
+    if !modern(ctx) {
+        return Err(ErrorData::method_not_found::<rmcp::model::GetTaskMethod>());
+    }
+    jobs.get_task(&params.task_id, scope, redactor)
+        .ok_or_else(unknown_task)
+}
+
+pub(crate) fn cancel_scoped_task(
+    jobs: &crate::jobs::JobRegistry,
+    params: &CancelTaskParams,
+    ctx: &Context,
+    scope: &TaskScope,
+) -> Result<(), ErrorData> {
+    if !modern(ctx) {
+        return Err(ErrorData::method_not_found::<rmcp::model::CancelTaskMethod>());
+    }
+    jobs.cancel_task(&params.task_id, scope)
+        .then_some(())
+        .ok_or_else(unknown_task)
+}
+
+pub(crate) fn update_scoped_task(
+    jobs: &crate::jobs::JobRegistry,
+    params: &UpdateTaskParams,
+    ctx: &Context,
+    scope: &TaskScope,
+) -> Result<(), ErrorData> {
+    if !modern(ctx) {
+        return Err(ErrorData::method_not_found::<rmcp::model::UpdateTaskMethod>());
+    }
+    jobs.has_task(&params.task_id, scope)
+        .then_some(())
+        .ok_or_else(unknown_task)
 }
 
 impl Handler {
@@ -208,17 +276,13 @@ impl ServerHandler for Handler {
         params: GetTaskParams,
         ctx: Context,
     ) -> impl Future<Output = Result<GetTaskResult, ErrorData>> + Send {
-        if !modern(&ctx) {
-            return ready(Err(
-                ErrorData::method_not_found::<rmcp::model::GetTaskMethod>(),
-            ));
-        }
-        ready(
-            self.ctx
-                .jobs
-                .get_task(&params.task_id)
-                .ok_or_else(unknown_task),
-        )
+        ready(get_scoped_task(
+            &self.ctx.jobs,
+            &params,
+            &ctx,
+            &TaskScope::Authoring,
+            &self.ctx.runtime.redactor(),
+        ))
     }
 
     fn cancel_task(
@@ -226,18 +290,12 @@ impl ServerHandler for Handler {
         params: CancelTaskParams,
         ctx: Context,
     ) -> impl Future<Output = Result<(), ErrorData>> + Send {
-        if !modern(&ctx) {
-            return ready(Err(ErrorData::method_not_found::<
-                rmcp::model::CancelTaskMethod,
-            >()));
-        }
-        ready(
-            self.ctx
-                .jobs
-                .cancel_task(&params.task_id)
-                .then_some(())
-                .ok_or_else(unknown_task),
-        )
+        ready(cancel_scoped_task(
+            &self.ctx.jobs,
+            &params,
+            &ctx,
+            &TaskScope::Authoring,
+        ))
     }
 
     fn update_task(
@@ -245,20 +303,14 @@ impl ServerHandler for Handler {
         params: UpdateTaskParams,
         ctx: Context,
     ) -> impl Future<Output = Result<(), ErrorData>> + Send {
-        if !modern(&ctx) {
-            return ready(Err(ErrorData::method_not_found::<
-                rmcp::model::UpdateTaskMethod,
-            >()));
-        }
         // A journal breakpoint completes a tool call. Runvil never has
         // outstanding input requests, so every supplied key is unmatched.
-        ready(
-            self.ctx
-                .jobs
-                .has_task(&params.task_id)
-                .then_some(())
-                .ok_or_else(unknown_task),
-        )
+        ready(update_scoped_task(
+            &self.ctx.jobs,
+            &params,
+            &ctx,
+            &TaskScope::Authoring,
+        ))
     }
 
     fn list_resources(

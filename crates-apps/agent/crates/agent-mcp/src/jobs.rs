@@ -71,10 +71,19 @@ impl Retry {
     }
 }
 
+/// Owner boundary for private MCP task handles so catalog endpoints and
+/// `/mcp` never observe or cancel each other's tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskScope {
+    Authoring,
+    Catalog(String),
+}
+
 pub(crate) struct JobSpec {
     pub(crate) label: String,
     pub(crate) journal_path: Option<String>,
     pub(crate) no_journal_note: Option<String>,
+    pub(crate) scope: TaskScope,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -352,13 +361,14 @@ impl JobRegistry {
         job.done.notify_waiters();
     }
 
-    /// Waits up to `wait` for `job_id` to reach a terminal state while
-    /// forwarding live progress updates onto `progress_tx`. Returns
-    /// `(snapshot_json, is_error)` or `None` if `job_id` is unknown.
+    /// Waits up to `wait` (or until completion when `wait` is `None`) for
+    /// `job_id` to reach a terminal state while forwarding live progress
+    /// updates onto `progress_tx`. Returns `(snapshot_json, is_error)` or
+    /// `None` if `job_id` is unknown.
     pub(crate) async fn wait_job(
         &self,
         job_id: &str,
-        wait: Duration,
+        wait: Option<Duration>,
         progress_tx: Option<&mpsc::Sender<ProgressFrame>>,
     ) -> Option<(Value, bool)> {
         let job = self.index().jobs.get(job_id).cloned()?;
@@ -369,7 +379,7 @@ impl JobRegistry {
         done.as_mut().enable();
         let progress = {
             let record = job.record();
-            if record.finished.is_some() || wait.is_zero() {
+            if record.finished.is_some() || wait.is_some_and(|d| d.is_zero()) {
                 return Some(record.snapshot(&job));
             }
             record.progress.clone()
@@ -392,10 +402,16 @@ impl JobRegistry {
                 tokio::time::sleep(PROGRESS_EMIT_MIN_GAP).await;
             }
         };
+        let timeout = async {
+            match wait {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             biased;
             () = &mut done => {},
-            () = tokio::time::sleep(wait) => {},
+            () = timeout => {},
             () = updates => {},
         }
         Some(job.record().snapshot(&job))

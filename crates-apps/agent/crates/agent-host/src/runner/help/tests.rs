@@ -429,3 +429,36 @@ fn no_daemon_keyword_and_default_daemon_routing_help_are_documented() {
     }
     assert!(cli.contains("without starting `runvil serve`"), "{cli}");
 }
+
+#[test]
+fn catalog_and_publish_help_keywords_resolve_and_document_prompt_catalog_mcp() {
+    let (set, _) = PluginSet::builder().build();
+    let mcp_server = docs(&set, &["mcp-server"]);
+    assert_eq!(docs(&set, &["catalog"]), mcp_server);
+    assert_eq!(docs(&set, &["catalogs"]), mcp_server);
+    for needle in [
+        "/mcp/<catalog>",
+        "--catalog",
+        "--catalog-token",
+        "runvil mcp --catalog",
+        "runvil mcp --workspace",
+        "x-runvil-mcp-catalogs",
+    ] {
+        assert!(
+            mcp_server.contains(needle),
+            "missing `{needle}` in {mcp_server}"
+        );
+    }
+
+    let workspaces = docs(&set, &["workspaces"]);
+    assert_eq!(docs(&set, &["publish"]), workspaces);
+    assert!(workspaces.contains("publish ="), "{workspaces}");
+    assert!(
+        workspaces.contains("does not start with `_`"),
+        "{workspaces}"
+    );
+
+    let cli = docs(&set, &["agent/cli"]);
+    assert!(cli.contains("--catalog <slug>=<dir>"), "{cli}");
+    assert!(cli.contains("RUNVIL_CATALOG_TOKEN"), "{cli}");
+}

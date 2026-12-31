@@ -15,10 +15,14 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpPostResponse,
 };
 use rmcp::transport::{StreamableHttpClientTransport, Transport};
+use runvil_types::SecretString;
 
 use crate::error::McpError;
 
-pub(super) async fn connect(url: String) -> Result<impl Transport<RoleClient>, McpError> {
+pub(super) async fn connect(
+    url: String,
+    bearer_token: Option<&SecretString>,
+) -> Result<impl Transport<RoleClient>, McpError> {
     let client = reqwest::Client::builder()
         .tcp_nodelay(true)
         .no_proxy()
@@ -28,6 +32,9 @@ pub(super) async fn connect(url: String) -> Result<impl Transport<RoleClient>, M
         .build()?;
     let mut config =
         StreamableHttpClientTransportConfig::with_uri(url).reinit_on_expired_session(false);
+    if let Some(token) = bearer_token {
+        config = config.auth_header(token.expose_secret());
+    }
     config.retry_config = Arc::new(NeverRetry::default());
     let mut transport = StreamableHttpClientTransport::with_client(BridgeClient(client), config);
 

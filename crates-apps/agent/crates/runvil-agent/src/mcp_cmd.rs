@@ -1,6 +1,8 @@
 //! CLI execution handlers for `runvil serve`, `runvil mcp`, `runvil service`,
 //! and `runvil schema`.
 
+use std::collections::BTreeMap;
+use std::env;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -8,35 +10,61 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use agent_mcp::{BridgeOptions, McpError, ServeOptions, run_stdio_bridge, serve};
+use agent_mcp::{
+    BridgeOptions, CatalogMount, McpError, ServeOptions, StdioCatalogOptions, load_catalog_schemas,
+    openapi_document, openapi_document_with_catalogs, run_stdio_bridge, run_stdio_catalog, serve,
+};
 use agent_service::{
     ServiceConfig, ServiceError, cursor_http_mcp_snippet, default_port, ensure_running,
     install_service, run_dir, service_status, stop_daemon, uninstall_service,
 };
-use runvil_types::ErrorCode;
+use runvil_types::{ErrorCode, SecretString};
 
-use crate::cli::{McpArgs, SchemaArgs, ServeArgs, ServiceAction, ServiceArgs};
+use crate::cli::{McpArgs, SchemaArgs, ServeArgs, ServiceAction, ServiceArgs, no_daemon_from_env};
 use crate::diagnostics::{Diagnostic, ExitKind};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn execute_schema(args: SchemaArgs) -> Result<Option<String>, Diagnostic> {
-    let mut rendered =
-        serde_json::to_string_pretty(&agent_mcp::openapi_document()).map_err(|error| {
-            Diagnostic::new(
-                ExitKind::Runtime,
-                "schema.serialize",
-                format!("cannot serialize OpenAPI document: {error}"),
-                ErrorCode::Internal.prose(),
-                "Rebuild `runvil` and retry `runvil schema`.",
-            )
-        })?;
+pub(crate) fn execute_schema_static(args: &SchemaArgs) -> Result<Option<String>, Diagnostic> {
+    render_and_write_schema(&openapi_document(), args.output.as_deref())
+}
+
+pub(crate) async fn execute_schema(args: SchemaArgs) -> Result<Option<String>, Diagnostic> {
+    let doc = if args.catalogs.is_empty() {
+        openapi_document()
+    } else {
+        let mounts: Vec<CatalogMount> = args
+            .catalogs
+            .into_iter()
+            .map(|(slug, dir)| CatalogMount::new(slug, dir))
+            .collect();
+        let schemas = load_catalog_schemas(&mounts)
+            .await
+            .map_err(|err| map_mcp_error(&err))?;
+        openapi_document_with_catalogs(&schemas)
+    };
+    render_and_write_schema(&doc, args.output.as_deref())
+}
+
+fn render_and_write_schema(
+    doc: &serde_json::Value,
+    output: Option<&Path>,
+) -> Result<Option<String>, Diagnostic> {
+    let mut rendered = serde_json::to_string_pretty(doc).map_err(|error| {
+        Diagnostic::new(
+            ExitKind::Runtime,
+            "schema.serialize",
+            format!("cannot serialize OpenAPI document: {error}"),
+            ErrorCode::Internal.prose(),
+            "Rebuild `runvil` and retry `runvil schema`.",
+        )
+    })?;
     rendered.push('\n');
 
-    let Some(path) = args.output else {
+    let Some(path) = output else {
         return Ok(Some(rendered));
     };
-    write_file_atomic(&path, &rendered)?;
+    write_file_atomic(path, &rendered)?;
     Ok(None)
 }
 
@@ -163,6 +191,19 @@ fn create_temp_file_in(parent: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 pub(crate) async fn execute_serve(args: ServeArgs) -> Result<(), Diagnostic> {
+    let mut tokens: BTreeMap<String, SecretString> = args.catalog_tokens.into_iter().collect();
+    let mut catalogs = Vec::with_capacity(args.catalogs.len());
+    for (slug, directory) in args.catalogs {
+        let token = match tokens.remove(&slug) {
+            Some(secret) => Some(secret),
+            None => catalog_token_env_for_slug(&slug)?,
+        };
+        catalogs.push(CatalogMount {
+            slug,
+            directory,
+            token,
+        });
+    }
     let options = ServeOptions {
         port: args.port.unwrap_or_else(default_port),
         idle_timeout_secs: args.idle_timeout.map(std::num::NonZeroU64::get),
@@ -172,19 +213,45 @@ pub(crate) async fn execute_serve(args: ServeArgs) -> Result<(), Diagnostic> {
         run_dir: None,
         credentials_dir: None,
         publish_daemon_file: true,
+        catalogs,
     };
     serve(options).await.map_err(|err| map_mcp_error(&err))
 }
 
 pub(crate) async fn execute_mcp(args: McpArgs) -> Result<(), Diagnostic> {
+    let idle_timeout_secs = Some(args.idle_timeout.map_or(
+        agent_service::DEFAULT_IDLE_TIMEOUT_SECS,
+        std::num::NonZeroU64::get,
+    ));
+    if let Some(directory) = args.workspace {
+        let options = StdioCatalogOptions {
+            directory,
+            port: args.port.unwrap_or_else(default_port),
+            idle_timeout_secs,
+            search_rps: args.search_rps,
+            max_concurrency: args.max_concurrency,
+            no_keyring: args.no_keyring,
+            no_daemon: args.no_daemon || no_daemon_from_env(),
+            run_dir: None,
+            credentials_dir: None,
+        };
+        return run_stdio_catalog(options)
+            .await
+            .map_err(|err| map_mcp_error(&err));
+    }
+
+    let bearer_token = match args.token {
+        Some(secret) => Some(secret),
+        None if args.catalog.is_some() || args.url.is_some() => catalog_token_from_env()?,
+        None => None,
+    };
     let options = BridgeOptions {
         url: args.url,
+        catalog: args.catalog,
+        bearer_token,
         port: args.port.unwrap_or_else(default_port),
         no_autostart: args.no_autostart,
-        idle_timeout_secs: Some(args.idle_timeout.map_or(
-            agent_service::DEFAULT_IDLE_TIMEOUT_SECS,
-            std::num::NonZeroU64::get,
-        )),
+        idle_timeout_secs,
         search_rps: args.search_rps,
         max_concurrency: args.max_concurrency,
         no_keyring: args.no_keyring,
@@ -193,6 +260,54 @@ pub(crate) async fn execute_mcp(args: McpArgs) -> Result<(), Diagnostic> {
     run_stdio_bridge(options)
         .await
         .map_err(|err| map_mcp_error(&err))
+}
+
+fn catalog_token_from_env() -> Result<Option<SecretString>, Diagnostic> {
+    read_catalog_token_env("RUNVIL_CATALOG_TOKEN")
+}
+
+fn catalog_token_env_for_slug(slug: &str) -> Result<Option<SecretString>, Diagnostic> {
+    let suffix = slug.replace('-', "_").to_ascii_uppercase();
+    read_catalog_token_env(&format!("RUNVIL_CATALOG_TOKEN_{suffix}"))
+}
+
+fn read_catalog_token_env(var_name: &str) -> Result<Option<SecretString>, Diagnostic> {
+    match env::var(var_name) {
+        Ok(val) => parse_catalog_token_env(var_name, Some(val)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(invalid_catalog_token_env_diagnostic(var_name)),
+    }
+}
+
+fn parse_catalog_token_env(
+    var_name: &str,
+    raw: Option<String>,
+) -> Result<Option<SecretString>, Diagnostic> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_empty() {
+        return Ok(None);
+    }
+    if val.trim().is_empty() || val.chars().any(char::is_control) {
+        return Err(invalid_catalog_token_env_diagnostic(var_name));
+    }
+    SecretString::new(val)
+        .map(Some)
+        .map_err(|_| invalid_catalog_token_env_diagnostic(var_name))
+}
+
+fn invalid_catalog_token_env_diagnostic(var_name: &str) -> Diagnostic {
+    Diagnostic::new(
+        ExitKind::UsageOrCheck,
+        "cli.usage",
+        format!(
+            "environment variable `{var_name}` contains an invalid catalog bearer token \
+             (must not be whitespace-only or contain control characters)"
+        ),
+        ErrorCode::InvalidValue.prose(),
+        format!("Set `{var_name}` to a single-line non-whitespace token, or unset it."),
+    )
 }
 
 pub(crate) async fn execute_service(args: ServiceArgs) -> Result<String, Diagnostic> {
@@ -391,4 +506,48 @@ pub(crate) fn map_service_error(error: &impl fmt::Display) -> Diagnostic {
         "Runvil background service operation failed.",
         "Run `runvil service status` to inspect daemon state, or launch `runvil serve` in the foreground to view logs.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_catalog_token_env_fails_closed_without_echoing_invalid_secret() {
+        assert_eq!(
+            parse_catalog_token_env("RUNVIL_CATALOG_TOKEN_WG21", None).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_catalog_token_env("RUNVIL_CATALOG_TOKEN_WG21", Some(String::new())).unwrap(),
+            None
+        );
+        let valid = parse_catalog_token_env(
+            "RUNVIL_CATALOG_TOKEN_WG21",
+            Some(String::from("valid-token")),
+        )
+        .unwrap()
+        .expect("expected valid token");
+        assert_eq!(valid.expose_secret(), "valid-token");
+
+        for invalid in ["   ", "\t", "bad\ntoken", "bad\rtoken", "bad\0token"] {
+            let err =
+                parse_catalog_token_env("RUNVIL_CATALOG_TOKEN_WG21", Some(invalid.to_owned()))
+                    .unwrap_err();
+            assert_eq!(err.exit_kind(), ExitKind::UsageOrCheck, "{invalid:?}");
+            assert_eq!(err.code(), "cli.usage", "{invalid:?}");
+            assert!(
+                err.message().contains("RUNVIL_CATALOG_TOKEN_WG21"),
+                "{}",
+                err.message()
+            );
+            assert!(
+                !err.message().contains("bad\ntoken")
+                    && !err.message().contains("bad\rtoken")
+                    && !err.message().contains("bad\0token"),
+                "secret leaked in diagnostic: {}",
+                err.message()
+            );
+        }
+    }
 }

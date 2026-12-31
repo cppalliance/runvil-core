@@ -38,12 +38,14 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use self::sessions::Sessions;
+use crate::catalog::{CatalogHandler, CatalogMount, CatalogSettings, validate_catalog_mounts};
 use crate::error::McpError;
 use crate::jobs::JobRegistry;
 use crate::protocol::Handler;
 use crate::schema::{
-    HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS, ROUTE_OPENAPI,
-    ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes, shutdown_payload,
+    CatalogSchema, HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS,
+    ROUTE_OPENAPI, ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes,
+    openapi_document_with_catalogs, shutdown_payload,
 };
 use crate::tools::ToolContext;
 
@@ -72,6 +74,8 @@ pub struct ServeOptions {
     pub credentials_dir: Option<PathBuf>,
     /// Whether to write and clean up `daemon.json` (default `true`).
     pub publish_daemon_file: bool,
+    /// Optional prompt catalogs mounted at `/mcp/<slug>`.
+    pub catalogs: Vec<CatalogMount>,
 }
 
 impl Default for ServeOptions {
@@ -85,6 +89,7 @@ impl Default for ServeOptions {
             run_dir: None,
             credentials_dir: None,
             publish_daemon_file: true,
+            catalogs: Vec::new(),
         }
     }
 }
@@ -120,6 +125,12 @@ impl ServerHandle {
         format!("http://127.0.0.1:{}/mcp", self.addr.port())
     }
 
+    /// Mounted prompt-catalog MCP endpoint URL (`http://127.0.0.1:<port>/mcp/<slug>`).
+    #[must_use]
+    pub fn catalog_url(&self, slug: &str) -> String {
+        format!("http://127.0.0.1:{}/mcp/{slug}", self.addr.port())
+    }
+
     /// Bearer token recorded in `daemon.json` for authenticated daemon routes.
     #[must_use]
     pub fn daemon_token(&self) -> &str {
@@ -144,6 +155,13 @@ impl Drop for ServerHandle {
     }
 }
 
+struct MountedCatalog {
+    slug: String,
+    token: Option<runvil_types::SecretString>,
+    service: StreamableHttpService<CatalogHandler, Sessions>,
+    schema: CatalogSchema,
+}
+
 struct DaemonState {
     port: u16,
     started_at: Instant,
@@ -151,6 +169,7 @@ struct DaemonState {
     daemon_token: String,
     runtime: SharedRuntime,
     mcp: StreamableHttpService<Handler, Sessions>,
+    catalogs: Vec<MountedCatalog>,
     jobs: Arc<JobRegistry>,
     active_gateway_calls: Arc<AtomicU64>,
     last_request: Arc<Mutex<Instant>>,
@@ -204,6 +223,7 @@ pub(crate) fn validate_launch(
 /// fails.
 pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpError> {
     validate_launch(options.idle_timeout_secs, options.search_rps)?;
+    validate_catalog_mounts(&options.catalogs)?;
 
     let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
     let addr = listener.local_addr()?;
@@ -234,16 +254,18 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
     };
     let runtime = tools.runtime.clone();
     let jobs = Arc::clone(&tools.jobs);
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(true)
-        .with_stateless_protocol_metadata_required(true)
-        .with_json_response(true)
-        .with_sse_retry(None)
-        .with_max_request_body_bytes(MAX_POST_BODY_BYTES);
+    let mounted_catalogs = mount_catalogs(
+        &options.catalogs,
+        &runtime,
+        &jobs,
+        options.search_rps,
+        options.max_concurrency,
+    )
+    .await?;
     let mcp = StreamableHttpService::new(
         move || Ok(Handler::new(tools.clone())),
         Arc::new(Sessions::default()),
-        config,
+        http_service_config(),
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -254,6 +276,7 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
         daemon_token: daemon_token.clone(),
         runtime,
         mcp,
+        catalogs: mounted_catalogs,
         jobs,
         active_gateway_calls: Arc::new(AtomicU64::new(0)),
         last_request: Arc::new(Mutex::new(Instant::now())),
@@ -362,11 +385,79 @@ async fn run_accept_loop(
 
     drop(listener);
     state.mcp.config.cancellation_token.cancel();
+    for catalog in &state.catalogs {
+        catalog.service.config.cancellation_token.cancel();
+    }
     let _ = tokio::time::timeout(GRACEFUL_DRAIN_DEADLINE, graceful.shutdown()).await;
 
     if let Some(dir) = daemon_dir {
         let _ = remove_daemon_file(&dir, Some(std::process::id()));
     }
+}
+
+fn http_service_config() -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(true)
+        .with_stateless_protocol_metadata_required(true)
+        .with_json_response(true)
+        .with_sse_retry(None)
+        .with_max_request_body_bytes(MAX_POST_BODY_BYTES)
+}
+
+async fn mount_catalogs(
+    mounts: &[CatalogMount],
+    runtime: &SharedRuntime,
+    jobs: &Arc<JobRegistry>,
+    search_rps: Option<f64>,
+    max_concurrency: Option<std::num::NonZeroUsize>,
+) -> Result<Vec<MountedCatalog>, McpError> {
+    let mut mounted = Vec::with_capacity(mounts.len());
+    for mount in mounts {
+        let workspace = runtime
+            .open_workspace(&mount.directory)
+            .await
+            .map_err(|err| {
+                McpError::Config(format!("catalog `{}`: {}", mount.slug, err.message))
+            })?;
+        let published = workspace.published_prompts().map_err(|err| {
+            McpError::Config(format!("catalog `{}`: {}", mount.slug, err.message))
+        })?;
+        let force_offline = workspace.info().models.is_empty();
+        let handler = CatalogHandler::new(
+            mount.slug.clone(),
+            workspace,
+            published,
+            runtime.clone(),
+            Arc::clone(jobs),
+            CatalogSettings {
+                search_rps,
+                max_concurrency,
+                force_offline,
+            },
+        );
+        let schema = CatalogSchema::from_tools(&mount.slug, handler.tools(), mount.token.is_some());
+        let service = StreamableHttpService::new(
+            move || Ok(handler.clone()),
+            Arc::new(Sessions::default()),
+            http_service_config(),
+        );
+        mounted.push(MountedCatalog {
+            slug: mount.slug.clone(),
+            token: mount.token.clone(),
+            service,
+            schema,
+        });
+    }
+    Ok(mounted)
+}
+
+pub(crate) fn match_catalog_slug(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/mcp/")?;
+    let slug = rest.strip_suffix('/').unwrap_or(rest);
+    if slug.is_empty() || slug.contains('/') {
+        return None;
+    }
+    Some(slug)
 }
 
 pub(crate) fn match_route(method: &Method, path: &str) -> Option<HttpRoute> {
@@ -393,7 +484,7 @@ async fn handle_http(
 
     match match_route(req.method(), req.uri().path()) {
         Some(HttpRoute::Health) => Ok(handle_health(&state)),
-        Some(HttpRoute::OpenApi) => Ok(handle_openapi()),
+        Some(HttpRoute::OpenApi) => Ok(handle_openapi(req.headers(), &state)),
         Some(HttpRoute::Mcp) => {
             if req.method() == Method::POST {
                 accept_legacy_sse(req.headers_mut());
@@ -409,15 +500,47 @@ async fn handle_http(
             &state.shutdown_tx,
             state.active_jobs() > 0,
         )),
-        None => Ok(empty_response(StatusCode::NOT_FOUND)),
+        None => {
+            if let Some(slug) = match_catalog_slug(req.uri().path())
+                && let Some(catalog) = state.catalogs.iter().find(|entry| entry.slug == slug)
+            {
+                if let Some(ref secret) = catalog.token
+                    && !valid_bearer(req.headers(), secret.expose_secret())
+                {
+                    return Ok(empty_response(StatusCode::UNAUTHORIZED));
+                }
+                if req.method() == Method::POST {
+                    accept_legacy_sse(req.headers_mut());
+                }
+                return Ok(catalog.service.handle(req).await);
+            }
+            Ok(empty_response(StatusCode::NOT_FOUND))
+        }
     }
 }
 
-fn handle_openapi() -> Response<RespBody> {
-    let mut resp = Response::new(Full::new(openapi_bytes()).boxed());
-    resp.headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MIME_TYPE));
-    resp
+fn handle_openapi(headers: &HeaderMap, state: &DaemonState) -> Response<RespBody> {
+    if state.catalogs.is_empty() {
+        let mut resp = Response::new(Full::new(openapi_bytes()).boxed());
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MIME_TYPE));
+        return resp;
+    }
+    let is_daemon = valid_bearer(headers, &state.daemon_token);
+    let visible: Vec<CatalogSchema> = state
+        .catalogs
+        .iter()
+        .filter(|catalog| {
+            is_daemon
+                || catalog
+                    .token
+                    .as_ref()
+                    .is_none_or(|secret| valid_bearer(headers, secret.expose_secret()))
+        })
+        .map(|catalog| catalog.schema.clone())
+        .collect();
+    let doc = openapi_document_with_catalogs(&visible);
+    json_response(&doc)
 }
 
 // Some legacy proxies advertise only SSE. The SDK requires both media types
@@ -621,5 +744,19 @@ mod tests {
             headers.insert(ORIGIN, HeaderValue::from_static(origin));
             assert!(!valid_loopback_origin(&headers));
         }
+    }
+
+    #[test]
+    fn match_catalog_slug_accepts_single_segment_and_rejects_nested_or_bare() {
+        assert_eq!(match_catalog_slug("/mcp/wg21"), Some("wg21"));
+        assert_eq!(match_catalog_slug("/mcp/wg21/"), Some("wg21"));
+        assert_eq!(
+            match_catalog_slug("/mcp/mrdocs-checks"),
+            Some("mrdocs-checks")
+        );
+        assert_eq!(match_catalog_slug("/mcp"), None);
+        assert_eq!(match_catalog_slug("/mcp/"), None);
+        assert_eq!(match_catalog_slug("/mcp/wg21/extra"), None);
+        assert_eq!(match_catalog_slug("/health"), None);
     }
 }

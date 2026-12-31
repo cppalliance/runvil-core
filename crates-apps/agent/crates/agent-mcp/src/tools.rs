@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::error::diagnostic_payload;
-use crate::jobs::{AdmissionError, JobRegistry, JobSpec, ProgressFrame, Retry};
+use crate::jobs::{AdmissionError, JobRegistry, JobSpec, ProgressFrame, Retry, TaskScope};
 use crate::resources;
 
 type Args = Map<String, Value>;
@@ -199,7 +199,7 @@ impl ToolContext {
                     .or_else(|| op.option("wait_seconds")?.default_value()?.as_u64())
                     .unwrap_or_default();
                 self.jobs
-                    .wait_job(&id, Duration::from_secs(wait), progress)
+                    .wait_job(&id, Some(Duration::from_secs(wait)), progress)
                     .await
                     .map_or_else(ToolOutcome::missing_job, |(payload, is_error)| {
                         ToolOutcome { payload, is_error }
@@ -244,6 +244,7 @@ impl ToolContext {
             no_journal_note: request.journal.journal.is_none().then(|| {
                 "Unrecorded. Set journal on a future submission to enable replay.".to_owned()
             }),
+            scope: TaskScope::Authoring,
         };
         self.jobs
             .spawn_run(request, self.runtime.clone(), spec, retry)

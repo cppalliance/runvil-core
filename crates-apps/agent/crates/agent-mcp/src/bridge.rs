@@ -16,8 +16,10 @@ use rmcp::model::{
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::transport::{Transport, stdio_pipes};
 use rmcp::{RoleClient, RoleServer};
+use runvil_types::SecretString;
 use tokio_util::sync::CancellationToken;
 
+use crate::catalog::validate_catalog_slug;
 use crate::error::McpError;
 
 const EOF_DRAIN_BUDGET: Duration = Duration::from_millis(1_500);
@@ -28,6 +30,10 @@ const MAX_PENDING_SENDS: usize = 32;
 pub struct BridgeOptions {
     /// Explicit daemon MCP URL (`http://127.0.0.1:8190/mcp`); bypasses discovery.
     pub url: Option<String>,
+    /// Optional mounted prompt-catalog slug (`/mcp/<catalog>`) on the local daemon.
+    pub catalog: Option<String>,
+    /// Optional bearer token sent as `Authorization: Bearer <token>`.
+    pub bearer_token: Option<SecretString>,
     /// Preferred port if auto-starting `runvil serve` (default `8190`).
     pub port: u16,
     /// When `true`, fail instead of auto-starting `runvil serve`.
@@ -48,6 +54,8 @@ impl Default for BridgeOptions {
     fn default() -> Self {
         Self {
             url: None,
+            catalog: None,
+            bearer_token: None,
             port: DEFAULT_PORT,
             no_autostart: false,
             idle_timeout_secs: Some(agent_service::DEFAULT_IDLE_TIMEOUT_SECS),
@@ -66,7 +74,7 @@ impl Default for BridgeOptions {
 /// Returns [`McpError`] if daemon resolution, transport setup or output fails.
 pub async fn run_stdio_bridge(options: BridgeOptions) -> Result<(), McpError> {
     let (url, local) = resolve_target_url(&options).await?;
-    let http = client::connect(url).await?;
+    let http = client::connect(url, options.bearer_token.as_ref()).await?;
     let (input, output) = stdio_pipes();
     let pump = relay(AsyncRwTransport::new_server(input, output), http);
     if let Some((dir, daemon)) = local {
@@ -84,6 +92,14 @@ async fn resolve_target_url(
     options: &BridgeOptions,
 ) -> Result<(String, Option<(PathBuf, agent_service::DaemonInfo)>), McpError> {
     crate::server::validate_launch(options.idle_timeout_secs, options.search_rps)?;
+    if options.url.is_some() && options.catalog.is_some() {
+        return Err(McpError::Config(
+            "cannot combine `--url` with `--catalog`".into(),
+        ));
+    }
+    if let Some(ref slug) = options.catalog {
+        validate_catalog_slug(slug)?;
+    }
     if let Some(ref explicit) = options.url {
         let trimmed = explicit.trim();
         if let Some((_, authority)) = trimmed.split_once("://")
@@ -99,6 +115,11 @@ async fn resolve_target_url(
         ));
     }
 
+    let endpoint = |info: &agent_service::DaemonInfo| match options.catalog.as_deref() {
+        Some(slug) => format!("{}/mcp/{slug}", info.base_url()),
+        None => info.mcp_url(),
+    };
+
     let dir = options.run_dir.clone().unwrap_or_else(run_dir);
     if options.no_autostart {
         let Some((info, _health)) = read_live_daemon(&dir).await? else {
@@ -106,7 +127,7 @@ async fn resolve_target_url(
                 "no live `runvil serve` daemon found (start one with `runvil serve` or omit `--no-autostart`)",
             )));
         };
-        return Ok((info.mcp_url(), Some((dir, info))));
+        return Ok((endpoint(&info), Some((dir, info))));
     }
 
     let cfg = ServiceConfig {
@@ -119,7 +140,7 @@ async fn resolve_target_url(
         exe_path: None,
     };
     let info = ensure_running(&cfg).await?;
-    Ok((info.mcp_url(), Some((dir, info))))
+    Ok((endpoint(&info), Some((dir, info))))
 }
 
 // A successful send can mean only that an SSE stream opened. Track requests
@@ -259,6 +280,18 @@ mod tests {
             resolve_target_url(&options).await.unwrap().0,
             "https://localhost:8123/mcp"
         );
+
+        options.catalog = Some("wg21".into());
+        assert!(matches!(
+            resolve_target_url(&options).await,
+            Err(McpError::Config(_))
+        ));
+        options.url = None;
+        options.catalog = Some("Bad/Slug".into());
+        assert!(matches!(
+            resolve_target_url(&options).await,
+            Err(McpError::Config(_))
+        ));
     }
 
     #[tokio::test]
@@ -318,7 +351,7 @@ mod tests {
         let input = format!("{request}\r\n");
         let (writer, mut output) = tokio::io::duplex(4096);
         let bridge = async {
-            let http = client::connect(url).await?;
+            let http = client::connect(url, None).await?;
             relay(AsyncRwTransport::new_server(input.as_bytes(), writer), http).await?;
             Ok::<_, TestError>(())
         };

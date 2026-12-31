@@ -6,7 +6,9 @@ use super::{
 };
 use runvil_harness::vfs::{Op, Policy, RealBackend, Verdict, VfsPath, VfsRef, Writability};
 use runvil_host::keys::KeyStore;
-use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, SecretString, ToolId, with_fact};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, SecretString, ToolDescriptor, ToolId, with_fact,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -571,6 +573,8 @@ pub struct WorkspaceInfo {
     pub max_concurrency: Option<NonZeroUsize>,
     /// Sorted filenames accepted as entry names, including helpers.
     pub prompts: Vec<String>,
+    /// Entry prompt names published when mounted as a prompt-catalog MCP endpoint.
+    pub published: Vec<String>,
     /// Merged role bindings before request overrides.
     pub models: BTreeMap<String, String>,
     /// Selected application Plugins.
@@ -580,6 +584,15 @@ pub struct WorkspaceInfo {
     mcp: Servers,
     /// Explicit grants. An absent table inherits the application's file access.
     pub files: Option<FileGrants>,
+}
+
+/// A published workspace prompt compiled into its callable tool metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedPrompt {
+    /// Exact finder name inside the workspace (for example `"check-overloads.md"`).
+    pub prompt_name: String,
+    /// Unified tool metadata compiled from `Prompt::tool_info()`.
+    pub tool: Arc<ToolDescriptor>,
 }
 
 impl WorkspaceInfo {
@@ -626,6 +639,37 @@ impl Workspace {
     #[must_use]
     pub fn info(&self) -> &WorkspaceInfo {
         &self.0.info
+    }
+
+    /// Parse every published entry prompt in this workspace snapshot and return
+    /// its callable tool metadata in publication order.
+    ///
+    /// # Errors
+    /// Returns an error if any published prompt fails to parse, fails version or
+    /// Pack checks, or declares the same MCP tool `name` as another published
+    /// prompt in this workspace.
+    pub fn published_prompts(&self) -> Result<Vec<PublishedPrompt>, Error> {
+        let mut published = Vec::with_capacity(self.0.info.published.len());
+        let mut seen_tools = BTreeSet::new();
+        for name in &self.0.info.published {
+            let prompt = self
+                .0
+                .host
+                .parse(name)
+                .map_err(|err| error(format!("published prompt {name}: {}", err.message)))?;
+            let tool = Arc::clone(prompt.tool_info());
+            if !seen_tools.insert(tool.name().to_owned()) {
+                return Err(error(format!(
+                    "duplicate published tool name `{}` in workspace (from {name})",
+                    tool.name()
+                )));
+            }
+            published.push(PublishedPrompt {
+                prompt_name: name.clone(),
+                tool,
+            });
+        }
+        Ok(published)
     }
     pub(super) fn execution_host(&self, offline: bool) -> Result<Arc<Host>, Error> {
         let app = &self.0.application;
@@ -679,6 +723,7 @@ impl Workspace {
 #[serde(default, deny_unknown_fields)]
 struct Manifest {
     max_concurrency: Option<NonZeroUsize>,
+    publish: Option<Vec<String>>,
     models: BTreeMap<String, String>,
     plugins: Option<Plugins>,
     mcp: Option<Servers>,
@@ -783,49 +828,115 @@ fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
     Ok(config)
 }
 
+const MAX_WORKSPACE_DEPTH: usize = 8;
+
 fn read_files(dir: &Path) -> Result<BTreeMap<String, String>, Error> {
     let mut names = BTreeSet::new();
     let mut files = BTreeMap::new();
     let mut total = 0u64;
+    read_files_in(dir, "", 0, &mut names, &mut files, &mut total)?;
+    Ok(files)
+}
+
+fn read_files_in(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    names: &mut BTreeSet<String>,
+    files: &mut BTreeMap<String, String>,
+    total: &mut u64,
+) -> Result<(), Error> {
     for item in fs::read_dir(dir).map_err(|_| error("cannot read workspace directory"))? {
         let item = item.map_err(|_| error("cannot read workspace entry"))?;
         let name = item
             .file_name()
             .into_string()
             .map_err(|_| error("workspace file name must be UTF-8"))?;
-        if !Path::new(&name)
+        let is_md = Path::new(&name)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            && name != "runvil.toml"
-        {
-            continue;
-        }
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        let is_manifest = prefix.is_empty() && name == "runvil.toml";
         let path = item.path();
         let meta =
             fs::symlink_metadata(&path).map_err(|_| error("cannot inspect workspace entry"))?;
         if meta.is_dir() {
+            if !is_md
+                && !name.starts_with('.')
+                && !name.contains(['/', '\\', ':'])
+                && !name.chars().any(char::is_control)
+                && depth < MAX_WORKSPACE_DEPTH
+            {
+                let child_prefix = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                read_files_in(&path, &child_prefix, depth + 1, names, files, total)?;
+            }
             continue;
         }
+        if !is_md && !is_manifest {
+            continue;
+        }
+        let rel_name = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
         if !meta.is_file()
             || name.contains(['/', '\\', ':'])
             || name.chars().any(char::is_control)
-            || !names.insert(name.to_lowercase())
+            || !names.insert(rel_name.to_lowercase())
         {
             return Err(error(
                 "workspace entries must be unique regular files without links",
             ));
         }
-        total = total.saturating_add(meta.len());
-        if files.len() >= 1024 || total > 16 * 1024 * 1024 || name.len() > 255 {
+        *total = total.saturating_add(meta.len());
+        if files.len() >= 1024 || *total > 16 * 1024 * 1024 || rel_name.len() > 255 {
             return Err(error(
                 "workspace exceeds 1024 files, 255-byte names or 16 MiB",
             ));
         }
         let text = fs::read_to_string(&path)
-            .map_err(|_| error(format!("cannot read UTF-8 workspace entry {name}")))?;
-        files.insert(name, text);
+            .map_err(|_| error(format!("cannot read UTF-8 workspace entry {rel_name}")))?;
+        files.insert(rel_name, text);
     }
-    Ok(files)
+    Ok(())
+}
+
+fn resolve_published(
+    configured: Option<Vec<String>>,
+    prompts: &[String],
+    files: &BTreeMap<String, String>,
+) -> Result<Vec<String>, Error> {
+    let Some(list) = configured else {
+        return Ok(prompts
+            .iter()
+            .filter(|name| !name.contains('/') && !name.starts_with('_'))
+            .cloned()
+            .collect());
+    };
+    let mut seen = BTreeSet::new();
+    let mut published = Vec::with_capacity(list.len());
+    for name in list {
+        if name.is_empty() {
+            return Err(error("publish entries in runvil.toml must not be empty"));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(error(format!(
+                "duplicate publish entry `{name}` in runvil.toml"
+            )));
+        }
+        if !files.contains_key(&name) {
+            return Err(error(format!(
+                "unknown publish prompt `{name}` in runvil.toml. Choose one of {}",
+                prompts.join(", ")
+            )));
+        }
+        published.push(name);
+    }
+    Ok(published)
 }
 
 fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
@@ -840,6 +951,7 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
     let first = prompts
         .first()
         .ok_or_else(|| error("workspace needs at least one .md file"))?;
+    let published = resolve_published(config.publish, &prompts, &files)?;
     let finder = AgentPromptFinder::archived(first.clone(), files)?.finder;
     let plugins = sorted(config.plugins.map_or_else(
         || {
@@ -904,6 +1016,7 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
         config: toml.map(|_| "runvil.toml".into()),
         max_concurrency: config.max_concurrency,
         prompts,
+        published,
         models,
         plugins,
         packs: super::collect_pack_fqns(&host),
@@ -1153,6 +1266,175 @@ mod tests {
                 .unwrap()
                 .message
                 .contains("outside workspace file grants")
+        );
+    }
+
+    fn write_publish_fixtures(root: &Path) {
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(
+            root.join("_helper.md"),
+            "---\nrunvil: 0\nname: helper\ndescription: Private helper\n---\n\n## Run\n\n```lua\nreturn 'H:' .. tostring(args.text)\n```\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("sub/helper.md"),
+            "---\nrunvil: 0\nname: nested_helper\ndescription: Nested helper\n---\n\n## Run\n\n```lua\nreturn 'N:' .. tostring(args.text)\n```\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("alpha.md"),
+            concat!(
+                "---\n",
+                "runvil: 0\n",
+                "name: check_overloads\n",
+                "title: Check C++ overloads\n",
+                "description: Verify const& and && lifetime wording.\n",
+                "prompts: [_helper.md, sub/helper.md]\n",
+                "args:\n",
+                "  type: object\n",
+                "  properties:\n",
+                "    declaration:\n",
+                "      type: string\n",
+                "      description: Declaration block\n",
+                "  required: [declaration]\n",
+                "annotations:\n",
+                "  readOnlyHint: true\n",
+                "  destructiveHint: false\n",
+                "  idempotentHint: true\n",
+                "  openWorldHint: false\n",
+                "---\n\n",
+                "## Run\n\n",
+                "```lua\n",
+                "local a = execute('_helper.md', { text = args.declaration })\n",
+                "local b = execute('sub/helper.md', { text = args.declaration })\n",
+                "return a .. '|' .. b\n",
+                "```\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("beta.md"),
+            concat!(
+                "---\n",
+                "runvil: 0\n",
+                "name: summarize_note\n",
+                "description: Summarize plain text.\n",
+                "annotations:\n",
+                "  readOnlyHint: true\n",
+                "---\n\n",
+                "## Run\n\n",
+                "```lua\n",
+                "return 'B'\n",
+                "```\n",
+            ),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn publish_filtering_defaults_explicit_order_validation_and_tool_info_fidelity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_publish_fixtures(root);
+
+        let runtime = SharedRuntime::new()
+            .start(
+                PluginOptions {
+                    no_default: true,
+                    ..Default::default()
+                },
+                ModelOptions::default(),
+                Startup::Offline,
+            )
+            .await
+            .unwrap();
+
+        // 1. Default `publish` omits `_helper.md` and `sub/helper.md` while keeping them executable.
+        let ws = runtime.open_workspace(root).await.unwrap();
+        assert_eq!(
+            ws.info().prompts,
+            vec!["_helper.md", "alpha.md", "beta.md", "sub/helper.md"]
+        );
+        assert_eq!(ws.info().published, vec!["alpha.md", "beta.md"]);
+        let published = ws.published_prompts().unwrap();
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[0].prompt_name, "alpha.md");
+        assert_eq!(published[0].tool.name(), "check_overloads");
+        assert_eq!(published[0].tool.title(), Some("Check C++ overloads"));
+        assert_eq!(
+            published[0].tool.description(),
+            "Verify const& and && lifetime wording."
+        );
+        assert_eq!(
+            published[0].tool.input_schema()["required"],
+            json!(["declaration"])
+        );
+        assert_eq!(published[0].tool.read_only_hint(), Some(true));
+        assert_eq!(published[0].tool.destructive_hint(), Some(false));
+        assert_eq!(published[0].tool.idempotent_hint(), Some(true));
+        assert_eq!(published[0].tool.open_world_hint(), Some(false));
+
+        // Omitted hints remain None (no MCP defaults invented).
+        assert_eq!(published[1].prompt_name, "beta.md");
+        assert_eq!(published[1].tool.name(), "summarize_note");
+        assert_eq!(published[1].tool.title(), None);
+        assert_eq!(published[1].tool.read_only_hint(), Some(true));
+        assert_eq!(published[1].tool.destructive_hint(), None);
+        assert_eq!(published[1].tool.idempotent_hint(), None);
+        assert_eq!(published[1].tool.open_world_hint(), None);
+
+        // Published entry prompt can still execute private `_helper.md` and `sub/helper.md`.
+        let mut req = ws.prompt("alpha.md");
+        req.model.offline = true;
+        req.input = Some(crate::InputSource::Inline(
+            json!({"declaration": "int f();"}).to_string(),
+        ));
+        let result = runtime.execute(req).await.unwrap();
+        assert!(
+            matches!(result, RunOutcome::Completed { output: Some(text), .. } if text == "H:int f();|N:int f();")
+        );
+
+        // 2. Explicit `publish = [...]` preserves declared order and allows nested prompts.
+        let config = root.join("runvil.toml");
+        fs::write(&config, "publish = ['beta.md', 'sub/helper.md']\n").unwrap();
+        let explicit = runtime.open_workspace(root).await.unwrap();
+        assert_eq!(explicit.info().published, vec!["beta.md", "sub/helper.md"]);
+        let explicit_tools = explicit.published_prompts().unwrap();
+        assert_eq!(
+            explicit_tools
+                .iter()
+                .map(|p| p.tool.name())
+                .collect::<Vec<_>>(),
+            vec!["summarize_note", "nested_helper"]
+        );
+
+        // 3. Explicit `publish` rejects empty, duplicate, and unknown entries.
+        for (bad_toml, expected) in [
+            ("publish = ['']\n", "must not be empty"),
+            ("publish = ['alpha.md', 'alpha.md']\n", "duplicate publish"),
+            ("publish = ['missing.md']\n", "unknown publish prompt"),
+        ] {
+            fs::write(&config, bad_toml).unwrap();
+            let err = runtime.open_workspace(root).await.unwrap_err();
+            assert!(
+                err.message.contains(expected),
+                "for `{bad_toml}`: {}",
+                err.message
+            );
+        }
+
+        // 4. Duplicate published MCP tool names are rejected by `published_prompts()`.
+        fs::remove_file(&config).unwrap();
+        fs::write(
+            root.join("gamma.md"),
+            "---\nrunvil: 0\nname: check_overloads\ndescription: Colliding tool\n---\n\n## Run\n\n```lua\nreturn 'dup'\n```\n",
+        )
+        .unwrap();
+        let colliding = runtime.open_workspace(root).await.unwrap();
+        let dup_err = colliding.published_prompts().unwrap_err();
+        assert!(
+            dup_err.message.contains("duplicate published tool name"),
+            "{dup_err}"
         );
     }
 }

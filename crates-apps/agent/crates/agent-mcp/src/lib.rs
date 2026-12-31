@@ -14,6 +14,7 @@
 //!   strictly read-only over MCP.
 
 mod bridge;
+mod catalog;
 mod client;
 mod error;
 mod jobs;
@@ -25,10 +26,17 @@ mod tools;
 
 pub use crate::bridge::BridgeOptions;
 pub use crate::bridge::run_stdio_bridge;
+pub use crate::catalog::CatalogMount;
+pub use crate::catalog::StdioCatalogOptions;
+pub use crate::catalog::load_catalog_schemas;
+pub use crate::catalog::run_stdio_catalog;
+pub use crate::catalog::validate_catalog_slug;
 pub use crate::client::CallToolResult;
 pub use crate::client::call_daemon;
 pub use crate::error::McpError;
+pub use crate::schema::CatalogSchema;
 pub use crate::schema::openapi_document;
+pub use crate::schema::openapi_document_with_catalogs;
 pub use crate::server::ServeOptions;
 pub use crate::server::ServerHandle;
 pub use crate::server::serve;

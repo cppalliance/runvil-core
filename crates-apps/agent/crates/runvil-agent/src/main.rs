@@ -46,13 +46,15 @@ fn main() -> ExitCode {
         }
     };
 
-    if let ParseOutcome::Help(text) = outcome {
-        print!("{text}");
-        return ExitCode::SUCCESS;
-    }
-
-    if let ParseOutcome::Schema(args) = outcome {
-        return finish_command(args.error_format, mcp_cmd::execute_schema(args));
+    match outcome {
+        ParseOutcome::Help(text) => {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        ParseOutcome::Schema(args) if args.catalogs.is_empty() => {
+            return finish_command(args.error_format, mcp_cmd::execute_schema_static(&args));
+        }
+        _ => {}
     }
 
     // `runvil serve` uses a multi-thread Tokio runtime so concurrent multi-hour
@@ -83,7 +85,10 @@ fn main() -> ExitCode {
 
 async fn dispatch(outcome: ParseOutcome) -> ExitCode {
     match outcome {
-        ParseOutcome::Help(_) | ParseOutcome::Schema(_) => ExitCode::SUCCESS,
+        ParseOutcome::Help(_) => ExitCode::SUCCESS,
+        ParseOutcome::Schema(args) => {
+            finish_command(args.error_format, mcp_cmd::execute_schema(args).await)
+        }
         ParseOutcome::Daemon(args) => daemon_cmd::execute(*args).await,
         ParseOutcome::Mcp(args) => {
             finish_server(args.error_format, mcp_cmd::execute_mcp(*args).await)

@@ -58,7 +58,14 @@ pub(crate) fn resolve_args(
     input: Option<&InputSource>,
     omitted_policy: OmittedArgsPolicy,
 ) -> Result<String, Error> {
-    resolve_args_from(prompt, input, omitted_policy, io::stdin().lock())
+    // Only lock process stdin when the caller explicitly requested stdin input;
+    // locking eagerly deadlocks in-process stdio MCP servers whose transport
+    // holds a blocking read on stdin while executing a tool call.
+    if matches!(input, Some(InputSource::Stdin)) {
+        resolve_args_from(prompt, input, omitted_policy, io::stdin().lock())
+    } else {
+        resolve_args_from(prompt, input, omitted_policy, io::empty())
+    }
 }
 
 fn resolve_args_from(

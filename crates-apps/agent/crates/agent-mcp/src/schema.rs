@@ -2,10 +2,10 @@
 
 use std::sync::LazyLock;
 
-use agent_host::operations;
+use agent_host::{PublishedPrompt, operations};
 use agent_service::DEFAULT_PORT;
 use bytes::Bytes;
-use rmcp::model::ProtocolVersion;
+use rmcp::model::{ProtocolVersion, Tool};
 use runvil_context::InferenceResponse;
 use runvil_host::client::{
     GatewayErrorResponse, InferWireEvent, InferWireRequest, ModelsListResponse, SearchRequest,
@@ -88,7 +88,47 @@ pub(crate) const HTTP_ROUTES: &[HttpRouteSpec] = &[
 static OPENAPI_BYTES: LazyLock<Bytes> =
     LazyLock::new(|| Bytes::from(openapi_document().to_string()));
 
-/// Builds the OpenAPI 3.1.0 schema document for `runvil serve`.
+/// Schema descriptor for one mounted prompt-catalog MCP endpoint (`/mcp/<slug>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogSchema {
+    /// Validated URL-safe catalog slug mounted at `/mcp/<slug>`.
+    pub slug: String,
+    /// Published MCP tool definitions serialized from `rmcp::model::Tool`.
+    pub tools: Vec<Value>,
+    /// Whether `/mcp/<slug>` requires a scoped bearer token.
+    pub requires_auth: bool,
+}
+
+impl CatalogSchema {
+    /// Builds a [`CatalogSchema`] directly from compiled [`PublishedPrompt`] entries.
+    #[must_use]
+    pub fn from_published(
+        slug: impl Into<String>,
+        published: &[PublishedPrompt],
+        requires_auth: bool,
+    ) -> Self {
+        let tools: Vec<Tool> = published
+            .iter()
+            .map(crate::catalog::tool_from_published)
+            .collect();
+        Self::from_tools(slug, &tools, requires_auth)
+    }
+
+    pub(crate) fn from_tools(slug: impl Into<String>, tools: &[Tool], requires_auth: bool) -> Self {
+        let tools = tools
+            .iter()
+            .map(|tool| serde_json::to_value(tool).unwrap_or_else(|_| json!({})))
+            .collect();
+        Self {
+            slug: slug.into(),
+            tools,
+            requires_auth,
+        }
+    }
+}
+
+/// Builds the OpenAPI 3.1.0 schema document for `runvil serve` with zero
+/// mounted prompt catalogs.
 ///
 /// The document covers every loopback HTTP route handled by the daemon and
 /// embeds the ordered MCP tool catalog from [`agent_host::operations`] under
@@ -104,6 +144,14 @@ static OPENAPI_BYTES: LazyLock<Bytes> =
 /// ```
 #[must_use]
 pub fn openapi_document() -> Value {
+    openapi_document_with_catalogs(&[])
+}
+
+/// Builds the OpenAPI 3.1.0 schema document for `runvil serve`, including each
+/// visible mounted prompt catalog's `/mcp/<slug>` routes and published prompt
+/// tool schemas under `x-runvil-mcp-catalogs`.
+#[must_use]
+pub fn openapi_document_with_catalogs(catalogs: &[CatalogSchema]) -> Value {
     json!({
         "openapi": "3.1.0",
         "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
@@ -118,9 +166,10 @@ pub fn openapi_document() -> Value {
                 "description": "Default local Runvil daemon"
             }
         ],
-        "paths": paths_object(),
+        "paths": paths_object(catalogs),
         "components": components_object(),
         "x-runvil-mcp-tools": mcp_tools_array(),
+        "x-runvil-mcp-catalogs": mcp_catalogs_object(catalogs),
     })
 }
 
@@ -155,12 +204,58 @@ pub(crate) fn shutdown_payload() -> Value {
     })
 }
 
-fn paths_object() -> Value {
+fn paths_object(catalogs: &[CatalogSchema]) -> Value {
     let mut paths = Map::new();
     for spec in HTTP_ROUTES {
         paths.insert(spec.path.into(), path_item(spec.route));
     }
+    for catalog in catalogs {
+        paths.insert(
+            format!("/mcp/{}", catalog.slug),
+            catalog_mcp_path_item(&catalog.slug, catalog.requires_auth),
+        );
+    }
     Value::Object(paths)
+}
+
+fn mcp_catalogs_object(catalogs: &[CatalogSchema]) -> Value {
+    let mut map = Map::new();
+    for catalog in catalogs {
+        map.insert(
+            catalog.slug.clone(),
+            json!({
+                "path": format!("/mcp/{}", catalog.slug),
+                "authenticated": catalog.requires_auth,
+                "tools": catalog.tools,
+            }),
+        );
+    }
+    Value::Object(map)
+}
+
+fn catalog_mcp_path_item(slug: &str, requires_auth: bool) -> Value {
+    let mut item = mcp_path_item();
+    if let Some(obj) = item.as_object_mut() {
+        for (method, suffix) in [("post", "Post"), ("get", "Get"), ("delete", "Delete")] {
+            if let Some(op) = obj.get_mut(method).and_then(Value::as_object_mut) {
+                op.insert(
+                    "operationId".into(),
+                    Value::String(format!("mcpCatalog{suffix}_{slug}")),
+                );
+                if requires_auth {
+                    op.insert("security".into(), json!([{"bearerAuth": []}]));
+                    if let Some(responses) = op.get_mut("responses").and_then(Value::as_object_mut)
+                    {
+                        responses.insert(
+                            "401".into(),
+                            json!({"description": "Missing or invalid catalog bearer token."}),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    item
 }
 
 fn path_item(route: HttpRoute) -> Value {
@@ -1022,6 +1117,85 @@ mod tests {
             );
             assert!(
                 doc.pointer(&reference[1..]).is_some(),
+                "dangling $ref pointer `{reference}`"
+            );
+        }
+    }
+
+    #[test]
+    fn openapi_document_with_catalogs_emits_routes_auth_and_tool_schemas() {
+        let public = CatalogSchema {
+            slug: String::from("wg21"),
+            requires_auth: false,
+            tools: vec![json!({
+                "name": "check_overloads",
+                "title": "Check C++ overloads",
+                "description": "Verify wording.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "declaration": { "type": "string" } },
+                    "required": ["declaration"]
+                },
+                "annotations": { "readOnlyHint": true }
+            })],
+        };
+        let secret = CatalogSchema {
+            slug: String::from("internal_checks"),
+            requires_auth: true,
+            tools: vec![json!({
+                "name": "audit",
+                "description": "Run internal audit.",
+                "inputSchema": { "type": "object", "properties": {} }
+            })],
+        };
+
+        let doc = openapi_document_with_catalogs(&[public, secret]);
+        assert!(doc["paths"]["/mcp/wg21"]["post"].is_object());
+        assert!(doc["paths"]["/mcp/wg21"]["get"].is_object());
+        assert!(doc["paths"]["/mcp/wg21"]["delete"].is_object());
+        assert!(doc["paths"]["/mcp/wg21"]["post"].get("security").is_none());
+        assert!(
+            doc["paths"]["/mcp/wg21"]["post"]["responses"]
+                .get("401")
+                .is_none()
+        );
+
+        for method in ["post", "get", "delete"] {
+            assert_eq!(
+                doc["paths"]["/mcp/wg21"][method]["responses"]["403"]["$ref"],
+                LOOPBACK_FORBIDDEN_REF
+            );
+            assert_eq!(
+                doc["paths"]["/mcp/internal_checks"][method]["security"],
+                json!([{"bearerAuth": []}])
+            );
+            assert!(
+                doc["paths"]["/mcp/internal_checks"][method]["responses"]["401"]["description"]
+                    .is_string()
+            );
+            assert_eq!(
+                doc["paths"]["/mcp/internal_checks"][method]["responses"]["403"]["$ref"],
+                LOOPBACK_FORBIDDEN_REF
+            );
+        }
+
+        let catalogs = &doc["x-runvil-mcp-catalogs"];
+        assert_eq!(catalogs["wg21"]["path"], "/mcp/wg21");
+        assert_eq!(catalogs["wg21"]["authenticated"], false);
+        assert_eq!(catalogs["wg21"]["tools"][0]["name"], "check_overloads");
+        assert_eq!(
+            catalogs["wg21"]["tools"][0]["annotations"]["readOnlyHint"],
+            true
+        );
+        assert_eq!(catalogs["internal_checks"]["path"], "/mcp/internal_checks");
+        assert_eq!(catalogs["internal_checks"]["authenticated"], true);
+        assert_eq!(catalogs["internal_checks"]["tools"][0]["name"], "audit");
+
+        let mut refs = Vec::new();
+        collect_refs(&doc, &mut refs);
+        for reference in refs {
+            assert!(
+                reference.starts_with("#/") && doc.pointer(&reference[1..]).is_some(),
                 "dangling $ref pointer `{reference}`"
             );
         }

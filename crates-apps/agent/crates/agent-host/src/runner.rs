@@ -11,7 +11,7 @@ mod plugin_sets;
 mod rag;
 mod worker;
 mod workspace;
-pub use workspace::{FileGrants, Origin, Workspace, WorkspaceInfo};
+pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};
 #[cfg(test)]
 mod routing_tests;
 

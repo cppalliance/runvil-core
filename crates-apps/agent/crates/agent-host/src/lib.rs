@@ -51,6 +51,7 @@ pub use crate::runner::HostFailure;
 pub use crate::runner::JournalOptions;
 pub use crate::runner::ModelOptions;
 pub use crate::runner::Origin;
+pub use crate::runner::PublishedPrompt;
 pub use crate::runner::ReplaySpec;
 pub use crate::runner::RunOutcome;
 pub use crate::runner::RunRequest;

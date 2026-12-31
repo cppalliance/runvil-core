@@ -46,16 +46,33 @@ For ordinary tools only, set `io.modelcontextprotocol/clientCapabilities` to `{}
 
 Replace `runvil_continue` with `runvil_replay` and `runvil_step` with `runvil_replay` plus `step` set to `section` or `effect`. Use `until_record` for prefix length and `timeout_seconds` for execution. Pass `workspace_id` for an open snapshot, `workspace` for a directory. Use `runvil_get_job` for a job, `runvil_runs` for a journal and `runvil_inspect` for one recording with boolean selectors such as `rounds: true`. Clients using the old task list or result methods should use Runvil job handles or modern Tasks.
 
+## Prompt catalogs (`/mcp/<catalog>`)
+
+Alongside the authoring server at `/mcp`, `runvil serve` can mount named prompt directories at `/mcp/<catalog>` where each published `.md` prompt appears directly as a callable MCP tool compiled from its YAML frontmatter (`name`, `title`, `description`, `args` JSON Schema, and optional MCP `annotations` hints). Callers invoke published prompts like native MCP functions without seeing `runvil_run`, `runvil_export`, or filesystem paths.
+
+```sh
+runvil serve \
+  --catalog wg21=./wg21-prompts \
+  --catalog mrdocs=./mrdocs-checks \
+  --catalog-token wg21="$WG21_TOKEN"
+```
+
+- **Publication filtering:** Add `publish = ["entry.md", ...]` in `runvil.toml` to control which prompts are exposed and in what order. When omitted, top-level `.md` prompts whose filename does not start with `_` are published while `_`-prefixed files and subdirectory prompts stay private (entry prompts can still call them via `execute`). See `workspaces`.
+- **Workspace confinement and scoped tokens:** Each `/mcp/<catalog>` runs strictly inside its locked `Workspace` grants (`[models]`, `[plugins].enable`, `[mcp].servers`, `[files]`) with no caller-supplied `workdir`. When `--catalog-token <slug>=<token>` (or `RUNVIL_CATALOG_TOKEN_<SLUG>`) is set, `/mcp/<slug>` requires an `Authorization` header with the `Bearer` scheme using that token. A catalog token authorizes only its own `/mcp/<slug>` endpoint and its entry in `GET /openapi.json`; it never grants access to `/mcp`, `/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`, `/runvil/v1/shutdown`, or other catalogs.
+- **Progress and MCP Tasks:** Catalog tool calls stream `notifications/progress` when a progress token is supplied and support MCP 2026 async Tasks (`tasks/get`, `tasks/cancel`, `tasks/update`) scoped strictly to that catalog.
+- **Stdio clients:** Use `runvil mcp --catalog <slug> [--token <token>]` (or `RUNVIL_CATALOG_TOKEN`) to bridge stdio to `http://127.0.0.1:<port>/mcp/<slug>` on `runvil serve`, or `runvil mcp --workspace <dir>` to serve a prompt directory directly over stdio in one command (routing live inference through `runvil serve` by default, or in-process with `--no-daemon` / `RUNVIL_NO_DAEMON=1`).
+
 ## Service management
 
 `runvil serve` listens on one loopback port (`127.0.0.1:8190` by default) and serves both MCP and the local gateway API:
 
-- `POST /mcp`, `GET /mcp`, `DELETE /mcp`: Streamable HTTP MCP server.
+- `POST /mcp`, `GET /mcp`, `DELETE /mcp`: Streamable HTTP authoring MCP server.
+- `POST /mcp/<catalog>`, `GET /mcp/<catalog>`, `DELETE /mcp/<catalog>`: published prompt-catalog MCP endpoints configured via repeatable `--catalog <slug>=<dir>` (and optional `--catalog-token <slug>=<token>`).
 - `GET /v1/models`: standard model listing (`?provider=<id>&discover=true|false`) with Runvil capability descriptors and role selection.
 - `POST /runvil/v1/infer`: lossless Runvil inference RPC returning JSON (`stream: false`) or Server-Sent Events (`stream: true`).
 - `POST /runvil/v1/search`: rate-limited Brave web search sharing one per-key pacer across concurrent gateway requests.
 - `POST /runvil/v1/shutdown`: graceful daemon shutdown (`X-Runvil-If-Idle: 1` returns `409 Conflict` while MCP jobs or gateway calls are active).
-- `GET /openapi.json`: OpenAPI 3.1 document covering all HTTP routes, JSON Schemas, and embedded MCP tools (`runvil schema [--out PATH]` emits the same document offline).
+- `GET /openapi.json`: OpenAPI 3.1 document covering all HTTP routes, JSON Schemas, embedded authoring MCP tools (`x-runvil-mcp-tools`), and visible mounted catalogs (`x-runvil-mcp-catalogs`; public catalogs always appear, while token-protected catalogs appear only with either the daemon token or that catalog's scoped token). `runvil schema [--out PATH]` (with optional repeatable `--catalog <slug>=<dir>`) emits the same document offline.
 - `GET /health`: unauthenticated liveness, build fingerprint, and active-job count probe.
 
 `GET /v1/models`, `POST /runvil/v1/infer`, `POST /runvil/v1/search`, and `POST /runvil/v1/shutdown` require an `Authorization` header with the `Bearer` scheme using the `token` recorded in `~/.runvil/run/daemon.json`. Gateway HTTP routes (`/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`) read current credentials, custom endpoints, and role bindings on each request so edits saved via `runvil auth` or `runvil login` apply without restarting `runvil serve`. MCP prompt runs, installed Plugins, and outbound MCP servers keep the daemon's startup snapshot until restart.
