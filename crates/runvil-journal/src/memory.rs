@@ -495,6 +495,16 @@ impl ArchiveReader for MemoryJournal {
             .collect())
     }
 
+    fn unfinished_runs(&self) -> Result<Vec<ArchiveInfo>> {
+        Ok(self
+            .lock()
+            .archives
+            .values()
+            .filter(|a| !a.info.finished)
+            .map(|a| a.info.clone())
+            .collect())
+    }
+
     fn archive(&self, id: RunId) -> Result<Box<dyn ArchiveView + '_>> {
         let store = self.lock();
         let archive = store.archives.get(&id).ok_or(Error::Unknown(id))?;

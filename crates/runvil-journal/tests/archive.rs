@@ -438,3 +438,77 @@ fn inspection_and_incompatible_opens_preserve_the_original_file() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn unfinished_runs_lists_active_archives_in_order_without_reading_completed_rows() -> Test {
+    use runvil_journal::MemoryJournal;
+
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let path = dir.path().join("unfinished.db");
+    let sqlite = SqliteJournal::open_or_create(&path)?;
+    let memory = MemoryJournal::new();
+
+    for store in [&sqlite as &dyn ForkJournal, &memory as &dyn ForkJournal] {
+        let mut first_root = store.begin_archive(Origin::Root, "seed")?;
+        let mut seal = history(&["a"], &[]);
+        seal.changes.terminal = Some("done".into());
+        seal.summary = Some("completed-0".into());
+        first_root.commit(&seal)?;
+        let parent_info = store.runs()?[0].clone();
+
+        for index in 1..50 {
+            let mut fork = store.begin_archive(Origin::Fork(prefix(&parent_info, 1)), "fork")?;
+            fork.publish_prefix()?;
+            let mut done = ArchiveBatch::default();
+            done.changes.terminal = Some("done".into());
+            done.summary = Some(format!("completed-{index}"));
+            fork.commit(&done)?;
+        }
+        assert!(store.unfinished_runs()?.is_empty());
+
+        let first = store.begin_archive(Origin::Root, "active-1")?;
+        let first_id = first.id();
+        drop(first);
+        let active_parent = store.unfinished_runs()?[0].clone();
+        assert_eq!(active_parent.id, first_id);
+
+        let second = store.begin_archive(Origin::Fork(prefix(&active_parent, 0)), "active-2")?;
+        let second_id = second.id();
+        drop(second);
+
+        let unfinished = store.unfinished_runs()?;
+        assert_eq!(unfinished.len(), 2);
+        assert_eq!(unfinished[0].id, first_id);
+        assert_eq!(unfinished[0].summary, "active-1");
+        assert!(!unfinished[0].finished);
+        assert_eq!(unfinished[1].id, second_id);
+        assert_eq!(unfinished[1].summary, "active-2");
+        assert!(!unfinished[1].finished);
+        assert!(first_id.get() < second_id.get());
+    }
+
+    // Corrupt a completed fork's selected revision blob so decoding completed rows fails.
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute("UPDATE archives SET selected = X'' WHERE run = 2", [])?;
+    drop(db);
+
+    assert!(matches!(sqlite.runs(), Err(Error::Invalid(_))));
+    let reader = SqliteJournal::open_read_only(&path)?;
+    assert!(matches!(reader.runs(), Err(Error::Invalid(_))));
+
+    let active_from_writer = sqlite.unfinished_runs()?;
+    let active_from_reader = reader.unfinished_runs()?;
+    assert_eq!(active_from_writer, active_from_reader);
+    assert_eq!(active_from_writer.len(), 2);
+    let second_id = active_from_writer[1].id;
+    let first_id = active_from_writer[0].id;
+    drop(reader);
+
+    sqlite.abandon(second_id, AbandonGuard::Selected, "abandoned")?;
+    let remaining = sqlite.unfinished_runs()?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, first_id);
+    sqlite.abandon(first_id, AbandonGuard::OnlyUnfinished, "abandoned")?;
+    assert!(sqlite.unfinished_runs()?.is_empty());
+    Ok(())
+}

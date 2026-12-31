@@ -168,3 +168,47 @@ fn reader_handles_do_not_grant_recovery_or_recording() {
     <dyn StreamReader as Restricted<_>>::check();
     <dyn ArchiveReader as Restricted<_>>::check();
 }
+
+#[test]
+fn external_archive_reader_inherits_default_unfinished_runs() -> Result<()> {
+    use runvil_journal::{ArchiveInfo, ArchiveReader, ArchiveView};
+
+    struct ExternalArchives(Vec<ArchiveInfo>);
+
+    impl ArchiveReader for ExternalArchives {
+        fn runs(&self) -> Result<Vec<ArchiveInfo>> {
+            Ok(self.0.clone())
+        }
+
+        fn archive(&self, run: RunId) -> Result<Box<dyn ArchiveView + '_>> {
+            Err(Error::Unknown(run))
+        }
+    }
+
+    let rev = Revision::try_from(vec![7_u8])?;
+    let item = |id: i64, finished: bool| -> Result<ArchiveInfo> {
+        Ok(ArchiveInfo {
+            id: RunId::try_from(id)?,
+            revision: rev.clone(),
+            parent: None,
+            end: Position(0),
+            summary: format!("run-{id}"),
+            finished,
+        })
+    };
+    let reader = ExternalArchives(vec![
+        item(1, true)?,
+        item(2, false)?,
+        item(3, true)?,
+        item(4, false)?,
+    ]);
+    let unfinished = reader.unfinished_runs()?;
+    assert_eq!(
+        unfinished
+            .iter()
+            .map(|info| info.id.get())
+            .collect::<Vec<_>>(),
+        [2, 4]
+    );
+    Ok(())
+}

@@ -29,6 +29,10 @@ impl ArchiveReader for Limited<Db> {
         unreachable!("selecting a run must not enumerate all runs")
     }
 
+    fn unfinished_runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        unreachable!("selecting a run must not enumerate unfinished runs")
+    }
+
     fn archive(&self, run: ArchiveId) -> BackendResult<Box<dyn ArchiveView + '_>> {
         Ok(Box::new(Limited {
             source: self.source.reader().archive(run)?,

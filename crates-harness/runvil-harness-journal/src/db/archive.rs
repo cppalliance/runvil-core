@@ -200,7 +200,7 @@ impl Db {
             Err(BackendError::Unfinished(_)) if guard == AbandonGuard::OnlyUnfinished => {
                 let ids = self
                     .reader()
-                    .runs()?
+                    .unfinished_runs()?
                     .into_iter()
                     .filter(|info| !info.finished)
                     .map(|info| info.id.get())

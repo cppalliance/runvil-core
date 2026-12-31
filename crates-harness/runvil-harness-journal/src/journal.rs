@@ -170,7 +170,7 @@ impl Journal {
     pub fn unfinished_runs(&self) -> Result<Vec<(RunId, Launch)>, JournalError> {
         Ok(self
             .db
-            .list_runs()?
+            .unfinished_runs()?
             .into_iter()
             .filter(|row| row.status == RunStatus::Running)
             .map(|row| (row.id, row.launch))

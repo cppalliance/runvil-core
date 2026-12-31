@@ -780,3 +780,213 @@ fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecars() {
     assert_eq!(fs::read_dir(&standalone).unwrap().count(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn unfinished_queries_skip_completed_summaries_and_preserve_lease_rechecks() {
+    use runvil_journal::{ArchiveBatch, Batch, ForkJournal, MemoryJournal, SqliteJournal};
+
+    let dir = temp_dir();
+    let path = dir.join("unfinished.db");
+    let sqlite = Arc::new(SqliteJournal::open_or_create(&path).unwrap());
+    let memory = Arc::new(MemoryJournal::new());
+    let backends: [(Arc<dyn ForkJournal>, bool); 2] = [(sqlite, true), (memory, false)];
+
+    for (backend, durable) in backends {
+        let journal = Journal::from_backend(backend.clone());
+        let large_result = "x".repeat(8192);
+        for index in 0..50 {
+            if index == 24 {
+                let mut poisoned = backend
+                    .begin_archive(Origin::Root, "poisoned-completed-summary")
+                    .unwrap();
+                poisoned
+                    .commit(&ArchiveBatch {
+                        changes: Batch {
+                            terminal: Some("done".into()),
+                            ..Batch::default()
+                        },
+                        summary: Some("not-valid-json".into()),
+                        ..ArchiveBatch::default()
+                    })
+                    .unwrap();
+            } else {
+                let mut writer = begin(&journal.db);
+                append(&mut writer, &[timer(1)]);
+                writer
+                    .end_archive("completed", &large_result, None, &[], None)
+                    .unwrap();
+            }
+        }
+
+        assert!(matches!(journal.runs(), Err(JournalError::Payload { .. })));
+        assert!(journal.unfinished_runs().unwrap().is_empty());
+        assert_eq!(journal.unfinished().unwrap(), None);
+
+        let first = Launch {
+            prompt: "first.md".into(),
+            args: r#"{"n":1}"#.into(),
+            model: None,
+        };
+        let second = Launch {
+            prompt: "second.md".into(),
+            args: r#"{"n":2}"#.into(),
+            model: Some("fast".into()),
+        };
+        let parent = {
+            let mut writer = journal
+                .db
+                .begin_archive(
+                    &first,
+                    RunSeed::from_bytes([2; 32]),
+                    Timestamp::from_unix_millis(10),
+                    Origin::Root,
+                    &setup(),
+                )
+                .unwrap();
+            append(&mut writer, &[timer(1)]);
+            RunId::from_raw(writer.id())
+        };
+        let child = {
+            let manifest = lineage::for_fork(Some(setup()), ForkPoint::Record(1), 1);
+            let mut writer = journal
+                .db
+                .begin_archive(
+                    &second,
+                    RunSeed::from_bytes([3; 32]),
+                    Timestamp::from_unix_millis(20),
+                    fork_origin(&journal.db, parent.get(), 1),
+                    &manifest,
+                )
+                .unwrap();
+            writer.publish_verified(vec![timer(1)]).unwrap();
+            RunId::from_raw(writer.id())
+        };
+        assert!(parent.get() < child.get());
+
+        let expected = vec![(parent, first.clone()), (child, second.clone())];
+        assert_eq!(journal.unfinished_runs().unwrap(), expected);
+        if durable {
+            let reader = Journal::open_read_only(&path).unwrap().unwrap();
+            assert_eq!(reader.unfinished_runs().unwrap(), expected);
+            assert!(matches!(
+                reader.unfinished(),
+                Err(JournalError::Ambiguous(ref ids)) if ids == &[parent.get(), child.get()]
+            ));
+        }
+        assert!(matches!(
+            journal.unfinished(),
+            Err(JournalError::Ambiguous(ref ids)) if ids == &[parent.get(), child.get()]
+        ));
+        assert!(matches!(
+            journal.abandon_if_only(parent, "ambiguous"),
+            Err(JournalError::Ambiguous(ref ids)) if ids == &[parent.get(), child.get()]
+        ));
+
+        journal.abandon(child, "settled").unwrap();
+        assert_eq!(journal.unfinished().unwrap(), Some((parent, first)));
+        journal.abandon_if_only(parent, "settled").unwrap();
+        assert!(matches!(
+            journal.abandon_if_only(parent, "again"),
+            Err(JournalError::Changed(id)) if id == parent.get()
+        ));
+        assert_eq!(journal.unfinished().unwrap(), None);
+        assert!(journal.unfinished_runs().unwrap().is_empty());
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unfinished_queries_call_unfinished_runs_without_enumerating_all_runs() {
+    use std::sync::atomic::AtomicUsize;
+
+    use runvil_journal::{
+        AbandonGuard, ArchiveBatch, ArchiveInfo, ArchiveReader, ArchiveView, ArchiveWriter,
+        ForkJournal, Head, Journal as Backend, Result as BackendResult, RunId as StorageId,
+        RunView, RunWriter, SqliteJournal,
+    };
+
+    struct NoFullRuns {
+        inner: SqliteJournal,
+        unfinished_calls: AtomicUsize,
+    }
+
+    impl Backend for NoFullRuns {
+        fn start(&self, input: &str) -> BackendResult<Box<dyn RunWriter>> {
+            self.inner.start(input)
+        }
+
+        fn snapshot(&self, run: StorageId) -> BackendResult<Box<dyn RunView + '_>> {
+            self.inner.snapshot(run)
+        }
+    }
+
+    impl ArchiveReader for NoFullRuns {
+        fn runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+            unreachable!("unfinished queries must not call ArchiveReader::runs")
+        }
+
+        fn unfinished_runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+            self.unfinished_calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.unfinished_runs()
+        }
+
+        fn archive(&self, run: StorageId) -> BackendResult<Box<dyn ArchiveView + '_>> {
+            let view = self.inner.archive(run)?;
+            let _: &Head = view.head();
+            Ok(view)
+        }
+    }
+
+    impl ForkJournal for NoFullRuns {
+        fn begin_archive(
+            &self,
+            origin: Origin,
+            input: &str,
+        ) -> BackendResult<Box<dyn ArchiveWriter>> {
+            self.inner.begin_archive(origin, input)
+        }
+
+        fn abandon(&self, run: StorageId, guard: AbandonGuard, outcome: &str) -> BackendResult<()> {
+            self.inner.abandon(run, guard, outcome)
+        }
+    }
+
+    let instrumented = Arc::new(NoFullRuns {
+        inner: SqliteJournal::memory().unwrap(),
+        unfinished_calls: AtomicUsize::new(0),
+    });
+    let journal = Journal::from_backend(instrumented.clone());
+    let _completed = finished(&journal.db, &[timer(1)], "completed", None);
+    assert_eq!(journal.unfinished().unwrap(), None);
+    assert_eq!(instrumented.unfinished_calls.load(Ordering::Relaxed), 1);
+
+    let parent = interrupted(&journal.db, &[timer(1)]);
+    let child = {
+        let manifest = lineage::for_fork(Some(setup()), ForkPoint::Record(1), 1);
+        let mut writer = journal
+            .db
+            .begin_archive(
+                &launch(),
+                RunSeed::from_bytes([9; 32]),
+                Timestamp::UNIX_EPOCH,
+                fork_origin(&journal.db, parent.get(), 1),
+                &manifest,
+            )
+            .unwrap();
+        writer.publish_verified(vec![timer(1)]).unwrap();
+        let _ = ArchiveBatch::default();
+        RunId::from_raw(writer.id())
+    };
+
+    assert_eq!(journal.unfinished_runs().unwrap().len(), 2);
+    assert!(matches!(
+        journal.abandon_if_only(parent, "ambiguous"),
+        Err(JournalError::Ambiguous(ref ids)) if ids == &[parent.get(), child.get()]
+    ));
+    assert_eq!(instrumented.unfinished_calls.load(Ordering::Relaxed), 3);
+    journal.abandon(child, "settled").unwrap();
+    journal.abandon_if_only(parent, "settled").unwrap();
+    assert_eq!(journal.unfinished().unwrap(), None);
+    assert_eq!(instrumented.unfinished_calls.load(Ordering::Relaxed), 4);
+}

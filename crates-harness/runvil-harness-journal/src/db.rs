@@ -117,6 +117,15 @@ impl Db {
         self.reader().runs()?.iter().map(run_info).collect()
     }
 
+    pub(crate) fn unfinished_runs(&self) -> Result<Vec<RunInfo>, JournalError> {
+        self.reader()
+            .unfinished_runs()?
+            .iter()
+            .filter(|info| !info.finished)
+            .map(run_info)
+            .collect()
+    }
+
     pub(crate) fn view(&self, run: i64) -> Result<Box<dyn ArchiveView + '_>, JournalError> {
         let id = storage_id(run)?;
         let view = self.reader().archive(id)?;

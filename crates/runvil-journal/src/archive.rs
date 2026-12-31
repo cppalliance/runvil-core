@@ -16,6 +16,18 @@ pub trait ArchiveReader: Send + Sync {
     /// Reports storage or schema failures.
     fn runs(&self) -> Result<Vec<ArchiveInfo>>;
 
+    /// List unfinished archives in admission order.
+    ///
+    /// # Errors
+    /// Reports storage or schema failures.
+    fn unfinished_runs(&self) -> Result<Vec<ArchiveInfo>> {
+        Ok(self
+            .runs()?
+            .into_iter()
+            .filter(|info| !info.finished)
+            .collect())
+    }
+
     /// Pin one consistent version, including private data.
     ///
     /// # Errors

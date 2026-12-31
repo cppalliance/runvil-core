@@ -61,18 +61,26 @@ impl Source for SqliteJournal {
     }
 }
 
+fn list(source: &impl Source, filter: &str) -> Result<Vec<ArchiveInfo>> {
+    operation(None, || {
+        let db = source.connect()?;
+        let mut stmt = db.prepare(&format!("{INFO}{filter} ORDER BY run"))?;
+        let mut rows = stmt.query([])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            result.push(info(row)?);
+        }
+        Ok(result)
+    })
+}
+
 impl<T: Source + Send + Sync> ArchiveReader for T {
     fn runs(&self) -> Result<Vec<ArchiveInfo>> {
-        operation(None, || {
-            let db = self.connect()?;
-            let mut stmt = db.prepare(&format!("{INFO} ORDER BY run"))?;
-            let mut rows = stmt.query([])?;
-            let mut result = Vec::new();
-            while let Some(row) = rows.next()? {
-                result.push(info(row)?);
-            }
-            Ok(result)
-        })
+        list(self, "")
+    }
+
+    fn unfinished_runs(&self) -> Result<Vec<ArchiveInfo>> {
+        list(self, " WHERE terminal IS NULL")
     }
 
     fn archive(&self, run: RunId) -> Result<Box<dyn ArchiveView + '_>> {

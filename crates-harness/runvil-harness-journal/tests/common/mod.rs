@@ -99,6 +99,10 @@ impl ArchiveReader for Capture {
         self.db.runs()
     }
 
+    fn unfinished_runs(&self) -> Result<Vec<ArchiveInfo>> {
+        self.db.unfinished_runs()
+    }
+
     fn archive(&self, id: RunId) -> Result<Box<dyn ArchiveView + '_>> {
         let view = self.db.archive(id)?;
         if self.short_read.load(Ordering::Relaxed) {

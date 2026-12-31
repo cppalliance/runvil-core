@@ -581,6 +581,10 @@ impl<T: ArchiveReader> ArchiveReader for ShortRead<T> {
         self.inner.runs()
     }
 
+    fn unfinished_runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        self.inner.unfinished_runs()
+    }
+
     fn archive(&self, run: StorageId) -> BackendResult<Box<dyn ArchiveView + '_>> {
         Ok(Box::new(ShortRead {
             inner: self.inner.archive(run)?,
@@ -1064,6 +1068,10 @@ struct PublishOnRead {
 impl ArchiveReader for PublishOnRead {
     fn runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
         self.reader.runs()
+    }
+
+    fn unfinished_runs(&self) -> BackendResult<Vec<ArchiveInfo>> {
+        self.reader.unfinished_runs()
     }
 
     fn archive(&self, run: StorageId) -> BackendResult<Box<dyn ArchiveView + '_>> {

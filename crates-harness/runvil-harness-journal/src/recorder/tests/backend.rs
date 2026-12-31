@@ -39,6 +39,9 @@ impl ArchiveReader for Reject<SqliteJournal> {
     fn runs(&self) -> Result<Vec<ArchiveInfo>> {
         self.inner.runs()
     }
+    fn unfinished_runs(&self) -> Result<Vec<ArchiveInfo>> {
+        self.inner.unfinished_runs()
+    }
     fn archive(&self, run: storage::RunId) -> Result<Box<dyn ArchiveView + '_>> {
         self.inner.archive(run)
     }
