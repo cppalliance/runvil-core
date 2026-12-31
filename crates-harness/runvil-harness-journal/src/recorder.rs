@@ -72,13 +72,7 @@ impl JournalRecorder {
     }
 
     fn publish_if_matched(&self, run: RunId) -> Result<(), Error> {
-        self.shared.publish_or_diverge(run)
-    }
-}
-
-impl Shared {
-    pub(crate) fn publish_or_diverge(&self, run: RunId) -> Result<(), Error> {
-        if let Err(error) = self.publish_if_matched(run) {
+        if let Err(error) = self.shared.publish_if_matched(run) {
             let reason = format!("could not publish replay of run {}: {error}", run.get());
             if matches!(
                 error,
@@ -86,13 +80,16 @@ impl Shared {
                     source: runvil_journal::Error::CommitUnknown { .. }
                 }
             ) {
-                self.release();
+                self.shared.release();
                 return Err(make_recorder_error(reason));
             }
-            return Err(self.diverged(run, reason));
+            return Err(self.shared.diverged(run, reason));
         }
         Ok(())
     }
+}
+
+impl Shared {
     pub(crate) fn diverged(&self, run: RunId, reason: String) -> Error {
         let error = make_recorder_error(reason);
         if let Err(write) = self.finalize(run, &Err(error.clone()), None) {

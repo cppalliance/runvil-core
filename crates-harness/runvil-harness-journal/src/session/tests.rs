@@ -755,18 +755,3 @@ fn test_control() -> RunControl {
     )
     .control()
 }
-
-#[test]
-fn release_clears_replaying_when_cut_position_control_is_pending_after_publication() {
-    let stop = StopAt {
-        after: 0,
-        check: 1,
-        at: StopCheck::BeforeStep,
-        reached: 0,
-    };
-    let session = replay_session(vec![], vec![stop]);
-    session.shared.state().published = true;
-    assert!(session.replaying());
-    session.shared.release();
-    assert!(!session.replaying());
-}

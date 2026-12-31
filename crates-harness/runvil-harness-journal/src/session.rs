@@ -136,9 +136,7 @@ impl Session {
     #[must_use]
     pub fn replaying(&self) -> bool {
         let state = self.shared.state();
-        (!state.published || state.pending().is_some())
-            && !state.failed
-            && state.divergence.is_none()
+        !state.published && !state.failed && state.divergence.is_none()
     }
 
     pub(crate) fn new(db: Db, launch: Launch, selection: Option<Selection>) -> Self {
@@ -420,7 +418,7 @@ impl Shared {
     pub(crate) fn release(&self) {
         self.writer().take();
         let mut state = self.state();
-        if !state.published || state.pending().is_some() {
+        if !state.published {
             state.failed = true;
         }
     }
@@ -484,8 +482,8 @@ impl Shared {
         });
         Err(format!(
             "the run ended after replaying {} of the journal's {} records{pending}; it ended with {ended}",
-            state.position(),
-            self.replayed_prefix_len
+            state.cursor,
+            state.old.len()
         ))
     }
 
@@ -521,11 +519,13 @@ impl Shared {
             return Observed::Diverged(divergence.clone());
         }
         state.rounds.observe(record, &mut detail);
-        let pos = state.position();
-        if let Some(stop) = state.pending().filter(|stop| stop.after <= pos) {
+        if let Some(stop) = state
+            .pending()
+            .filter(|stop| u64::try_from(state.cursor).is_ok_and(|cursor| stop.after <= cursor))
+        {
             let divergence = format!(
                 "replay diverged at record {} of run {}: the run produced {} before its {} at check {} {} after record {}",
-                pos,
+                state.cursor,
                 state.run.unwrap_or_default(),
                 render(record),
                 if state.next_stop().is_some() {
@@ -612,23 +612,23 @@ impl Shared {
         selection: &runvil_types::ModelSelection,
     ) -> Result<bool, String> {
         let mut state = self.state();
-        let pos = state.position();
+        if state.published {
+            return Ok(true);
+        }
         if let Some((expected, Control::Catalog(saved, roles))) = state.controls.get(state.consumed)
             && *expected == point
-            && point.after == pos
+            && point.after == state.cursor as u64
             && saved.models() == catalog.models()
             && roles.role_models == selection.role_models
             && roles.selected_model == selection.selected_model
         {
             state.consumed += 1;
-            return Ok(state.published);
-        }
-        if state.published && state.pending().is_none() {
-            return Ok(true);
+            return Ok(false);
         }
         state.failed = true;
         Err(format!(
-            "replay diverged at record {pos}: unexpected catalog replacement",
+            "replay diverged at record {}: unexpected catalog replacement",
+            state.cursor
         ))
     }
 
@@ -638,10 +638,12 @@ impl Shared {
         control: &Control,
     ) -> Result<bool, String> {
         let mut state = self.state();
-        let pos = state.position();
+        if state.published {
+            return Ok(true);
+        }
         if let Some((expected, saved)) = state.controls.get(state.consumed)
             && *expected == point
-            && point.after == pos
+            && point.after == state.cursor as u64
             && match (saved, control) {
                 (Control::Refusal(a), Control::Refusal(b)) => a == b,
                 (Control::Fail(a), Control::Fail(b)) => a == b,
@@ -649,14 +651,12 @@ impl Shared {
             }
         {
             state.consumed += 1;
-            return Ok(state.published);
-        }
-        if state.published && state.pending().is_none() {
-            return Ok(true);
+            return Ok(false);
         }
         state.failed = true;
         Err(format!(
-            "replay diverged at record {pos}: unexpected refusal transition",
+            "replay diverged at record {}: unexpected refusal transition",
+            state.cursor
         ))
     }
 
@@ -665,18 +665,18 @@ impl Shared {
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
-        let pos = state.position();
-        if state.next_stop() == Some(stop) && pos == stop.after {
+        if state.next_stop() == Some(stop) && state.cursor as u64 == stop.after {
             state.safe.stop(stop);
             state.consumed += 1;
-            return Ok(state.published);
+            return Ok(false);
         }
-        if state.published && state.pending().is_none() {
+        if state.published {
             state.safe.stop(stop);
             return Ok(true);
         }
         let place = format!(
-            "replay diverged at record {pos} of run {}: the run's stop at its check {} {} after record {}",
+            "replay diverged at record {} of run {}: the run's stop at its check {} {} after record {}",
+            state.cursor,
             state.run.unwrap_or_default(),
             stop.check,
             stop.at.as_str(),
@@ -739,24 +739,6 @@ struct State {
 }
 
 impl State {
-    fn position(&self) -> u64 {
-        if self.published {
-            self.next_seq
-        } else {
-            self.cursor as u64
-        }
-    }
-
-    fn inherited_matched(&self) -> bool {
-        !self.failed
-            && self.divergence.is_none()
-            && self.cursor == self.old.len()
-            && self.stopped.is_empty()
-            && self
-                .pending()
-                .is_none_or(|point| point.after >= self.old.len() as u64)
-    }
-
     fn matched(&self) -> bool {
         !self.failed
             && self.divergence.is_none()
