@@ -15,7 +15,11 @@ const HTTP_NOT_FOUND: &[u8] =
     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 pub(crate) fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_runvil"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_runvil"));
+    // Keep hermetic CLI integration tests from touching a user's live daemon
+    // on port 8190; daemon-routing tests explicitly clear `RUNVIL_NO_DAEMON`.
+    command.env("RUNVIL_NO_DAEMON", "1");
+    command
 }
 
 pub(crate) fn isolated_bin(dir: &Path) -> Command {
@@ -27,10 +31,12 @@ pub(crate) fn isolated_bin(dir: &Path) -> Command {
     }
     command
         .env("RUNVIL_CREDENTIALS_DIR", dir)
+        .env("RUNVIL_RUN_DIR", dir.join(".isolated-run"))
         .env("NO_PROXY", "*")
         .env_remove("RUNVIL_MODEL")
         .env_remove("RUNVIL_INCLUDE_DIRS")
-        .env_remove("RUNVIL_SEARCH_RPS");
+        .env_remove("RUNVIL_SEARCH_RPS")
+        .env_remove("RUNVIL_SERVE_PORT");
     command
 }
 

@@ -33,7 +33,7 @@ Expect **Hello, Ada!** Choose one:
 - Daemon: `runvil daemon run hello.md --input Ada --offline`
 - MCP: `runvil_run({"prompt":"hello.md","input":"Ada","offline":true})` with a path the daemon can read. For inline Markdown use `source` instead of `prompt`.
 
-To validate only, use `runvil hello.md --check`, `runvil --check --source "<markdown>"` or `runvil_check({"prompt":"hello.md"})`. Offline runs execute Lua and can write files.
+To validate only, use `runvil hello.md --check`, `runvil --check --source "<markdown>"` or `runvil_check({"prompt":"hello.md"})`. Live CLI runs and `runvil models` route through `runvil serve` by default (pass `--no-daemon` or set `RUNVIL_NO_DAEMON=1` for an in-process direct broker). `--check` and `--offline` stay local without starting a daemon, and offline runs still execute Lua and file writes.
 
 List model bindings with `runvil models --json role`. Clear one with `runvil models role fast --clear`. For `auth`, `models` and `service`, `--error-format json` works before or after the subcommand.
 

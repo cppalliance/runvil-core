@@ -856,3 +856,290 @@ fn assert_live_serve_openapi_matches(base: &Path, expected: &Value) {
     let serve_exit = serve_child.0.take().unwrap().wait().unwrap();
     assert!(serve_exit.success(), "{serve_exit:?}");
 }
+
+struct DaemonStopGuard {
+    creds_dir: std::path::PathBuf,
+    run_dir: std::path::PathBuf,
+}
+
+impl Drop for DaemonStopGuard {
+    fn drop(&mut self) {
+        let _ = isolated_bin(&self.creds_dir)
+            .args(["service", "stop", "--json"])
+            .env("RUNVIL_RUN_DIR", &self.run_dir)
+            .output();
+    }
+}
+
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn start_step6_mock_provider() -> (
+    MockHttpServer,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let chat_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let models_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let chat_hits_srv = std::sync::Arc::clone(&chat_hits);
+    let models_hits_srv = std::sync::Arc::clone(&models_hits);
+
+    let mock = MockHttpServer::start(move |mut stream| {
+        let Some((headers, body)) = read_http_request(&mut stream) else {
+            return;
+        };
+        if headers.starts_with("GET /v1/models") {
+            models_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream.write_all(&http_ok_response(
+                "application/json",
+                r#"{"data":[{"id":"mock-model"}]}"#,
+            ));
+            return;
+        }
+        if headers.starts_with("POST /v1/chat/completions") {
+            let n = chat_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            let prompt = parsed["messages"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("");
+            let chunk = json!({
+                "model": "mock-model",
+                "choices": [{
+                    "index": 0,
+                    "delta": { "content": format!("reply-{n}:{prompt}") },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+            });
+            let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+            let _ = stream.write_all(&http_ok_response("text/event-stream", &sse));
+            return;
+        }
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    (mock, chat_hits, models_hits)
+}
+
+fn assert_local_modes_skip_daemon(
+    make_cmd: &impl Fn() -> std::process::Command,
+    prompt: &Path,
+    offline_prompt: &Path,
+    daemon_file: &Path,
+) {
+    let check_out = make_cmd()
+        .arg(prompt)
+        .args(["--check", "--no-default-plugins", "--no-keyring"])
+        .output()
+        .unwrap();
+    assert!(check_out.status.success(), "{check_out:?}");
+    assert!(!daemon_file.exists(), "--check must not start a daemon");
+
+    let offline_out = make_cmd()
+        .arg(offline_prompt)
+        .args(["--offline", "--no-default-plugins", "--no-keyring"])
+        .output()
+        .unwrap();
+    assert!(offline_out.status.success(), "{offline_out:?}");
+    assert_eq!(
+        String::from_utf8(offline_out.stdout).unwrap().trim(),
+        "local-ok"
+    );
+    assert!(!daemon_file.exists(), "--offline must not start a daemon");
+
+    let direct_flag = make_cmd()
+        .arg(prompt)
+        .args([
+            "--model",
+            "openai/mock-model",
+            "--input",
+            "via-flag",
+            "--no-daemon",
+            "--no-default-plugins",
+            "--no-keyring",
+        ])
+        .output()
+        .unwrap();
+    assert!(direct_flag.status.success(), "{direct_flag:?}");
+    assert_eq!(
+        String::from_utf8(direct_flag.stdout).unwrap().trim(),
+        "reply-1:via-flag"
+    );
+    assert!(!daemon_file.exists(), "--no-daemon must not start a daemon");
+
+    let direct_env = make_cmd()
+        .env("RUNVIL_NO_DAEMON", "1")
+        .arg(prompt)
+        .args([
+            "--model",
+            "openai/mock-model",
+            "--input",
+            "via-env",
+            "--no-default-plugins",
+            "--no-keyring",
+        ])
+        .output()
+        .unwrap();
+    assert!(direct_env.status.success(), "{direct_env:?}");
+    assert_eq!(
+        String::from_utf8(direct_env.stdout).unwrap().trim(),
+        "reply-2:via-env"
+    );
+    assert!(
+        !daemon_file.exists(),
+        "RUNVIL_NO_DAEMON=1 must not start a daemon"
+    );
+
+    let models_no_daemon = make_cmd()
+        .args(["models", "--provider", "openai", "--no-daemon", "--json"])
+        .output()
+        .unwrap();
+    assert!(models_no_daemon.status.success(), "{models_no_daemon:?}");
+    assert!(
+        !daemon_file.exists(),
+        "models --no-daemon must not start a daemon"
+    );
+}
+
+fn assert_daemon_models_and_stop(
+    make_cmd: &impl Fn() -> std::process::Command,
+    models_hits: &std::sync::atomic::AtomicUsize,
+    daemon_file: &Path,
+    pid1: u64,
+) {
+    let models_hits_before = models_hits.load(std::sync::atomic::Ordering::SeqCst);
+    let models_via_daemon = make_cmd()
+        .args(["models", "--provider", "openai", "--json"])
+        .output()
+        .unwrap();
+    assert!(models_via_daemon.status.success(), "{models_via_daemon:?}");
+    assert!(models_hits.load(std::sync::atomic::Ordering::SeqCst) > models_hits_before);
+    let listed: Value = serde_json::from_slice(&models_via_daemon.stdout).unwrap();
+    assert_eq!(listed[0]["provider_id"], "openai");
+    let listed_models = listed[0]["models"].as_array().unwrap();
+    assert!(
+        listed_models
+            .iter()
+            .any(|m| m["slug"] == "openai/mock-model")
+    );
+    assert!(
+        listed_models
+            .iter()
+            .any(|m| m["slug"] == "openai-responses/mock-model")
+    );
+    let info_after: Value =
+        serde_json::from_str(&fs::read_to_string(daemon_file).unwrap()).unwrap();
+    assert_eq!(info_after["pid"].as_u64(), Some(pid1));
+
+    let stop_out = make_cmd()
+        .args(["service", "stop", "--json"])
+        .output()
+        .unwrap();
+    assert!(stop_out.status.success(), "{stop_out:?}");
+    assert!(!daemon_file.exists());
+}
+
+#[test]
+fn cli_live_runs_and_models_route_through_autostarted_daemon_by_default_and_respect_no_daemon() {
+    let temp = TempDir::new().unwrap();
+    let creds = temp.path().join("creds");
+    let run_dir = temp.path().join("daemon-run");
+    let serve_port = free_loopback_port();
+    let _stop_guard = DaemonStopGuard {
+        creds_dir: creds.clone(),
+        run_dir: run_dir.clone(),
+    };
+
+    let (mock, chat_hits, models_hits) = start_step6_mock_provider();
+    let base_url = format!("http://{}/v1", mock.addr());
+
+    let prompt = temp.path().join("greet.md");
+    fs::write(
+        &prompt,
+        "---\n\
+         name: greet\n\
+         description: Daemon routing test\n\
+         runvil: 0\n\
+         ---\n\n\
+         ## Ask\n\n\
+         ```lua\n\
+         return models.infer(args.text or 'hello')\n\
+         ```\n",
+    )
+    .unwrap();
+    let offline_prompt = temp.path().join("local.md");
+    fs::write(
+        &offline_prompt,
+        "---\nname: local\ndescription: Offline\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn 'local-ok'\n```\n",
+    )
+    .unwrap();
+
+    let daemon_file = run_dir.join("daemon.json");
+    let make_cmd = || {
+        let mut cmd = isolated_bin(&creds);
+        cmd.env_remove("RUNVIL_NO_DAEMON")
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .env("RUNVIL_SERVE_PORT", serve_port.to_string())
+            .env("OPENAI_API_KEY", "sk-step6-test")
+            .env("OPENAI_BASE_URL", &base_url);
+        cmd
+    };
+
+    assert_local_modes_skip_daemon(&make_cmd, &prompt, &offline_prompt, &daemon_file);
+
+    let trace_path = temp.path().join("daemon-run.jsonl");
+    let first_live = make_cmd()
+        .arg(&prompt)
+        .args(["--model", "openai/mock-model", "--input", "first-daemon"])
+        .args(["--no-default-plugins", "--no-keyring", "--trace"])
+        .arg(&trace_path)
+        .output()
+        .unwrap();
+    assert!(first_live.status.success(), "{first_live:?}");
+    assert_eq!(
+        String::from_utf8(first_live.stdout).unwrap().trim(),
+        "reply-3:first-daemon"
+    );
+    assert!(daemon_file.exists());
+    let info1: Value = serde_json::from_str(&fs::read_to_string(&daemon_file).unwrap()).unwrap();
+    let pid1 = info1["pid"].as_u64().expect("daemon pid");
+    assert_eq!(info1["port"].as_u64(), Some(u64::from(serve_port)));
+
+    let trace_text = fs::read_to_string(&trace_path).unwrap();
+    let start_row = trace_text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["kind"] == "run_start")
+        .unwrap();
+    assert_eq!(
+        start_row["payload"]["model_origin"],
+        format!("http://127.0.0.1:{serve_port}")
+    );
+
+    let second_live = make_cmd()
+        .arg(&prompt)
+        .args(["--model", "openai/mock-model", "--input", "second-daemon"])
+        .args(["--no-default-plugins", "--no-keyring"])
+        .output()
+        .unwrap();
+    assert!(second_live.status.success(), "{second_live:?}");
+    assert_eq!(
+        String::from_utf8(second_live.stdout).unwrap().trim(),
+        "reply-4:second-daemon"
+    );
+    let status_out = make_cmd()
+        .args(["service", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status_out.status.success(), "{status_out:?}");
+    let status_json: Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["daemon"]["pid"].as_u64(), Some(pid1));
+
+    assert_daemon_models_and_stop(&make_cmd, &models_hits, &daemon_file, pid1);
+    assert_eq!(chat_hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+    mock.stop();
+}

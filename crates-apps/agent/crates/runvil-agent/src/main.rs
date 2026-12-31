@@ -24,7 +24,9 @@ use std::process::ExitCode;
 use agent_host::{
     HostError, HostFailure, PluginOptions, Redactor, RunOutcome, RunRequest, SharedRuntime,
 };
-use runvil_types::ErrorCode;
+use agent_service::ServiceConfig;
+use runvil_host::client::GatewayConfig;
+use runvil_types::{Error, ErrorCode, SecretString};
 
 use crate::cli::ParseOutcome;
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
@@ -146,8 +148,11 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
             request,
             stdin_prompt,
             no_keyring,
+            no_daemon,
             error_format,
-        } => run_with_credentials(*request, stdin_prompt, no_keyring, error_format).await,
+        } => {
+            run_with_credentials(*request, stdin_prompt, no_keyring, no_daemon, error_format).await
+        }
     }
 }
 
@@ -196,6 +201,7 @@ async fn run_with_credentials(
     mut request: RunRequest,
     stdin_prompt: bool,
     no_keyring: bool,
+    no_daemon: bool,
     error_format: ErrorFormat,
 ) -> ExitCode {
     if stdin_prompt {
@@ -219,7 +225,32 @@ async fn run_with_credentials(
         && request.journal.replay.is_none()
         && request.input != Some(agent_host::InputSource::Stdin))
     .then(|| request.clone());
-    let runtime = SharedRuntime::new().with_run_credentials(no_keyring, None);
+
+    let use_daemon =
+        !(no_daemon || cli::no_daemon_from_env() || request.check || request.model.offline);
+    let mut runtime = SharedRuntime::new().with_run_credentials(no_keyring, None);
+    if use_daemon {
+        let service_cfg = ServiceConfig {
+            no_keyring,
+            search_rps: request.model.search_rps,
+            max_concurrency: request.max_concurrency,
+            ..ServiceConfig::default()
+        };
+        runtime = runtime.with_gateway_connector(move || {
+            let cfg = service_cfg.clone();
+            Box::pin(async move {
+                let info = agent_service::ensure_running(&cfg).await.map_err(|err| {
+                    Error::new(
+                        ErrorCode::Unavailable,
+                        format!("failed to connect to local Runvil daemon: {err}"),
+                        "The local Runvil daemon could not be started or reached.",
+                    )
+                })?;
+                let token = SecretString::new(&info.token)?;
+                Ok(GatewayConfig::from_url(&info.base_url())?.with_token(token))
+            })
+        });
+    }
 
     match run_once(&runtime, request).await {
         Ok(outcome) => finish_run(Ok(outcome), error_format),

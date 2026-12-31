@@ -419,16 +419,84 @@ pub fn spawn_detached_daemon(config: &DaemonConfig, dir: &Path) -> Result<Child,
     }
 
     #[cfg(windows)]
-    {
+    let _stdio_guard = {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    }
+        windows_stdio::NonInheritableStdioGuard::acquire()
+    };
 
     cmd.spawn().map_err(|err| {
         DaemonError::LaunchFailed(format!("failed to spawn `{}`: {err}", exe.display()))
     })
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Windows CreateProcessW inherits all inheritable handles including parent stdout/stderr pipes unless cleared during detached daemon spawn (https://github.com/rust-lang/rust/issues/54760)"
+)]
+mod windows_stdio {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn GetHandleInformation(object: *mut c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(object: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) struct NonInheritableStdioGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(*mut c_void, u32)>,
+    }
+
+    impl NonInheritableStdioGuard {
+        pub(super) fn acquire() -> Self {
+            let lock = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let invalid = ptr::without_provenance_mut::<c_void>(usize::MAX);
+            let mut saved = Vec::with_capacity(3);
+            for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                // SAFETY: `GetStdHandle` accepts the three standard handle IDs.
+                let handle = unsafe { GetStdHandle(id) };
+                if handle.is_null() || handle == invalid {
+                    continue;
+                }
+                let mut flags: u32 = 0;
+                // SAFETY: `handle` is a valid non-null standard handle and
+                // `flags` points to an initialized stack `u32`.
+                let ok = unsafe { GetHandleInformation(handle, &raw mut flags) };
+                if ok != 0 && (flags & HANDLE_FLAG_INHERIT) != 0 {
+                    // SAFETY: Clearing `HANDLE_FLAG_INHERIT` keeps the detached
+                    // daemon from holding parent stdout/stderr pipes open after
+                    // the caller exits; `Drop` restores the saved bit.
+                    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0 {
+                        saved.push((handle, HANDLE_FLAG_INHERIT));
+                    }
+                }
+            }
+            Self { _lock: lock, saved }
+        }
+    }
+
+    impl Drop for NonInheritableStdioGuard {
+        fn drop(&mut self) {
+            for &(handle, flags) in &self.saved {
+                // SAFETY: Restores the exact `HANDLE_FLAG_INHERIT` bit cleared
+                // on this same standard handle during `acquire`.
+                let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flags) };
+            }
+        }
+    }
 }
 
 /// Polls `dir` until a healthy daemon is discovered on `port` (or any port when

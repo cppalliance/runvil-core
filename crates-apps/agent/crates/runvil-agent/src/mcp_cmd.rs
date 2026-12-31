@@ -383,7 +383,7 @@ fn map_mcp_error(error: &McpError) -> Diagnostic {
     }
 }
 
-fn map_service_error(error: &impl fmt::Display) -> Diagnostic {
+pub(crate) fn map_service_error(error: &impl fmt::Display) -> Diagnostic {
     Diagnostic::new(
         ExitKind::Runtime,
         "service.error",

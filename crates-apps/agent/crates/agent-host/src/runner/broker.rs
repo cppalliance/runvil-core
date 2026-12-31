@@ -1,6 +1,6 @@
 //! Agent model selection, direct broker snapshots and Brave Search.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fmt;
 use std::num::NonZeroU64;
@@ -9,10 +9,13 @@ use std::time::Duration;
 
 use runvil_context::{InferenceBroker, OfflineBroker};
 use runvil_host::client::{
-    Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Endpoint, RateLimit,
+    Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Endpoint, GatewayConfig, RateLimit,
     WebSearchResource,
 };
-use runvil_types::{Error, ErrorCode, ErrorFact, ModelId, ModelRole, SecretString, with_fact};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelId, ModelRole, ModelSelection, SecretString,
+    with_fact,
+};
 use url::Url;
 
 use crate::progress::RunCancel;
@@ -205,6 +208,121 @@ pub(super) fn resolve_broker(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper combining resolved run options, daemon snapshot, and gateway config"
+)]
+pub(super) fn resolve_gateway_broker(
+    options: &ModelOptions,
+    raw_model: Option<&str>,
+    search_rps: Option<f64>,
+    redactor: &mut Redactor,
+    pool: &BrokerPool,
+    gateway_config: GatewayConfig,
+    daemon_catalog: &ModelCatalog,
+    daemon_selection: &ModelSelection,
+) -> Result<BrokerResolution, Error> {
+    if options.offline {
+        parse_role_entries(&options.role_models)?;
+        return Ok(BrokerResolution {
+            broker: Arc::new(OfflineBroker),
+            model_origin: None,
+            web_search: None,
+        });
+    }
+
+    let mut merged = options.clone();
+    for (role, id) in &daemon_selection.role_models {
+        merged
+            .stored_role_models
+            .entry(role.as_str().to_owned())
+            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
+    }
+    if raw_model.is_none()
+        && let Some(id) = &daemon_selection.selected_model
+    {
+        merged
+            .stored_role_models
+            .entry(String::from("default"))
+            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
+    }
+
+    let (selection, catalog) = match prepare_broker(&merged, raw_model, redactor, pool, None) {
+        Ok(direct) => (
+            direct.model_selection(),
+            merge_catalogs(&direct.catalog(), daemon_catalog)?,
+        ),
+        Err(err)
+            if err
+                .facts
+                .get(&ErrorFact::Reason)
+                .and_then(serde_json::Value::as_str)
+                == Some("provider_auth") =>
+        {
+            // When the daemon already knows the selected server(s) (for example
+            // from its own environment or keyring), defer credential checks to
+            // the daemon instead of rejecting locally.
+            let local_cfg =
+                direct_config(&merged, raw_model, &merged.role_models, Resolution::Local)?;
+            let (selection, local_catalog) = local_cfg.local_models()?;
+            if selection_covered_by_daemon(&selection, daemon_catalog) {
+                (selection, merge_catalogs(&local_catalog, daemon_catalog)?)
+            } else {
+                return Err(err);
+            }
+        }
+        Err(err) => return Err(err),
+    };
+
+    let model_origin = Url::parse(gateway_config.base_url().url())
+        .ok()
+        .map(|url| url.origin().ascii_serialization());
+    let broker = pool.gateway(
+        gateway_config
+            .with_request_limits(MODEL_RECEIVE_TIMEOUT, MODEL_MAX_RESPONSE_BYTES)
+            .with_catalog(catalog)
+            .with_model_selection(selection),
+    )?;
+    let web_search = direct_search(options, search_rps, redactor)?;
+    Ok(BrokerResolution {
+        broker: Arc::new(broker),
+        model_origin,
+        web_search,
+    })
+}
+
+fn selection_covered_by_daemon(selection: &ModelSelection, daemon_catalog: &ModelCatalog) -> bool {
+    let daemon_servers: HashSet<&str> = daemon_catalog
+        .models()
+        .iter()
+        .map(|m| m.id().server())
+        .collect();
+    if daemon_servers.is_empty() {
+        return false;
+    }
+    selection
+        .selected_model
+        .iter()
+        .chain(selection.role_models.values())
+        .all(|id| daemon_servers.contains(id.server()))
+}
+
+fn merge_catalogs(primary: &ModelCatalog, extra: &ModelCatalog) -> Result<ModelCatalog, Error> {
+    let mut seen: HashSet<ModelId> = HashSet::new();
+    let mut descriptors = Vec::new();
+    for model in primary
+        .models()
+        .iter()
+        .chain(extra.models().iter())
+        .cloned()
+    {
+        if seen.insert(model.id().clone()) {
+            descriptors.push(model);
+        }
+    }
+    ModelCatalog::new(descriptors)
+}
+
 pub(super) fn prepare_broker(
     options: &ModelOptions,
     raw_model: Option<&str>,
@@ -261,7 +379,6 @@ pub(super) fn parse_role_entries(
 
 #[derive(Clone, Copy)]
 enum Resolution {
-    #[cfg(test)]
     Local,
     Live,
 }
@@ -279,7 +396,6 @@ fn direct_config(
             && !cli_roles.iter().any(|(r, _)| r == role)
     });
     let mut config = match resolution {
-        #[cfg(test)]
         Resolution::Local => {
             // Keep custom names, dialects and deployment roots. Core can
             // describe built-ins without reading environment keys or a vault.
@@ -314,7 +430,6 @@ fn direct_config(
         // A conflicting endpoint or deployment must always fail the run.
         let check = match resolution {
             Resolution::Live => inspect_route(options, &config, slug).map(|_| ()),
-            #[cfg(test)]
             Resolution::Local => check_endpoint_url(options, slug).and_then(|()| {
                 config
                     .clone()

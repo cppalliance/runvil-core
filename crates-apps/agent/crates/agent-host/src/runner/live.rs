@@ -13,7 +13,7 @@ use runvil_types::{Error, ErrorCode, ErrorFact, with_fact};
 
 use super::broker::{self, BrokerResolution};
 use super::metadata::conflict;
-use super::{ExecEnv, ModelOptions, Redactor, RunCancel, SharedRuntime};
+use super::{ExecEnv, GatewayConnector, ModelOptions, Redactor, RunCancel, SharedRuntime};
 
 impl SharedRuntime {
     async fn fresh(
@@ -58,6 +58,49 @@ impl SharedRuntime {
     }
 }
 
+async fn fresh_gateway(
+    runtime: &SharedRuntime,
+    connector: GatewayConnector,
+    options: &mut ModelOptions,
+    raw_model: Option<&str>,
+    search_rps: Option<f64>,
+    redactor: &mut Redactor,
+    cancel: Option<&RunCancel>,
+) -> Result<BrokerResolution, Error> {
+    let resolve = async {
+        let gateway_config = (connector.connect)().await?;
+        let probe = runtime
+            .pool
+            .gateway(gateway_config.clone().with_request_limits(
+                broker::MODEL_RECEIVE_TIMEOUT,
+                broker::MODEL_MAX_RESPONSE_BYTES,
+            ))?;
+        let (daemon_catalog, daemon_selection) =
+            probe.fetch_models(None, Some(false)).await?.into_parts()?;
+        *options = runtime
+            .resolve_options(options.clone(), redactor.clone())
+            .await?;
+        broker::resolve_gateway_broker(
+            options,
+            raw_model,
+            search_rps,
+            redactor,
+            &runtime.pool,
+            gateway_config,
+            &daemon_catalog,
+            &daemon_selection,
+        )
+    };
+    let Some(cancel) = cancel else {
+        return resolve.await;
+    };
+    tokio::select! {
+        biased;
+        () = cancel.canceled() => Err(Error::canceled()),
+        result = resolve => result,
+    }
+}
+
 pub(super) struct Routing {
     broker: Result<Arc<dyn InferenceBroker>, Error>,
     model_origin: Option<String>,
@@ -76,16 +119,29 @@ impl Routing {
                 web_search: None,
             });
         }
-        let result = runtime
-            .fresh(
+        let result = if let Some(connector) = runtime.gateway.clone() {
+            fresh_gateway(
+                runtime,
+                connector,
                 options,
                 env.assets.raw_model.as_deref(),
                 search_rps,
                 &mut env.redactor,
                 env.hooks.cancel.as_ref(),
-                async |options, redactor| runtime.resolve_options(options, redactor).await,
             )
-            .await;
+            .await
+        } else {
+            runtime
+                .fresh(
+                    options,
+                    env.assets.raw_model.as_deref(),
+                    search_rps,
+                    &mut env.redactor,
+                    env.hooks.cancel.as_ref(),
+                    async |options, redactor| runtime.resolve_options(options, redactor).await,
+                )
+                .await
+        };
         Self::resolved(
             result,
             env.request.journal.replay.is_some(),

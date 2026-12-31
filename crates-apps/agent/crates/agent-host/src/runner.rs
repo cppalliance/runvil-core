@@ -26,8 +26,8 @@ use runvil_harness::harness::{RecordObserver, RunId};
 use runvil_harness::vfs::{RealBackend, VfsRef};
 use runvil_harness::{Harness, Host, Prompt, RunReport, RunSetup};
 use runvil_harness_journal::{BreakpointHit, Journal, JournalError, Launch, Session, TokenTotals};
-use runvil_host::client::{Broker, BrokerPool, WebSearchClient};
-use runvil_types::{Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
+use runvil_host::client::{Broker, BrokerPool, GatewayConfig, WebSearchClient};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
 use serde_json::Value;
 
 use crate::args::{self, InputSource, OmittedArgsPolicy};
@@ -68,6 +68,11 @@ struct CredentialPolicy {
     vault: Option<PathBuf>,
 }
 
+#[derive(Clone)]
+struct GatewayConnector {
+    connect: Arc<dyn Fn() -> BoxFuture<'static, Result<GatewayConfig, Error>> + Send + Sync>,
+}
+
 /// Process-wide shared runtime state hoisted across concurrent
 /// [`crate::execute_shared`] prompt runs:
 /// - After [`Self::start`], standalone requests share a default Host and each
@@ -85,6 +90,7 @@ pub struct SharedRuntime {
     application: Option<Arc<workspace::Application>>,
     scope: Option<Arc<HostScopeId>>,
     credentials: Option<CredentialPolicy>,
+    gateway: Option<GatewayConnector>,
     continuation_error: Option<Error>,
     pool: BrokerPool,
     default_broker: Arc<tokio::sync::Mutex<Option<Arc<Broker>>>>,
@@ -103,6 +109,7 @@ impl fmt::Debug for SharedRuntime {
             .field("pool", &self.pool)
             .field("active_journals", &active_journals)
             .field("scoped", &self.scope.is_some())
+            .field("gateway", &self.gateway.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +126,21 @@ impl SharedRuntime {
     #[must_use]
     pub fn with_run_credentials(mut self, no_keyring: bool, vault: Option<PathBuf>) -> Self {
         self.credentials = Some(CredentialPolicy { no_keyring, vault });
+        self
+    }
+
+    /// Lazily resolve a [`GatewayConfig`] when a run reaches live model routing.
+    ///
+    /// `--check`, `--offline`, and unchanged journal playback skip this callback
+    /// so they never auto-start a local daemon.
+    #[must_use]
+    pub fn with_gateway_connector<F>(mut self, connect: F) -> Self
+    where
+        F: Fn() -> BoxFuture<'static, Result<GatewayConfig, Error>> + Send + Sync + 'static,
+    {
+        self.gateway = Some(GatewayConnector {
+            connect: Arc::new(connect),
+        });
         self
     }
 

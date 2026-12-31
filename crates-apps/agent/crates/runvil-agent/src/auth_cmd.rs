@@ -1,17 +1,19 @@
 //! Execution of `runvil auth` subcommands and interactive credential recovery.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 
 use agent_auth::{
-    ConsoleOptions, CredentialSource, CredentialStatus, CredentialStore, Dialect,
-    LocalServiceSummary, Provider, VALID_ROLES, VerifyOutcome, catalog, discover_models,
-    find_provider, login_openrouter_pkce, parse_role, read_secret_line, run_console,
-    verify_credential,
+    ConsoleOptions, CredentialSource, CredentialStatus, CredentialStore, Dialect, DiscoveredModel,
+    LocalServiceSummary, Provider, ProviderModels, VALID_ROLES, VerifyOutcome, catalog,
+    discover_models, find_provider, login_openrouter_pkce, parse_role, read_secret_line,
+    run_console, verify_credential,
 };
 use agent_host::HostError;
-use agent_service::{ServiceConfig, cursor_http_mcp_snippet, service_status};
-use runvil_types::{Error, ErrorCode, ErrorFact};
+use agent_service::{ServiceConfig, cursor_http_mcp_snippet, ensure_running, service_status};
+use runvil_host::client::{GatewayBroker, GatewayConfig, ModelsListResponse};
+use runvil_types::{Error, ErrorCode, ErrorFact, SecretString};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -20,6 +22,7 @@ use crate::cli::{
     AuthSubcommand, AuthTestArgs, AuthUiArgs, ModelsArgs, ModelsRoleArgs, ModelsSubcommand,
 };
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
+use crate::mcp_cmd::map_service_error;
 
 #[derive(Serialize)]
 struct StatusReport {
@@ -68,7 +71,10 @@ pub(crate) async fn execute_auth(args: AuthArgs) -> Result<AuthOutput, Diagnosti
 
 pub(crate) async fn execute_models(args: ModelsArgs) -> Result<Option<String>, Diagnostic> {
     match args.action {
-        None => run_models_list(args.provider.as_deref(), args.json).await,
+        None => {
+            let no_daemon = args.no_daemon || crate::cli::no_daemon_from_env();
+            run_models_list(args.provider.as_deref(), args.json, no_daemon).await
+        }
         Some(ModelsSubcommand::Role(role_args)) => run_models_role(&role_args, args.json),
     }
 }
@@ -532,22 +538,98 @@ fn map_auth_error(error: Error) -> Diagnostic {
 async fn run_models_list(
     provider_filter: Option<&str>,
     as_json: bool,
+    no_daemon: bool,
 ) -> Result<Option<String>, Diagnostic> {
     let store = CredentialStore::open_default();
-    let providers = discover_models(&store, provider_filter)
-        .await
-        .map_err(map_auth_error)?;
+    let providers = if no_daemon {
+        discover_models(&store, provider_filter)
+            .await
+            .map_err(map_auth_error)?
+    } else {
+        let daemon = ensure_running(&ServiceConfig::default())
+            .await
+            .map_err(|err| map_service_error(&err))?;
+        let token = SecretString::new(&daemon.token).map_err(map_auth_error)?;
+        let config = GatewayConfig::from_url(&daemon.base_url())
+            .map_err(map_auth_error)?
+            .with_token(token);
+        let broker = GatewayBroker::new(config).map_err(map_auth_error)?;
+        let list = broker
+            .fetch_models(provider_filter, Some(true))
+            .await
+            .map_err(map_auth_error)?;
+        group_gateway_models(&store, list)
+    };
+    Ok(Some(render_models_list(&providers, as_json)))
+}
+
+fn group_gateway_models(store: &CredentialStore, list: ModelsListResponse) -> Vec<ProviderModels> {
+    let mut grouped: BTreeMap<String, Vec<DiscoveredModel>> = BTreeMap::new();
+    for entry in list.data {
+        let provider_id = entry.owned_by.unwrap_or_else(|| {
+            let server = entry.runvil.id().server();
+            if server == "openai-responses" {
+                String::from("openai")
+            } else {
+                server.to_owned()
+            }
+        });
+        let info = entry.runvil;
+        let model_id = info.id().name().to_owned();
+        let kind = info
+            .kind
+            .map_or_else(|| String::from("chat"), |k| k.as_str().to_owned());
+        grouped
+            .entry(provider_id)
+            .or_default()
+            .push(DiscoveredModel {
+                slug: entry.id,
+                model_id,
+                description: info.description,
+                kind,
+                context: info.context.map(std::num::NonZeroU32::get),
+                max_output: info.max_output.map(std::num::NonZeroU32::get),
+                thinking: info.thinking,
+                effort_levels: info.effort_levels,
+                default_effort: info.default_effort,
+            });
+    }
+
+    grouped
+        .into_iter()
+        .map(|(provider_id, models)| {
+            let display_name = store
+                .provider(&provider_id)
+                .ok()
+                .map(|p| p.entry().display_name.clone())
+                .or_else(|| {
+                    find_provider(&provider_id)
+                        .ok()
+                        .map(|e| e.display_name.clone())
+                })
+                .unwrap_or_else(|| provider_id.clone());
+            ProviderModels {
+                provider_id,
+                display_name,
+                models,
+                error: None,
+            }
+        })
+        .collect()
+}
+
+fn render_models_list(providers: &[ProviderModels], as_json: bool) -> String {
     if as_json {
-        let text = serde_json::to_string_pretty(&providers).unwrap_or_else(|_| String::from("[]"));
-        return Ok(Some(format!("{text}\n")));
+        let text = serde_json::to_string_pretty(providers).unwrap_or_else(|_| String::from("[]"));
+        return format!("{text}\n");
     }
     if providers.is_empty() {
-        return Ok(Some(String::from(
+        return String::from(
             "no configured model providers found (run `runvil login` to add API keys)\n",
-        )));
+        );
     }
     let mut out = String::new();
-    for prov in &providers {
+    for prov in providers {
         if let Some(ref err) = prov.error {
             let _ = writeln!(
                 out,
@@ -570,7 +652,7 @@ async fn run_models_list(
             let _ = writeln!(out, "  {:<44} kind={:<10} context={ctx}", m.slug, m.kind);
         }
     }
-    Ok(Some(out))
+    out
 }
 
 fn run_models_role(args: &ModelsRoleArgs, as_json: bool) -> Result<Option<String>, Diagnostic> {

@@ -5,11 +5,11 @@ summary: Run a prompt locally, configure providers or send commands to a daemon.
 
 Use `runvil doc quickstart` to write `hello.md`. Choose where to execute it:
 
-- Local shell: `runvil hello.md --input Ada --offline` prints **Hello, Ada!**. `runvil run hello.md` is the explicit verb for a live run.
+- Local shell: `runvil hello.md --input Ada --offline` prints **Hello, Ada!**. `runvil run hello.md` is the explicit verb for a live run. Live CLI runs (`run`, `replay`, `continue`, `step`) and `runvil models` route through `runvil serve` by default, auto-starting an idle-timed background daemon when needed. Pass `--no-daemon` or set `RUNVIL_NO_DAEMON=1` (also `true` or `yes`) to run with an in-process direct broker instead.
 - Shared daemon: `runvil daemon run hello.md --input Ada --offline`.
 - Editor or other MCP client: `runvil_run({"prompt":"hello.md","input":"Ada","offline":true})`. Give paths the daemon can read. For editor setup see `runvil doc mcp-server`.
 
-To check syntax, includes, Plugins and supplied input **without execution**, use `runvil hello.md --check --error-format json`, `runvil daemon check hello.md` or `runvil_check({"prompt":"hello.md"})`. Every linked prompt needs `runvil: 0`. Checking is optional. `--offline` blocks live inference, Brave search and outbound MCP calls but still executes Lua, tools and file writes.
+To check syntax, includes, Plugins and supplied input **without execution**, use `runvil hello.md --check --error-format json`, `runvil daemon check hello.md` or `runvil_check({"prompt":"hello.md"})`. Every linked prompt needs `runvil: 0`. Checking is optional. `--offline` blocks live inference, Brave search and outbound MCP calls but still executes Lua, tools and file writes. `--check`, `--offline` and unchanged replay playback stay local without starting `runvil serve`.
 
 ### Files and arguments
 
@@ -101,7 +101,7 @@ Built-in direct provider prefixes (from `providers.toml` in Core's `host-keys`):
 | `runpod/<endpoint_id>/<model>` (or `runpod/<model>` with saved Base URL) | `RUNPOD_API_KEY` |
 | `<custom-id>/<model>` | `RUNVIL_CUSTOM_<ID>_API_KEY` |
 
-`runvil models [--provider <ID>] [--json]` queries configured providers. Only discovery accepts `--provider`. `runvil models role --json` and `runvil models --json role` both list stored bindings. Use `runvil models role fast gemini/gemini-2.5-flash` to save one. Use `runvil models role fast --clear` to inherit `default`. Clearing requires a role name.
+`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models role --json` and `runvil models --json role` both list stored bindings. Use `runvil models role fast gemini/gemini-2.5-flash` to save one. Use `runvil models role fast --clear` to inherit `default`. Clearing requires a role name.
 
 ### Reasoning and token limits
 
@@ -190,6 +190,6 @@ Let cancellation finish. After interruption keep the database, `-wal` and `-shm`
 
 ## Environment Variables & Exit Codes
 
-- `RUNVIL_MODEL`, `BRAVE_API_KEY`, `RUNVIL_SEARCH_RPS`, `BRAVE_SEARCH_BASE_URL`, `<PROVIDER>_BASE_URL`, `RUNVIL_CREDENTIALS_DIR`, `RUNVIL_JOURNAL`, `RUNVIL_INCLUDE_DIRS`, `RUNVIL_SERVE_PORT`, `RUNVIL_RUN_DIR`.
+- `RUNVIL_MODEL`, `BRAVE_API_KEY`, `RUNVIL_SEARCH_RPS`, `BRAVE_SEARCH_BASE_URL`, `<PROVIDER>_BASE_URL`, `RUNVIL_CREDENTIALS_DIR`, `RUNVIL_JOURNAL`, `RUNVIL_INCLUDE_DIRS`, `RUNVIL_SERVE_PORT`, `RUNVIL_RUN_DIR`, `RUNVIL_NO_DAEMON`.
 - `--error-format json` gives structured diagnostics on stderr; the default is text. With `runvil daemon` and `--json`, a structured reply goes to stdout even when it describes a failure.
 - Exit codes: 0 success or pause, 1 runtime or local daemon transport error, 2 usage, parse or check failure (including an unknown provider ID), 3 provider auth, configuration or transport failure, 4 timeout or cancellation, 5 Plugin load failure. A successful submission can still be pending. Follow its job handle.

@@ -415,3 +415,17 @@ fn gateway_and_infer_help_keywords_resolve_and_document_single_port_routes() {
     assert!(cli.contains("/runvil/v1/infer"), "{cli}");
     assert!(cli.contains("/runvil/v1/search"), "{cli}");
 }
+
+#[test]
+fn no_daemon_keyword_and_default_daemon_routing_help_are_documented() {
+    let (set, _) = PluginSet::builder().build();
+    let cli = docs(&set, &["agent/cli"]);
+    assert_eq!(docs(&set, &["no-daemon"]), cli);
+    assert_eq!(docs(&set, &["daemon"]), docs(&set, &["mcp-server"]));
+    for topic in ["agent/cli", "agent/mcp-server", "agent/model-card"] {
+        let page = docs(&set, &[topic]);
+        assert!(page.contains("--no-daemon"), "{topic}: {page}");
+        assert!(page.contains("RUNVIL_NO_DAEMON"), "{topic}: {page}");
+    }
+    assert!(cli.contains("without starting `runvil serve`"), "{cli}");
+}

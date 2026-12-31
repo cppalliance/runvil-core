@@ -39,6 +39,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "commands",
             "flags",
             "options",
+            "no-daemon",
             "login",
             "auth",
             "credentials",

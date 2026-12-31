@@ -39,6 +39,7 @@ pub(crate) enum ParseOutcome {
         request: Box<RunRequest>,
         stdin_prompt: bool,
         no_keyring: bool,
+        no_daemon: bool,
         error_format: ErrorFormat,
     },
     Runs(RunsArgs),
@@ -241,6 +242,11 @@ pub(crate) struct ModelsArgs {
         help = "Filter model discovery to a single configured provider (`anthropic`, `unsloth`, etc.)"
     )]
     pub(crate) provider: Option<String>,
+    #[arg(
+        long = "no-daemon",
+        help = "Run model discovery in-process without starting or contacting `runvil serve` (overrides default daemon routing; also RUNVIL_NO_DAEMON=1)"
+    )]
+    pub(crate) no_daemon: bool,
     #[arg(long, global = true, help = "Emit JSON output")]
     pub(crate) json: bool,
     #[arg(
@@ -539,6 +545,7 @@ pub(crate) struct CommonRunArgs {
     pub(crate) no_default_plugins: bool,
     pub(crate) offline: bool,
     pub(crate) no_keyring: bool,
+    pub(crate) no_daemon: bool,
     pub(crate) trace: Option<TraceTarget>,
     pub(crate) workdir: Option<PathBuf>,
     pub(crate) workspace: Option<PathBuf>,
@@ -561,9 +568,10 @@ impl CommonRunArgs {
         prompt: Option<PathBuf>,
         check: bool,
         replay: Option<ReplaySpec>,
-    ) -> (RunRequest, bool, ErrorFormat) {
+    ) -> (RunRequest, bool, bool, ErrorFormat) {
         let error_format = self.error_format;
         let no_keyring = self.no_keyring;
+        let no_daemon = self.no_daemon;
         let req = RunRequest {
             origin,
             prompt,
@@ -601,7 +609,7 @@ impl CommonRunArgs {
                 replay,
             },
         };
-        (req, no_keyring, error_format)
+        (req, no_keyring, no_daemon, error_format)
     }
 }
 
@@ -846,6 +854,22 @@ enum CliValueError {
     InvalidRoleSpec(String),
 }
 
+pub(crate) const NO_DAEMON_ENV: &str = "RUNVIL_NO_DAEMON";
+
+/// Returns `true` when `RUNVIL_NO_DAEMON` requests in-process direct execution.
+#[must_use]
+pub(crate) fn no_daemon_from_env() -> bool {
+    parse_no_daemon_env(std::env::var(NO_DAEMON_ENV).ok().as_deref())
+}
+
+fn parse_no_daemon_env(raw: Option<&str>) -> bool {
+    let Some(val) = raw else {
+        return false;
+    };
+    let trimmed = val.trim();
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("yes")
+}
+
 #[must_use]
 pub(crate) fn usage() -> String {
     command().render_help().to_string()
@@ -968,6 +992,14 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
                 error_format: models.error_format,
             })
         }
+        RawCommand::Models(models) if models.action.is_some() && models.no_daemon => {
+            Err(CliError {
+                message: "--no-daemon applies only to model discovery".into(),
+                fix: "Use `runvil models --no-daemon` or omit --no-daemon for `models role`."
+                    .into(),
+                error_format: models.error_format,
+            })
+        }
         RawCommand::Models(models) => Ok(ParseOutcome::Models(models)),
         RawCommand::Serve(serve) => Ok(ParseOutcome::Serve(serve)),
         RawCommand::Mcp(mcp) => Ok(ParseOutcome::Mcp(mcp)),
@@ -1065,11 +1097,13 @@ fn finish_run(raw: RawRunArgs) -> Result<ParseOutcome, CliError> {
             true,
         ),
     };
-    let (req, no_keyring, error_format) = common.into_request(origin, prompt, raw.check, None);
+    let (req, no_keyring, no_daemon, error_format) =
+        common.into_request(origin, prompt, raw.check, None);
     Ok(ParseOutcome::Run {
         request: Box::new(req),
         stdin_prompt,
         no_keyring,
+        no_daemon,
         error_format,
     })
 }
@@ -1096,12 +1130,13 @@ fn finish_replay(raw: RawReplayBaseArgs, stop: RawStopArgs) -> Result<ParseOutco
         .workspace
         .take()
         .map_or(agent_host::Origin::File, agent_host::Origin::Directory);
-    let (request, no_keyring, error_format) =
+    let (request, no_keyring, no_daemon, error_format) =
         common.into_request(origin, prompt, false, Some(spec));
     Ok(ParseOutcome::Run {
         request: Box::new(request),
         stdin_prompt: false,
         no_keyring,
+        no_daemon,
         error_format,
     })
 }
@@ -1367,6 +1402,11 @@ struct RawCommonRunArgs {
     )]
     no_keyring: bool,
     #[arg(
+        long = "no-daemon",
+        help = "Run live inference in-process without starting or contacting `runvil serve` (also RUNVIL_NO_DAEMON=1)"
+    )]
+    no_daemon: bool,
+    #[arg(
         long,
         value_name = "PATH",
         num_args = 0..=1,
@@ -1483,6 +1523,7 @@ impl RawCommonRunArgs {
             no_default_plugins: self.no_default_plugins,
             offline: self.offline,
             no_keyring: self.no_keyring,
+            no_daemon: self.no_daemon,
             trace: self.trace,
             workdir: self.workdir,
             workspace: self.workspace,
@@ -2046,6 +2087,7 @@ mod tests {
                 }),
                 stdin_prompt: false,
                 no_keyring: false,
+                no_daemon: false,
                 error_format: ErrorFormat::Json,
             }
         );
@@ -2655,6 +2697,59 @@ mod tests {
                 err.into_diagnostic().exit_kind(),
                 ExitKind::UsageOrCheck,
                 "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_no_daemon_flag_across_run_replay_and_models_and_env_values() {
+        for args in [
+            &["p.md", "--no-daemon"][..],
+            &["run", "p.md", "--no-daemon"],
+            &["replay", "1", "--no-daemon"],
+            &["continue", "1", "--no-daemon"],
+            &["step", "1", "--no-daemon"],
+        ] {
+            let ParseOutcome::Run { no_daemon, .. } = parse(args.iter().copied()).unwrap() else {
+                panic!("expected Run for {args:?}");
+            };
+            assert!(no_daemon, "expected no_daemon=true for {args:?}");
+        }
+
+        let ParseOutcome::Run { no_daemon, .. } = parse(["p.md"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(!no_daemon);
+
+        let ParseOutcome::Models(models) =
+            parse(["models", "--provider", "openai", "--no-daemon", "--json"]).unwrap()
+        else {
+            panic!("expected Models");
+        };
+        assert!(models.no_daemon);
+        assert_eq!(models.provider.as_deref(), Some("openai"));
+        assert!(models.json);
+
+        let err = parse(["models", "--no-daemon", "role"]).unwrap_err();
+        assert!(err.message.contains("--no-daemon"), "{}", err.message);
+
+        for enabled in ["1", " 1 ", "true", "TRUE", "True", "yes", "YES", "Yes"] {
+            assert!(
+                parse_no_daemon_env(Some(enabled)),
+                "expected enabled for {enabled:?}"
+            );
+        }
+        for disabled in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+        ] {
+            assert!(
+                !parse_no_daemon_env(disabled),
+                "expected disabled for {disabled:?}"
             );
         }
     }

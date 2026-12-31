@@ -203,7 +203,7 @@ def launch(root, provider, cancel=False):
             result = subprocess.run(
                 [AGENT, "run", "optimize.md", "--workspace", WORKSPACE, "--workdir", root,
                  "--plugins-dir", root / "plugins", "--no-user-plugins", "--no-system-plugins",
-                 "--no-keyring", *(["--timeout", "2"] if cancel else [])],
+                 "--no-keyring", "--no-daemon", *(["--timeout", "2"] if cancel else [])],
                 cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
         finally:
             server.release.set()
