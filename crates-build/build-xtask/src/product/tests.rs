@@ -25,8 +25,7 @@ fn speech_is_independent_in_both_directions() {
         root,
         "crates-speech/runvil-speech",
         "runvil-speech",
-        "[dependencies]\nspeech-engine.workspace = true\nhost-client.workspace = true\n\
-         [dev-dependencies]\nlegacy = { package = 'gateway-config', version = '1' }",
+        "[dependencies]\nspeech-engine.workspace = true\nhost-client.workspace = true",
     );
     write_crate_at(
         root,
@@ -41,8 +40,8 @@ fn speech_is_independent_in_both_directions() {
         "[dependencies]\nrunvil-speech.workspace = true\nspeech-engine.workspace = true",
     );
     let violations = product_boundary_violations(root);
-    assert_eq!(violations.len(), 4, "{violations:?}");
-    for message in ["gateway-config", "independently", "application", "facade"] {
+    assert_eq!(violations.len(), 3, "{violations:?}");
+    for message in ["independently", "application", "facade"] {
         assert!(
             violations.iter().any(|v| v.contains(message)),
             "{violations:?}"

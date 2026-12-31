@@ -284,7 +284,6 @@ Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` s
 |---|---|
 | Regenerate the header after editing `crates/runvil-plugin-sys/src/lib.rs` | `cargo xtask header` |
 | Check the header is current | `cargo xtask header --check` (also part of `cargo test`) |
-| Sync `tool_info.rs` from sibling `gateway-client` | `cargo xtask sync-tool-info` (`--check` to verify) |
 | Test, including the C and C++ layout check | `cargo test --workspace --all-features` |
 | Lint | `cargo clippy --workspace --all-targets --all-features` |
 

@@ -58,20 +58,6 @@ fn the_version_one_entry_round_trips_beside_other_host_resources() {
 }
 
 #[test]
-fn retired_gateway_resources_are_rejected_before_sending() {
-    for entry in [
-        json!({"version": 1, "url": BASE}),
-        json!({"version": 1, "url": BASE, "api_key": SECRET}),
-        json!({"version": 1, "provider": "gateway", "url": BASE, "api_key": SECRET}),
-    ] {
-        assert_eq!(
-            refused(&json!({"runvil/web-search": entry}).to_string()),
-            invalid_entry()
-        );
-    }
-}
-
-#[test]
 fn a_brave_entry_reads_with_its_provider_and_rejects_missing_keys_or_bad_pacing() {
     let default_brave = json!({
         "runvil/web-search": { "version": 1, "provider": "brave", "api_key": SECRET }

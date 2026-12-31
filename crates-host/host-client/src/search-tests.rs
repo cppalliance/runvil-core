@@ -130,7 +130,6 @@ fn web_search_resource_preserves_brave_settings_and_redacts_debug() {
         json!({"version":1,"provider":"unknown","api_key":SECRET_KEY}),
         json!({"version":1,"api_key":SECRET_KEY}),
         json!({"version":1,"url":"http://private.test","api_key":SECRET_KEY}),
-        json!({"version":1,"provider":"gateway","url":"http://private.test","api_key":SECRET_KEY}),
         json!({"version":1,"provider":"brave","url":"http://private.test","api_key":SECRET_KEY}),
     ] {
         let raw = json!({ WEB_SEARCH_RESOURCE: bad_entry }).to_string();

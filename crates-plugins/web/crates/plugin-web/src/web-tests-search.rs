@@ -168,7 +168,6 @@ fn invalid_search_resources_fail_as_other_before_any_request() {
     let message = "web_search: expected a valid version 1 runvil/web-search entry with provider brave and api_key";
     for entry in [
         json!({"version": 1, "url": base, "api_key": BRAVE_KEY}),
-        json!({"version": 1, "provider": "gateway", "url": base, "api_key": BRAVE_KEY}),
         json!({"version": 2, "provider": "brave", "base_url": base, "api_key": BRAVE_KEY}),
         json!({"version": 1, "base_url": base, "api_key": BRAVE_KEY}),
         json!({"version": 1, "provider": "brave", "base_url": base}),

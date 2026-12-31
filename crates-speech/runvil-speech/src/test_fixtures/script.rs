@@ -15,7 +15,7 @@ const DEFAULT_WINDOW_SECONDS: u64 = 15;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayScript {
-    /// Interim window length in seconds; the gateway default when omitted.
+    /// Interim window length in seconds; defaults to 15 when omitted.
     #[serde(default = "default_window_seconds")]
     pub window_seconds: u64,
     /// Half-open 16 kHz sample ranges that carry speech; all other audio is silent.

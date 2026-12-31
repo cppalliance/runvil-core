@@ -36,7 +36,6 @@ const SENSITIVE_KEYS: &[&str] = &[
     "api_key",
     "api-key",
     "apikey",
-    "gateway_key",
     "provider_key",
     "brave_key",
     "x-api-key",
@@ -415,7 +414,6 @@ mod tests {
             "payload": "late-bound-private-key",
             "headers": {"Authorization": ["opaque-value"], "API-Key": {"raw": "opaque-value"}},
             "brave_key": "opaque-value",
-            "gateway_key": "opaque-value",
             "provider_key": "opaque-value",
             "text": "rpa_unconfigured12345678",
         });

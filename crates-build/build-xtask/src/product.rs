@@ -118,13 +118,6 @@ pub(crate) fn product_boundary_violations(root: &Path) -> Vec<String> {
     let CrateWalk { crates, .. } = workspace_crates(root);
     let mut violations = Vec::new();
     for package in &crates {
-        if family(&package.dir, &package.package) == Family::Speech {
-            for dep in package.deps.iter().chain(&package.dev_deps) {
-                if dep.starts_with("gateway-") || dep == "runvil-gateway" {
-                    violations.push(format!("{} depends on Gateway via {dep}", package.package));
-                }
-            }
-        }
         for (deps, is_dev) in [(&package.deps, false), (&package.dev_deps, true)] {
             let verb = if is_dev { "dev-depends" } else { "depends" };
             for name in deps {
