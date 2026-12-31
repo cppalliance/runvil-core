@@ -62,7 +62,7 @@ Use `run`, `replay` or `continue` for `--stop-before`, `--stop-after`, `--step`,
 
 Replay requires a complete setup and prefix. Resupply trusted Plugins for setup and preludes. Recorded replies restore memory filesystem writes. Replay uses saved tool answers without executing the tools again. Only tools marked `observe-replay` notify their Pack of the saved outcome. After the cutoff, any Pack can handle new calls and renders under the current permissions.
 
-If `fast` used A yesterday and uses B today, replay returns A's saved replies. After verification, Agent prepares current model settings once before the first live render or model round. A full replay or a continuation using only local queries and tools skips model setup. New calls can send earlier messages and tool results to B. See `reference/models` for local catalog queries and `manual/errors` for setup failures.
+If `fast` used A yesterday and uses B today, replay returns A's saved replies. Unchanged playback of a finished run uses saved answers alone; `--offline` skips model routing, uses saved model answers, and still runs local tools and writes after the cutoff. Live continuations resolve current model routing up front before replay starts; if model routing fails, replay can still publish its verified prefix and run local tools or writes before failing at the first live render or model request. New calls can send earlier messages and tool results to B. See `agent/replay` for safe cutoffs after a refusal, `reference/models` for local catalog queries and `manual/errors` for error handling.
 
 ## Model Routing, Role Bindings, and `runvil models`
 

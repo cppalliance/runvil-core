@@ -337,3 +337,24 @@ async fn edit_the_quickstart_prompt_after_the_recorded_pause() {
     assert_ne!(child, run_id);
     assert_eq!(output.trim(), "Welcome, Ada!");
 }
+
+#[test]
+fn replay_and_cli_help_explain_upfront_routing_and_retry_after_published_writes() {
+    let (set, _) = PluginSet::builder().build();
+    let replay = docs(&set, &["agent/replay"]);
+    let cli = docs(&set, &["agent/cli"]);
+
+    assert!(
+        !replay.contains("If model setup fails, correct the settings and replay from the same parent"),
+        "{replay}"
+    );
+    assert!(
+        !cli.contains("After verification, Agent prepares current model settings once"),
+        "{cli}"
+    );
+    assert!(replay.contains("up front before replay starts"), "{replay}");
+    assert!(cli.contains("up front before replay starts"), "{cli}");
+    assert!(replay.contains("before publishing its prefix"), "{replay}");
+    assert!(replay.contains("original parent"), "{replay}");
+    assert!(replay.contains("unavoidable"), "{replay}");
+}
