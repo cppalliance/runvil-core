@@ -1484,6 +1484,7 @@ fn bare_runvil_renders_read_only_onboarding_for_stopped_and_live_daemon() {
     assert!(!stopped_stdout.is_empty());
     for needle in [
         "# Runvil ",
+        "No local `runvil serve` daemon is running.",
         r#"{"mcpServers":{"runvil":{"command":"runvil","args":["mcp"]}}}"#,
         "runvil service install",
         "runvil --help-model",
@@ -1493,6 +1494,10 @@ fn bare_runvil_renders_read_only_onboarding_for_stopped_and_live_daemon() {
             "missing `{needle}` in stopped onboarding:\n{stopped_stdout}"
         );
     }
+    assert!(
+        !stopped_stdout.contains("Could not confirm local `runvil serve` status"),
+        "missing run dir should classify as Stopped, not ProbeFailed:\n{stopped_stdout}"
+    );
     assert!(
         !daemon_file.exists(),
         "bare `runvil` must stay read-only and never create daemon.json"
