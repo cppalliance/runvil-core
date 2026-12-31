@@ -646,6 +646,7 @@ impl fmt::Debug for SharedState {
             .field("limits", &self.limits)
             .field("events", &self.events)
             .field("cancel", &self.cancel)
+            .field("caller_cancel", &self.caller_cancel)
             .field("refusal", &self.refusal)
             .field("when", &self.when)
             .field("minimum", &self.minimum)

@@ -234,11 +234,32 @@ fn a_child_log_can_exhaust_the_run_but_only_the_root_reports_failure() {
 fn caller_cancellation_whose_teardown_exhausts_stamps_stays_canceled_in_step() {
     // Leave stamps for RunStarted, SectionStarted, and LuaChunkStarted so the
     // loop runs with an open sink, then hit u32::MAX during teardown.
-    let (mut run, cancel) = run_at(&one_section("while true do end"), "0", u32::MAX - 3);
+    let prompt = Prompt::parse(&|_: &str| Ok(one_section("while true do end")), MAIN_PROMPT)
+        .expect("valid prompt");
+    let cancel = CancelHandle::new();
+    let mut state = None;
+    let mut run = Run::new_for_test(
+        Arc::new(prompt),
+        "{}",
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH).with_cancel(cancel.clone()),
+        |fresh| {
+            fresh.set_next_stamp(task("0"), u32::MAX - 3);
+            state = Some(fresh.clone());
+            fresh
+        },
+    );
+    let state = state.expect("the run starts over the state it was handed");
     let stopper = std::thread::spawn({
         let cancel = cancel.clone();
         move || {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            let mut read = Vec::new();
+            while !read
+                .iter()
+                .any(|event| matches!(event, Event::SectionStarted { .. }))
+            {
+                read.extend(state.take_events());
+                std::thread::yield_now();
+            }
             cancel.cancel();
         }
     });

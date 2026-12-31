@@ -195,7 +195,20 @@ impl Db {
             if is_switch(&note) {
                 let raw: serde_json::Value =
                     serde_json::from_str(&note.body).map_err(|_| invalid())?;
-                if raw["kind"] != "catalog_switch" {
+                if raw["kind"] == "catalog_switch" {
+                    let s: Switch = serde_json::from_str(&note.body).map_err(|_| invalid())?;
+                    if s.kind != "catalog_switch" || s.models != format!("{after}:{}", note.ordinal)
+                    {
+                        return Err(invalid());
+                    }
+                    let point = ControlPoint {
+                        after,
+                        check: s.check,
+                        at: StopCheck::parse(&s.at).ok_or_else(invalid)?,
+                    };
+                    let (catalog, selection) = self.resolve(view, s.owner, &s.models, after)?;
+                    controls.push((point, Control::Catalog(catalog, selection)));
+                } else {
                     let r: RefusalNote = serde_json::from_str(&note.body).map_err(|_| invalid())?;
                     let point = ControlPoint {
                         after,
@@ -212,19 +225,6 @@ impl Db {
                         _ => return Err(invalid()),
                     };
                     controls.push((point, control));
-                } else {
-                    let s: Switch = serde_json::from_str(&note.body).map_err(|_| invalid())?;
-                    if s.kind != "catalog_switch" || s.models != format!("{after}:{}", note.ordinal)
-                    {
-                        return Err(invalid());
-                    }
-                    let point = ControlPoint {
-                        after,
-                        check: s.check,
-                        at: StopCheck::parse(&s.at).ok_or_else(invalid)?,
-                    };
-                    let (catalog, selection) = self.resolve(view, s.owner, &s.models, after)?;
-                    controls.push((point, Control::Catalog(catalog, selection)));
                 }
             } else {
                 let stop = super::decode_stop(&note)?;

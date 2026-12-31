@@ -393,7 +393,10 @@ impl RecordObserver for SpinSignal {
                 && record.payload.get("Vfs").is_some()
                 && self.writes.fetch_add(1, Ordering::SeqCst) + 1 == 2
         };
-        if trigger && let Some(tx) = self.ready.lock().unwrap().take() {
+        if trigger
+            && let Ok(mut guard) = self.ready.lock()
+            && let Some(tx) = guard.take()
+        {
             let _ = tx.send(());
         }
     }
@@ -443,16 +446,16 @@ async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) ->
                 control.cancel();
             }
         });
-        let report = std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
+        let report = std::thread::spawn(move || -> Result<_, String> {
+            let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap()
-                .block_on(run.run())
+                .map_err(|err| err.to_string())?;
+            rt.block_on(run.run()).map_err(|err| err.to_string())
         })
         .join()
-        .unwrap()?;
-        canceller.join().unwrap();
+        .map_err(|_| "run thread panicked")??;
+        canceller.join().map_err(|_| "canceller thread panicked")?;
         assert!(report.result.as_ref().is_err_and(Error::is_canceled));
         let all = journal.records(report.run_id)?;
         let safe_cut = if with_child {
@@ -538,7 +541,8 @@ async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) ->
         impl RecordObserver for Published {
             fn on_record(&self, _: RunId, seq: u64, _: &Record, _: Option<&Event>, _: bool) {
                 if seq + 1 == self.at
-                    && let Some(tx) = self.ready.lock().unwrap().take()
+                    && let Ok(mut guard) = self.ready.lock()
+                    && let Some(tx) = guard.take()
                 {
                     let _ = tx.send(());
                 }
@@ -561,16 +565,16 @@ async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) ->
                     rerun_cancel.cancel();
                 }
             });
-            let rerun_report = std::thread::spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
+            let rerun_report = std::thread::spawn(move || -> Result<_, String> {
+                let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .unwrap()
-                    .block_on(rerun.run())
+                    .map_err(|err| err.to_string())?;
+                rt.block_on(rerun.run()).map_err(|err| err.to_string())
             })
             .join()
-            .unwrap()?;
-            stopper.join().unwrap();
+            .map_err(|_| "rerun thread panicked")??;
+            stopper.join().map_err(|_| "stopper thread panicked")?;
             assert!(rerun_report.result.as_ref().is_err_and(Error::is_canceled));
             let rerun_manifest = journal
                 .manifest(rerun_report.run_id)?
