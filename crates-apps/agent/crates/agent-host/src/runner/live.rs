@@ -75,21 +75,63 @@ async fn fresh_gateway(
                 broker::MODEL_RECEIVE_TIMEOUT,
                 broker::MODEL_MAX_RESPONSE_BYTES,
             ))?;
-        let (daemon_catalog, daemon_selection) =
+        let (mut daemon_catalog, daemon_selection) =
             probe.fetch_models(None, Some(false)).await?.into_parts()?;
         *options = runtime
             .resolve_options(options.clone(), redactor.clone())
             .await?;
-        broker::resolve_gateway_broker(
+        let first = broker::resolve_gateway_broker(
             options,
             raw_model,
             search_rps,
             redactor,
             &runtime.pool,
-            gateway_config,
+            gateway_config.clone(),
             &daemon_catalog,
             &daemon_selection,
-        )
+        );
+        match first {
+            Ok(resolved) => Ok(resolved),
+            Err(err)
+                if matches!(
+                    err.facts
+                        .get(&runvil_types::ErrorFact::Reason)
+                        .and_then(serde_json::Value::as_str),
+                    Some("provider_auth" | "provider_config")
+                ) =>
+            {
+                let missing = broker::missing_gateway_servers(
+                    options,
+                    raw_model,
+                    &daemon_selection,
+                    &daemon_catalog,
+                );
+                let mut discovered_any = false;
+                for server in missing {
+                    if let Ok(list) = probe.fetch_models(Some(&server), Some(true)).await
+                        && let Ok(extra) = list.into_catalog()
+                        && !extra.models().is_empty()
+                    {
+                        daemon_catalog = broker::merge_catalogs(&daemon_catalog, &extra)?;
+                        discovered_any = true;
+                    }
+                }
+                if !discovered_any {
+                    return Err(err);
+                }
+                broker::resolve_gateway_broker(
+                    options,
+                    raw_model,
+                    search_rps,
+                    redactor,
+                    &runtime.pool,
+                    gateway_config,
+                    &daemon_catalog,
+                    &daemon_selection,
+                )
+            }
+            Err(err) => Err(err),
+        }
     };
     let Some(cancel) = cancel else {
         return resolve.await;

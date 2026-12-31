@@ -1398,7 +1398,7 @@ struct RawCommonRunArgs {
     offline: bool,
     #[arg(
         long = "no-keyring",
-        help = "Skip OS keyring and encrypted vault credential lookups for this run"
+        help = "Skip OS keyring and encrypted vault credential lookups for this run (runs in-process without contacting `runvil serve`)"
     )]
     no_keyring: bool,
     #[arg(

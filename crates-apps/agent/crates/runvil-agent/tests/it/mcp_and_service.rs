@@ -994,6 +994,28 @@ fn assert_local_modes_skip_daemon(
         "RUNVIL_NO_DAEMON=1 must not start a daemon"
     );
 
+    let no_keyring_direct = make_cmd()
+        .arg(prompt)
+        .args([
+            "--model",
+            "openai/mock-model",
+            "--input",
+            "via-no-keyring",
+            "--no-default-plugins",
+            "--no-keyring",
+        ])
+        .output()
+        .unwrap();
+    assert!(no_keyring_direct.status.success(), "{no_keyring_direct:?}");
+    assert_eq!(
+        String::from_utf8(no_keyring_direct.stdout).unwrap().trim(),
+        "reply-3:via-no-keyring"
+    );
+    assert!(
+        !daemon_file.exists(),
+        "--no-keyring must stay in-process and never start a shared daemon"
+    );
+
     let models_no_daemon = make_cmd()
         .args(["models", "--provider", "openai", "--no-daemon", "--json"])
         .output()
@@ -1095,14 +1117,14 @@ fn cli_live_runs_and_models_route_through_autostarted_daemon_by_default_and_resp
     let first_live = make_cmd()
         .arg(&prompt)
         .args(["--model", "openai/mock-model", "--input", "first-daemon"])
-        .args(["--no-default-plugins", "--no-keyring", "--trace"])
+        .args(["--no-default-plugins", "--trace"])
         .arg(&trace_path)
         .output()
         .unwrap();
     assert!(first_live.status.success(), "{first_live:?}");
     assert_eq!(
         String::from_utf8(first_live.stdout).unwrap().trim(),
-        "reply-3:first-daemon"
+        "reply-4:first-daemon"
     );
     assert!(daemon_file.exists());
     let info1: Value = serde_json::from_str(&fs::read_to_string(&daemon_file).unwrap()).unwrap();
@@ -1120,16 +1142,21 @@ fn cli_live_runs_and_models_route_through_autostarted_daemon_by_default_and_resp
         format!("http://127.0.0.1:{serve_port}")
     );
 
+    // Second live run drops OPENAI_API_KEY and OPENAI_BASE_URL from the CLI
+    // shell env to prove explicit `--model <server>/<name>` works when the
+    // credentials live only on the already-running daemon without a saved role.
     let second_live = make_cmd()
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENAI_BASE_URL")
         .arg(&prompt)
         .args(["--model", "openai/mock-model", "--input", "second-daemon"])
-        .args(["--no-default-plugins", "--no-keyring"])
+        .args(["--no-default-plugins"])
         .output()
         .unwrap();
     assert!(second_live.status.success(), "{second_live:?}");
     assert_eq!(
         String::from_utf8(second_live.stdout).unwrap().trim(),
-        "reply-4:second-daemon"
+        "reply-5:second-daemon"
     );
     let status_out = make_cmd()
         .args(["service", "status", "--json"])
@@ -1140,6 +1167,6 @@ fn cli_live_runs_and_models_route_through_autostarted_daemon_by_default_and_resp
     assert_eq!(status_json["daemon"]["pid"].as_u64(), Some(pid1));
 
     assert_daemon_models_and_stop(&make_cmd, &models_hits, &daemon_file, pid1);
-    assert_eq!(chat_hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+    assert_eq!(chat_hits.load(std::sync::atomic::Ordering::SeqCst), 5);
     mock.stop();
 }

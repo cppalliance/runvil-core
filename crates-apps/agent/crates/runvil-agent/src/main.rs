@@ -226,16 +226,14 @@ async fn run_with_credentials(
         && request.input != Some(agent_host::InputSource::Stdin))
     .then(|| request.clone());
 
-    let use_daemon =
-        !(no_daemon || cli::no_daemon_from_env() || request.check || request.model.offline);
+    let use_daemon = !(no_daemon
+        || no_keyring
+        || cli::no_daemon_from_env()
+        || request.check
+        || request.model.offline);
     let mut runtime = SharedRuntime::new().with_run_credentials(no_keyring, None);
     if use_daemon {
-        let service_cfg = ServiceConfig {
-            no_keyring,
-            search_rps: request.model.search_rps,
-            max_concurrency: request.max_concurrency,
-            ..ServiceConfig::default()
-        };
+        let service_cfg = ServiceConfig::default();
         runtime = runtime.with_gateway_connector(move || {
             let cfg = service_cfg.clone();
             Box::pin(async move {

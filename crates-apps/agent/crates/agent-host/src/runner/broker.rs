@@ -253,15 +253,16 @@ pub(super) fn resolve_gateway_broker(
             merge_catalogs(&direct.catalog(), daemon_catalog)?,
         ),
         Err(err)
-            if err
-                .facts
-                .get(&ErrorFact::Reason)
-                .and_then(serde_json::Value::as_str)
-                == Some("provider_auth") =>
+            if matches!(
+                err.facts
+                    .get(&ErrorFact::Reason)
+                    .and_then(serde_json::Value::as_str),
+                Some("provider_auth" | "provider_config")
+            ) =>
         {
             // When the daemon already knows the selected server(s) (for example
-            // from its own environment or keyring), defer credential checks to
-            // the daemon instead of rejecting locally.
+            // from its own environment, keyring, or custom endpoint config),
+            // defer credential checks to the daemon instead of rejecting locally.
             let local_cfg =
                 direct_config(&merged, raw_model, &merged.role_models, Resolution::Local)?;
             let (selection, local_catalog) = local_cfg.local_models()?;
@@ -307,7 +308,55 @@ fn selection_covered_by_daemon(selection: &ModelSelection, daemon_catalog: &Mode
         .all(|id| daemon_servers.contains(id.server()))
 }
 
-fn merge_catalogs(primary: &ModelCatalog, extra: &ModelCatalog) -> Result<ModelCatalog, Error> {
+pub(super) fn missing_gateway_servers(
+    options: &ModelOptions,
+    raw_model: Option<&str>,
+    daemon_selection: &ModelSelection,
+    daemon_catalog: &ModelCatalog,
+) -> Vec<String> {
+    let mut merged = options.clone();
+    for (role, id) in &daemon_selection.role_models {
+        merged
+            .stored_role_models
+            .entry(role.as_str().to_owned())
+            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
+    }
+    if raw_model.is_none()
+        && let Some(id) = &daemon_selection.selected_model
+    {
+        merged
+            .stored_role_models
+            .entry(String::from("default"))
+            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
+    }
+    let Ok(local_cfg) = direct_config(&merged, raw_model, &merged.role_models, Resolution::Local)
+    else {
+        return Vec::new();
+    };
+    let Ok((selection, _)) = local_cfg.local_models() else {
+        return Vec::new();
+    };
+    let daemon_servers: HashSet<&str> = daemon_catalog
+        .models()
+        .iter()
+        .map(|m| m.id().server())
+        .collect();
+    let mut missing: Vec<String> = selection
+        .selected_model
+        .iter()
+        .chain(selection.role_models.values())
+        .map(|id| id.server().to_owned())
+        .filter(|server| !daemon_servers.contains(server.as_str()))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+pub(super) fn merge_catalogs(
+    primary: &ModelCatalog,
+    extra: &ModelCatalog,
+) -> Result<ModelCatalog, Error> {
     let mut seen: HashSet<ModelId> = HashSet::new();
     let mut descriptors = Vec::new();
     for model in primary
