@@ -267,6 +267,17 @@ impl Run {
         self.scheduler.is_ended()
     }
 
+    /// Returns whether the most recent [`Run::step`] ended the run because
+    /// the cancel handle was set.
+    ///
+    /// Compare this with whether your loop already observed the cancel handle
+    /// before calling [`Run::step`] to distinguish a mid-step cancellation
+    /// from a between-step checkpoint.
+    #[must_use]
+    pub fn canceled_in_step(&self) -> bool {
+        self.scheduler.canceled_in_step()
+    }
+
     /// Delivers the answer for one issued effect so its waiting chain can
     /// resume on the next [`Run::step`].
     ///

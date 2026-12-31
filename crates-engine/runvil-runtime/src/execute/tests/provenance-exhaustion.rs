@@ -44,6 +44,10 @@ fn finish_at_limit(
         result.expect_err("stamp limit").code,
         ErrorCode::StampLimitExceeded
     );
+    assert!(
+        !run.canceled_in_step(),
+        "stamp exhaustion is not caller cancellation"
+    );
     assert!(!cancel.is_canceled(), "the caller's flag is independent");
     assert_eq!(unread, expected_unread);
     events.extend(last);
@@ -223,5 +227,28 @@ fn a_child_log_can_exhaust_the_run_but_only_the_root_reports_failure() {
         !events
             .iter()
             .any(|event| matches!(event, Event::Lua { .. }))
+    );
+}
+
+#[test]
+fn caller_cancellation_whose_teardown_exhausts_stamps_stays_canceled_in_step() {
+    // Leave stamps for RunStarted, SectionStarted, and LuaChunkStarted so the
+    // loop runs with an open sink, then hit u32::MAX during teardown.
+    let (mut run, cancel) = run_at(&one_section("while true do end"), "0", u32::MAX - 3);
+    let stopper = std::thread::spawn({
+        let cancel = cancel.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            cancel.cancel();
+        }
+    });
+    let Step::Done { result, .. } = run.step() else {
+        panic!("the single-chain loop ends in one step");
+    };
+    stopper.join().unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::StampLimitExceeded);
+    assert!(
+        run.canceled_in_step(),
+        "teardown stamp exhaustion must not erase caller cancellation"
     );
 }

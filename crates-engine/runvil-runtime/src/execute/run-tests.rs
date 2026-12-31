@@ -332,12 +332,14 @@ fn done_is_withheld_while_a_store_effect_is_outstanding_and_delivered_after_drop
         run_params().with_cancel(cancel.clone()),
     );
     let (id, effect) = only_effect(run.step());
+    assert!(!run.canceled_in_step());
     assert!(
         matches!(effect, Effect::Vfs { .. }),
         "the store call is one store effect: {effect:?}"
     );
     cancel.cancel();
     let step = run.step();
+    assert!(run.canceled_in_step());
     let Step::Pending {
         effects, events, ..
     } = step
@@ -351,6 +353,7 @@ fn done_is_withheld_while_a_store_effect_is_outstanding_and_delivered_after_drop
     );
     run.resume(id, EffectAnswer::Dropped);
     let step = run.step();
+    assert!(!run.canceled_in_step());
     let Step::Done { result, .. } = step else {
         panic!("Done follows the last answer, got {step:?}");
     };
@@ -367,6 +370,7 @@ fn a_dropped_answer_resumes_a_waiting_chain_with_the_canceled_error() {
     assert!(matches!(effect, Effect::Vfs { .. }));
     run.resume(id, EffectAnswer::Dropped);
     let step = run.step();
+    assert!(!run.canceled_in_step());
     let Step::Done { result, .. } = step else {
         panic!("the dropped store operation ends the run, got {step:?}");
     };

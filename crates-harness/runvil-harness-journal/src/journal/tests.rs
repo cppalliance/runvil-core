@@ -610,6 +610,74 @@ fn a_historical_pause_inside_a_tool_or_its_cancellation_tail_is_unsafe() {
 }
 
 #[test]
+fn interrupted_step_respects_open_tools_and_zero_tail_crashes() {
+    let journal = Journal::from_db(Db::memory());
+    let mut saved = setup();
+    saved.as_object_mut().unwrap().remove("sources");
+    saved["interrupted_at"] = json!(5);
+    let in_tool = {
+        let mut writer = begin(&journal.db);
+        append(&mut writer, &calls());
+        writer.set_metadata(&saved).unwrap();
+        writer
+            .end_archive("canceled", "canceled", None, &[], None)
+            .unwrap();
+        RunId::from_raw(writer.id())
+    };
+    for (point, reason) in [
+        (ForkPoint::PauseOrEnd, "interrupted step"),
+        (ForkPoint::Record(6), "interrupted step"),
+        (
+            ForkPoint::Record(5),
+            "unanswered tool call or file operation",
+        ),
+    ] {
+        let error = journal.fork(in_tool, point, None).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(
+            error.to_string().contains("nearest safe position: 1"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        journal
+            .fork(in_tool, ForkPoint::Record(1), None)
+            .unwrap()
+            .replayed_prefix_len(),
+        1
+    );
+
+    // Crash right after persisting `interrupted_at` before appending step events.
+    let journal = Journal::from_db(Db::memory());
+    saved["interrupted_at"] = json!(1);
+    let zero_tail = {
+        let mut writer = begin(&journal.db);
+        append(&mut writer, &calls()[..1]);
+        writer.set_metadata(&saved).unwrap();
+        RunId::from_raw(writer.id())
+    };
+    let error = journal
+        .fork(zero_tail, ForkPoint::PauseOrEnd, None)
+        .unwrap_err();
+    assert!(error.to_string().contains("interrupted step"), "{error}");
+    assert!(
+        error.to_string().contains("nearest safe position: 1"),
+        "{error}"
+    );
+    let prepared = journal
+        .prepare_fork(zero_tail, ForkPoint::Record(1))
+        .unwrap();
+    assert!(
+        prepared
+            .selection
+            .manifest
+            .unwrap()
+            .get("interrupted_at")
+            .is_none()
+    );
+}
+
+#[test]
 fn an_inconsistent_pause_never_defaults_to_replaying_the_cancellation_tail() {
     let journal = Journal::from_db(Db::memory());
     for (status, marker) in [("paused", None), ("completed", Some(1))] {

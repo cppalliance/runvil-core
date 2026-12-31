@@ -74,8 +74,10 @@ pub(crate) fn refused(run: RunId, mut error: Error) -> Error {
 /// History can refuse startup before the first recorder call.
 /// Otherwise the Harness calls [`begin_run`](Self::begin_run) once,
 /// then [`append_detailed`](Self::append_detailed) for effects, answers and inbox inputs,
-/// [`append_event`](Self::append_event) or [`append_events`](Self::append_events) for other events, and
-/// [`record_control`](Self::record_control) for every stop the loop acts on,
+/// [`append_event`](Self::append_event) or [`append_events`](Self::append_events) for other events,
+/// [`record_control`](Self::record_control) for ordered controls, and
+/// [`record_interrupted`](Self::record_interrupted) before the output of a step
+/// interrupted by cancellation,
 /// then [`end_run`](Self::end_run) once on completion. A recorder refusal
 /// stops further calls. A replay mismatch detected by the driver ends the
 /// recording with the mismatch. Both return `RecorderFailed`, including
@@ -169,6 +171,17 @@ pub trait RunRecorder: Send + Sync {
         _point: ControlPoint,
         _control: &Control,
     ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Mark `after` as the entry record position of an Engine step interrupted
+    /// by cancellation. The Harness calls this before recording any events or
+    /// effects emitted by that step. Wrappers must forward this call when the
+    /// inner recorder enforces replay cutoffs.
+    ///
+    /// # Errors
+    /// A refusal stops recording before the step's output is committed.
+    fn record_interrupted(&self, _run: RunId, _after: u64) -> Result<(), Error> {
         Ok(())
     }
 
@@ -605,6 +618,11 @@ impl RunRecorder for MemoryRecorder {
                 reached: *reached,
             });
         }
+        Ok(())
+    }
+
+    fn record_interrupted(&self, run: RunId, _after: u64) -> Result<(), Error> {
+        open_run(&mut self.lock(), run)?;
         Ok(())
     }
 

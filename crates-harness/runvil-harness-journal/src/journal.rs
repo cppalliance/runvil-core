@@ -475,6 +475,9 @@ impl Journal {
         {
             fields.remove("cancel");
         }
+        if let Some(fields) = manifest.as_object_mut() {
+            fields.remove("interrupted_at");
+        }
         let prefix_limit = u64::try_from(prefix_len).unwrap_or(u64::MAX);
         Ok(PreparedFork {
             journal: self.clone(),

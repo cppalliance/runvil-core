@@ -279,6 +279,18 @@ impl<'a> CommitLog<'a> {
         Ok(())
     }
 
+    pub(super) fn interrupted(&mut self, after: u64) -> Result<(), DriveError> {
+        if self.cancel_seen {
+            return Ok(());
+        }
+        self.setup
+            .recorder
+            .record_interrupted(self.run_id, after)
+            .map_err(|e| self.refusal(e))?;
+        self.cancel_seen = true;
+        Ok(())
+    }
+
     /// A cancellation while waiting can be the only input that wakes a run.
     /// Reuse the existing stop count without adding a check.
     pub(super) fn canceled(

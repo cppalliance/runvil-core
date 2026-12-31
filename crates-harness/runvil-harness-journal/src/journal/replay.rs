@@ -284,8 +284,14 @@ impl CutSearch {
             self.safe.blocked()
         };
         if pos == self.cut {
-            self.reason = blocked;
-            return blocked.is_none();
+            if self.reason.is_none() {
+                self.reason = blocked;
+                return blocked.is_none();
+            }
+            if blocked.is_none() {
+                self.earlier = pos;
+            }
+            return true;
         }
         if blocked.is_some() {
             return false;
@@ -379,7 +385,19 @@ pub(super) fn validate_cut(
     stops: &[StopAt],
     cut: usize,
 ) -> Result<(), JournalError> {
-    check_cut(row, records, stops, cut, None).map(|_| ())
+    check_cut(row, records, stops, cut, None, false, None).map(|_| ())
+}
+
+pub(crate) fn clean_limit(
+    paused_at_seq: Option<u64>,
+    interrupted: Option<usize>,
+    total: usize,
+) -> usize {
+    let clean = paused_at_seq
+        .and_then(|seq| usize::try_from(seq).ok())
+        .unwrap_or(total)
+        .min(total);
+    interrupted.map_or(clean, |at| clean.min(at))
 }
 
 /// A fork cuts before all stops at the boundary.
@@ -388,6 +406,8 @@ pub(crate) fn check_cut(
     records: &[Stored],
     stops: &[StopAt],
     cut: usize,
+    interrupted: Option<usize>,
+    through_end: bool,
     tail: Option<(&History<'_>, usize)>,
 ) -> Result<Answers, JournalError> {
     if let Some(stop) = stops.last()
@@ -401,15 +421,13 @@ pub(crate) fn check_cut(
     }
 
     let total = tail.map_or(records.len(), |(_, count)| count);
-    let clean = row
-        .paused_at_seq
-        .and_then(|seq| usize::try_from(seq).ok())
-        .unwrap_or(total)
-        .min(total);
+    let clean = clean_limit(row.paused_at_seq, interrupted, total);
     let mut search = CutSearch {
         cut,
         reason: if cut > total {
             Some("cutoff beyond recorded history")
+        } else if interrupted.is_some_and(|at| cut > at || through_end) {
+            Some("interrupted step")
         } else if cut > clean {
             Some("breakpoint cancellation tail")
         } else {

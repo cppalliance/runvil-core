@@ -183,6 +183,7 @@ pub fn runvil_engine::Prompt::parse(finder: &dyn runvil_engine::PromptFinder, na
 pub fn runvil_engine::Prompt::source(&self) -> &str
 pub fn runvil_engine::Prompt::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
 pub fn runvil_engine::PromptFinder::find(&self, name: &str) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_engine::Run::canceled_in_step(&self) -> bool
 pub fn runvil_engine::Run::deliver(&mut self, text: alloc::string::String) -> (alloc::vec::Vec<runvil_engine::event::Event>, core::option::Option<runvil_engine::event::Event>)
 pub fn runvil_engine::Run::fail(&mut self, error: runvil_types::Error)
 pub fn runvil_engine::Run::is_ended(&self) -> bool

@@ -220,6 +220,7 @@ impl Session {
                     run: None,
                     published,
                     failed: false,
+                    interrupted: false,
                     started_at,
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
@@ -317,11 +318,17 @@ impl Shared {
         }
     }
 
+    pub(crate) fn mark_interrupted(&self) {
+        let mut state = self.state();
+        state.interrupted = true;
+        state.deferred = None;
+    }
+
     pub(crate) fn check_breakpoint(&self, seq: u64, record: &Record, event: Option<&Event>) {
         let cancel = {
             let mut state = self.state();
             let safe = state.safe.observe(record);
-            if state.breakpoint_hit.is_some() {
+            if state.interrupted || state.breakpoint_hit.is_some() {
                 return;
             }
             state.live_records += 1;
@@ -703,6 +710,7 @@ struct State {
     run: Option<i64>,
     published: bool,
     failed: bool,
+    interrupted: bool,
     started_at: Option<Timestamp>,
     old: Vec<Stored>,
     typed: history_codec::Answers,

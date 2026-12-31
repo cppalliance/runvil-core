@@ -126,6 +126,7 @@ impl<'a> History<'a> {
 
     fn through(&mut self, limit: usize) -> Result<(), JournalError> {
         self.selected.truncate(limit);
+        self.answers.retain(|&pos, _| pos < limit);
         visit_entries(self.view, self.selected.len(), limit, |_, entry| {
             self.select(entry)
         })
@@ -251,11 +252,24 @@ impl Db {
         let mut history = History::new(view.as_ref());
         let cut = journal::resolve_fork_point(&info, &mut history, point)?;
         let total = info.record_count;
-        let clean = info
-            .paused_at_seq
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(total)
-            .min(total);
+        let interrupted = match manifest.as_ref().and_then(|m| m.get("interrupted_at")) {
+            None => None,
+            Some(value) => {
+                let at = value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&at| {
+                        at <= total && manifest.as_ref().is_none_or(|m| m.get("cancel").is_none())
+                    })
+                    .ok_or_else(|| {
+                        JournalError::Corrupt(format!(
+                            "run {run} has an invalid interrupted step marker"
+                        ))
+                    })?;
+                Some(at)
+            }
+        };
+        let clean = journal::replay::clean_limit(info.paused_at_seq, interrupted, total);
         // Keep the requested cut for diagnostics, but never read cleanup
         // records to explain an out-of-range cut.
         let limit = cut.min(clean);
@@ -279,6 +293,8 @@ impl Db {
             &history.selected,
             &stops,
             cut,
+            interrupted,
+            matches!(point, ForkPoint::PauseOrEnd),
             Some((&history, total)),
         )?;
         history.answers.extend(receipts);

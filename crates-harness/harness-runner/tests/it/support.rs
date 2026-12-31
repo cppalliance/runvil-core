@@ -475,6 +475,11 @@ impl RunRecorder for FailingRecorder {
         self.inner.record_control(run, point, action)
     }
 
+    fn record_interrupted(&self, run: RunId, after: u64) -> Result<(), Error> {
+        self.count()?;
+        self.inner.record_interrupted(run, after)
+    }
+
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.count()?;
         self.inner.end_run(run, result)
@@ -512,6 +517,10 @@ impl RunRecorder for HookedRecorder {
         action: &Control,
     ) -> Result<(), Error> {
         self.records.record_control(run, point, action)
+    }
+
+    fn record_interrupted(&self, run: RunId, after: u64) -> Result<(), Error> {
+        self.records.record_interrupted(run, after)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {

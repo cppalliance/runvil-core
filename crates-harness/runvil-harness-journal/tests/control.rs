@@ -300,3 +300,316 @@ async fn a_stop_drops_the_round_before_cancellation_ends_the_inbox_wait() -> Tes
     );
     replay_twice(&journal, &report, &gate, script).await
 }
+
+const INTERRUPTED_ENV: &str = "RUNVIL_INTERRUPTED_STEP_WATCHDOG";
+
+#[test]
+fn interrupted_lua_step_rejects_crossing_cuts_and_keeps_earlier_cuts_usable() -> TestResult<()> {
+    if std::env::var_os(INTERRUPTED_ENV).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg("interrupted_lua_step_rejects_crossing_cuts_and_keeps_earlier_cuts_usable")
+            .arg("--nocapture")
+            .env(INTERRUPTED_ENV, "1")
+            .spawn()?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                assert!(status.success(), "watchdog child failed with {status}");
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child process hung replaying an interrupted Lua step");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    rt.block_on(run_interrupted_step_cases())
+}
+
+async fn run_interrupted_step_cases() -> TestResult<()> {
+    let done_source = "---\nname: spin\ndescription: spin\nrunvil: 0\n---\n\n\
+        ## Prepare\n\n```lua\nstore.write('prepared', 'yes')\n```\n\n\
+        ## Work\n\n```lua\nstore.write('worked', 'yes')\n```\n\n\
+        ## Spin\n\n```lua\nwhile true do end\n```\n";
+    let done_fixed = "---\nname: spin\ndescription: spin\nrunvil: 0\n---\n\n\
+        ## Prepare\n\n```lua\nstore.write('prepared', 'yes')\n```\n\n\
+        ## Work\n\n```lua\nstore.write('worked', 'yes')\n```\n\n\
+        ## Spin\n\n```lua\nreturn store.read('prepared') .. ':' .. store.read('worked')\n```\n";
+    verify_interrupted_case(done_source, done_fixed, false).await?;
+
+    let pending_source = "---\nname: spin\ndescription: spin\nrunvil: 0\n---\n\n\
+        ## Prepare\n\n```lua\nstore.write('prepared', 'yes')\n```\n\n\
+        ## Work\n\n```lua\nlocal child = tasks.spawn('Worker')\nstore.write('worked', 'yes')\nwhile true do end\n```\n\n\
+        ### Worker\n\n```lua\nreturn models.infer('hold')\n```\n";
+    let pending_fixed = "---\nname: spin\ndescription: spin\nrunvil: 0\n---\n\n\
+        ## Prepare\n\n```lua\nstore.write('prepared', 'yes')\n```\n\n\
+        ## Work\n\n```lua\nlocal child = tasks.spawn('Worker')\nstore.write('worked', 'yes')\ntasks.cancel(child)\nreturn store.read('prepared') .. ':' .. store.read('worked')\n```\n\n\
+        ### Worker\n\n```lua\nreturn models.infer('hold')\n```\n";
+    verify_interrupted_case(pending_source, pending_fixed, true).await?;
+
+    // Uncaught stop-induced cancellation has no interrupted step and still replays.
+    let journal = Journal::open(Path::new(":memory:"))?;
+    let gate = Arc::new(Gate::new()?);
+    let session = journal.start(Launch {
+        prompt: "input.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    });
+    let run = harness(&session, &gate, CHAT)?;
+    let control = run.control();
+    let stop = async {
+        gate.started.notified().await;
+        control.stop_round();
+    };
+    let (report, ()) = tokio::join!(run.run(), stop);
+    let report = report?;
+    assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+    replay_twice(&journal, &report, &gate, CHAT).await
+}
+
+struct SpinSignal {
+    with_child: bool,
+    writes: AtomicUsize,
+    ready: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl RecordObserver for SpinSignal {
+    fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+        if replayed {
+            return;
+        }
+        let trigger = if self.with_child {
+            record.kind == RecordKind::Effect && record.payload.get("Chat").is_some()
+        } else {
+            record.kind == RecordKind::Answer
+                && record.payload.get("Vfs").is_some()
+                && self.writes.fetch_add(1, Ordering::SeqCst) + 1 == 2
+        };
+        if trigger && let Some(tx) = self.ready.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) -> TestResult<()> {
+    let build =
+        |text: &str, session: &Session, gate: &Arc<Gate>, obs: Option<Arc<dyn RecordObserver>>| {
+            let host = Host::builder(FindTextPrompt::new("spin.md", text.to_owned())).build();
+            let prompt = host.parse("spin.md")?;
+            let mut setup = session.setup(gate.clone(), gate.clone());
+            if let Some(obs) = obs {
+                setup = setup.observe(obs);
+            }
+            Ok::<_, Error>(Harness::new(host, prompt, setup))
+        };
+
+    let mut attempts = 0;
+    let (journal, parent, gate, safe_cut, all) = loop {
+        attempts += 1;
+        let journal = Journal::open(Path::new(":memory:"))?;
+        let gate = Arc::new(Gate::new()?);
+        let session = journal.start(Launch {
+            prompt: "spin.md".to_owned(),
+            args: "{}".to_owned(),
+            model: None,
+        });
+        // A breakpoint matching inside an interrupted step must never promote
+        // the canceled run into RunStatus::Paused.
+        if !with_child {
+            session.set_stop_condition(runvil_harness_journal::StopCondition::BeforeSection {
+                section: "Spin".to_owned(),
+                task_id: None,
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let signal = Arc::new(SpinSignal {
+            with_child,
+            writes: AtomicUsize::new(0),
+            ready: std::sync::Mutex::new(Some(tx)),
+        });
+        let run = build(source, &session, &gate, Some(signal))?;
+        let control = run.control();
+        let canceller = std::thread::spawn(move || {
+            if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+                control.cancel();
+            }
+        });
+        let report = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run.run())
+        })
+        .join()
+        .unwrap()?;
+        canceller.join().unwrap();
+        assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+        let all = journal.records(report.run_id)?;
+        let safe_cut = if with_child {
+            all.iter()
+                .position(|r| r.kind == RecordKind::Effect && r.payload.get("Chat").is_some())
+                .ok_or("missing Worker Chat effect")?
+                + 1
+        } else {
+            all.iter()
+                .rposition(|r| r.kind == RecordKind::Answer && r.payload.get("Vfs").is_some())
+                .ok_or("missing last Vfs answer")?
+                + 1
+        };
+        let manifest = journal.manifest(report.run_id)?.ok_or("missing manifest")?;
+        if manifest["cancel"]["after"].as_u64() != Some(safe_cut as u64) || attempts >= 3 {
+            assert_eq!(
+                journal.run_info(report.run_id)?.status,
+                runvil_harness_journal::RunStatus::Canceled
+            );
+            assert_eq!(manifest["interrupted_at"], serde_json::json!(safe_cut));
+            assert!(manifest.get("cancel").is_none());
+            break (journal, report, gate, safe_cut, all);
+        }
+    };
+
+    // Inspection remains available across the full recorded history.
+    assert!(all.iter().any(|r| r.payload["kind"] == "lua_chunk_failed"));
+    assert!(all.iter().any(|r| r.payload["kind"] == "run_failed"));
+
+    // Replaying through the interrupted step must be rejected before Lua runs.
+    match journal.fork(parent.run_id, ForkPoint::PauseOrEnd, None) {
+        Ok(fork) => {
+            let _ = build(source, &fork, &gate, None)?.run().await?;
+            panic!("PauseOrEnd across an interrupted step unexpectedly succeeded");
+        }
+        Err(runvil_harness_journal::JournalError::ForkPointNotFound { detail, .. }) => {
+            assert!(
+                detail.contains(&format!("nearest safe position: {safe_cut}")),
+                "unexpected detail: {detail}"
+            );
+        }
+        Err(other) => panic!("expected ForkPointNotFound, got {other:?}"),
+    }
+
+    let crossing = if with_child {
+        vec![
+            ForkPoint::Record(safe_cut + 1),
+            ForkPoint::Record(all.len()),
+        ]
+    } else {
+        vec![
+            ForkPoint::BeforeSection {
+                section: "Spin".to_owned(),
+                task_id: None,
+                occurrence: 1,
+            },
+            ForkPoint::AfterSection {
+                section: "Work".to_owned(),
+                task_id: None,
+                occurrence: 1,
+            },
+            ForkPoint::Record(safe_cut + 1),
+        ]
+    };
+    for point in crossing {
+        match journal.fork(parent.run_id, point.clone(), None) {
+            Err(runvil_harness_journal::JournalError::ForkPointNotFound { detail, .. }) => {
+                assert!(
+                    detail.contains(&format!("nearest safe position: {safe_cut}")),
+                    "point {point:?}: {detail}"
+                );
+            }
+            other => panic!("expected ForkPointNotFound for {point:?}, got {other:?}"),
+        }
+    }
+
+    // Earlier section and numeric cuts discard the marker and stay usable.
+    if !with_child {
+        struct Published {
+            at: u64,
+            ready: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        }
+        impl RecordObserver for Published {
+            fn on_record(&self, _: RunId, seq: u64, _: &Record, _: Option<&Event>, _: bool) {
+                if seq + 1 == self.at
+                    && let Some(tx) = self.ready.lock().unwrap().take()
+                {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let mut rerun_attempts = 0;
+        loop {
+            rerun_attempts += 1;
+            let unchanged_fork = journal.fork(parent.run_id, ForkPoint::Record(safe_cut), None)?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let obs = Arc::new(Published {
+                at: safe_cut as u64,
+                ready: std::sync::Mutex::new(Some(tx)),
+            });
+            let rerun = build(source, &unchanged_fork, &gate, Some(obs))?;
+            let rerun_cancel = rerun.control();
+            let stopper = std::thread::spawn(move || {
+                if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
+                    rerun_cancel.cancel();
+                }
+            });
+            let rerun_report = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(rerun.run())
+            })
+            .join()
+            .unwrap()?;
+            stopper.join().unwrap();
+            assert!(rerun_report.result.as_ref().is_err_and(Error::is_canceled));
+            let rerun_manifest = journal
+                .manifest(rerun_report.run_id)?
+                .ok_or("missing rerun manifest")?;
+            if rerun_manifest["cancel"]["after"].as_u64() != Some(safe_cut as u64)
+                || rerun_attempts >= 3
+            {
+                assert_eq!(
+                    rerun_manifest["interrupted_at"],
+                    serde_json::json!(safe_cut)
+                );
+                break;
+            }
+        }
+    }
+
+    let section_fork = journal.fork(
+        parent.run_id,
+        ForkPoint::AfterSection {
+            section: "Prepare".to_owned(),
+            task_id: None,
+            occurrence: 1,
+        },
+        None,
+    )?;
+    let section_child = build(fixed, &section_fork, &gate, None)?.run().await?;
+    assert_eq!(section_child.result, Ok("yes:yes".to_owned()));
+
+    let numeric_fork = journal.fork(parent.run_id, ForkPoint::Record(safe_cut), None)?;
+    let numeric_child = build(fixed, &numeric_fork, &gate, None)?.run().await?;
+    assert_eq!(numeric_child.result, Ok("yes:yes".to_owned()));
+    let child_manifest = journal
+        .manifest(numeric_child.run_id)?
+        .ok_or("missing child manifest")?;
+    assert!(child_manifest.get("interrupted_at").is_none());
+
+    // The fixed child itself replays cleanly through PauseOrEnd.
+    let grandchild = journal.fork(numeric_child.run_id, ForkPoint::PauseOrEnd, None)?;
+    let replayed = build(fixed, &grandchild, &gate, None)?.run().await?;
+    assert_eq!(replayed.result, Ok("yes:yes".to_owned()));
+    Ok(())
+}

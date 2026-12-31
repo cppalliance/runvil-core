@@ -217,6 +217,23 @@ impl RunRecorder for JournalRecorder {
             }
         }
     }
+    fn record_interrupted(&self, run: RunId, after: u64) -> Result<(), Error> {
+        self.check_run(run)?;
+        self.shared.mark_interrupted();
+        let mut manifest = self
+            .shared
+            .manifest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(fields) = manifest.as_object_mut() {
+            fields.remove("cancel");
+        }
+        manifest["interrupted_at"] = Value::from(after);
+        self.shared
+            .write(run, |writer| writer.set_metadata(&manifest))
+            .map_err(make_recorder_error)
+    }
+
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
         self.check_run(run)?;
         if let Err(reason) = self.shared.ending(&result) {
@@ -235,6 +252,9 @@ impl JournalRecorder {
             .manifest
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if let Some(fields) = manifest.as_object_mut() {
+            fields.remove("interrupted_at");
+        }
         manifest["cancel"] = serde_json::json!({
             "after":point.after,"checks_done":point.check,"at":point.at.as_str()
         });

@@ -35,7 +35,7 @@ Protect the database, its side files and exports as user data. Agent configurati
 - `fork(id, point, launch_override)?` leaves the parent intact and records a child with its own sources, settings, result and output snapshot. `ForkPoint::PauseOrEnd` uses the clean pause or all records. `Record(n)` selects the first `n` records. Section cutoffs select a start or finish by name, optional task and one-based occurrence.
 - `Record(0)` reuses the parent's seed and logical start but takes every action live. Earlier writes and other side effects can happen again.
 
-A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. Stops after exactly 30 records fall outside this prefix. A terminal cancellation at the very end replays with `PauseOrEnd` on a canceled run. An explicit cut at that position excludes the cancellation. Positions stay absolute across nested forks.
+A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. Stops after exactly 30 records fall outside this prefix. A between-step cancellation at the very end replays with `PauseOrEnd` on a canceled run; a mid-step cancellation rejects cuts across that step. An explicit cut at that position excludes the cancellation. Positions stay absolute across nested forks.
 
 If `Record(10)` is safe on a 100,000-record run, preparation loads just 10 detailed records. It also reads setup, sources and metadata, follows ancestors and checks the boundary. Starting the fork reuses that history.
 
@@ -77,7 +77,7 @@ With the default private memory filesystem, replay also rebuilds successful tool
 
 If a Pack depends on private state from skipped calls, use `LiveServices::prepare_tool` to restore it or refuse the affected live call. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. `RunSetup::live_services` supplies both hooks independently of model routing. A matching Plugin version alone cannot recreate private state.
 
-Breakpoints wait for outstanding tool calls, file operations and stop groups across all tasks. Unsafe explicit cutoffs, including positions in a pause's cancellation tail, report nearby safe positions. A safe cutoff describes the record stream. New work sees the current mounts and services. Review external effects before retrying interrupted work or forking before a mutation.
+Breakpoints wait for outstanding tool calls, file operations and stop groups across all tasks. Unsafe cutoffs, including positions in a pause's cancellation tail or across an interrupted Engine step, report nearby safe positions. A safe cutoff describes the record stream. New work sees the current mounts and services. Review external effects before retrying interrupted work or forking before a mutation.
 
 ## Copy or recover a file journal
 

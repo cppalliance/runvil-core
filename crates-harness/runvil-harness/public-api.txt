@@ -425,6 +425,7 @@ pub fn runvil_harness::harness::RunRecorder::append_events(&self, run: runvil_ha
 pub fn runvil_harness::harness::RunRecorder::begin_run(&self, meta: runvil_harness::harness::RunMeta) -> core::result::Result<runvil_harness::harness::RunId, runvil_types::Error>
 pub fn runvil_harness::harness::RunRecorder::end_run(&self, run: runvil_harness::harness::RunId, result: core::result::Result<alloc::string::String, runvil_types::Error>) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_harness::harness::RunRecorder::record_control(&self, _run: runvil_harness::harness::RunId, _point: runvil_harness::harness::ControlPoint, _control: &runvil_harness::harness::Control) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunRecorder::record_interrupted(&self, _run: runvil_harness::harness::RunId, _after: u64) -> core::result::Result<(), runvil_types::Error> { .. }
 pub fn runvil_harness::harness::StopCheck::parse(text: &str) -> core::option::Option<Self>
 pub fn runvil_harness::harness::Timer::now(&self) -> runvil_types::Timestamp { .. }
 pub fn runvil_harness::harness::Timer::sleep(&self, duration: core::time::Duration) -> runvil_types::BoxFuture<'static, ()>

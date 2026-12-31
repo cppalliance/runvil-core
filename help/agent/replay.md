@@ -35,7 +35,7 @@ Local shortcuts: `runvil continue 7`, `runvil step 7` and `runvil step 7 --effec
 
 Lua starts from the beginning with the parent's input by default. At `until_record: 30` the child checks records 0 through 29 across all tasks. A stop after exactly 30 records falls outside that selection. If the prompt changed, choose a cutoff before the first changed event or request. A mismatch stops replay before live work.
 
-For an interrupted run, inspect the last requests and check external effects before continuing. If the interruption left a tool call open, choose a safe position before the call. Repeating it can repeat a write. If a child stopped before verifying its history, retry from its parent.
+For an interrupted run, inspect the last requests and check external effects before continuing. If cancellation interrupted Lua mid-step or a crash left a tool call unanswered, replay through the end fails and names the last safe record; edit a looping section first, and pass both the edited file in `prompt` (or `source`) and `until_record` (or `--until-record`) at or before that cutoff so replay uses your edit instead of the archived source. Repeating work can repeat a write. If a child stopped before verifying its history, retry from its parent.
 
 A saved model answer replays offline. An unanswered request at the cutoff can run against today's provider and send it prior conversation. For live inference, supply current model settings and omit `offline`. If model setup fails, correct the settings and replay from the same parent. See `manual/errors` for what Lua can catch.
 

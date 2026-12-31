@@ -73,6 +73,9 @@ struct SharedState {
     /// task chains' included, and drained through the context's
     /// `take_events`.
     events: EventSink,
+    /// The caller's cancel handle, kept distinct from the private child that
+    /// stamp exhaustion also cancels.
+    caller_cancel: CancelHandle,
     /// The run's cancel flag: polled between chain steps and installed on
     /// every section VM's instruction hook. This private child observes
     /// caller cancellation and also interrupts Lua on stamp exhaustion.
@@ -303,6 +306,7 @@ impl ChainState {
                     vfs: params.vfs,
                     limits: params.limits,
                     events,
+                    caller_cancel: params.cancel,
                     cancel,
                     refusal,
                     when: Arc::from(params.started_at.to_rfc3339()),
@@ -369,6 +373,11 @@ impl ChainState {
     /// The run's cancel flag.
     pub(super) fn cancel(&self) -> &CancelHandle {
         &self.shared.cancel
+    }
+
+    /// Whether the caller's own cancel handle is set.
+    pub(super) fn caller_canceled(&self) -> bool {
+        self.shared.caller_cancel.is_canceled()
     }
 
     /// The run's untrusted-envelope nonce.

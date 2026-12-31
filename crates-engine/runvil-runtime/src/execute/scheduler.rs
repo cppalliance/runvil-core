@@ -248,6 +248,8 @@ pub(crate) struct Scheduler {
     )>,
     /// Where the step loop stands.
     phase: Phase,
+    /// Whether the most recent [`Self::step`] ended the run via cancellation.
+    canceled_in_step: bool,
     /// The handle on the run's scope.
     scope: Option<ScopeHandle>,
 }
@@ -274,6 +276,7 @@ impl Scheduler {
             admission: TaskQueue::default(),
             pending_renders: Vec::new(),
             phase: Phase::Fresh,
+            canceled_in_step: false,
             scope: None,
         }
     }
@@ -304,6 +307,18 @@ impl Scheduler {
     /// Whether the run's result is decided.
     pub(crate) fn is_ended(&self) -> bool {
         matches!(self.phase, Phase::Ending(_) | Phase::Done)
+    }
+
+    pub(crate) fn canceled_in_step(&self) -> bool {
+        self.canceled_in_step
+    }
+
+    fn check_canceled(&mut self) -> bool {
+        let canceled = self.ctx.cancel().is_canceled();
+        if canceled && self.ctx.caller_canceled() {
+            self.canceled_in_step = true;
+        }
+        canceled
     }
 
     /// Whether the run's result is decided.
@@ -354,12 +369,12 @@ impl Scheduler {
 
     /// Drains the ready queue and returns the step's outcome.
     pub(crate) fn step(&mut self) -> Step {
-        if !matches!(self.phase, Phase::Ending(_) | Phase::Done) {
-            if self.ctx.cancel().is_canceled() {
-                if !self.pending_renders.is_empty() {
-                    self.pending_renders.clear();
-                    self.end(Err(Error::canceled()));
-                }
+        self.canceled_in_step = false;
+        if !matches!(self.phase, Phase::Ending(_) | Phase::Done) && !self.pending_renders.is_empty()
+        {
+            if self.check_canceled() {
+                self.pending_renders.clear();
+                self.end(Err(Error::canceled()));
             } else {
                 for (chain, list, binding, frozen) in std::mem::take(&mut self.pending_renders) {
                     if self.chains[chain].access.is_none() {
@@ -388,7 +403,7 @@ impl Scheduler {
         }
         if matches!(self.phase, Phase::Fresh) {
             if let Err(error) = self.check_start() {
-                let error = if self.ctx.cancel().is_canceled() {
+                let error = if self.check_canceled() {
                     Error::canceled()
                 } else {
                     error
@@ -534,7 +549,7 @@ impl Scheduler {
     /// Runs every ready chain to its next suspension point.
     fn drain(&mut self) {
         while matches!(self.phase, Phase::Running) {
-            if self.ctx.cancel().is_canceled() {
+            if self.check_canceled() {
                 self.end(Err(Error::canceled()));
                 return;
             }
@@ -551,7 +566,7 @@ impl Scheduler {
             let ended = match self.step_chain(id) {
                 Ok(ended) => ended,
                 Err(error) => {
-                    if self.ctx.cancel().is_canceled() {
+                    if self.check_canceled() {
                         self.end(Err(Error::canceled()));
                         return;
                     }

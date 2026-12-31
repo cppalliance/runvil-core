@@ -575,7 +575,12 @@ impl Driver<'_> {
                 self.apply_catalogs(StopCheck::BeforeStep)?;
             }
             self.handoff(StopCheck::BeforeStep)?;
-            match self.run.step() {
+            let step_start = self.log.position();
+            let step = self.run.step();
+            if self.run.canceled_in_step() {
+                self.log.interrupted(step_start)?;
+            }
+            match step {
                 Step::Done {
                     result,
                     events,

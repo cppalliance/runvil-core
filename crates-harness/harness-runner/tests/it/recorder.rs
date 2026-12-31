@@ -312,7 +312,12 @@ fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
         )
         .expect_err("run 99 was never begun");
     assert_refused(&unknown, 99, "unknown_run");
+    let unknown_interrupt = recorder
+        .record_interrupted(RunId::from_raw(99), 0)
+        .expect_err("run 99 was never begun");
+    assert_refused(&unknown_interrupt, 99, "unknown_run");
 
+    recorder.record_interrupted(run, 0).unwrap();
     recorder
         .record_control(
             run,
@@ -350,6 +355,10 @@ fn record_stop_keeps_order_and_refuses_unknown_or_ended_runs() {
         )
         .expect_err("an ended run accepts no more stops");
     assert_refused(&ended, 1, "run_ended");
+    let ended_interrupt = recorder
+        .record_interrupted(run, 3)
+        .expect_err("an ended run accepts no interruption marker");
+    assert_refused(&ended_interrupt, 1, "run_ended");
     assert_eq!(recorder.stops(run), [first, second]);
 }
 

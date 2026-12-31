@@ -233,6 +233,8 @@ enum Call {
     /// `append_event`, with its record and its event. The event is
     /// boxed because it is far larger than the other variants.
     AppendEvent(Record, Box<Event>),
+    /// `record_interrupted`.
+    Interrupted,
     /// `end_run`.
     End,
 }
@@ -300,6 +302,11 @@ impl RunRecorder for CallLog {
             return Err(Error::new(code, "the event store is full", code.prose()));
         }
         self.inner.append_event(run, record, event)
+    }
+
+    fn record_interrupted(&self, run: RunId, after: u64) -> Result<(), Error> {
+        self.log(Call::Interrupted);
+        self.inner.record_interrupted(run, after)
     }
 
     fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
@@ -386,7 +393,7 @@ async fn the_loop_hands_each_event_to_append_event_with_its_record() {
                     "the event is the value that the payload of its record was made from"
                 );
             }
-            Call::End => {}
+            Call::Interrupted | Call::End => {}
         }
     }
     assert!(events > 0, "the run reports events: {calls:?}");
@@ -447,4 +454,42 @@ async fn a_refused_append_event_ends_the_drive_as_a_recorder_failure() {
         None,
         "an abandoned run is not ended at the recorder"
     );
+}
+
+#[tokio::test]
+async fn a_refused_record_interrupted_stops_before_step_events_or_end() {
+    // Call 1 is begin_run; call 2 is record_interrupted on the canceled loop step.
+    let recorder = Arc::new(FailingRecorder::failing_on(2));
+    let accepted = Arc::new(Accepted::default());
+    let host = harness_runner::Host::builder(harness_runner::FindTextPrompt::new(
+        "spin.md",
+        "---\nname: spin\ndescription: spin\nrunvil: 0\n---\n\n## Spin\n\n```lua\nwhile true do end\n```\n",
+    ))
+    .build();
+    let prompt = host.parse("spin.md").unwrap();
+    let harness = harness_runner::Harness::new(
+        host,
+        prompt,
+        loop_setup(recorder.clone()).observe(accepted.clone()),
+    );
+    let control = harness.control();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        control.cancel();
+    });
+    let error = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(harness.run())
+    })
+    .join()
+    .unwrap()
+    .expect_err("refused record_interrupted must fail the run");
+    stopper.join().unwrap();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(accepted.records.lock().unwrap().is_empty());
+    assert!(accepted.ended.lock().unwrap().is_empty());
+    assert_eq!(recorder.calls(), 2);
 }
