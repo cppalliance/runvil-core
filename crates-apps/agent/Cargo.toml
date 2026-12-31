@@ -19,6 +19,7 @@ base64 = "0.23"
 bytes = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "string"] }
 futures-util = "0.3"
+host-daemon = { version = "0.3.0", path = "../../crates-host/host-daemon" }
 http = "1"
 http-body-util = "0.1"
 httparse = "1"

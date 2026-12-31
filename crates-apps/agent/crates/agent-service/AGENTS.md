@@ -1,3 +1,3 @@
 # agent-service
 
-Handles loopback daemon discovery, health probing, auto-start coordination, and OS user-service lifecycle. It refuses to depend on other workspace crates, HTTP client libraries, or TLS stacks. Probes speak raw HTTP over localhost TCP only. Auto-start reuses busy or newer daemons, and service installation refuses to replace them.
+Layers OS user-service registration and local process-kill helpers on top of loopback daemon discovery and auto-start. It refuses to depend on other agent workspace crates, HTTP client libraries, or TLS stacks. Service installation refuses to replace daemons with active jobs or a newer version.

@@ -4,6 +4,7 @@
 //! through public `runvil_host` paths alone.
 
 use runvil_host::client::{BaseUrl, Dialect, Endpoint, Model, WebSearchResource, provider_by_name};
+use runvil_host::daemon::{DEFAULT_PORT, DaemonConfig, current_build_id};
 use runvil_host::keys::KeyStore;
 use runvil_host::mcp_registry::RegistryClient;
 use runvil_host::plugin::ToolContext;
@@ -172,4 +173,11 @@ async fn host_facade_composes_plugins_vfs_resources_keys_client_and_registry() {
     assert_eq!(model.model_id().name(), "gpt-5.4-mini");
 
     let _registry = RegistryClient::new().expect("default RegistryClient builds");
+
+    let daemon_cfg = DaemonConfig::default();
+    daemon_cfg
+        .validate()
+        .expect("default DaemonConfig validates");
+    assert_eq!(DEFAULT_PORT, 8190);
+    assert!(!current_build_id().is_empty());
 }

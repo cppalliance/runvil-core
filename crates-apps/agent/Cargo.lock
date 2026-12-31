@@ -99,6 +99,7 @@ dependencies = [
 name = "agent-service"
 version = "0.3.0"
 dependencies = [
+ "host-daemon",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1223,6 +1224,17 @@ dependencies = [
  "sha2",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "host-daemon"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -3160,6 +3172,7 @@ name = "runvil-host"
 version = "0.3.0"
 dependencies = [
  "host-client",
+ "host-daemon",
  "host-keys",
  "host-mcp-registry",
  "host-plugin-loader",

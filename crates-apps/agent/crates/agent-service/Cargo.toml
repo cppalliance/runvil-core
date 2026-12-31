@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+host-daemon.workspace = true
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -9,11 +9,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
 use std::time::{Duration, Instant, SystemTime};
 
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+
 use crate::discovery::{
-    DaemonInfo, RUN_DIR_ENV, ServiceConfig, build_daemon_spawn_args, current_build_id,
-    ensure_private_dir, read_daemon_file, remove_daemon_file,
+    DaemonConfig, DaemonInfo, RUN_DIR_ENV, build_daemon_spawn_args, ensure_private_dir,
+    read_daemon_file, remove_daemon_file, target_build_id,
 };
-use crate::error::ServiceError;
+use crate::error::DaemonError;
 use crate::probe::{HealthSnapshot, Shutdown, probe_health, shutdown};
 
 const LOCK_FILE_NAME: &str = "daemon.lock";
@@ -36,6 +38,21 @@ const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Returns `true` if a non-zombie OS process with `id` currently exists.
+#[must_use]
+pub fn process_running(id: u32) -> bool {
+    let pid = Pid::from_u32(id);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system
+        .process(pid)
+        .is_some_and(|p| p.status() != ProcessStatus::Zombie)
+}
+
 /// Reads `daemon.json` from `dir`, probes `/health`, and verifies that the
 /// responding daemon's PID matches `daemon.json`.
 ///
@@ -48,11 +65,11 @@ const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// without removing the record.
 pub async fn read_live_daemon(
     dir: &Path,
-) -> Result<Option<(DaemonInfo, HealthSnapshot)>, ServiceError> {
+) -> Result<Option<(DaemonInfo, HealthSnapshot)>, DaemonError> {
     let info = match read_daemon_file(dir) {
         Ok(Some(info)) => info,
         Ok(None) => return Ok(None),
-        Err(ServiceError::Json(_)) => {
+        Err(DaemonError::Json(_)) => {
             remove_daemon_file(dir, None)?;
             return Ok(None);
         }
@@ -61,11 +78,11 @@ pub async fn read_live_daemon(
 
     match probe_health(info.port, HEALTH_PROBE_TIMEOUT).await {
         Ok(health) if health.status != "ok" => {
-            return Err(ServiceError::Protocol("daemon is not healthy".into()));
+            return Err(DaemonError::Protocol("daemon is not healthy".into()));
         }
         Ok(health) if health.pid == info.pid => return Ok(Some((info, health))),
         Ok(_) => {}
-        Err(ServiceError::Io(err)) if err.kind() == ErrorKind::ConnectionRefused => {}
+        Err(DaemonError::Io(err)) if err.kind() == ErrorKind::ConnectionRefused => {}
         Err(err) => return Err(err),
     }
     remove_daemon_file(dir, Some(info.pid))?;
@@ -76,30 +93,30 @@ pub async fn read_live_daemon(
 /// [`DaemonInfo`].
 ///
 /// Fast path: probes any live daemon in `config`'s runtime directory and reuses
-/// it immediately when its `build_id` matches [`current_build_id`], it has
-/// active jobs, or its semantic version is newer than this binary.
+/// it immediately when its `build_id` matches the target `runvil` binary, it
+/// has active jobs, or its semantic version is newer than this package.
 ///
 /// Slow path: waits up to 15 seconds for `daemon.lock` and reclaims locks
 /// at least 30 seconds old. If a recent crash left a lock, the first attempt
 /// can time out. Retry once the lock reaches 30 seconds of age.
 ///
 /// With the lock held, re-checks the live daemon, gracefully stops an idle
-/// older build if present, spawns a detached `<exe> serve` process, and polls
+/// older build if present, spawns a detached `runvil serve` process, and polls
 /// until healthy.
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::InvalidConfig`] for invalid launch settings,
-/// [`ServiceError::Timeout`] if acquiring the lock, stopping a stale
+/// Returns [`DaemonError::InvalidConfig`] for invalid launch settings,
+/// [`DaemonError::Timeout`] if acquiring the lock, stopping a stale
 /// daemon, or waiting for startup exceeds its deadline;
-/// [`ServiceError::LaunchFailed`] if spawning the daemon fails or it exits
-/// early; or [`ServiceError::Io`] / [`ServiceError::Protocol`] on filesystem
-/// or probe errors.
-pub async fn ensure_running(config: &ServiceConfig) -> Result<DaemonInfo, ServiceError> {
+/// [`DaemonError::LaunchFailed`] if resolving or spawning the daemon fails or
+/// it exits early; or [`DaemonError::Io`] / [`DaemonError::Protocol`] on
+/// filesystem or probe errors.
+pub async fn ensure_running(config: &DaemonConfig) -> Result<DaemonInfo, DaemonError> {
     config.validate()?;
     let dir = config.effective_run_dir();
     let current_version = env!("CARGO_PKG_VERSION");
-    let build_id = current_build_id();
+    let build_id = target_build_id(config);
 
     if let Some((info, health)) = read_live_daemon(&dir).await?
         && !should_replace_daemon(&health, current_version, &build_id)
@@ -123,9 +140,18 @@ pub async fn ensure_running(config: &ServiceConfig) -> Result<DaemonInfo, Servic
     Ok(info)
 }
 
-// Keep the startup lock through registration and readiness. A bridge waiting
-// to auto-start must not fill the gap left by the previous daemon.
-pub(crate) async fn prepare_service_install(dir: &Path) -> Result<DaemonLock, ServiceError> {
+/// Acquires the startup lock and stops any idle compatible daemon before an OS
+/// service registration replaces it.
+///
+/// Keeps the lock through registration and readiness so a concurrent caller
+/// waiting to auto-start cannot fill the gap left by the previous daemon.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::ReplacementRefused`] if the running daemon has active
+/// jobs or a newer semantic version, or propagates lock, discovery, and
+/// shutdown errors.
+pub async fn prepare_service_install(dir: &Path) -> Result<DaemonLock, DaemonError> {
     if let Some((_, health)) = read_live_daemon(dir).await? {
         check_install_target(&health)?;
     }
@@ -134,7 +160,7 @@ pub(crate) async fn prepare_service_install(dir: &Path) -> Result<DaemonLock, Se
         check_install_target(&health)?;
         stop_verified_daemon(dir, &info, Shutdown::IfIdle).await?;
         if read_daemon_file(dir)?.is_some() {
-            return Err(ServiceError::Protocol(
+            return Err(DaemonError::Protocol(
                 "another daemon started during installation; check service status and retry".into(),
             ));
         }
@@ -142,15 +168,15 @@ pub(crate) async fn prepare_service_install(dir: &Path) -> Result<DaemonLock, Se
     Ok(lock)
 }
 
-fn check_install_target(health: &HealthSnapshot) -> Result<(), ServiceError> {
+fn check_install_target(health: &HealthSnapshot) -> Result<(), DaemonError> {
     if health.active_jobs > 0 {
-        return Err(ServiceError::ServiceCommandFailed(format!(
+        return Err(DaemonError::ReplacementRefused(format!(
             "daemon has {} active job(s); wait for them to finish and retry installation",
             health.active_jobs
         )));
     }
     if !can_replace_version(&health.version, env!("CARGO_PKG_VERSION")) {
-        return Err(ServiceError::ServiceCommandFailed(format!(
+        return Err(DaemonError::ReplacementRefused(format!(
             "cannot replace daemon version {}; retry with a compatible or newer executable",
             health.version
         )));
@@ -166,10 +192,10 @@ fn check_install_target(health: &HealthSnapshot) -> Result<(), ServiceError> {
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::Timeout`] if the daemon acknowledged shutdown but
-/// kept answering `/health` after 3 seconds, or [`ServiceError::Io`] /
-/// [`ServiceError::Protocol`] on filesystem or HTTP errors.
-pub async fn stop_daemon(dir: &Path) -> Result<bool, ServiceError> {
+/// Returns [`DaemonError::Timeout`] if the daemon acknowledged shutdown but
+/// kept answering `/health` after 3 seconds, or [`DaemonError::Io`] /
+/// [`DaemonError::Protocol`] on filesystem or HTTP errors.
+pub async fn stop_daemon(dir: &Path) -> Result<bool, DaemonError> {
     let Some((info, _)) = read_live_daemon(dir).await? else {
         return Ok(false);
     };
@@ -180,9 +206,9 @@ async fn stop_verified_daemon(
     dir: &Path,
     info: &DaemonInfo,
     mode: Shutdown,
-) -> Result<bool, ServiceError> {
+) -> Result<bool, DaemonError> {
     if read_daemon_file(dir)?.as_ref() != Some(info) {
-        return Err(ServiceError::Protocol(
+        return Err(DaemonError::Protocol(
             "daemon changed during shutdown; check service status and retry".into(),
         ));
     }
@@ -304,27 +330,23 @@ async fn wait_for_daemon_exit(
     port: u16,
     expected_pid: u32,
     timeout: Duration,
-) -> Result<(), ServiceError> {
+) -> Result<(), DaemonError> {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match probe_health(port, HEALTH_PROBE_TIMEOUT.min(remaining)).await {
-            Ok(health)
-                if health.pid != expected_pid
-                    && !crate::processes::process_running(expected_pid) =>
-            {
+            Ok(health) if health.pid != expected_pid && !process_running(expected_pid) => {
                 return Ok(());
             }
-            Err(ServiceError::Io(err))
-                if err.kind() == ErrorKind::ConnectionRefused
-                    && !crate::processes::process_running(expected_pid) =>
+            Err(DaemonError::Io(err))
+                if err.kind() == ErrorKind::ConnectionRefused && !process_running(expected_pid) =>
             {
                 return Ok(());
             }
             _ => {}
         }
         if Instant::now() >= deadline {
-            return Err(ServiceError::Timeout(format!(
+            return Err(DaemonError::Timeout(format!(
                 "daemon (pid {expected_pid}) on 127.0.0.1:{port} did not stop within {}s",
                 timeout.as_secs()
             )));
@@ -368,10 +390,14 @@ fn clear_startup_stderr(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(DAEMON_STARTUP_LOG));
 }
 
-pub(crate) fn spawn_detached_daemon(
-    config: &ServiceConfig,
-    dir: &Path,
-) -> Result<Child, ServiceError> {
+/// Spawns a detached `runvil serve` background process with stdio disconnected
+/// and startup stderr captured to `dir/daemon-startup.log`.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::LaunchFailed`] if the `runvil` binary cannot be
+/// resolved or spawned.
+pub fn spawn_detached_daemon(config: &DaemonConfig, dir: &Path) -> Result<Child, DaemonError> {
     let exe = config.resolve_exe_path()?;
     let args = build_daemon_spawn_args(config);
     let stderr = open_startup_log(dir).map_or_else(|_| Stdio::null(), Stdio::from);
@@ -395,20 +421,29 @@ pub(crate) fn spawn_detached_daemon(
     }
 
     cmd.spawn().map_err(|err| {
-        ServiceError::LaunchFailed(format!("failed to spawn `{}`: {err}", exe.display()))
+        DaemonError::LaunchFailed(format!("failed to spawn `{}`: {err}", exe.display()))
     })
 }
 
-pub(crate) async fn wait_for_daemon_ready(
+/// Polls `dir` until a healthy daemon is discovered on `port` (or any port when
+/// `port == 0`), optionally monitoring `child` for early exit.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::LaunchFailed`] if `child` exits before becoming
+/// healthy or if the discovered daemon reports a different port than a non-zero
+/// `port`, [`DaemonError::Timeout`] if readiness exceeds 5 seconds, or
+/// propagates discovery and health probe errors.
+pub async fn wait_for_daemon_ready(
     dir: &Path,
     port: u16,
     mut child: Option<&mut Child>,
-) -> Result<(DaemonInfo, HealthSnapshot), ServiceError> {
+) -> Result<(DaemonInfo, HealthSnapshot), DaemonError> {
     let ready = async {
         loop {
             let exited = match child.as_mut() {
                 Some(process) => process.try_wait().map_err(|err| {
-                    ServiceError::LaunchFailed(format!(
+                    DaemonError::LaunchFailed(format!(
                         "failed to inspect spawned daemon status: {err}"
                     ))
                 })?,
@@ -416,7 +451,7 @@ pub(crate) async fn wait_for_daemon_ready(
             };
             if let Some((info, health)) = read_live_daemon(dir).await? {
                 if port != 0 && info.port != port {
-                    return Err(ServiceError::LaunchFailed(format!(
+                    return Err(DaemonError::LaunchFailed(format!(
                         "expected daemon port {port}, found {}",
                         info.port
                     )));
@@ -429,7 +464,7 @@ pub(crate) async fn wait_for_daemon_ready(
             if let Some(status) = exited {
                 let detail =
                     read_startup_stderr(dir).map_or_else(String::new, |msg| format!(": {msg}"));
-                return Err(ServiceError::LaunchFailed(format!(
+                return Err(DaemonError::LaunchFailed(format!(
                     "daemon process exited before becoming healthy ({status}){detail}"
                 )));
             }
@@ -441,25 +476,36 @@ pub(crate) async fn wait_for_daemon_ready(
         .map_err(|_| startup_timeout(port))?
 }
 
-fn startup_timeout(port: u16) -> ServiceError {
+fn startup_timeout(port: u16) -> DaemonError {
     let address = if port == 0 {
         "an ephemeral loopback port".to_owned()
     } else {
         format!("127.0.0.1:{port}")
     };
-    ServiceError::Timeout(format!(
+    DaemonError::Timeout(format!(
         "daemon on {address} did not become healthy within {}s",
         STARTUP_WAIT_TIMEOUT.as_secs()
     ))
 }
 
-pub(crate) struct DaemonLock {
+/// Exclusive cross-process startup lock backed by `daemon.lock` with stale-lock
+/// reclamation.
+#[derive(Debug)]
+#[must_use = "dropping the guard releases daemon.lock"]
+pub struct DaemonLock {
     path: PathBuf,
     owner_tag: String,
 }
 
 impl DaemonLock {
-    pub(crate) async fn acquire(dir: &Path) -> Result<Self, ServiceError> {
+    /// Acquires `dir/daemon.lock` using default stale age (30s), retry
+    /// interval (50ms), and timeout (15s).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::Timeout`] if the lock cannot be acquired within
+    /// 15 seconds, or [`DaemonError::Io`] on filesystem failures.
+    pub async fn acquire(dir: &Path) -> Result<Self, DaemonError> {
         Self::acquire_with(
             dir,
             LOCK_STALE_AGE,
@@ -469,12 +515,19 @@ impl DaemonLock {
         .await
     }
 
-    pub(crate) async fn acquire_with(
+    /// Acquires `dir/daemon.lock` with explicit `stale_age`, `retry_interval`,
+    /// and `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::Timeout`] if the lock cannot be acquired before
+    /// `timeout`, or [`DaemonError::Io`] on filesystem failures.
+    pub async fn acquire_with(
         dir: &Path,
         stale_age: Duration,
         retry_interval: Duration,
         timeout: Duration,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, DaemonError> {
         ensure_private_dir(dir)?;
         let lock_path = dir.join(LOCK_FILE_NAME);
         let deadline = Instant::now() + timeout;
@@ -499,9 +552,9 @@ impl DaemonLock {
                     };
                     if Instant::now() >= deadline {
                         if let Some(err) = removal_error {
-                            return Err(ServiceError::Io(err));
+                            return Err(DaemonError::Io(err));
                         }
-                        return Err(ServiceError::Timeout(format!(
+                        return Err(DaemonError::Timeout(format!(
                             "timed out acquiring lockfile {}",
                             lock_path.display()
                         )));
@@ -511,7 +564,7 @@ impl DaemonLock {
                     )
                     .await;
                 }
-                Err(err) => return Err(ServiceError::Io(err)),
+                Err(err) => return Err(DaemonError::Io(err)),
             }
         }
     }
@@ -563,7 +616,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
-    use crate::discovery::write_daemon_file;
+    use crate::discovery::{current_build_id, write_daemon_file};
 
     fn make_health(version: &str, build_id: &str, active_jobs: u64, pid: u32) -> HealthSnapshot {
         HealthSnapshot {
@@ -641,7 +694,7 @@ mod tests {
             timeout,
         )
         .await;
-        assert!(matches!(result, Err(ServiceError::Io(_))));
+        assert!(matches!(result, Err(DaemonError::Io(_))));
         assert!((timeout..Duration::from_millis(500)).contains(&start.elapsed()));
     }
 
@@ -860,17 +913,17 @@ mod tests {
                 }
             });
             let err = if upgrade {
-                ensure_running(&ServiceConfig {
+                ensure_running(&DaemonConfig {
                     run_dir: Some(dir.path().to_owned()),
                     exe_path: Some(dir.path().join("never-spawn")),
-                    ..ServiceConfig::default()
+                    ..DaemonConfig::default()
                 })
                 .await
                 .expect_err("upgrade")
             } else {
                 stop_daemon(dir.path()).await.expect_err("stop")
             };
-            assert!(matches!(err, ServiceError::Protocol(msg) if msg.contains(&expected)));
+            assert!(matches!(err, DaemonError::Protocol(msg) if msg.contains(&expected)));
             assert_eq!(read_daemon_file(dir.path()).expect("read"), Some(info));
             server.await.expect("join");
         }
@@ -921,7 +974,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     result,
-                    Err(ServiceError::ServiceCommandFailed(_) | ServiceError::Protocol(_))
+                    Err(DaemonError::ReplacementRefused(_) | DaemonError::Protocol(_))
                 ));
                 assert_eq!(read_daemon_file(dir.path()).expect("read"), Some(info));
                 assert!(!dir.path().join(LOCK_FILE_NAME).exists());
@@ -974,7 +1027,7 @@ mod tests {
             wait_for_daemon_ready(dir.path(), 1, None),
             answer_health(&listener, &health)
         );
-        assert!(matches!(wrong, Err(ServiceError::LaunchFailed(_))));
+        assert!(matches!(wrong, Err(DaemonError::LaunchFailed(_))));
     }
 
     #[tokio::test]
@@ -1014,11 +1067,11 @@ mod tests {
                 let _ = sock.write_all(resp.as_bytes()).await;
             });
 
-            let cfg = ServiceConfig {
+            let cfg = DaemonConfig {
                 port,
                 run_dir: Some(dir.path().to_path_buf()),
                 exe_path: Some(PathBuf::from("nonexistent-should-not-spawn")),
-                ..ServiceConfig::default()
+                ..DaemonConfig::default()
             };
             let reused = ensure_running(&cfg).await.expect("fast path reuse");
             assert_eq!(reused, info);

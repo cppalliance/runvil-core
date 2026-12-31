@@ -38,6 +38,7 @@ host-plugin-loader = { path = "crates-host/host-plugin-loader" }
 host-plugins = { path = "crates-host/host-plugins" }
 host-providers = { path = "crates-host/host-providers" }
 host-client = { path = "crates-host/host-client" }
+host-daemon = { path = "crates-host/host-daemon" }
 host-keys = { path = "crates-host/host-keys" }
 host-mcp-registry = { path = "crates-host/host-mcp-registry" }
 runvil-host = { path = "crates-host/runvil-host" }
@@ -63,6 +64,7 @@ bytes = "1"
 percent-encoding = "2"
 url = "2"
 thiserror = "2"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # default-features off: all three users (the Markdown parser, the prompt
 # parser, and build-xtask's doctest scan) read only the core event stream,
 # never the `html` renderer or the `getopts` binary.

@@ -23,6 +23,7 @@ const FORBIDDEN_HARNESS_GRAPH: &[&str] = &[
     JOURNAL,
     "runvil-host",
     "host-client",
+    "host-daemon",
     "host-providers",
     "host-keys",
     "host-mcp-registry",

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-use crate::error::ServiceError;
+use crate::error::DaemonError;
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -35,23 +35,23 @@ pub struct HealthSnapshot {
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::Timeout`] if the request exceeds `timeout`,
-/// [`ServiceError::Io`] on socket I/O errors, [`ServiceError::Protocol`] if the
+/// Returns [`DaemonError::Timeout`] if the request exceeds `timeout`,
+/// [`DaemonError::Io`] on socket I/O errors, [`DaemonError::Protocol`] if the
 /// HTTP response is malformed or returns a non-200 status, or
-/// [`ServiceError::Json`] if the response body is not a valid
+/// [`DaemonError::Json`] if the response body is not a valid
 /// [`HealthSnapshot`].
-pub async fn probe_health(port: u16, timeout: Duration) -> Result<HealthSnapshot, ServiceError> {
+pub async fn probe_health(port: u16, timeout: Duration) -> Result<HealthSnapshot, DaemonError> {
     tokio::time::timeout(timeout, probe_health_inner(port))
         .await
         .map_err(|_| {
-            ServiceError::Timeout(format!(
+            DaemonError::Timeout(format!(
                 "GET /health on 127.0.0.1:{port} timed out after {}ms",
                 timeout.as_millis()
             ))
         })?
 }
 
-async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, ServiceError> {
+async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, DaemonError> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
     stream.set_nodelay(true)?;
 
@@ -67,11 +67,11 @@ async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, ServiceError> {
 
     let (status, body) = read_http_response(&mut stream).await?;
     if status != 200 {
-        return Err(ServiceError::Protocol(format!(
+        return Err(DaemonError::Protocol(format!(
             "GET /health returned HTTP {status}"
         )));
     }
-    serde_json::from_slice(&body).map_err(ServiceError::Json)
+    serde_json::from_slice(&body).map_err(DaemonError::Json)
 }
 
 /// Sends `POST http://127.0.0.1:<port>/internal/shutdown` with a bearer token.
@@ -81,14 +81,15 @@ async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, ServiceError> {
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::Protocol`] if `token` contains line breaks or the
-/// HTTP response is malformed or non-2xx, [`ServiceError::Timeout`] if the request exceeds
-/// `timeout`, or [`ServiceError::Io`] on unexpected socket errors.
+/// Returns [`DaemonError::Protocol`] if `token` contains line breaks or the
+/// HTTP response is malformed or non-2xx, [`DaemonError::Timeout`] if the
+/// request exceeds `timeout`, or [`DaemonError::Io`] on unexpected socket
+/// errors.
 pub async fn request_shutdown(
     port: u16,
     token: &str,
     timeout: Duration,
-) -> Result<bool, ServiceError> {
+) -> Result<bool, DaemonError> {
     shutdown(port, token, timeout, Shutdown::Explicit).await
 }
 
@@ -103,16 +104,16 @@ pub(crate) async fn shutdown(
     token: &str,
     timeout: Duration,
     mode: Shutdown,
-) -> Result<bool, ServiceError> {
+) -> Result<bool, DaemonError> {
     if token.bytes().any(|b| b == b'\r' || b == b'\n') {
-        return Err(ServiceError::Protocol(String::from(
+        return Err(DaemonError::Protocol(String::from(
             "shutdown bearer token must not contain CR or LF characters",
         )));
     }
     tokio::time::timeout(timeout, request_shutdown_inner(port, token, mode))
         .await
         .map_err(|_| {
-            ServiceError::Timeout(format!(
+            DaemonError::Timeout(format!(
                 "POST /internal/shutdown on 127.0.0.1:{port} timed out after {}ms",
                 timeout.as_millis()
             ))
@@ -123,11 +124,11 @@ async fn request_shutdown_inner(
     port: u16,
     token: &str,
     mode: Shutdown,
-) -> Result<bool, ServiceError> {
+) -> Result<bool, DaemonError> {
     let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(stream) => stream,
         Err(err) if err.kind() == ErrorKind::ConnectionRefused => return Ok(false),
-        Err(err) => return Err(ServiceError::Io(err)),
+        Err(err) => return Err(DaemonError::Io(err)),
     };
     stream.set_nodelay(true)?;
 
@@ -149,12 +150,12 @@ async fn request_shutdown_inner(
 
     let (status, _body) = read_http_response(&mut stream).await?;
     if status == 409 && matches!(mode, Shutdown::IfIdle) {
-        return Err(ServiceError::Protocol(
+        return Err(DaemonError::Protocol(
             "daemon became busy; wait for active jobs to finish and retry".into(),
         ));
     }
     if !(200..300).contains(&status) {
-        return Err(ServiceError::Protocol(format!(
+        return Err(DaemonError::Protocol(format!(
             "POST /internal/shutdown returned HTTP {status}"
         )));
     }
@@ -167,7 +168,7 @@ struct ParsedHead {
     chunked: bool,
 }
 
-async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), ServiceError> {
+async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), DaemonError> {
     let mut buf = Vec::with_capacity(1024);
     let mut scratch = [0_u8; READ_CHUNK_BYTES];
 
@@ -176,13 +177,13 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Se
             break pos;
         }
         if buf.len() >= MAX_HEADER_BYTES {
-            return Err(ServiceError::Protocol(String::from(
+            return Err(DaemonError::Protocol(String::from(
                 "HTTP response headers exceeded size limit",
             )));
         }
         let read = stream.read(&mut scratch).await?;
         if read == 0 {
-            return Err(ServiceError::Protocol(String::from(
+            return Err(DaemonError::Protocol(String::from(
                 "connection closed before HTTP response headers completed",
             )));
         }
@@ -199,14 +200,14 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Se
 
     if let Some(expected) = head.content_length {
         if expected > MAX_RESPONSE_BYTES {
-            return Err(ServiceError::Protocol(format!(
+            return Err(DaemonError::Protocol(format!(
                 "HTTP response body length {expected} exceeds {MAX_RESPONSE_BYTES} bytes"
             )));
         }
         while body.len() < expected {
             let read = stream.read(&mut scratch).await?;
             if read == 0 {
-                return Err(ServiceError::Protocol(format!(
+                return Err(DaemonError::Protocol(format!(
                     "truncated HTTP response body: expected {expected} bytes, got {}",
                     body.len()
                 )));
@@ -224,7 +225,7 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Se
 
     loop {
         if body.len() > MAX_RESPONSE_BYTES {
-            return Err(ServiceError::Protocol(String::from(
+            return Err(DaemonError::Protocol(String::from(
                 "HTTP response body exceeded size limit",
             )));
         }
@@ -237,31 +238,31 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Se
     Ok((head.status, body))
 }
 
-fn parse_http_head(raw: &[u8]) -> Result<ParsedHead, ServiceError> {
+fn parse_http_head(raw: &[u8]) -> Result<ParsedHead, DaemonError> {
     let text = std::str::from_utf8(raw)
-        .map_err(|_| ServiceError::Protocol(String::from("non-UTF-8 HTTP response headers")))?;
+        .map_err(|_| DaemonError::Protocol(String::from("non-UTF-8 HTTP response headers")))?;
     let mut lines = text.split("\r\n");
     let status_line = lines
         .next()
-        .ok_or_else(|| ServiceError::Protocol(String::from("empty HTTP status line")))?;
+        .ok_or_else(|| DaemonError::Protocol(String::from("empty HTTP status line")))?;
 
     let mut parts = status_line.split_ascii_whitespace();
     let version = parts
         .next()
-        .ok_or_else(|| ServiceError::Protocol(format!("malformed status line `{status_line}`")))?;
+        .ok_or_else(|| DaemonError::Protocol(format!("malformed status line `{status_line}`")))?;
     if !version.starts_with("HTTP/1.") {
-        return Err(ServiceError::Protocol(format!(
+        return Err(DaemonError::Protocol(format!(
             "unsupported HTTP version `{version}`"
         )));
     }
     let code_str = parts
         .next()
-        .ok_or_else(|| ServiceError::Protocol(format!("missing status code in `{status_line}`")))?;
+        .ok_or_else(|| DaemonError::Protocol(format!("missing status code in `{status_line}`")))?;
     let status: u16 = code_str
         .parse()
-        .map_err(|_| ServiceError::Protocol(format!("invalid HTTP status code `{code_str}`")))?;
+        .map_err(|_| DaemonError::Protocol(format!("invalid HTTP status code `{code_str}`")))?;
     if !(100..=599).contains(&status) {
-        return Err(ServiceError::Protocol(format!(
+        return Err(DaemonError::Protocol(format!(
             "out-of-range HTTP status code `{status}`"
         )));
     }
@@ -276,10 +277,10 @@ fn parse_http_head(raw: &[u8]) -> Result<ParsedHead, ServiceError> {
         let trimmed = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
             let parsed: usize = trimmed.parse().map_err(|_| {
-                ServiceError::Protocol(format!("invalid Content-Length `{trimmed}`"))
+                DaemonError::Protocol(format!("invalid Content-Length `{trimmed}`"))
             })?;
             if content_length.is_some_and(|prev| prev != parsed) {
-                return Err(ServiceError::Protocol(String::from(
+                return Err(DaemonError::Protocol(String::from(
                     "conflicting Content-Length headers",
                 )));
             }
@@ -303,7 +304,7 @@ fn parse_http_head(raw: &[u8]) -> Result<ParsedHead, ServiceError> {
 async fn read_chunked_body(
     stream: &mut TcpStream,
     mut raw: Vec<u8>,
-) -> Result<Vec<u8>, ServiceError> {
+) -> Result<Vec<u8>, DaemonError> {
     let mut decoded = Vec::new();
     let mut cursor = 0_usize;
     let mut scratch = [0_u8; READ_CHUNK_BYTES];
@@ -315,24 +316,24 @@ async fn read_chunked_body(
             }
             check_chunked_limit(&raw)?;
             if stream_read_into(stream, &mut raw, &mut scratch).await? == 0 {
-                return Err(ServiceError::Protocol(String::from(
+                return Err(DaemonError::Protocol(String::from(
                     "unexpected EOF while reading chunk size",
                 )));
             }
         };
 
         let size_line = std::str::from_utf8(&raw[cursor..line_end])
-            .map_err(|_| ServiceError::Protocol(String::from("non-UTF-8 chunk size line")))?;
+            .map_err(|_| DaemonError::Protocol(String::from("non-UTF-8 chunk size line")))?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| ServiceError::Protocol(format!("invalid chunk size `{size_hex}`")))?;
+            .map_err(|_| DaemonError::Protocol(format!("invalid chunk size `{size_hex}`")))?;
         cursor = line_end + 2;
 
         if chunk_len == 0 {
             return Ok(decoded);
         }
         if decoded.len().saturating_add(chunk_len) > MAX_RESPONSE_BYTES {
-            return Err(ServiceError::Protocol(String::from(
+            return Err(DaemonError::Protocol(String::from(
                 "chunked HTTP response body exceeded size limit",
             )));
         }
@@ -340,17 +341,17 @@ async fn read_chunked_body(
         let needed = cursor
             .checked_add(chunk_len)
             .and_then(|end| end.checked_add(2))
-            .ok_or_else(|| ServiceError::Protocol(String::from("chunk size overflow")))?;
+            .ok_or_else(|| DaemonError::Protocol(String::from("chunk size overflow")))?;
         while raw.len() < needed {
             check_chunked_limit(&raw)?;
             if stream_read_into(stream, &mut raw, &mut scratch).await? == 0 {
-                return Err(ServiceError::Protocol(String::from(
+                return Err(DaemonError::Protocol(String::from(
                     "unexpected EOF inside chunk payload",
                 )));
             }
         }
         if &raw[cursor + chunk_len..cursor + chunk_len + 2] != b"\r\n" {
-            return Err(ServiceError::Protocol(String::from(
+            return Err(DaemonError::Protocol(String::from(
                 "missing CRLF after chunk payload",
             )));
         }
@@ -359,9 +360,9 @@ async fn read_chunked_body(
     }
 }
 
-fn check_chunked_limit(raw: &[u8]) -> Result<(), ServiceError> {
+fn check_chunked_limit(raw: &[u8]) -> Result<(), DaemonError> {
     if raw.len() > MAX_RESPONSE_BYTES {
-        return Err(ServiceError::Protocol(String::from(
+        return Err(DaemonError::Protocol(String::from(
             "chunked HTTP response exceeded size limit",
         )));
     }
@@ -372,7 +373,7 @@ async fn stream_read_into(
     stream: &mut TcpStream,
     buf: &mut Vec<u8>,
     scratch: &mut [u8],
-) -> Result<usize, ServiceError> {
+) -> Result<usize, DaemonError> {
     let read = stream.read(scratch).await?;
     buf.extend_from_slice(&scratch[..read]);
     Ok(read)
@@ -478,7 +479,7 @@ mod tests {
         let err = probe_health(port, Duration::from_secs(2))
             .await
             .expect_err("non-200 must error");
-        assert!(matches!(err, ServiceError::Protocol(_)), "{err:?}");
+        assert!(matches!(err, DaemonError::Protocol(_)), "{err:?}");
         server.await.expect("server join");
 
         // Stalled server triggers Timeout.
@@ -492,7 +493,7 @@ mod tests {
         let err = probe_health(port, Duration::from_millis(80))
             .await
             .expect_err("stall must timeout");
-        assert!(matches!(err, ServiceError::Timeout(_)), "{err:?}");
+        assert!(matches!(err, DaemonError::Timeout(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -527,7 +528,7 @@ mod tests {
         let rejected = request_shutdown(port, "wrong-tok", Duration::from_secs(2))
             .await
             .expect_err("unauthorized shutdown");
-        assert!(matches!(rejected, ServiceError::Protocol(msg) if msg.contains("401")));
+        assert!(matches!(rejected, DaemonError::Protocol(msg) if msg.contains("401")));
 
         server.await.expect("server join");
 
@@ -541,6 +542,6 @@ mod tests {
         let err = request_shutdown(port, "bad\r\nX-Injected: 1", Duration::from_secs(1))
             .await
             .expect_err("crlf token must fail");
-        assert!(matches!(err, ServiceError::Protocol(_)));
+        assert!(matches!(err, DaemonError::Protocol(_)));
     }
 }

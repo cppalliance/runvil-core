@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 host-client.workspace = true
+host-daemon.workspace = true
 host-keys.workspace = true
 host-mcp-registry.workspace = true
 host-plugin-loader.workspace = true

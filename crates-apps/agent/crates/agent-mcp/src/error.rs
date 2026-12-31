@@ -1,7 +1,7 @@
 //! Error types for the MCP HTTP daemon and `stdio` bridge.
 
 use agent_host::{Diagnostic, Redactor};
-use agent_service::ServiceError;
+use agent_service::{DaemonError, ServiceError};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -43,4 +43,10 @@ pub enum McpError {
     /// Invalid configuration parameter (`--port`, `--search-rps`, `--url`).
     #[error("invalid configuration: {0}")]
     Config(String),
+}
+
+impl From<DaemonError> for McpError {
+    fn from(error: DaemonError) -> Self {
+        Self::Service(ServiceError::from(error))
+    }
 }

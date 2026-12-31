@@ -4,14 +4,14 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use host_daemon::{
+    DaemonInfo, HealthSnapshot, RUN_DIR_ENV, build_serve_args, prepare_service_install,
+    read_live_daemon, run_dir_override, wait_for_daemon_ready,
+};
 use serde::Serialize;
 
-use crate::discovery::{
-    DaemonInfo, RUN_DIR_ENV, ServiceConfig, build_serve_args, mcp_url_for_port,
-};
+use crate::daemon::ServiceConfig;
 use crate::error::ServiceError;
-use crate::lifecycle::{prepare_service_install, read_live_daemon, wait_for_daemon_ready};
-use crate::probe::HealthSnapshot;
 
 const WINDOWS_TASK_NAME: &str = "RunvilAgentServe";
 #[cfg(target_os = "windows")]
@@ -122,7 +122,7 @@ pub async fn install_service(config: &ServiceConfig) -> Result<ServiceStatus, Se
     }
 
     #[cfg(target_os = "windows")]
-    let mut child = Some(crate::lifecycle::spawn_detached_daemon(&service_cfg, &dir)?);
+    let mut child = Some(host_daemon::spawn_detached_daemon(&service_cfg, &dir)?);
     #[cfg(not(target_os = "windows"))]
     let mut child = None;
     let live = wait_for_daemon_ready(&dir, service_cfg.port, child.as_mut()).await?;
@@ -133,10 +133,7 @@ fn persistent_config(config: &ServiceConfig) -> ServiceConfig {
     ServiceConfig {
         port: config.effective_port(),
         idle_timeout_secs: None,
-        run_dir: config
-            .run_dir
-            .clone()
-            .or_else(crate::discovery::run_dir_override),
+        run_dir: config.run_dir.clone().or_else(run_dir_override),
         ..config.clone()
     }
 }
@@ -163,7 +160,7 @@ pub async fn uninstall_service(dir: &Path) -> Result<bool, ServiceError> {
         #[cfg(target_os = "linux")]
         let definition = linux_unit_path()?;
 
-        let stopped = crate::lifecycle::stop_daemon(dir).await?;
+        let stopped = host_daemon::stop_daemon(dir).await?;
         // Windows stores the task independently of its XML file.
         #[cfg(not(target_os = "windows"))]
         if !definition.try_exists()? {
@@ -256,6 +253,10 @@ pub fn cursor_http_mcp_snippet(port: u16) -> String {
     format!(
         "{{\n  \"mcpServers\": {{\n    \"runvil\": {{\n      \"url\": \"{url}\"\n    }}\n  }}\n}}"
     )
+}
+
+fn mcp_url_for_port(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/mcp")
 }
 
 fn current_windows_user() -> Option<String> {
@@ -527,7 +528,7 @@ async fn install_platform_service(
     manifest: &str,
 ) -> Result<(), ServiceError> {
     let dir = config.effective_run_dir();
-    crate::discovery::ensure_private_dir(&dir)?;
+    host_daemon::ensure_private_dir(&dir)?;
     let xml_path = dir.join(WINDOWS_TASK_FILE);
     std::fs::write(&xml_path, encode_utf16le_bom(manifest))?;
 
@@ -621,7 +622,7 @@ async fn query_platform_installation(_dir: &Path) -> (bool, Option<String>) {
 
 #[cfg(target_os = "macos")]
 fn macos_plist_path() -> Result<std::path::PathBuf, ServiceError> {
-    let home = crate::discovery::home_dir().ok_or_else(|| {
+    let home = host_daemon::home_dir().ok_or_else(|| {
         ServiceError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "HOME environment variable is not set",
@@ -694,7 +695,7 @@ async fn query_platform_installation(_dir: &Path) -> (bool, Option<String>) {
 
 #[cfg(target_os = "linux")]
 fn linux_unit_path() -> Result<std::path::PathBuf, ServiceError> {
-    let home = crate::discovery::home_dir().ok_or_else(|| {
+    let home = host_daemon::home_dir().ok_or_else(|| {
         ServiceError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "HOME environment variable is not set",
@@ -758,7 +759,7 @@ mod tests {
 
     #[test]
     fn persistent_launch_and_manifest_share_a_fixed_port() {
-        use crate::discovery::{build_daemon_spawn_args, default_port};
+        use host_daemon::{build_daemon_spawn_args, default_port};
 
         let transient = ServiceConfig {
             port: 0,
@@ -787,6 +788,24 @@ mod tests {
                 "16",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_settings_before_registration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("daemon.json");
+        std::fs::write(&path, "would be removed by discovery").expect("seed");
+        let cfg = ServiceConfig {
+            idle_timeout_secs: Some(0),
+            run_dir: Some(dir.path().to_owned()),
+            ..ServiceConfig::default()
+        };
+        assert!(matches!(
+            install_service(&cfg).await,
+            Err(ServiceError::InvalidConfig(_))
+        ));
+        assert!(path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).expect("contents").count(), 1);
     }
 
     #[cfg(target_os = "windows")]

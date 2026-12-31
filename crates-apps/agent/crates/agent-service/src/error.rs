@@ -2,6 +2,8 @@
 
 use std::io;
 
+use host_daemon::DaemonError;
+
 /// Failures returned by daemon discovery, loopback probing, auto-start, and OS
 /// service lifecycle operations.
 #[derive(Debug, thiserror::Error)]
@@ -38,4 +40,19 @@ pub enum ServiceError {
     /// OS service registration is not supported on the current target platform.
     #[error("service management is not supported on platform `{0}`")]
     UnsupportedPlatform(String),
+}
+
+impl From<DaemonError> for ServiceError {
+    fn from(error: DaemonError) -> Self {
+        match error {
+            DaemonError::InvalidConfig(msg) => Self::InvalidConfig(msg),
+            DaemonError::Io(err) => Self::Io(err),
+            DaemonError::Json(err) => Self::Json(err),
+            DaemonError::Protocol(msg) => Self::Protocol(msg),
+            DaemonError::Timeout(msg) => Self::Timeout(msg),
+            DaemonError::LaunchFailed(msg) => Self::LaunchFailed(msg),
+            DaemonError::ReplacementRefused(msg) => Self::ServiceCommandFailed(msg),
+            other => Self::Protocol(other.to_string()),
+        }
+    }
 }

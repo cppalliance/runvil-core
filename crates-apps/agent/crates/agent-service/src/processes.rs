@@ -1,19 +1,18 @@
-//! Local process liveness, waiting, and forced termination helpers.
+//! Local process waiting and forced termination helpers.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+use host_daemon::{DaemonInfo, process_running, read_daemon_file};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::time::Instant;
-
-use crate::discovery::{self, DaemonInfo};
 
 /// Wait until the discovered daemon loses ownership of its run directory.
 pub async fn wait_for_replacement(dir: &Path, daemon: &DaemonInfo) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if let Ok(current) = discovery::read_daemon_file(dir)
+        if let Ok(current) = read_daemon_file(dir)
             && current.as_ref() != Some(daemon)
         {
             return;
@@ -22,19 +21,6 @@ pub async fn wait_for_replacement(dir: &Path, daemon: &DaemonInfo) {
             return;
         }
     }
-}
-
-pub(crate) fn process_running(id: u32) -> bool {
-    let pid = Pid::from_u32(id);
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing(),
-    );
-    system
-        .process(pid)
-        .is_some_and(|p| p.status() != ProcessStatus::Zombie)
 }
 
 /// Force-stop local server and bridge processes from this executable.

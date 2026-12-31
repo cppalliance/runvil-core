@@ -1,4 +1,5 @@
 #[non_exhaustive] pub enum runvil_host::PluginSource
+#[non_exhaustive] pub enum runvil_host::daemon::DaemonError
 #[non_exhaustive] pub enum runvil_host::mcp_registry::RegistryError
 #[non_exhaustive] pub enum runvil_host::vfs::FileType
 #[non_exhaustive] pub enum runvil_host::vfs::Mode
@@ -44,6 +45,11 @@ auto runvil_host::client::SearchResult: Freeze, RefUnwindSafe, Send, Sync, Unpin
 auto runvil_host::client::SearchResults: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::WebSearchClient: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::WebSearchResource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::daemon::DaemonConfig: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::daemon::DaemonError: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::daemon::DaemonInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::daemon::DaemonLock: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::daemon::HealthSnapshot: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::keys::AssetEndpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::keys::ConfigUsage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::keys::CredentialSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -148,6 +154,11 @@ derives runvil_host::client::SearchResult: Clone, Debug, Deserialize, Eq, Partia
 derives runvil_host::client::SearchResults: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::WebSearchClient: Clone, Debug
 derives runvil_host::client::WebSearchResource: Clone, Debug, Deserialize, Serialize
+derives runvil_host::daemon::DaemonConfig: Clone, Debug, Default, PartialEq
+derives runvil_host::daemon::DaemonError: Debug
+derives runvil_host::daemon::DaemonInfo: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::daemon::DaemonLock: Debug
+derives runvil_host::daemon::HealthSnapshot: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::keys::AssetEndpoint: Clone, Debug
 derives runvil_host::keys::ConfigUsage: Clone, Copy, Debug, Eq, PartialEq, Serialize
 derives runvil_host::keys::CredentialSource: Clone, Copy, Debug, Eq, PartialEq, Serialize
@@ -226,14 +237,18 @@ impl core::convert::From<&str> for runvil_host::client::ModelChoice
 impl core::convert::From<alloc::string::String> for runvil_host::client::InferInput<'_>
 impl core::convert::From<alloc::string::String> for runvil_host::client::ModelChoice
 impl core::convert::From<alloc::vec::Vec<runvil_context::SharedItem>> for runvil_host::client::InferInput<'_>
+impl core::convert::From<core::io::error::Error> for runvil_host::daemon::DaemonError
 impl core::convert::From<runvil_host::client::BaseUrl> for alloc::string::String
 impl core::convert::From<runvil_host::client::Model> for runvil_host::client::ModelChoice
 impl core::convert::From<runvil_host::vfs::VfsPath> for runvil_host::vfs::VfsPathBuf
 impl core::convert::From<runvil_types::Error> for runvil_host::client::SearchFailure
+impl core::convert::From<serde_json::error::Error> for runvil_host::daemon::DaemonError
 impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl
 impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl { type Error = runvil_types::Error }
+impl core::error::Error for runvil_host::daemon::DaemonError
 impl core::error::Error for runvil_host::mcp_registry::RegistryError
 impl core::error::Error for runvil_host::vfs::VfsError
+impl core::fmt::Display for runvil_host::daemon::DaemonError
 impl core::fmt::Display for runvil_host::mcp_registry::RegistryError
 impl core::fmt::Display for runvil_host::vfs::PathReason
 impl core::fmt::Display for runvil_host::vfs::VfsError
@@ -242,6 +257,7 @@ impl core::fmt::Display for runvil_host::vfs::VfsPathBuf
 impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_>
 impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type IntoFuture = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>> + core::marker::Send>> }
 impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type Output = core::result::Result<runvil_context::InferenceResponse, runvil_types::Error> }
+impl core::ops::drop::Drop for runvil_host::daemon::DaemonLock
 impl core::ops::drop::Drop for runvil_host::plugins::Attachment
 impl core::ops::drop::Drop for runvil_host::plugins::RunHandle
 impl core::ops::drop::Drop for runvil_host::vfs::Access
@@ -271,6 +287,14 @@ pub async fn runvil_host::client::Client::fetch_models(&self) -> core::result::R
 pub async fn runvil_host::client::Client::fetch_route_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search_filtered(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest, keep: impl core::ops::function::FnMut(&runvil_host::client::SearchResult) -> bool) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
+pub async fn runvil_host::daemon::DaemonLock::acquire(dir: &std::path::Path) -> core::result::Result<Self, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::DaemonLock::acquire_with(dir: &std::path::Path, stale_age: core::time::Duration, retry_interval: core::time::Duration, timeout: core::time::Duration) -> core::result::Result<Self, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::ensure_running(config: &runvil_host::daemon::DaemonConfig) -> core::result::Result<runvil_host::daemon::DaemonInfo, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::probe_health(port: u16, timeout: core::time::Duration) -> core::result::Result<runvil_host::daemon::HealthSnapshot, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::read_live_daemon(dir: &std::path::Path) -> core::result::Result<core::option::Option<(runvil_host::daemon::DaemonInfo, runvil_host::daemon::HealthSnapshot)>, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::request_shutdown(port: u16, token: &str, timeout: core::time::Duration) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::stop_daemon(dir: &std::path::Path) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::wait_for_daemon_ready(dir: &std::path::Path, port: u16, child: core::option::Option<&mut std::process::Child>) -> core::result::Result<(runvil_host::daemon::DaemonInfo, runvil_host::daemon::HealthSnapshot), runvil_host::daemon::DaemonError>
 pub async fn runvil_host::mcp_registry::RegistryClient::search(&self, query: &str, cursor: core::option::Option<&str>) -> core::result::Result<runvil_host::mcp_registry::SearchPage, runvil_host::mcp_registry::RegistryError>
 pub async fn runvil_host::plugins::await_ready(pack: &alloc::sync::Arc<dyn runvil_host::plugin::Pack>) -> core::result::Result<(), runvil_types::Error>
 pub const fn runvil_host::client::Dialect::as_str(self) -> &'static str
@@ -289,6 +313,8 @@ pub const fn runvil_host::vfs::Access::id(&self) -> runvil_host::vfs::ExecId
 pub const fn runvil_host::vfs::Op::is_read_only(self) -> bool
 pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
 pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
+pub const runvil_host::daemon::DEFAULT_IDLE_TIMEOUT_SECS: u64
+pub const runvil_host::daemon::DEFAULT_PORT: u16
 pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
 pub const runvil_host::keys::VALID_ROLES: [&str; 5]
 pub enum runvil_host::client::Dialect
@@ -438,6 +464,19 @@ pub fn runvil_host::client::canonicalize_web_url(raw: &str) -> core::option::Opt
 pub fn runvil_host::client::clean_web_url(url: &mut url::Url)
 pub fn runvil_host::client::provider_by_name(name: &str) -> core::option::Option<alloc::sync::Arc<runvil_host::client::ProviderSpec>>
 pub fn runvil_host::client::resolve_model_slug(slug: &str) -> core::option::Option<(alloc::sync::Arc<runvil_host::client::ProviderSpec>, &str)>
+pub fn runvil_host::daemon::DaemonConfig::effective_port(&self) -> u16
+pub fn runvil_host::daemon::DaemonConfig::effective_run_dir(&self) -> std::path::PathBuf
+pub fn runvil_host::daemon::DaemonConfig::resolve_exe_path(&self) -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::DaemonConfig::validate(&self) -> core::result::Result<(), runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::DaemonInfo::base_url(&self) -> alloc::string::String
+pub fn runvil_host::daemon::DaemonInfo::mcp_url(&self) -> alloc::string::String
+pub fn runvil_host::daemon::current_build_id() -> alloc::string::String
+pub fn runvil_host::daemon::default_port() -> u16
+pub fn runvil_host::daemon::read_daemon_file(dir: &std::path::Path) -> core::result::Result<core::option::Option<runvil_host::daemon::DaemonInfo>, runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::remove_daemon_file(dir: &std::path::Path, expected_pid: core::option::Option<u32>) -> core::result::Result<(), runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::resolve_runvil_binary() -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::run_dir() -> std::path::PathBuf
+pub fn runvil_host::daemon::write_daemon_file(dir: &std::path::Path, info: &runvil_host::daemon::DaemonInfo) -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
 pub fn runvil_host::keys::KeyBackend::get_bytes(&self, account: &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, runvil_types::Error>
 pub fn runvil_host::keys::KeyBackend::remove(&self, account: &str) -> core::result::Result<bool, runvil_types::Error>
 pub fn runvil_host::keys::KeyBackend::set_bytes(&self, account: &str, value: &[u8]) -> core::result::Result<(), runvil_types::Error>
@@ -656,6 +695,7 @@ pub fn runvil_host::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::functi
 pub fn runvil_host::vfs::VfsRefBuilder::policy(self, policy: impl runvil_host::vfs::Policy + 'static) -> runvil_host::vfs::VfsRefBuilder
 pub fn runvil_host::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
 pub mod runvil_host::client
+pub mod runvil_host::daemon
 pub mod runvil_host::keys
 pub mod runvil_host::mcp_registry
 pub mod runvil_host::plugin
@@ -720,6 +760,39 @@ pub runvil_host::client::SearchResult::title: alloc::string::String
 pub runvil_host::client::SearchResult::url: alloc::string::String
 pub runvil_host::client::SearchResults::query: alloc::string::String
 pub runvil_host::client::SearchResults::results: alloc::vec::Vec<runvil_host::client::SearchResult>
+pub runvil_host::daemon::DaemonConfig::exe_path: core::option::Option<std::path::PathBuf>
+pub runvil_host::daemon::DaemonConfig::idle_timeout_secs: core::option::Option<u64>
+pub runvil_host::daemon::DaemonConfig::max_concurrency: core::option::Option<core::num::nonzero::NonZeroUsize>
+pub runvil_host::daemon::DaemonConfig::no_keyring: bool
+pub runvil_host::daemon::DaemonConfig::port: u16
+pub runvil_host::daemon::DaemonConfig::run_dir: core::option::Option<std::path::PathBuf>
+pub runvil_host::daemon::DaemonConfig::search_rps: core::option::Option<f64>
+pub runvil_host::daemon::DaemonError::InvalidConfig(..)
+pub runvil_host::daemon::DaemonError::InvalidConfig::0: alloc::string::String
+pub runvil_host::daemon::DaemonError::Io(..)
+pub runvil_host::daemon::DaemonError::Io::0: core::io::error::Error
+pub runvil_host::daemon::DaemonError::Json(..)
+pub runvil_host::daemon::DaemonError::Json::0: serde_json::error::Error
+pub runvil_host::daemon::DaemonError::LaunchFailed(..)
+pub runvil_host::daemon::DaemonError::LaunchFailed::0: alloc::string::String
+pub runvil_host::daemon::DaemonError::Protocol(..)
+pub runvil_host::daemon::DaemonError::Protocol::0: alloc::string::String
+pub runvil_host::daemon::DaemonError::ReplacementRefused(..)
+pub runvil_host::daemon::DaemonError::ReplacementRefused::0: alloc::string::String
+pub runvil_host::daemon::DaemonError::Timeout(..)
+pub runvil_host::daemon::DaemonError::Timeout::0: alloc::string::String
+pub runvil_host::daemon::DaemonInfo::build_id: alloc::string::String
+pub runvil_host::daemon::DaemonInfo::pid: u32
+pub runvil_host::daemon::DaemonInfo::port: u16
+pub runvil_host::daemon::DaemonInfo::started_at: alloc::string::String
+pub runvil_host::daemon::DaemonInfo::token: alloc::string::String
+pub runvil_host::daemon::DaemonInfo::version: alloc::string::String
+pub runvil_host::daemon::HealthSnapshot::active_jobs: u64
+pub runvil_host::daemon::HealthSnapshot::build_id: alloc::string::String
+pub runvil_host::daemon::HealthSnapshot::pid: u32
+pub runvil_host::daemon::HealthSnapshot::status: alloc::string::String
+pub runvil_host::daemon::HealthSnapshot::uptime_secs: u64
+pub runvil_host::daemon::HealthSnapshot::version: alloc::string::String
 pub runvil_host::keys::AssetEndpoint::base_url: runvil_host::client::BaseUrl
 pub runvil_host::keys::AssetEndpoint::source: runvil_host::keys::CredentialSource
 pub runvil_host::keys::AssetEndpoint::token: core::option::Option<runvil_types::SecretString>
@@ -1094,6 +1167,10 @@ pub struct runvil_host::client::SearchResult { .. }
 pub struct runvil_host::client::SearchResults { .. }
 pub struct runvil_host::client::WebSearchClient { /* private fields */ }
 pub struct runvil_host::client::WebSearchResource { /* private fields */ }
+pub struct runvil_host::daemon::DaemonConfig { .. }
+pub struct runvil_host::daemon::DaemonInfo { .. }
+pub struct runvil_host::daemon::DaemonLock { /* private fields */ }
+pub struct runvil_host::daemon::HealthSnapshot { .. }
 pub struct runvil_host::keys::AssetEndpoint { /* private fields */ }
 pub struct runvil_host::keys::ConfigUsage { .. }
 pub struct runvil_host::keys::CredentialStatus { .. }

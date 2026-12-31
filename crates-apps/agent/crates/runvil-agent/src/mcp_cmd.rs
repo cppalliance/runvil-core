@@ -1,6 +1,6 @@
 //! CLI execution handlers for `runvil serve`, `runvil mcp`, and `runvil service`.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use agent_mcp::{BridgeOptions, McpError, ServeOptions, run_stdio_bridge, serve};
 use agent_service::{
@@ -232,7 +232,7 @@ fn map_mcp_error(error: &McpError) -> Diagnostic {
     }
 }
 
-fn map_service_error(error: &ServiceError) -> Diagnostic {
+fn map_service_error(error: &impl fmt::Display) -> Diagnostic {
     Diagnostic::new(
         ExitKind::Runtime,
         "service.error",

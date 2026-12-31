@@ -1,7 +1,7 @@
 //! Building blocks for a Runvil Host application: Plugin installation,
 //! attachments and per-execution scopes, virtual filesystems, direct model
-//! clients and multi-model brokers, credential and MCP server storage, and
-//! official MCP Registry search.
+//! clients and multi-model brokers, credential and MCP server storage,
+//! loopback daemon discovery and auto-start, and official MCP Registry search.
 //!
 //! Import shared vocabulary such as [`runvil_types::Error`],
 //! [`runvil_context::SharedItem`], and [`runvil_types::ToolDescriptor`] directly
@@ -185,4 +185,29 @@ pub mod mcp_registry {
     pub use host_mcp_registry::RegistryError;
     pub use host_mcp_registry::SearchPage;
     pub use host_mcp_registry::TransportChoice;
+}
+
+pub mod daemon {
+    //! Loopback daemon discovery, lockfile coordination, health probing, and detached auto-start.
+
+    pub use host_daemon::DEFAULT_IDLE_TIMEOUT_SECS;
+    pub use host_daemon::DEFAULT_PORT;
+    pub use host_daemon::DaemonConfig;
+    pub use host_daemon::DaemonError;
+    pub use host_daemon::DaemonInfo;
+    pub use host_daemon::DaemonLock;
+    pub use host_daemon::HealthSnapshot;
+    pub use host_daemon::current_build_id;
+    pub use host_daemon::default_port;
+    pub use host_daemon::ensure_running;
+    pub use host_daemon::probe_health;
+    pub use host_daemon::read_daemon_file;
+    pub use host_daemon::read_live_daemon;
+    pub use host_daemon::remove_daemon_file;
+    pub use host_daemon::request_shutdown;
+    pub use host_daemon::resolve_runvil_binary;
+    pub use host_daemon::run_dir;
+    pub use host_daemon::stop_daemon;
+    pub use host_daemon::wait_for_daemon_ready;
+    pub use host_daemon::write_daemon_file;
 }

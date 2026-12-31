@@ -1,7 +1,8 @@
-//! Daemon configuration, runtime directory resolution, build fingerprinting,
-//! and atomic `daemon.json` persistence.
+//! Daemon configuration, runtime directory resolution, binary lookup, build
+//! fingerprinting, and atomic `daemon.json` persistence.
 
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
@@ -12,7 +13,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ServiceError;
+use crate::error::DaemonError;
 
 /// Default loopback port for the local Runvil daemon (`127.0.0.1:8190`).
 pub const DEFAULT_PORT: u16 = 8190;
@@ -20,18 +21,25 @@ pub const DEFAULT_PORT: u16 = 8190;
 /// Default idle shutdown interval for an auto-started daemon, in seconds.
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 1_800;
 
-pub(crate) const RUN_DIR_ENV: &str = "RUNVIL_RUN_DIR";
-pub(crate) const SERVE_PORT_ENV: &str = "RUNVIL_SERVE_PORT";
-pub(crate) const DAEMON_FILE_NAME: &str = "daemon.json";
+/// Environment variable overriding the daemon runtime directory.
+pub const RUN_DIR_ENV: &str = "RUNVIL_RUN_DIR";
+
+const SERVE_PORT_ENV: &str = "RUNVIL_SERVE_PORT";
+const RUNVIL_BIN_ENV: &str = "RUNVIL_BIN";
+const DAEMON_FILE_NAME: &str = "daemon.json";
+
+#[cfg(windows)]
+const RUNVIL_BINARY_NAME: &str = "runvil.exe";
+#[cfg(not(windows))]
+const RUNVIL_BINARY_NAME: &str = "runvil";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Configuration used when locating, auto-starting, or registering the local
-/// Runvil daemon.
+/// Configuration used when locating or auto-starting the local Runvil daemon.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ServiceConfig {
+pub struct DaemonConfig {
     /// Loopback TCP port. Zero requests an ephemeral port for a new transient
-    /// daemon. Persistent service installs use [`default_port`] for zero.
+    /// daemon. Persistent launches use [`default_port`] for zero.
     pub port: u16,
     /// Idle shutdown timeout in seconds passed when auto-starting via
     /// [`crate::ensure_running`]. Defaults to `Some(1800)`.
@@ -45,12 +53,12 @@ pub struct ServiceConfig {
     /// Override for the runtime state directory containing `daemon.json` and
     /// `daemon.lock`. Defaults to [`run_dir`].
     pub run_dir: Option<PathBuf>,
-    /// Override for the `runvil` executable path. Defaults to
-    /// `std::env::current_exe()`.
+    /// Override for the `runvil` executable path. When `None`, resolved via
+    /// [`resolve_runvil_binary`].
     pub exe_path: Option<PathBuf>,
 }
 
-impl Default for ServiceConfig {
+impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             port: default_port(),
@@ -64,31 +72,31 @@ impl Default for ServiceConfig {
     }
 }
 
-impl ServiceConfig {
-    /// Checks the launch settings before discovery or service registration.
+impl DaemonConfig {
+    /// Checks the launch settings before discovery or daemon startup.
     ///
     /// # Errors
     ///
-    /// Returns [`ServiceError::InvalidConfig`] for a zero idle timeout or a
+    /// Returns [`DaemonError::InvalidConfig`] for a zero idle timeout or a
     /// search rate that is not finite and positive.
-    pub fn validate(&self) -> Result<(), ServiceError> {
+    pub fn validate(&self) -> Result<(), DaemonError> {
         if self
             .search_rps
             .is_some_and(|rate| !rate.is_finite() || rate <= 0.0)
         {
-            return Err(ServiceError::InvalidConfig(
+            return Err(DaemonError::InvalidConfig(
                 "search_rps must be finite and positive".into(),
             ));
         }
         if self.idle_timeout_secs == Some(0) {
-            return Err(ServiceError::InvalidConfig(
+            return Err(DaemonError::InvalidConfig(
                 "idle_timeout_secs must be positive or omitted".into(),
             ));
         }
         Ok(())
     }
 
-    /// Returns the persistent service port, resolving zero via [`default_port`].
+    /// Returns the persistent port, resolving zero via [`default_port`].
     #[must_use]
     pub fn effective_port(&self) -> u16 {
         if self.port == 0 {
@@ -98,17 +106,117 @@ impl ServiceConfig {
         }
     }
 
-    pub(crate) fn effective_run_dir(&self) -> PathBuf {
+    /// Returns the runtime directory for `daemon.json` and `daemon.lock`.
+    #[must_use]
+    pub fn effective_run_dir(&self) -> PathBuf {
         self.run_dir.clone().unwrap_or_else(run_dir)
     }
 
-    pub(crate) fn resolve_exe_path(&self) -> Result<PathBuf, ServiceError> {
+    /// Resolves the `runvil` executable path from `exe_path` or
+    /// [`resolve_runvil_binary`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::LaunchFailed`] when no `runvil` executable can be
+    /// located.
+    pub fn resolve_exe_path(&self) -> Result<PathBuf, DaemonError> {
         if let Some(path) = &self.exe_path {
             return Ok(path.clone());
         }
-        env::current_exe().map_err(|err| {
-            ServiceError::LaunchFailed(format!("failed to resolve current executable: {err}"))
-        })
+        resolve_runvil_binary()
+    }
+}
+
+/// Resolves the `runvil` executable used to spawn `runvil serve`.
+///
+/// Checks in order:
+/// 1. `RUNVIL_BIN` environment variable when set and non-empty.
+/// 2. `std::env::current_exe()` when its filename is `runvil` (or `runvil.exe`
+///    on Windows).
+/// 3. A sibling `runvil` (`runvil.exe` on Windows) next to `current_exe()`.
+/// 4. `PATH` lookup for `runvil` (`runvil.exe` on Windows).
+///
+/// # Errors
+///
+/// Returns [`DaemonError::LaunchFailed`] if none of the candidates yield a
+/// usable `runvil` binary.
+pub fn resolve_runvil_binary() -> Result<PathBuf, DaemonError> {
+    let env_bin = env::var_os(RUNVIL_BIN_ENV);
+    let current = env::current_exe().ok();
+    let path_var = env::var_os("PATH");
+    resolve_runvil_binary_with(env_bin, current.as_deref(), path_var.as_deref())
+}
+
+fn resolve_runvil_binary_with(
+    env_bin: Option<OsString>,
+    current_exe: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Result<PathBuf, DaemonError> {
+    if let Some(override_bin) = env_bin
+        && !override_bin.is_empty()
+        && !override_bin.to_string_lossy().trim().is_empty()
+    {
+        return Ok(PathBuf::from(override_bin));
+    }
+
+    if let Some(current) = current_exe {
+        if is_runvil_exe_name(current) {
+            return Ok(current.to_path_buf());
+        }
+        if let Some(parent) = current.parent() {
+            let sibling = parent.join(RUNVIL_BINARY_NAME);
+            if is_executable_file(&sibling) {
+                return Ok(sibling);
+            }
+        }
+    }
+
+    if let Some(paths) = path_var {
+        for dir in env::split_paths(paths) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(RUNVIL_BINARY_NAME);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(DaemonError::LaunchFailed(format!(
+        "could not locate `{RUNVIL_BINARY_NAME}` via {RUNVIL_BIN_ENV}, next to the current executable, or on PATH; set {RUNVIL_BIN_ENV} or install `runvil` on PATH"
+    )))
+}
+
+fn is_runvil_exe_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case("runvil.exe") || name.eq_ignore_ascii_case("runvil")
+    }
+    #[cfg(not(windows))]
+    {
+        name == "runvil"
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }
 
@@ -163,16 +271,13 @@ impl DaemonInfo {
     /// Returns the loopback MCP endpoint URL (`http://127.0.0.1:<port>/mcp`).
     #[must_use]
     pub fn mcp_url(&self) -> String {
-        mcp_url_for_port(self.port)
+        format!("http://127.0.0.1:{}/mcp", self.port)
     }
 }
 
-pub(crate) fn mcp_url_for_port(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/mcp")
-}
-
 /// Returns the user's home directory from `USERPROFILE` (Windows) or `HOME`.
-pub(crate) fn home_dir() -> Option<PathBuf> {
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(profile) = env::var_os("USERPROFILE").filter(|val| !val.is_empty()) {
@@ -200,7 +305,10 @@ pub fn run_dir() -> PathBuf {
     env::temp_dir().join("runvil-run")
 }
 
-pub(crate) fn run_dir_override() -> Option<PathBuf> {
+/// Returns the explicit `RUNVIL_RUN_DIR` environment override when set and
+/// non-empty.
+#[must_use]
+pub fn run_dir_override() -> Option<PathBuf> {
     env::var_os(RUN_DIR_ENV)
         .filter(|val| !val.is_empty())
         .map(PathBuf::from)
@@ -210,23 +318,35 @@ pub(crate) fn run_dir_override() -> Option<PathBuf> {
 /// and modified Unix timestamp in seconds, falling back to `CARGO_PKG_VERSION`.
 #[must_use]
 pub fn current_build_id() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    let Ok(exe) = env::current_exe() else {
-        return version.to_owned();
-    };
-    let Ok(meta) = fs::metadata(&exe) else {
-        return version.to_owned();
-    };
-    let len = meta.len();
-    let Some(secs) = meta
-        .modified()
+    env::current_exe()
         .ok()
-        .and_then(|mtime| mtime.duration_since(UNIX_EPOCH).ok())
-        .map(|dur| dur.as_secs())
-    else {
-        return version.to_owned();
-    };
-    format!("{version}-{len}-{secs}")
+        .as_deref()
+        .and_then(build_id_for_path)
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+pub(crate) fn target_build_id(config: &DaemonConfig) -> String {
+    let resolved = config
+        .exe_path
+        .clone()
+        .or_else(|| resolve_runvil_binary().ok());
+    resolved
+        .as_deref()
+        .and_then(build_id_for_path)
+        .unwrap_or_else(current_build_id)
+}
+
+fn build_id_for_path(exe: &Path) -> Option<String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let meta = fs::metadata(exe).ok()?;
+    let len = meta.len();
+    let secs = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(format!("{version}-{len}-{secs}"))
 }
 
 /// Atomically writes `daemon.json` inside `dir` via a sibling temporary file
@@ -237,10 +357,10 @@ pub fn current_build_id() -> String {
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::Json`] if serialization fails, or
-/// [`ServiceError::Io`] if directory creation, file write, permission update,
+/// Returns [`DaemonError::Json`] if serialization fails, or
+/// [`DaemonError::Io`] if directory creation, file write, permission update,
 /// or rename fails.
-pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, ServiceError> {
+pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, DaemonError> {
     ensure_private_dir(dir)?;
     let mut payload = serde_json::to_vec_pretty(info)?;
     payload.push(b'\n');
@@ -250,7 +370,7 @@ pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, Servi
 
     if let Err(err) = rename_replacing(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
-        return Err(ServiceError::Io(err));
+        return Err(DaemonError::Io(err));
     }
 
     #[cfg(unix)]
@@ -270,9 +390,9 @@ pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, Servi
 ///
 /// # Errors
 ///
-/// Returns [`ServiceError::Io`] if reading or removing the file fails with an
+/// Returns [`DaemonError::Io`] if reading or removing the file fails with an
 /// error other than `NotFound`.
-pub fn remove_daemon_file(dir: &Path, expected_pid: Option<u32>) -> Result<(), ServiceError> {
+pub fn remove_daemon_file(dir: &Path, expected_pid: Option<u32>) -> Result<(), DaemonError> {
     let path = daemon_file_path(dir);
     if let Some(pid) = expected_pid {
         match fs::read_to_string(&path) {
@@ -285,14 +405,14 @@ pub fn remove_daemon_file(dir: &Path, expected_pid: Option<u32>) -> Result<(), S
                 }
             }
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(ServiceError::Io(err)),
+            Err(err) => return Err(DaemonError::Io(err)),
         }
     }
 
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(ServiceError::Io(err)),
+        Err(err) => Err(DaemonError::Io(err)),
     }
 }
 
@@ -300,7 +420,15 @@ pub(crate) fn daemon_file_path(dir: &Path) -> PathBuf {
     dir.join(DAEMON_FILE_NAME)
 }
 
-pub(crate) fn read_daemon_file(dir: &Path) -> Result<Option<DaemonInfo>, ServiceError> {
+/// Reads and deserializes `daemon.json` from `dir` without probing `/health`.
+///
+/// Returns `Ok(None)` when `daemon.json` does not exist.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Json`] if the file is malformed, or
+/// [`DaemonError::Io`] on filesystem errors other than `NotFound`.
+pub fn read_daemon_file(dir: &Path) -> Result<Option<DaemonInfo>, DaemonError> {
     let path = daemon_file_path(dir);
     match fs::read_to_string(&path) {
         Ok(raw) => {
@@ -308,19 +436,25 @@ pub(crate) fn read_daemon_file(dir: &Path) -> Result<Option<DaemonInfo>, Service
             Ok(Some(info))
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(ServiceError::Io(err)),
+        Err(err) => Err(DaemonError::Io(err)),
     }
 }
 
-pub(crate) fn build_serve_args(config: &ServiceConfig) -> Vec<String> {
+/// Builds `runvil serve` arguments for a persistent launch using
+/// [`DaemonConfig::effective_port`].
+#[must_use]
+pub fn build_serve_args(config: &DaemonConfig) -> Vec<String> {
     build_serve_args_for_port(config, config.effective_port())
 }
 
-pub(crate) fn build_daemon_spawn_args(config: &ServiceConfig) -> Vec<String> {
+/// Builds `runvil serve` arguments for a detached auto-start, preserving port
+/// `0` when an ephemeral port was requested.
+#[must_use]
+pub fn build_daemon_spawn_args(config: &DaemonConfig) -> Vec<String> {
     build_serve_args_for_port(config, config.port)
 }
 
-fn build_serve_args_for_port(config: &ServiceConfig, port: u16) -> Vec<String> {
+fn build_serve_args_for_port(config: &DaemonConfig, port: u16) -> Vec<String> {
     let mut args = vec![
         String::from("serve"),
         String::from("--port"),
@@ -344,7 +478,13 @@ fn build_serve_args_for_port(config: &ServiceConfig, port: u16) -> Vec<String> {
     args
 }
 
-pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), ServiceError> {
+/// Creates `dir` recursively with owner-only permissions (`0700`) on Unix.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Io`] if creating the directory or updating its
+/// permissions fails.
+pub fn ensure_private_dir(dir: &Path) -> Result<(), DaemonError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -360,7 +500,7 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn write_unique_temp_file(dir: &Path, contents: &[u8]) -> Result<PathBuf, ServiceError> {
+fn write_unique_temp_file(dir: &Path, contents: &[u8]) -> Result<PathBuf, DaemonError> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -382,16 +522,16 @@ fn write_unique_temp_file(dir: &Path, contents: &[u8]) -> Result<PathBuf, Servic
                 return Ok(tmp);
             }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(ServiceError::Io(err)),
+            Err(err) => return Err(DaemonError::Io(err)),
         }
     }
-    Err(ServiceError::Io(std::io::Error::new(
+    Err(DaemonError::Io(std::io::Error::new(
         ErrorKind::AlreadyExists,
         "exhausted unique temporary filenames for daemon.json",
     )))
 }
 
-fn write_and_sync(file: &mut fs::File, path: &Path, contents: &[u8]) -> Result<(), ServiceError> {
+fn write_and_sync(file: &mut fs::File, path: &Path, contents: &[u8]) -> Result<(), DaemonError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -436,6 +576,16 @@ mod tests {
             version: String::from("0.1.0"),
             build_id: String::from("0.1.0-1234-1700000000"),
             started_at: String::from("2026-12-22T00:00:00Z"),
+        }
+    }
+
+    fn create_fake_executable(path: &Path) {
+        fs::write(path, b"fixture").expect("write fake executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+                .expect("set executable mode");
         }
     }
 
@@ -505,8 +655,8 @@ mod tests {
     }
 
     #[test]
-    fn service_config_defaults_and_serve_args() {
-        let cfg = ServiceConfig {
+    fn daemon_config_defaults_and_serve_args() {
+        let cfg = DaemonConfig {
             port: 0,
             idle_timeout_secs: Some(900),
             search_rps: Some(1.5),
@@ -517,7 +667,7 @@ mod tests {
         };
         assert_eq!(cfg.effective_port(), default_port());
 
-        let args = build_serve_args(&ServiceConfig { port: 8201, ..cfg });
+        let args = build_serve_args(&DaemonConfig { port: 8201, ..cfg });
         assert_eq!(
             args,
             vec![
@@ -537,42 +687,32 @@ mod tests {
 
     #[test]
     fn validates_search_rate_and_optional_idle_timeout() {
-        let mut cfg = ServiceConfig::default();
+        let mut cfg = DaemonConfig::default();
         assert_eq!(cfg.idle_timeout_secs, Some(DEFAULT_IDLE_TIMEOUT_SECS));
         for rate in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             cfg.search_rps = Some(rate);
-            assert!(matches!(
-                cfg.validate(),
-                Err(ServiceError::InvalidConfig(_))
-            ));
+            assert!(matches!(cfg.validate(), Err(DaemonError::InvalidConfig(_))));
         }
         cfg.search_rps = Some(0.25);
         cfg.idle_timeout_secs = Some(0);
-        assert!(matches!(
-            cfg.validate(),
-            Err(ServiceError::InvalidConfig(_))
-        ));
+        assert!(matches!(cfg.validate(), Err(DaemonError::InvalidConfig(_))));
         cfg.idle_timeout_secs = None;
         cfg.validate().expect("persistent daemon");
     }
 
     #[tokio::test]
-    async fn rejects_invalid_settings_before_discovery_or_registration() {
+    async fn rejects_invalid_settings_before_discovery() {
         let dir = TempDir::new().expect("tempdir");
         let path = daemon_file_path(dir.path());
         fs::write(&path, "would be removed by discovery").expect("seed");
-        let cfg = ServiceConfig {
+        let cfg = DaemonConfig {
             idle_timeout_secs: Some(0),
             run_dir: Some(dir.path().to_owned()),
-            ..ServiceConfig::default()
+            ..DaemonConfig::default()
         };
         assert!(matches!(
             crate::ensure_running(&cfg).await,
-            Err(ServiceError::InvalidConfig(_))
-        ));
-        assert!(matches!(
-            crate::install_service(&cfg).await,
-            Err(ServiceError::InvalidConfig(_))
+            Err(DaemonError::InvalidConfig(_))
         ));
         assert!(path.exists());
         assert_eq!(fs::read_dir(dir.path()).expect("contents").count(), 1);
@@ -584,5 +724,89 @@ mod tests {
         let second = current_build_id();
         assert!(!first.is_empty());
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn resolve_runvil_binary_follows_priority_order() {
+        let dir = TempDir::new().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let path_dir_a = dir.path().join("path-a");
+        let path_dir_b = dir.path().join("path-b");
+        fs::create_dir_all(&app_dir).expect("app dir");
+        fs::create_dir_all(&path_dir_a).expect("path-a dir");
+        fs::create_dir_all(&path_dir_b).expect("path-b dir");
+
+        let explicit_env = dir.path().join("custom-runvil");
+        let self_runvil = app_dir.join(RUNVIL_BINARY_NAME);
+        let other_app = app_dir.join(if cfg!(windows) {
+            "rv-assistant.exe"
+        } else {
+            "rv-assistant"
+        });
+        let path_runvil_b = path_dir_b.join(RUNVIL_BINARY_NAME);
+
+        create_fake_executable(&explicit_env);
+        create_fake_executable(&self_runvil);
+        create_fake_executable(&other_app);
+        create_fake_executable(&path_runvil_b);
+
+        let path_env =
+            env::join_paths([path_dir_a.as_path(), path_dir_b.as_path()]).expect("join PATH");
+
+        // 1. Explicit exe_path on DaemonConfig always wins.
+        let explicit_cfg = DaemonConfig {
+            exe_path: Some(dir.path().join("explicit-exe")),
+            ..DaemonConfig::default()
+        };
+        assert_eq!(
+            explicit_cfg.resolve_exe_path().expect("explicit exe"),
+            dir.path().join("explicit-exe")
+        );
+
+        // 2. RUNVIL_BIN wins over current_exe, sibling, and PATH.
+        let resolved = resolve_runvil_binary_with(
+            Some(explicit_env.as_os_str().to_owned()),
+            Some(&self_runvil),
+            Some(path_env.as_os_str()),
+        )
+        .expect("RUNVIL_BIN");
+        assert_eq!(resolved, explicit_env);
+
+        // Blank RUNVIL_BIN is ignored and falls through.
+        let resolved = resolve_runvil_binary_with(
+            Some(OsString::from("   ")),
+            Some(&self_runvil),
+            Some(path_env.as_os_str()),
+        )
+        .expect("current_exe after blank RUNVIL_BIN");
+        assert_eq!(resolved, self_runvil);
+
+        // 3. current_exe named `runvil` (or `runvil.exe`) wins over PATH.
+        let resolved =
+            resolve_runvil_binary_with(None, Some(&self_runvil), Some(path_env.as_os_str()))
+                .expect("current_exe");
+        assert_eq!(resolved, self_runvil);
+
+        // 4. Sibling `runvil` beside another binary (e.g. rv-assistant) wins over PATH.
+        let resolved =
+            resolve_runvil_binary_with(None, Some(&other_app), Some(path_env.as_os_str()))
+                .expect("sibling");
+        assert_eq!(resolved, self_runvil);
+
+        // 5. PATH lookup finds `runvil` when no sibling exists.
+        fs::remove_file(&self_runvil).expect("remove sibling");
+        let resolved =
+            resolve_runvil_binary_with(None, Some(&other_app), Some(path_env.as_os_str()))
+                .expect("PATH lookup");
+        assert_eq!(resolved, path_runvil_b);
+
+        // 6. Missing everywhere returns LaunchFailed naming RUNVIL_BIN and PATH.
+        let empty_path = env::join_paths([path_dir_a.as_path()]).expect("join empty PATH");
+        let err = resolve_runvil_binary_with(None, Some(&other_app), Some(empty_path.as_os_str()))
+            .expect_err("must fail when missing");
+        assert!(
+            matches!(err, DaemonError::LaunchFailed(ref msg) if msg.contains(RUNVIL_BIN_ENV) && msg.contains("PATH")),
+            "{err:?}"
+        );
     }
 }
