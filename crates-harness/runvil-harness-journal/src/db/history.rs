@@ -274,18 +274,30 @@ impl Db {
         // records to explain an out-of-range cut.
         let limit = cut.min(clean);
         history.through(limit)?;
-        let mut controls = self.controls(view.as_ref(), limit as u64)?;
-        if matches!(point, ForkPoint::PauseOrEnd)
+        let terminal_cancel = matches!(point, ForkPoint::PauseOrEnd)
+            && limit == total
+            && info.status != crate::inspect::RunStatus::Paused
+            && manifest
+                .as_ref()
+                .and_then(|m| m["cancel"]["after"].as_u64())
+                == Some(limit as u64);
+        let controls = if terminal_cancel {
+            self.controls(view.as_ref(), limit as u64 + 1)?
+        } else if matches!(point, ForkPoint::PauseOrEnd)
             && limit == total
             && info.status == crate::inspect::RunStatus::Failed
         {
-            let with_tail = self.controls(view.as_ref(), limit as u64 + 1)?;
-            if with_tail.iter().any(|(p, c)| {
+            let mut with_tail = self.controls(view.as_ref(), limit as u64 + 1)?;
+            let has_fail = with_tail.iter().any(|(p, c)| {
                 p.after == limit as u64 && matches!(c, runvil_harness::harness::Control::Fail(_))
-            }) {
-                controls = with_tail;
+            });
+            if !has_fail {
+                with_tail.retain(|(p, _)| p.after < limit as u64);
             }
-        }
+            with_tail
+        } else {
+            self.controls(view.as_ref(), limit as u64)?
+        };
         let models = manifest
             .as_ref()
             .filter(|m| m["ready"] == true)

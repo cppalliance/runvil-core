@@ -758,8 +758,15 @@ fn test_control() -> RunControl {
 
 #[test]
 fn post_publish_pending_control_guards_record_cancel_and_release() {
+    let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
+    let prompt = host.parse("one.md").unwrap();
     let journal = crate::Journal::open(std::path::Path::new(":memory:")).unwrap();
     let session = journal.start(launch());
+    let mut setup = session.setup(Arc::new(OfflineBroker), Arc::new(StubTimer));
+    session
+        .shared
+        .start_program(test_control(), &prompt, &mut setup)
+        .unwrap();
     let recorder = session.test_recorder();
     let run = recorder.begin_run(meta()).unwrap();
     {
@@ -792,7 +799,9 @@ fn post_publish_pending_control_guards_record_cancel_and_release() {
         journal
             .manifest(run)
             .unwrap()
-            .is_none_or(|m| m.get("cancel").is_none())
+            .unwrap()
+            .get("cancel")
+            .is_none()
     );
 
     // Dropping/releasing after publication while a cut-position control is
@@ -808,6 +817,63 @@ fn post_publish_pending_control_guards_record_cancel_and_release() {
     assert!(pending.replaying());
     pending.shared.release();
     assert!(!pending.replaying());
+
+    // Driver-detected `RecorderFailed` in `end_run` after `record_cancel`
+    // already persisted `manifest["cancel"]` clears `"cancel"` before closing.
+    let cancel_point = runvil_harness::harness::ControlPoint {
+        after: 0,
+        check: 1,
+        at: StopCheck::BeforeStep,
+    };
+    let mismatch_session = journal.start(launch());
+    let mut mismatch_setup = mismatch_session.setup(Arc::new(OfflineBroker), Arc::new(StubTimer));
+    mismatch_session
+        .shared
+        .start_program(test_control(), &prompt, &mut mismatch_setup)
+        .unwrap();
+    let mismatch_recorder = mismatch_session.test_recorder();
+    let mismatch_run = mismatch_recorder.begin_run(meta()).unwrap();
+    {
+        let mut state = mismatch_session.shared.state();
+        state.published = true;
+        state.controls = Arc::from([(cancel_point, runvil_harness::harness::Control::Cancel)]);
+    }
+    mismatch_recorder
+        .record_control(
+            mismatch_run,
+            cancel_point,
+            &runvil_harness::harness::Control::Cancel,
+        )
+        .unwrap();
+    assert!(
+        journal
+            .manifest(mismatch_run)
+            .unwrap()
+            .unwrap()
+            .get("cancel")
+            .is_some()
+    );
+    mismatch_recorder
+        .end_run(
+            mismatch_run,
+            Err(runvil_types::Error::from_text(
+                runvil_types::ErrorCode::RecorderFailed,
+                "driver mismatch after cancel",
+            )),
+        )
+        .unwrap();
+    assert!(
+        journal
+            .manifest(mismatch_run)
+            .unwrap()
+            .unwrap()
+            .get("cancel")
+            .is_none()
+    );
+    assert_eq!(
+        journal.run_info(mismatch_run).unwrap().status,
+        crate::RunStatus::Failed
+    );
 }
 
 #[tokio::test]

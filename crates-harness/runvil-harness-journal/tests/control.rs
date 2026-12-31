@@ -748,3 +748,476 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
     }
     Ok(())
 }
+
+#[derive(Default)]
+struct StopObserver {
+    waiting: Notify,
+    stopped: Notify,
+    cancel_on_stop: std::sync::OnceLock<runvil_harness::RunControl>,
+    stop_on_stop: std::sync::OnceLock<runvil_harness::RunControl>,
+}
+
+impl RecordObserver for StopObserver {
+    fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+        if !replayed && record.task_id == "0" && record.payload["kind"] == "inbox_waiting" {
+            self.waiting.notify_one();
+        }
+    }
+    fn on_stop(&self, _: RunId, _: runvil_harness::harness::StopAt) {
+        if let Some(control) = self.cancel_on_stop.get() {
+            control.cancel();
+        }
+        if let Some(control) = self.stop_on_stop.get() {
+            control.stop_round();
+        }
+        self.stopped.notify_one();
+    }
+}
+
+struct CancelOnLastInherited {
+    target: u64,
+    control: std::sync::OnceLock<runvil_harness::RunControl>,
+}
+
+impl RecordObserver for CancelOnLastInherited {
+    fn on_record(&self, _: RunId, seq: u64, _: &Record, _: Option<&Event>, replayed: bool) {
+        if replayed
+            && seq + 1 == self.target
+            && let Some(control) = self.control.get()
+        {
+            control.cancel();
+        }
+    }
+}
+
+struct CrashAfterCancel {
+    inner: runvil_journal::SqliteJournal,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct CrashWriter {
+    inner: Box<dyn runvil_journal::ArchiveWriter>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    saw_cancel: bool,
+}
+
+impl runvil_journal::Journal for CrashAfterCancel {
+    fn start(&self, input: &str) -> runvil_journal::Result<Box<dyn runvil_journal::RunWriter>> {
+        self.inner.start(input)
+    }
+    fn snapshot(
+        &self,
+        run: runvil_journal::RunId,
+    ) -> runvil_journal::Result<Box<dyn runvil_journal::RunView + '_>> {
+        self.inner.snapshot(run)
+    }
+}
+
+impl runvil_journal::ArchiveReader for CrashAfterCancel {
+    fn runs(&self) -> runvil_journal::Result<Vec<runvil_journal::ArchiveInfo>> {
+        self.inner.runs()
+    }
+    fn archive(
+        &self,
+        run: runvil_journal::RunId,
+    ) -> runvil_journal::Result<Box<dyn runvil_journal::ArchiveView + '_>> {
+        self.inner.archive(run)
+    }
+}
+
+impl runvil_journal::ForkJournal for CrashAfterCancel {
+    fn begin_archive(
+        &self,
+        origin: runvil_journal::Origin,
+        input: &str,
+    ) -> runvil_journal::Result<Box<dyn runvil_journal::ArchiveWriter>> {
+        Ok(Box::new(CrashWriter {
+            inner: self.inner.begin_archive(origin, input)?,
+            armed: Arc::clone(&self.armed),
+            saw_cancel: false,
+        }))
+    }
+    fn abandon(
+        &self,
+        run: runvil_journal::RunId,
+        guard: runvil_journal::AbandonGuard,
+        outcome: &str,
+    ) -> runvil_journal::Result<()> {
+        self.inner.abandon(run, guard, outcome)
+    }
+}
+
+impl runvil_journal::RunWriter<runvil_journal::ArchiveBatch> for CrashWriter {
+    fn id(&self) -> runvil_journal::RunId {
+        self.inner.id()
+    }
+    fn commit(
+        &mut self,
+        batch: &runvil_journal::ArchiveBatch,
+    ) -> runvil_journal::Result<runvil_journal::Position> {
+        if self.saw_cancel && !batch.changes.entries.is_empty() {
+            return Err(runvil_journal::Error::Invalid("simulated crash".into()));
+        }
+        let pos = self.inner.commit(batch)?;
+        if self.armed.load(Ordering::SeqCst)
+            && batch
+                .changes
+                .state
+                .as_deref()
+                .is_some_and(|s| s.contains("\"cancel\""))
+        {
+            self.saw_cancel = true;
+        }
+        Ok(pos)
+    }
+}
+
+impl runvil_journal::ArchiveWriter for CrashWriter {
+    fn publish_prefix(&mut self) -> runvil_journal::Result<runvil_journal::Position> {
+        self.inner.publish_prefix()
+    }
+}
+
+fn build_receive_harness(
+    source: &str,
+    session: &Session,
+    broker: &Arc<Gate>,
+    obs: Option<Arc<dyn RecordObserver>>,
+) -> Result<Harness, Error> {
+    let host = Host::builder(FindTextPrompt::new("input.md", source.to_owned())).build();
+    let prompt = host.parse("input.md")?;
+    let mut setup = session.setup(broker.clone(), broker.clone()).has_user(true);
+    if let Some(obs) = obs {
+        setup = setup.observe(obs);
+    }
+    Ok(Harness::new(host, prompt, setup))
+}
+
+#[tokio::test]
+async fn terminal_cancellation_after_same_position_stop_recovers_on_pause_or_end() -> TestResult<()>
+{
+    let source = "---\nname: input\ndescription: input\nrunvil: 0\nuses: [user]\n---\n\n\
+         ## Only\n\n```lua\nreturn tasks.receive()\n```\n";
+    let gate = Arc::new(Gate::new()?);
+
+    // Crash right after the Waiting stop note and cancel metadata commit, before `run_failed`.
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let crash_db = Arc::new(CrashAfterCancel {
+        inner: runvil_journal::SqliteJournal::memory()?,
+        armed: Arc::clone(&armed),
+    });
+    let interrupted = Journal::from_backend(crash_db);
+    let session = interrupted.start(Launch {
+        prompt: "input.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    });
+    let observer = Arc::new(StopObserver::default());
+    let run = build_receive_harness(source, &session, &gate, Some(observer.clone()))?;
+    let control = run.control();
+    let (crashed, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(run.run(), async {
+            observer.waiting.notified().await;
+            control.stop_round();
+            observer.stopped.notified().await;
+            tokio::task::yield_now().await;
+            control.cancel();
+        })
+    })
+    .await?;
+    assert!(crashed.is_err());
+    armed.store(false, Ordering::SeqCst);
+
+    let interrupted_id = session.run_id().ok_or("missing interrupted run id")?;
+    let cut = interrupted.records(interrupted_id)?.len();
+    let saved = interrupted
+        .manifest(interrupted_id)?
+        .ok_or("missing interrupted manifest")?;
+    assert_eq!(saved["cancel"]["after"], cut);
+    assert!(saved["cancel"]["checks_done"].as_u64().unwrap_or(0) > 0);
+
+    // PauseOrEnd recovers the terminal cancellation cleanly and replays again.
+    let mut parent = interrupted_id;
+    for _ in 0..2 {
+        let fork = interrupted.fork(parent, ForkPoint::PauseOrEnd, None)?;
+        let replayed = timeout(
+            Duration::from_secs(5),
+            build_receive_harness(source, &fork, &gate, None)?.run(),
+        )
+        .await??;
+        assert!(replayed.result.as_ref().is_err_and(Error::is_canceled));
+        parent = replayed.run_id;
+    }
+
+    // Live cancel before cut-position controls diverges without leaving `manifest["cancel"]`.
+    let raced_fork = interrupted.fork(interrupted_id, ForkPoint::PauseOrEnd, None)?;
+    let raced_obs = Arc::new(CancelOnLastInherited {
+        target: cut as u64,
+        control: std::sync::OnceLock::new(),
+    });
+    let raced_dyn: Arc<dyn RecordObserver> = Arc::clone(&raced_obs) as _;
+    let raced_run = build_receive_harness(source, &raced_fork, &gate, Some(raced_dyn))?;
+    let _ = raced_obs.control.set(raced_run.control());
+    assert!(raced_run.run().await.is_err());
+    let raced_id = raced_fork.run_id().ok_or("missing raced child id")?;
+    let raced_manifest = interrupted
+        .manifest(raced_id)?
+        .ok_or("missing raced manifest")?;
+    assert!(raced_manifest.get("cancel").is_none());
+
+    // Pre-publish live cancel (before `Harness::run` replays the prefix) must
+    // also fail the child without leaving `manifest["cancel"]` behind.
+    let pre_fork = interrupted.fork(interrupted_id, ForkPoint::PauseOrEnd, None)?;
+    let pre_run = build_receive_harness(source, &pre_fork, &gate, None)?;
+    pre_run.control().cancel();
+    let pre_err = pre_run
+        .run()
+        .await
+        .err()
+        .ok_or("expected pre-publish divergence")?;
+    assert_eq!(pre_err.code, runvil_types::ErrorCode::RecorderFailed);
+    let pre_id = pre_fork.run_id().ok_or("missing pre-publish child id")?;
+    let pre_manifest = interrupted
+        .manifest(pre_id)?
+        .ok_or("missing pre-publish manifest")?;
+    assert!(pre_manifest.get("cancel").is_none());
+
+    // Pre-publish live cancel at an earlier check on a completed `Canceled`
+    // parent whose trailing failure events match `old` must still diverge
+    // without publishing or writing `manifest["cancel"]`.
+    let completed_race = interrupted.fork(parent, ForkPoint::PauseOrEnd, None)?;
+    let completed_obs = Arc::new(CancelOnLastInherited {
+        target: cut as u64,
+        control: std::sync::OnceLock::new(),
+    });
+    let completed_dyn: Arc<dyn RecordObserver> = Arc::clone(&completed_obs) as _;
+    let completed_run = build_receive_harness(source, &completed_race, &gate, Some(completed_dyn))?;
+    let _ = completed_obs.control.set(completed_run.control());
+    let completed_err = completed_run
+        .run()
+        .await
+        .err()
+        .ok_or("expected completed-parent pre-publish cancel divergence")?;
+    assert_eq!(completed_err.code, runvil_types::ErrorCode::RecorderFailed);
+    let completed_id = completed_race.run_id().ok_or("missing completed_race id")?;
+    assert_eq!(
+        interrupted.run_info(completed_id)?.status,
+        runvil_harness_journal::RunStatus::Failed
+    );
+    assert!(
+        interrupted
+            .manifest(completed_id)?
+            .ok_or("missing completed_race manifest")?
+            .get("cancel")
+            .is_none()
+    );
+
+    // Post-publish live `stop_round()` before inherited terminal `Control::Cancel`
+    // must diverge rather than recording an unrecorded stop into the child.
+    let extra_stop_fork = interrupted.fork(interrupted_id, ForkPoint::PauseOrEnd, None)?;
+    let extra_stop_obs = Arc::new(StopObserver::default());
+    let extra_stop_dyn: Arc<dyn RecordObserver> = Arc::clone(&extra_stop_obs) as _;
+    let extra_stop_run =
+        build_receive_harness(source, &extra_stop_fork, &gate, Some(extra_stop_dyn))?;
+    let _ = extra_stop_obs.stop_on_stop.set(extra_stop_run.control());
+    let extra_stop_err = extra_stop_run
+        .run()
+        .await
+        .err()
+        .ok_or("expected post-publish extra stop divergence")?;
+    assert_eq!(extra_stop_err.code, runvil_types::ErrorCode::RecorderFailed);
+    let extra_stop_id = extra_stop_fork
+        .run_id()
+        .ok_or("missing extra_stop_fork id")?;
+    assert_eq!(
+        interrupted.run_info(extra_stop_id)?.status,
+        runvil_harness_journal::RunStatus::Failed
+    );
+
+    // Explicit Record(cut) excludes both the terminal stop and terminal cancellation.
+    let explicit = interrupted.fork(interrupted_id, ForkPoint::Record(cut), None)?;
+    let resumed = build_receive_harness(source, &explicit, &gate, None)?;
+    let resumed_control = resumed.control();
+    let (live, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(resumed.run(), async {
+            tokio::task::yield_now().await;
+            assert!(resumed_control.send("live".to_owned()));
+        })
+    })
+    .await?;
+    assert_eq!(live?.result, Ok("live".to_owned()));
+
+    verify_same_check_and_switch_recovery(source, &gate).await
+}
+
+async fn verify_same_check_and_switch_recovery(source: &str, gate: &Arc<Gate>) -> TestResult<()> {
+    use runvil_journal::ArchiveReader as _;
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let crash_db = Arc::new(CrashAfterCancel {
+        inner: runvil_journal::SqliteJournal::memory()?,
+        armed: Arc::clone(&armed),
+    });
+    let journal = Journal::from_backend(crash_db.clone());
+    let seed_session = journal.start(Launch {
+        prompt: "input.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    });
+    let seed_obs = Arc::new(StopObserver::default());
+    let seed_run = build_receive_harness(source, &seed_session, gate, Some(seed_obs.clone()))?;
+    let seed_control = seed_run.control();
+    let (seed_report, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(seed_run.run(), async {
+            seed_obs.waiting.notified().await;
+            assert!(seed_control.send("done".to_owned()));
+        })
+    })
+    .await?;
+    let seed_report = seed_report?;
+    let seed_cut = journal
+        .records(seed_report.run_id)?
+        .iter()
+        .position(|r| r.payload["kind"] == "inbox_waiting")
+        .ok_or("missing seed inbox_waiting")?
+        + 1;
+
+    // Same-position catalog switch + Waiting stop + cancel recovery.
+    let alt_gate = Arc::new(Gate {
+        catalog: ModelCatalog::new([ModelDescriptor::new(
+            ModelId::new("test", "alt")?,
+            "alt",
+            None,
+            ThinkingSupport::Never,
+        )])?,
+        ..Gate::default()
+    });
+    armed.store(true, Ordering::SeqCst);
+    let switch_fork = journal.fork(seed_report.run_id, ForkPoint::Record(seed_cut), None)?;
+    let switch_obs = Arc::new(StopObserver::default());
+    let switch_run =
+        build_receive_harness(source, &switch_fork, &alt_gate, Some(switch_obs.clone()))?;
+    let switch_control = switch_run.control();
+    let (crashed, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(switch_run.run(), async {
+            tokio::task::yield_now().await;
+            switch_control.stop_round();
+            switch_obs.stopped.notified().await;
+            tokio::task::yield_now().await;
+            switch_control.cancel();
+        })
+    })
+    .await?;
+    assert!(crashed.is_err());
+    armed.store(false, Ordering::SeqCst);
+
+    let crashed_id = switch_fork.run_id().ok_or("missing crashed child id")?;
+    let check_setup = journal
+        .fork(crashed_id, ForkPoint::PauseOrEnd, None)?
+        .setup(alt_gate.clone(), alt_gate.clone());
+    assert!(check_setup.controls.iter().any(|(p, c)| {
+        p.after == seed_cut as u64 && matches!(c, runvil_harness::harness::Control::Catalog(..))
+    }));
+    assert!(check_setup.controls.iter().any(|(p, c)| {
+        p.after == seed_cut as u64 && matches!(c, runvil_harness::harness::Control::Stop(0))
+    }));
+    drop(check_setup);
+
+    let mut switch_parent = crashed_id;
+    for _ in 0..2 {
+        let recovery = journal.fork(switch_parent, ForkPoint::PauseOrEnd, None)?;
+        let replayed = timeout(
+            Duration::from_secs(5),
+            build_receive_harness(source, &recovery, &alt_gate, None)?.run(),
+        )
+        .await??;
+        assert!(replayed.result.as_ref().is_err_and(Error::is_canceled));
+        switch_parent = replayed.run_id;
+    }
+
+    // Same-check Waiting stop -> next iteration BeforeStep cancel recovery.
+    armed.store(true, Ordering::SeqCst);
+    let same_fork = journal.fork(seed_report.run_id, ForkPoint::Record(seed_cut), None)?;
+    let same_obs = Arc::new(StopObserver::default());
+    let same_run = build_receive_harness(source, &same_fork, gate, Some(same_obs.clone()))?;
+    let same_control = same_run.control();
+    let _ = same_obs.cancel_on_stop.set(same_control.clone());
+    let _ = timeout(Duration::from_secs(5), async {
+        tokio::join!(same_run.run(), async {
+            tokio::task::yield_now().await;
+            same_control.stop_round();
+        })
+    })
+    .await?;
+    armed.store(false, Ordering::SeqCst);
+    let same_raw =
+        runvil_journal::RunId::try_from(same_fork.run_id().ok_or("missing same_fork id")?.get())?;
+    let stop_check = crash_db
+        .inner
+        .archive(same_raw)?
+        .notes(
+            runvil_journal::Position(seed_cut as u64)
+                ..runvil_journal::Position(seed_cut as u64 + 1),
+        )?
+        .into_iter()
+        .find_map(|note| serde_json::from_str::<serde_json::Value>(&note.body).ok())
+        .and_then(|v| v["check"].as_u64())
+        .ok_or("missing waiting stop note")?;
+    assert!(stop_check > 0);
+    let same_manifest = journal
+        .manifest(RunId::from_raw(same_raw.get()))?
+        .ok_or("missing same_fork manifest")?;
+    assert_eq!(same_manifest["cancel"]["checks_done"], stop_check);
+    assert_eq!(same_manifest["cancel"]["at"], "waiting");
+    let mut same_parent = RunId::from_raw(same_raw.get());
+    for _ in 0..2 {
+        let recovery = journal.fork(same_parent, ForkPoint::PauseOrEnd, None)?;
+        let replayed = timeout(
+            Duration::from_secs(5),
+            build_receive_harness(source, &recovery, gate, None)?.run(),
+        )
+        .await??;
+        assert!(replayed.result.as_ref().is_err_and(Error::is_canceled));
+        same_parent = replayed.run_id;
+    }
+
+    // Clearing `setup.controls` on a cancel-only fork must also fail with `RecorderFailed`.
+    armed.store(true, Ordering::SeqCst);
+    let cancel_only_fork = journal.fork(seed_report.run_id, ForkPoint::Record(seed_cut), None)?;
+    let cancel_only_run = build_receive_harness(source, &cancel_only_fork, gate, None)?;
+    let cancel_only_control = cancel_only_run.control();
+    let _ = timeout(Duration::from_secs(5), async {
+        tokio::join!(cancel_only_run.run(), async {
+            tokio::task::yield_now().await;
+            cancel_only_control.cancel();
+        })
+    })
+    .await?;
+    armed.store(false, Ordering::SeqCst);
+    let cancel_only_id = cancel_only_fork
+        .run_id()
+        .ok_or("missing cancel_only_fork id")?;
+    let stripped_fork = journal.fork(cancel_only_id, ForkPoint::PauseOrEnd, None)?;
+    let mut stripped_setup = stripped_fork
+        .setup(gate.clone(), gate.clone())
+        .has_user(true);
+    stripped_setup.controls.clear();
+    let host = Host::builder(FindTextPrompt::new("input.md", source.to_owned())).build();
+    let prompt = host.parse("input.md")?;
+    let stripped_run = Harness::new(host, prompt, stripped_setup);
+    let stripped_control = stripped_run.control();
+    let (stripped_res, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(stripped_run.run(), async {
+            tokio::task::yield_now().await;
+            let _ = stripped_control.send("unexpected".to_owned());
+        })
+    })
+    .await?;
+    assert_eq!(
+        stripped_res
+            .err()
+            .ok_or("expected stripped controls failure")?
+            .code,
+        runvil_types::ErrorCode::RecorderFailed
+    );
+    Ok(())
+}

@@ -1492,3 +1492,103 @@ async fn cancellation_at_zero_checks_precedes_the_first_step() {
     );
     resolver.assert_idle();
 }
+
+#[tokio::test]
+async fn unreached_non_stop_controls_at_done_or_waiting_report_missed_control() {
+    // Unreached `AfterStep` non-Stop control on a run that finishes in `Step::Done`.
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let after_step = ControlPoint {
+        after: 0,
+        check: 1,
+        at: StopCheck::AfterStep,
+    };
+    let done_err = with_lua(
+        resolver.setup().controls(vec![(
+            after_step,
+            Control::Catalog(ModelCatalog::empty(), ModelSelection::default()),
+        )]),
+        "",
+        "return 'done'",
+    )
+    .run()
+    .await
+    .unwrap_err();
+    assert_eq!(done_err.code, ErrorCode::RecorderFailed);
+    assert!(
+        done_err
+            .message
+            .contains("unreached or wrong-phase control"),
+        "{done_err}"
+    );
+
+    // Unreached higher-check non-Stop control at `Waiting` when `!run.is_ended()`
+    // reports `unreached or wrong-phase control` rather than `invalid history`.
+    let mut waiting_resolver = Resolver::new(Replay::Live, Lookup::Return);
+    Arc::get_mut(&mut Arc::get_mut(&mut waiting_resolver).unwrap().history)
+        .unwrap()
+        .prefix = 4;
+    let waiting_point = ControlPoint {
+        after: 4,
+        check: 5,
+        at: StopCheck::Waiting,
+    };
+    let waiting_err = inference(waiting_resolver.setup().controls(vec![(
+        waiting_point,
+        Control::Catalog(ModelCatalog::empty(), ModelSelection::default()),
+    )]))
+    .run()
+    .await
+    .unwrap_err();
+    assert_eq!(waiting_err.code, ErrorCode::RecorderFailed);
+    assert!(
+        waiting_err
+            .message
+            .contains("unreached or wrong-phase control"),
+        "{waiting_err}"
+    );
+
+    // A `Control::Fail` at `Waiting` sets `run_ended = true` and skips `await_answer`,
+    // so higher-check `BeforeStep` controls at the same position remain reachable.
+    let mut ended_resolver = Resolver::new(Replay::Live, Lookup::Return);
+    Arc::get_mut(&mut Arc::get_mut(&mut ended_resolver).unwrap().history)
+        .unwrap()
+        .prefix = 4;
+    let fail_err = Error::new(
+        ErrorCode::Unavailable,
+        "offline".to_owned(),
+        ErrorCode::Unavailable.prose(),
+    );
+    let ended_report = inference(ended_resolver.setup().controls(vec![
+        (
+            ControlPoint {
+                after: 4,
+                check: 1,
+                at: StopCheck::Waiting,
+            },
+            Control::Fail(fail_err),
+        ),
+        (
+            ControlPoint {
+                after: 4,
+                check: 2,
+                at: StopCheck::BeforeStep,
+            },
+            Control::Stop(1),
+        ),
+        (
+            ControlPoint {
+                after: 4,
+                check: 2,
+                at: StopCheck::BeforeStep,
+            },
+            Control::Cancel,
+        ),
+    ]))
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(
+        ended_report.result.as_ref().unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+}

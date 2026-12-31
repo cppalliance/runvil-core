@@ -139,7 +139,8 @@ impl Shared {
         next["sources"] = sources;
         prepare_files(setup, prefix, answers, &raw, &mut next["config"])?;
         // Keep the child's cutoffs, but never inherit the parent's terminal snapshot.
-        for key in ["agent", "requested_cutoff", "actual_cutoff", "cancel"] {
+        // Cancellation is written by `record_cancel` once replay actually reaches it.
+        for key in ["agent", "requested_cutoff", "actual_cutoff"] {
             if let Some(value) = raw.get_mut(key) {
                 next[key] = value.take();
             }
