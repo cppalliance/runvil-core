@@ -1327,3 +1327,79 @@ fn completion_error_builders_set_phrases_specifics_causes_and_facts() {
         Some(&Value::from("length"))
     );
 }
+
+#[test]
+fn error_round_trips_through_json_and_validates_spans_and_unknown_fields() {
+    use serde_json::json;
+
+    let line = NonZeroU32::new(4).expect("4 is non-zero");
+    let col = NonZeroU32::new(2).expect("2 is non-zero");
+    let mut err = Error::new(
+        ErrorCode::RateLimited,
+        "rate limited: upstream detail",
+        phrase(ErrorCode::RateLimited),
+    );
+    err.at = SourceSpan::new("prompt.md", line, col, line, NonZeroU32::new(9).expect("9"));
+    err.facts
+        .insert(ErrorFact::Reason, Value::from("provider_429"));
+    err.facts.insert(ErrorFact::HttpStatus, Value::from(429));
+
+    let wire = serde_json::to_value(&err).expect("error serializes");
+    assert_eq!(wire["code"], "rate_limited");
+    assert_eq!(wire["facts"]["http_status"], 429);
+    let restored: Error = serde_json::from_value(wire).expect("error deserializes");
+    assert_eq!(restored, err);
+
+    let minimal = Error::unavailable();
+    let minimal_wire = serde_json::to_value(&minimal).expect("minimal error serializes");
+    assert!(minimal_wire.get("at").is_none());
+    assert!(minimal_wire.get("facts").is_none());
+    assert_eq!(
+        serde_json::from_value::<Error>(minimal_wire).expect("minimal error deserializes"),
+        minimal
+    );
+
+    let inverted_span = json!({
+        "file": "a.md",
+        "start_line": 5,
+        "start_column": 1,
+        "end_line": 4,
+        "end_column": 1
+    });
+    assert!(serde_json::from_value::<SourceSpan>(inverted_span).is_err());
+
+    let extra_field = json!({
+        "code": "unavailable",
+        "message": "m",
+        "prose": "p",
+        "extra": true
+    });
+    assert!(serde_json::from_value::<Error>(extra_field).is_err());
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn error_and_vocabulary_json_schemas_generate() {
+    let err_schema = serde_json::to_value(schemars::schema_for!(Error)).expect("error schema");
+    assert_eq!(err_schema["title"], "Error");
+    assert_eq!(err_schema["additionalProperties"], false);
+    let span_schema = serde_json::to_value(schemars::schema_for!(SourceSpan)).expect("span schema");
+    assert_eq!(span_schema["title"], "SourceSpan");
+    assert_eq!(span_schema["additionalProperties"], false);
+    let model_id_schema =
+        serde_json::to_value(schemars::schema_for!(crate::ModelId)).expect("model id schema");
+    assert_eq!(model_id_schema["title"], "ModelId");
+    assert_eq!(model_id_schema["additionalProperties"], false);
+    let effort_schema =
+        serde_json::to_value(schemars::schema_for!(crate::ThinkingEffort)).expect("effort schema");
+    assert_eq!(effort_schema["type"], "string");
+    let temp_schema = serde_json::to_value(schemars::schema_for!(crate::SamplingTemperature))
+        .expect("temperature schema");
+    assert_eq!(temp_schema["type"], "number");
+    let model_schema = serde_json::to_value(schemars::schema_for!(crate::ModelDescriptor))
+        .expect("descriptor schema");
+    assert_eq!(model_schema["title"], "ModelDescriptor");
+    let sel_schema = serde_json::to_value(schemars::schema_for!(crate::ModelSelection))
+        .expect("selection schema");
+    assert_eq!(sel_schema["title"], "ModelSelection");
+}

@@ -31,10 +31,17 @@ auto runvil_host::client::BrokerPool: Freeze, RefUnwindSafe, Send, Sync, Unpin, 
 auto runvil_host::client::Client: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::Dialect: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::Endpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::GatewayBroker: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::GatewayConfig: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::GatewayErrorResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::InferCall: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::InferInput: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::InferWireEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::InferWireRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::Model: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::ModelChoice: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::ModelsListEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::ModelsListResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ProviderSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::RateLimit: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::SafeSearch: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -140,10 +147,17 @@ derives runvil_host::client::BrokerPool: Clone, Debug, Default
 derives runvil_host::client::Client: Clone, Debug
 derives runvil_host::client::Dialect: Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_host::client::Endpoint: Clone, Debug, Eq, PartialEq
+derives runvil_host::client::GatewayBroker: Clone, Debug
+derives runvil_host::client::GatewayConfig: Clone, Debug
+derives runvil_host::client::GatewayErrorResponse: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::InferCall: Debug
 derives runvil_host::client::InferInput: Debug
+derives runvil_host::client::InferWireEvent: Clone, Debug, Deserialize, PartialEq, Serialize
+derives runvil_host::client::InferWireRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::Model: Clone, Debug
 derives runvil_host::client::ModelChoice: Clone, Debug
+derives runvil_host::client::ModelsListEntry: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::ModelsListResponse: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::ProviderSpec: Clone, Debug, Eq, PartialEq
 derives runvil_host::client::RateLimit: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::client::SafeSearch: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -241,6 +255,7 @@ impl core::convert::From<core::io::error::Error> for runvil_host::daemon::Daemon
 impl core::convert::From<runvil_host::client::BaseUrl> for alloc::string::String
 impl core::convert::From<runvil_host::client::Model> for runvil_host::client::ModelChoice
 impl core::convert::From<runvil_host::vfs::VfsPath> for runvil_host::vfs::VfsPathBuf
+impl core::convert::From<runvil_types::Error> for runvil_host::client::GatewayErrorResponse
 impl core::convert::From<runvil_types::Error> for runvil_host::client::SearchFailure
 impl core::convert::From<serde_json::error::Error> for runvil_host::daemon::DaemonError
 impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl
@@ -262,6 +277,7 @@ impl core::ops::drop::Drop for runvil_host::plugins::Attachment
 impl core::ops::drop::Drop for runvil_host::plugins::RunHandle
 impl core::ops::drop::Drop for runvil_host::vfs::Access
 impl runvil_context::InferenceBroker for runvil_host::client::Broker
+impl runvil_context::InferenceBroker for runvil_host::client::GatewayBroker
 impl runvil_context::InferenceBroker for runvil_host::client::Model
 impl runvil_host::vfs::Policy for runvil_host::vfs::AllowAll
 impl runvil_host::vfs::Policy for runvil_host::vfs::ModePolicy
@@ -285,6 +301,9 @@ pub async fn runvil_host::PluginRun::pack(&mut self, pack: &str) -> core::result
 pub async fn runvil_host::PluginRun::pack_with(&mut self, pack: &str, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
 pub async fn runvil_host::client::Client::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
 pub async fn runvil_host::client::Client::fetch_route_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
+pub async fn runvil_host::client::GatewayBroker::connect(config: runvil_host::client::GatewayConfig) -> core::result::Result<Self, runvil_types::Error>
+pub async fn runvil_host::client::GatewayBroker::fetch_models(&self, provider: core::option::Option<&str>, discover: core::option::Option<bool>) -> core::result::Result<runvil_host::client::ModelsListResponse, runvil_types::Error>
+pub async fn runvil_host::client::GatewayBroker::refresh_catalog(&self) -> core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search_filtered(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest, keep: impl core::ops::function::FnMut(&runvil_host::client::SearchResult) -> bool) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::daemon::DaemonLock::acquire(dir: &std::path::Path) -> core::result::Result<Self, runvil_host::daemon::DaemonError>
@@ -298,6 +317,7 @@ pub async fn runvil_host::daemon::wait_for_daemon_ready(dir: &std::path::Path, p
 pub async fn runvil_host::mcp_registry::RegistryClient::search(&self, query: &str, cursor: core::option::Option<&str>) -> core::result::Result<runvil_host::mcp_registry::SearchPage, runvil_host::mcp_registry::RegistryError>
 pub async fn runvil_host::plugins::await_ready(pack: &alloc::sync::Arc<dyn runvil_host::plugin::Pack>) -> core::result::Result<(), runvil_types::Error>
 pub const fn runvil_host::client::Dialect::as_str(self) -> &'static str
+pub const fn runvil_host::client::InferWireEvent::event_name(&self) -> &'static str
 pub const fn runvil_host::client::RateLimit::interval(self) -> core::time::Duration
 pub const fn runvil_host::client::SafeSearch::as_str(self) -> &'static str
 pub const fn runvil_host::client::SearchFreshness::as_str(self) -> &'static str
@@ -312,6 +332,8 @@ pub const fn runvil_host::mcp_registry::RegistryError::is_retryable(&self) -> bo
 pub const fn runvil_host::vfs::Access::id(&self) -> runvil_host::vfs::ExecId
 pub const fn runvil_host::vfs::Op::is_read_only(self) -> bool
 pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
+pub const runvil_host::client::ROUTE_INFER: &str
+pub const runvil_host::client::ROUTE_MODELS: &str
 pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
 pub const runvil_host::daemon::DEFAULT_IDLE_TIMEOUT_SECS: u64
 pub const runvil_host::daemon::DEFAULT_PORT: u16
@@ -319,6 +341,7 @@ pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
 pub const runvil_host::keys::VALID_ROLES: [&str; 5]
 pub enum runvil_host::client::Dialect
 pub enum runvil_host::client::InferInput<'a>
+pub enum runvil_host::client::InferWireEvent
 pub enum runvil_host::client::ModelChoice
 pub enum runvil_host::client::SafeSearch
 pub enum runvil_host::client::SearchFailure
@@ -401,6 +424,7 @@ pub fn runvil_host::client::BrokerConfig::with_model_info(self, info: runvil_typ
 pub fn runvil_host::client::BrokerConfig::with_request_limits(self, receive_timeout: core::time::Duration, max_bytes: core::num::nonzero::NonZeroU64) -> Self
 pub fn runvil_host::client::BrokerConfig::with_role(self, role: runvil_types::ModelRole, choice: impl core::convert::Into<runvil_host::client::ModelChoice>) -> Self
 pub fn runvil_host::client::BrokerPool::client(&self, endpoint: runvil_host::client::Endpoint) -> core::result::Result<runvil_host::client::Client, runvil_types::Error>
+pub fn runvil_host::client::BrokerPool::gateway(&self, config: runvil_host::client::GatewayConfig) -> core::result::Result<runvil_host::client::GatewayBroker, runvil_types::Error>
 pub fn runvil_host::client::BrokerPool::prepare(&self, config: runvil_host::client::BrokerConfig, current: core::option::Option<&alloc::sync::Arc<runvil_host::client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_host::client::Broker>, runvil_types::Error>
 pub fn runvil_host::client::Client::dialect(&self) -> runvil_host::client::Dialect
 pub fn runvil_host::client::Client::endpoint(&self) -> &runvil_host::client::Endpoint
@@ -426,9 +450,26 @@ pub fn runvil_host::client::Endpoint::new(id: impl core::convert::Into<alloc::st
 pub fn runvil_host::client::Endpoint::provider(&self) -> &alloc::sync::Arc<runvil_host::client::ProviderSpec>
 pub fn runvil_host::client::Endpoint::responses_sibling(&self) -> core::option::Option<Self>
 pub fn runvil_host::client::Endpoint::validate_model_info(&self, info: &runvil_types::ModelDescriptor) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::client::GatewayBroker::base_url(&self) -> &runvil_host::client::BaseUrl
+pub fn runvil_host::client::GatewayBroker::new(config: runvil_host::client::GatewayConfig) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::GatewayConfig::base_url(&self) -> &runvil_host::client::BaseUrl
+pub fn runvil_host::client::GatewayConfig::build(self) -> core::result::Result<runvil_host::client::GatewayBroker, runvil_types::Error>
+pub fn runvil_host::client::GatewayConfig::from_url(url: &str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::GatewayConfig::has_token(&self) -> bool
+pub fn runvil_host::client::GatewayConfig::max_response_bytes(&self) -> u64
+pub fn runvil_host::client::GatewayConfig::new(base_url: runvil_host::client::BaseUrl) -> Self
+pub fn runvil_host::client::GatewayConfig::receive_timeout(&self) -> core::time::Duration
+pub fn runvil_host::client::GatewayConfig::with_catalog(self, catalog: runvil_types::ModelCatalog) -> Self
+pub fn runvil_host::client::GatewayConfig::with_model_selection(self, selection: runvil_types::ModelSelection) -> Self
+pub fn runvil_host::client::GatewayConfig::with_optional_token(self, token: core::option::Option<runvil_types::SecretString>) -> Self
+pub fn runvil_host::client::GatewayConfig::with_request_limits(self, receive_timeout: core::time::Duration, max_response_bytes: core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_host::client::GatewayConfig::with_token(self, token: runvil_types::SecretString) -> Self
+pub fn runvil_host::client::GatewayErrorResponse::into_error(self) -> runvil_types::Error
+pub fn runvil_host::client::GatewayErrorResponse::new(error: runvil_types::Error) -> Self
 pub fn runvil_host::client::InferCall::on_event(self, sink: runvil_types::StreamEventSink) -> Self
 pub fn runvil_host::client::InferCall::options(self, options: runvil_types::InferenceOptions) -> Self
 pub fn runvil_host::client::InferCall::tools(self, tools: &'a [runvil_types::ToolOffer]) -> Self
+pub fn runvil_host::client::InferWireRequest::new(request: runvil_context::InferenceRequest, stream: bool) -> Self
 pub fn runvil_host::client::Model::dialect(&self) -> runvil_host::client::Dialect
 pub fn runvil_host::client::Model::endpoint(&self) -> &runvil_host::client::Endpoint
 pub fn runvil_host::client::Model::from_endpoint(endpoint: runvil_host::client::Endpoint, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
@@ -445,6 +486,13 @@ pub fn runvil_host::client::Model::with_endpoint(provider: impl core::convert::I
 pub fn runvil_host::client::Model::with_max_output(self, max_output: core::num::nonzero::NonZeroU32) -> Self
 pub fn runvil_host::client::Model::with_model_info(self, info: runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_host::client::Model::with_request_limits(self, receive_timeout: core::time::Duration, max_response_bytes: core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_host::client::ModelsListEntry::from_descriptor(descriptor: runvil_types::ModelDescriptor) -> Self
+pub fn runvil_host::client::ModelsListResponse::from_catalog(catalog: &runvil_types::ModelCatalog) -> Self
+pub fn runvil_host::client::ModelsListResponse::into_catalog(self) -> core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>
+pub fn runvil_host::client::ModelsListResponse::into_parts(self) -> core::result::Result<(runvil_types::ModelCatalog, runvil_types::ModelSelection), runvil_types::Error>
+pub fn runvil_host::client::ModelsListResponse::to_catalog(&self) -> core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>
+pub fn runvil_host::client::ModelsListResponse::validate(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::client::ModelsListResponse::with_selection(self, selection: runvil_types::ModelSelection) -> Self
 pub fn runvil_host::client::RateLimit::every(interval: core::time::Duration) -> core::result::Result<runvil_host::client::RateLimit, runvil_types::Error>
 pub fn runvil_host::client::RateLimit::per_second(rps: f64) -> core::result::Result<runvil_host::client::RateLimit, runvil_types::Error>
 pub fn runvil_host::client::SearchRequest::from_args(args: serde_json::value::Value) -> core::result::Result<runvil_host::client::SearchRequest, runvil_types::Error>
@@ -462,6 +510,8 @@ pub fn runvil_host::client::WebSearchResource::with_base_url(self, base_url: &st
 pub fn runvil_host::client::WebSearchResource::with_max_rps(self, rps: f64) -> core::result::Result<runvil_host::client::WebSearchResource, runvil_types::Error>
 pub fn runvil_host::client::canonicalize_web_url(raw: &str) -> core::option::Option<alloc::string::String>
 pub fn runvil_host::client::clean_web_url(url: &mut url::Url)
+pub fn runvil_host::client::decode_sse_event(raw_frame: &[u8]) -> core::result::Result<core::option::Option<runvil_host::client::InferWireEvent>, runvil_types::Error>
+pub fn runvil_host::client::encode_sse_event(frame: &runvil_host::client::InferWireEvent) -> core::result::Result<alloc::string::String, runvil_types::Error>
 pub fn runvil_host::client::provider_by_name(name: &str) -> core::option::Option<alloc::sync::Arc<runvil_host::client::ProviderSpec>>
 pub fn runvil_host::client::resolve_model_slug(slug: &str) -> core::option::Option<(alloc::sync::Arc<runvil_host::client::ProviderSpec>, &str)>
 pub fn runvil_host::daemon::DaemonConfig::effective_port(&self) -> u16
@@ -711,6 +761,7 @@ pub runvil_host::client::Dialect::Anthropic
 pub runvil_host::client::Dialect::Gemini
 pub runvil_host::client::Dialect::OpenAi
 pub runvil_host::client::Dialect::OpenAiResponses
+pub runvil_host::client::GatewayErrorResponse::error: runvil_types::Error
 pub runvil_host::client::InferInput::Messages(..)
 pub runvil_host::client::InferInput::Messages::0: &'a [runvil_context::SharedItem]
 pub runvil_host::client::InferInput::OwnedMessages(..)
@@ -719,10 +770,25 @@ pub runvil_host::client::InferInput::OwnedText(..)
 pub runvil_host::client::InferInput::OwnedText::0: alloc::string::String
 pub runvil_host::client::InferInput::Text(..)
 pub runvil_host::client::InferInput::Text::0: &'a str
+pub runvil_host::client::InferWireEvent::Error(..)
+pub runvil_host::client::InferWireEvent::Error::0: runvil_types::Error
+pub runvil_host::client::InferWireEvent::Event(..)
+pub runvil_host::client::InferWireEvent::Event::0: runvil_types::StreamEvent
+pub runvil_host::client::InferWireEvent::Response(..)
+pub runvil_host::client::InferWireEvent::Response::0: alloc::boxed::Box<runvil_context::InferenceResponse>
+pub runvil_host::client::InferWireRequest::request: runvil_context::InferenceRequest
+pub runvil_host::client::InferWireRequest::stream: bool
 pub runvil_host::client::ModelChoice::Model(..)
 pub runvil_host::client::ModelChoice::Model::0: runvil_host::client::Model
 pub runvil_host::client::ModelChoice::Selector(..)
 pub runvil_host::client::ModelChoice::Selector::0: alloc::string::String
+pub runvil_host::client::ModelsListEntry::id: alloc::string::String
+pub runvil_host::client::ModelsListEntry::object: alloc::string::String
+pub runvil_host::client::ModelsListEntry::owned_by: core::option::Option<alloc::string::String>
+pub runvil_host::client::ModelsListEntry::runvil: runvil_types::ModelDescriptor
+pub runvil_host::client::ModelsListResponse::data: alloc::vec::Vec<runvil_host::client::ModelsListEntry>
+pub runvil_host::client::ModelsListResponse::object: alloc::string::String
+pub runvil_host::client::ModelsListResponse::selection: core::option::Option<runvil_types::ModelSelection>
 pub runvil_host::client::ProviderSpec::base_url: runvil_host::client::BaseUrl
 pub runvil_host::client::ProviderSpec::dialect: runvil_host::client::Dialect
 pub runvil_host::client::ProviderSpec::display_name: alloc::string::String
@@ -1158,8 +1224,14 @@ pub struct runvil_host::client::BrokerConfig { /* private fields */ }
 pub struct runvil_host::client::BrokerPool { /* private fields */ }
 pub struct runvil_host::client::Client { /* private fields */ }
 pub struct runvil_host::client::Endpoint { /* private fields */ }
+pub struct runvil_host::client::GatewayBroker { /* private fields */ }
+pub struct runvil_host::client::GatewayConfig { /* private fields */ }
+pub struct runvil_host::client::GatewayErrorResponse { .. }
 pub struct runvil_host::client::InferCall<'a> { /* private fields */ }
+pub struct runvil_host::client::InferWireRequest { .. }
 pub struct runvil_host::client::Model { /* private fields */ }
+pub struct runvil_host::client::ModelsListEntry { .. }
+pub struct runvil_host::client::ModelsListResponse { .. }
 pub struct runvil_host::client::ProviderSpec { .. }
 pub struct runvil_host::client::RateLimit { /* private fields */ }
 pub struct runvil_host::client::SearchRequest { .. }

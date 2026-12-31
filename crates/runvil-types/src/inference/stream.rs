@@ -20,6 +20,7 @@ pub type StreamEventSink = Arc<dyn Fn(StreamEvent) + Send + Sync>;
 /// [`StreamEvent::BlockDelta`]. Keep reasoning separate from the visible
 /// answer. The broker sends tool arguments in separate events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StreamDelta {
     /// A fragment of the visible answer.
@@ -35,6 +36,7 @@ pub enum StreamDelta {
 /// first block of the second message. Use both indexes to put each incoming
 /// fragment in the right place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StreamBlockPosition {
     /// Output message index.
@@ -50,6 +52,7 @@ pub struct StreamBlockPosition {
 /// a preview. The completed response determines which calls are ready for
 /// authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StreamBlockKind {
     /// Visible text.
@@ -77,6 +80,7 @@ pub enum StreamBlockKind {
 /// amount to add. Always use the finished response for the answer and for
 /// decisions about running tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StreamEvent {
     /// The provider started an output message.

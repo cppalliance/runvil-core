@@ -28,6 +28,22 @@ const TEMPERATURE_MAX: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SamplingTemperature(f64);
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for SamplingTemperature {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("SamplingTemperature")
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 2.0,
+            "description": "Finite sampling temperature within [0.0, 2.0]."
+        })
+    }
+}
+
 impl Eq for SamplingTemperature {}
 
 impl<'de> Deserialize<'de> for SamplingTemperature {
@@ -90,6 +106,7 @@ fn make_invalid_temperature_error(reason: &'static str, message: String) -> Erro
 /// requires. Pass `true` for a request that offers tools or continues a tool
 /// exchange.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InferenceOptions {
     /// Sampling temperature.

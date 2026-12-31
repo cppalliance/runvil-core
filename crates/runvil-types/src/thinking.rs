@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// that switch is a separate setting. If support is unknown, leave reasoning
 /// settings unspecified: Runvil rejects an explicit choice, even off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingSupport {
     /// The backend always runs with thinking off.
@@ -30,6 +31,7 @@ pub enum ThinkingSupport {
 /// An explicit budget takes precedence over this rule. Explicit adaptive mode
 /// lets the model choose its budget instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingActivation {
     /// Use the switch, preferring adaptive mode where available.
@@ -50,6 +52,7 @@ pub enum ThinkingActivation {
 /// you omit this choice, an effort level or token budget requests reasoning.
 /// Omit all three to use the server default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ThinkingRequest {
     /// Request reasoning using the model's configured budget.
@@ -121,6 +124,21 @@ impl Serialize for ThinkingEffort {
 impl<'de> Deserialize<'de> for ThinkingEffort {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ThinkingEffort {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("ThinkingEffort")
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "minLength": 1,
+            "description": "Ordered reasoning effort level: \"lowest\", \"highest\", or an exact active level name."
+        })
     }
 }
 

@@ -9,8 +9,12 @@ publish = false
 
 [dependencies]
 runvil-types.workspace = true
+schemars = { workspace = true, optional = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+
+[features]
+schema = ["dep:schemars", "runvil-types/schema"]
 
 [lints]
 workspace = true

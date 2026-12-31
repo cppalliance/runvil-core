@@ -73,6 +73,33 @@ impl<'de> Deserialize<'de> for SharedItem {
     }
 }
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for SharedItem {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("SharedItem")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        #[derive(schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[expect(
+            dead_code,
+            reason = "fields exist solely to generate the matching JSON Schema"
+        )]
+        struct SharedItemWire {
+            /// Who speaks.
+            role: MessageRole,
+            /// Content in original order.
+            blocks: Vec<MessageBlock>,
+            /// Replay data for the whole item, such as an item identity.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            replay: Option<ProviderReplayData>,
+        }
+
+        SharedItemWire::json_schema(generator)
+    }
+}
+
 impl SharedItem {
     /// Groups ordered blocks under a role. A request or response checks
     /// the role and block combination before accepting the item.

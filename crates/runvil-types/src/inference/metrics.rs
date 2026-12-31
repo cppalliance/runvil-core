@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 /// separately. Compare the two to investigate delays. A missing section means
 /// its source did not report it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InferenceMetrics {
     /// Token accounting, when the backend reported usage.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +76,7 @@ impl InferenceMetrics {
 /// tokens and reasoning tokens are optional details of those counts. Adding the
 /// details to the total would count them twice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TokenUsage {
     /// Tokens in the prompt.
     pub prompt_tokens: u32,
@@ -126,6 +128,7 @@ impl TokenUsage {
 /// the answer. The server reports durations in milliseconds and rates in tokens
 /// per second. Draft counters show how many proposed tokens the model accepted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LlamaCppMetrics {
     /// Prompt tokens processed.
     pub prompt_n: u32,
@@ -193,6 +196,7 @@ impl LlamaCppMetrics {
 /// is in tokens per second. Each measurement is optional. The client measures
 /// its own wait separately.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct VllmMetrics {
     /// Milliseconds from request start to the first generated token.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -261,6 +265,7 @@ impl VllmMetrics {
 /// and the average gap between fragments. A fragment may contain several
 /// tokens, so these times can differ from the server's token timings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ClientTimings {
     /// Milliseconds from sending the request to the first streamed fragment.
     #[serde(skip_serializing_if = "Option::is_none")]

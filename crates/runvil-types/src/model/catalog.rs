@@ -27,6 +27,30 @@ pub struct ModelId {
     name: String,
 }
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ModelId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("ModelId")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        #[derive(schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[expect(
+            dead_code,
+            reason = "fields exist solely to generate the matching JSON Schema"
+        )]
+        struct ModelIdWire {
+            /// Server namespace.
+            server: String,
+            /// Model name on that server.
+            name: String,
+        }
+
+        ModelIdWire::json_schema(generator)
+    }
+}
+
 impl<'de> Deserialize<'de> for ModelId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -103,6 +127,7 @@ impl ModelId {
 /// `Independent`, the window limits only input and output has its own limit.
 /// [`ModelControls::max_input`] can further restrict input in either layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ContextWindowLayout {
     /// Input and generation share a window. The conservative default.
@@ -121,6 +146,7 @@ pub enum ContextWindowLayout {
 /// off by default. `Unknown` lets the request proceed, but the server may
 /// still reject it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelControlSupport {
     /// Keep ordinary calls working when discovery omits this fact.
@@ -141,6 +167,7 @@ pub enum ModelControlSupport {
 /// describes what happens when the caller omits it. For example, a model may
 /// let you turn reasoning on but normally run with it off.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag records a separate verified deployment capability"
@@ -185,6 +212,7 @@ pub struct ModelControls {
 /// example, a transcription model turns speech into text, while a speech model
 /// turns text into audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ModelWorkload {
     /// Chat completions (`POST /v1/chat/completions`).
@@ -242,6 +270,7 @@ impl fmt::Display for ModelWorkload {
 /// settings it accepts before choosing it. An optional field set to `None`
 /// means the catalog did not supply that fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelDescriptor {
     /// The model's stable identity.

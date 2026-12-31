@@ -377,3 +377,137 @@ fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Res
     refused(bound.resolve_for(&live), "requirement_conflict");
     Ok(())
 }
+
+#[test]
+fn inference_request_round_trips_losslessly_and_validates_wire_input() -> Result<(), Error> {
+    let info = profile();
+    let tool = ToolOffer {
+        name: "read_file".into(),
+        description: "Read a file.".into(),
+        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+    };
+    let signed_thinking = MessageBlock::new(BlockContent::Reasoning {
+        text: Some(String::new()),
+    })
+    .with_replay(runvil_types::ProviderReplayData {
+        provider: "anthropic".into(),
+        format: "thinking.v1".into(),
+        payload: json!({"signature": "sig-A"}),
+    });
+    let call = ToolCall::from_parts("toolu_7", "read_file", json!({"path": "VERSION"}))?;
+    let assistant = SharedItem::new(
+        MessageRole::Assistant,
+        vec![
+            signed_thinking,
+            MessageBlock::text("I'll check VERSION."),
+            MessageBlock::tool_call(call.clone()),
+        ],
+    );
+    let history = vec![
+        SharedItem::user("Which version do we ship?"),
+        assistant,
+        SharedItem::tool_reply(ToolReply::text(&call, "1.4.0")),
+    ];
+    let resolved = InferenceRequest::new(
+        info.id().clone(),
+        history,
+        vec![tool],
+        InferenceOptions::default().with_effort(ThinkingEffort::Highest),
+    )?
+    .resolve_for(&info)?;
+
+    let wire = serde_json::to_value(&resolved).expect("request serializes");
+    assert_eq!(
+        wire["options"],
+        json!({"thinking": {"type": "enabled"}, "effort": "max", "max_tokens": 4096})
+    );
+    assert!(wire.get("frozen").is_none());
+
+    let decoded: InferenceRequest = serde_json::from_value(wire).expect("request deserializes");
+    assert_eq!(decoded.model(), resolved.model());
+    assert_eq!(decoded.messages(), resolved.messages());
+    assert_eq!(decoded.tools(), resolved.tools());
+    assert_eq!(decoded.options(), resolved.options());
+    assert_eq!(decoded.requested_options(), resolved.options());
+
+    // Plain prompt omits empty tools and default options on the wire and round-trips identically.
+    let plain = InferenceRequest::prompt(test_id("m"), "hello");
+    let plain_wire = serde_json::to_value(&plain).expect("plain serializes");
+    assert!(plain_wire.get("tools").is_none());
+    assert!(plain_wire.get("options").is_none());
+    let plain_back: InferenceRequest =
+        serde_json::from_value(plain_wire).expect("plain deserializes");
+    assert_eq!(plain_back, plain);
+
+    // Invalid wire payloads are rejected on deserialize.
+    let bad_payloads = [
+        // Unknown top-level field
+        json!({
+            "model": {"server": "test", "name": "m"},
+            "messages": [{"role": "user", "blocks": [{"type": "text", "text": "hi"}]}],
+            "extra": 1
+        }),
+        // Unpaired client tool call without a reply
+        json!({
+            "model": {"server": "test", "name": "m"},
+            "messages": [{
+                "role": "assistant",
+                "blocks": [{
+                    "type": "tool_call",
+                    "id": "call_1",
+                    "name": "read_file",
+                    "arguments": {},
+                    "executor": "client"
+                }]
+            }]
+        }),
+        // Invalid tool schema (non-object)
+        json!({
+            "model": {"server": "test", "name": "m"},
+            "messages": [{"role": "user", "blocks": [{"type": "text", "text": "hi"}]}],
+            "tools": [{"name": "read_file", "input_schema": "not-an-object"}]
+        }),
+        // Duplicate tool names
+        json!({
+            "model": {"server": "test", "name": "m"},
+            "messages": [{"role": "user", "blocks": [{"type": "text", "text": "hi"}]}],
+            "tools": [
+                {"name": "dup", "input_schema": {"type": "object"}},
+                {"name": "dup", "input_schema": {"type": "object"}}
+            ]
+        }),
+    ];
+    for bad in bad_payloads {
+        assert!(
+            serde_json::from_value::<InferenceRequest>(bad.clone()).is_err(),
+            "expected invalid request wire payload to fail: {bad}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn request_and_response_json_schemas_generate() {
+    let item_schema = serde_json::to_value(schemars::schema_for!(SharedItem)).expect("item schema");
+    assert_eq!(item_schema["title"], "SharedItem");
+    assert_eq!(item_schema["additionalProperties"], false);
+
+    let req_schema =
+        serde_json::to_value(schemars::schema_for!(InferenceRequest)).expect("request schema");
+    assert_eq!(req_schema["title"], "InferenceRequest");
+    assert_eq!(req_schema["additionalProperties"], false);
+    assert!(req_schema["properties"]["model"].is_object());
+    assert!(req_schema["properties"]["messages"].is_object());
+    assert!(req_schema["properties"]["tools"].is_object());
+    assert!(req_schema["properties"]["options"].is_object());
+
+    let resp_schema =
+        serde_json::to_value(schemars::schema_for!(InferenceResponse)).expect("response schema");
+    assert_eq!(resp_schema["title"], "InferenceResponse");
+    assert_eq!(resp_schema["additionalProperties"], false);
+    assert!(resp_schema["properties"]["model"].is_object());
+    assert!(resp_schema["properties"]["output"].is_object());
+    assert!(resp_schema["properties"]["stop_reason"].is_object());
+    assert!(resp_schema["properties"]["usage"].is_object());
+}

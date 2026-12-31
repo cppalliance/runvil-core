@@ -121,6 +121,16 @@ impl BrokerPool {
         )
     }
 
+    /// Creates a [`GatewayBroker`](crate::GatewayBroker) sharing this pool's
+    /// HTTP client connections.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if HTTP client initialization fails.
+    pub fn gateway(&self, config: crate::GatewayConfig) -> Result<crate::GatewayBroker, Error> {
+        let http = self.http_client()?;
+        Ok(crate::GatewayBroker::from_http(config, http))
+    }
+
     pub(crate) fn route_client(
         &self,
         endpoint: Endpoint,

@@ -168,3 +168,14 @@ impl<'a> IntoIterator for &'a Projection {
         self.messages()
     }
 }
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for Projection {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("Projection")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <Vec<SharedItem> as schemars::JsonSchema>::json_schema(generator)
+    }
+}

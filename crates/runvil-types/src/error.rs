@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
 
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 #[cfg(test)]
@@ -106,7 +107,9 @@ const CREDENTIALS_PHRASE: &str = "the model backend did not accept the credentia
 /// diagnosis and `prose` when answering a model. Keep raw provider errors out
 /// of `prose`. Check `at` for the source location and `facts` for details such
 /// as a rejected name or token limit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Error {
     /// Which failure this is.
     pub code: ErrorCode,
@@ -116,8 +119,10 @@ pub struct Error {
     /// it can never work.
     pub prose: String,
     /// Where it happened, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<SourceSpan>,
     /// The values the failure names, such as a path or a task id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: BTreeMap<ErrorFact, Value>,
 }
 
@@ -400,7 +405,7 @@ impl std::error::Error for Error {}
 /// separate accent counts as two columns even when displayed as one letter.
 /// Include the start position and stop just before the end. A range with
 /// equal endpoints is empty.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SourceSpan {
     /// The file. Its extension tells its kind, such as `.md` for a prompt or
     /// `.rs` for Rust.
@@ -413,6 +418,61 @@ pub struct SourceSpan {
     pub end_line: NonZeroU32,
     /// The column of the end position, which the range excludes.
     pub end_column: NonZeroU32,
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for SourceSpan {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("SourceSpan")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        #[derive(schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[expect(
+            dead_code,
+            reason = "fields exist solely to generate the matching JSON Schema"
+        )]
+        struct SourceSpanWire {
+            /// The file. Its extension tells its kind, such as `.md` for a prompt or
+            /// `.rs` for Rust.
+            file: String,
+            /// The line the range starts on.
+            start_line: NonZeroU32,
+            /// The column the range starts at.
+            start_column: NonZeroU32,
+            /// The line of the end position.
+            end_line: NonZeroU32,
+            /// The column of the end position, which the range excludes.
+            end_column: NonZeroU32,
+        }
+
+        SourceSpanWire::json_schema(generator)
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceSpan {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            file: String,
+            start_line: NonZeroU32,
+            start_column: NonZeroU32,
+            end_line: NonZeroU32,
+            end_column: NonZeroU32,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        SourceSpan::new(
+            wire.file,
+            wire.start_line,
+            wire.start_column,
+            wire.end_line,
+            wire.end_column,
+        )
+        .ok_or_else(|| de::Error::custom("source span end position precedes start position"))
+    }
 }
 
 impl SourceSpan {
@@ -913,7 +973,9 @@ fn first_count_before_tokens(text: &str) -> Option<u32> {
 /// the prompt token count if the server reported it. `ErrorFact::Limit`
 /// identifies the window size. Use the keys to read those values without
 /// parsing the message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorFact {
     /// A file or store path, or a glob pattern, as a string.
     Path,
@@ -963,11 +1025,13 @@ macro_rules! define_error_codes {
         /// number that is never reused. The hundreds digit identifies the
         /// family: parsing, Lua, tasks, models, tools, storage, runs, or
         /// callers, in that order from 1 to 8.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
         #[repr(u16)]
         pub enum ErrorCode {
             $(
                 $(#[$meta])*
+                #[serde(rename = $tag)]
                 $variant = $num,
             )+
         }

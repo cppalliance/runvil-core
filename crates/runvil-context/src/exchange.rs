@@ -258,6 +258,78 @@ impl InferenceRequest {
     }
 }
 
+fn is_default_options(options: &InferenceOptions) -> bool {
+    *options == InferenceOptions::default()
+}
+
+impl Serialize for InferenceRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            model: &'a ModelId,
+            messages: &'a [SharedItem],
+            #[serde(skip_serializing_if = "<[ToolOffer]>::is_empty")]
+            tools: &'a [ToolOffer],
+            #[serde(skip_serializing_if = "is_default_options")]
+            options: &'a InferenceOptions,
+        }
+        Wire {
+            model: self.model(),
+            messages: self.messages(),
+            tools: self.tools(),
+            options: self.options(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InferenceRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            model: ModelId,
+            messages: Vec<SharedItem>,
+            #[serde(default)]
+            tools: Vec<ToolOffer>,
+            #[serde(default)]
+            options: InferenceOptions,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Self::new(wire.model, wire.messages, wire.tools, wire.options).map_err(de::Error::custom)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for InferenceRequest {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("InferenceRequest")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        #[derive(schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[expect(
+            dead_code,
+            reason = "fields exist solely to generate the matching JSON Schema"
+        )]
+        struct InferenceRequestWire {
+            /// Target model identity (`server` and `name`).
+            model: ModelId,
+            /// Ordered conversation history to send.
+            messages: Vec<SharedItem>,
+            /// Advertised tools in caller order.
+            #[serde(default)]
+            tools: Vec<ToolOffer>,
+            /// Effective sampling, output and reasoning settings.
+            #[serde(default)]
+            options: InferenceOptions,
+        }
+
+        InferenceRequestWire::json_schema(generator)
+    }
+}
+
 /// Validates tool schemas and rejects duplicate wire names.
 ///
 /// # Errors
@@ -391,6 +463,35 @@ impl<'de> Deserialize<'de> for InferenceResponse {
             .usage
             .map(|usage| InferenceMetrics::new().with_usage(Some(usage)));
         Ok(reply)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for InferenceResponse {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("InferenceResponse")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        #[derive(schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[expect(
+            dead_code,
+            reason = "fields exist solely to generate the matching JSON Schema"
+        )]
+        struct InferenceResponseWire {
+            /// Model label for this completed turn.
+            model: String,
+            /// Ordered assistant output items including provider replay data.
+            output: Vec<SharedItem>,
+            /// Why this turn ended.
+            stop_reason: InferenceStopReason,
+            /// Token usage reported by the provider, when present.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            usage: Option<TokenUsage>,
+        }
+
+        InferenceResponseWire::json_schema(generator)
     }
 }
 

@@ -25,9 +25,14 @@ serde.workspace = true
 serde_json.workspace = true
 # Identify shared provider quotas without retaining the credential in the pool.
 sha2.workspace = true
+# Optional JSON Schema generation for gateway wire types.
+schemars = { workspace = true, optional = true }
 # `time` for the per-receive timeout. Non-test code spawns no task.
 tokio.workspace = true
 url.workspace = true
+
+[features]
+schema = ["dep:schemars", "runvil-types/schema", "runvil-context/schema"]
 
 [dev-dependencies]
 # Loopback servers for provider and web search requests.

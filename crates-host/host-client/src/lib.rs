@@ -11,7 +11,9 @@
 //! For a configured set of models, build a [`Broker`] with [`Broker::builder`]
 //! using strings, configured [`Model`] handles, or both. Retrieve an exact
 //! handle back with [`Broker::model`]. [`BrokerPool`] shares HTTP connections
-//! and quota state across clients and brokers. Use
+//! and quota state across clients and brokers. To route turns through a local
+//! `runvil serve` daemon or remote Runvil Gateway over `POST /runvil/v1/infer`
+//! and `GET /v1/models`, build a [`GatewayBroker`] from [`GatewayConfig`]. Use
 //! [`runvil_context::OfflineBroker`] when model access is disabled.
 //!
 //! ```text
@@ -73,6 +75,7 @@
 
 mod broker;
 mod direct;
+mod gateway;
 mod pacer;
 mod pool;
 mod retry;
@@ -86,6 +89,11 @@ pub use host_providers::{
 
 pub use crate::broker::{Broker, BrokerConfig, ModelChoice};
 pub use crate::direct::{Client, InferCall, InferInput, Model};
+pub use crate::gateway::{
+    GatewayBroker, GatewayConfig, GatewayErrorResponse, InferWireEvent, InferWireRequest,
+    ModelsListEntry, ModelsListResponse, ROUTE_INFER, ROUTE_MODELS, decode_sse_event,
+    encode_sse_event,
+};
 pub use crate::pool::BrokerPool;
 pub use crate::search::{
     DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFailure, SearchFreshness, SearchRequest,

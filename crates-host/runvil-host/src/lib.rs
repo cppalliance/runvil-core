@@ -82,17 +82,26 @@ pub mod vfs {
 }
 
 pub mod client {
-    //! Provider endpoints, direct model handles, multi-model brokers, and Brave web search.
+    //! Provider endpoints, direct model handles, multi-model brokers, gateway inference clients, and Brave web search.
 
     pub use host_client::Broker;
     pub use host_client::BrokerConfig;
     pub use host_client::BrokerPool;
     pub use host_client::Client;
     pub use host_client::DEFAULT_BRAVE_BASE_URL;
+    pub use host_client::GatewayBroker;
+    pub use host_client::GatewayConfig;
+    pub use host_client::GatewayErrorResponse;
     pub use host_client::InferCall;
     pub use host_client::InferInput;
+    pub use host_client::InferWireEvent;
+    pub use host_client::InferWireRequest;
     pub use host_client::Model;
     pub use host_client::ModelChoice;
+    pub use host_client::ModelsListEntry;
+    pub use host_client::ModelsListResponse;
+    pub use host_client::ROUTE_INFER;
+    pub use host_client::ROUTE_MODELS;
     pub use host_client::RateLimit;
     pub use host_client::SafeSearch;
     pub use host_client::SearchFailure;
@@ -105,6 +114,8 @@ pub mod client {
     pub use host_client::WebSearchResource;
     pub use host_client::canonicalize_web_url;
     pub use host_client::clean_web_url;
+    pub use host_client::decode_sse_event;
+    pub use host_client::encode_sse_event;
     pub use host_providers::ALL_PROVIDERS;
     pub use host_providers::BaseUrl;
     pub use host_providers::Dialect;

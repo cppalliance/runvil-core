@@ -13,6 +13,7 @@ use crate::ModelId;
 /// uses the `default` model. [`Self::ALL`] lists all five roles in a fixed
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelRole {
     /// The model every other role falls back to.
@@ -56,11 +57,15 @@ impl ModelRole {
 /// default from the `default` role first, then `selected_model`, then the first
 /// catalog entry. An explicit choice must exist in the catalog. Other roles use
 /// that default unless you supply their own IDs.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
 pub struct ModelSelection {
     /// The model to use when `role_models` omits the default role.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_model: Option<ModelId>,
     /// An exact model identity for each role the broker binds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub role_models: BTreeMap<ModelRole, ModelId>,
 }
 

@@ -9,6 +9,7 @@ use serde_json::Value;
 /// one. Only those endings establish that the whole batch is complete.
 /// A token limit, content filter, or unknown ending can interrupt a call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InferenceStopReason {
     /// The model stopped normally, possibly after emitting calls.
@@ -44,6 +45,7 @@ impl InferenceStopReason {
 /// may include private conversation data. Serializing the inference response
 /// omits this local capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RawProviderExchange {
     /// The request as it left for the backend.
     pub request: Value,

@@ -21,6 +21,7 @@ mod tests;
 /// `assistant`, including when it requests a tool. Send the answer to that call
 /// as `tool`. These lowercase names are also the exact names in JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum MessageRole {
     /// Instructions that frame the conversation.
@@ -91,6 +92,7 @@ impl FromStr for MessageRole {
 /// it accepts or resends the data. Runvil's built-in adapters limit each
 /// JSON payload to 1 MiB.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProviderReplayData {
     /// The dialect that owns this payload.
@@ -131,6 +133,7 @@ impl ProviderReplayData {
 /// Use the URL and optional title to show readers where the information came
 /// from. Keep the citation with the text block it supports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextCitation {
     /// Source address.
@@ -147,6 +150,7 @@ pub struct TextCitation {
 /// Blocks can be mixed: a tool call can come before or after text in the same
 /// assistant message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockContent {
     /// Visible text and its sources.
@@ -188,6 +192,7 @@ pub enum BlockContent {
 /// signature with the exact block it came from when sending the conversation
 /// back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MessageBlock {
     /// Typed content.
     #[serde(flatten)]

@@ -57,6 +57,7 @@ pub fn make_schema_error(reason: &'static str, message: String, name: &str) -> E
 /// request. The model can then request a call by that name. Your code still
 /// decides whether to run it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolOffer {
     /// Effective wire name.
@@ -84,6 +85,7 @@ impl From<&ToolDescriptor> for ToolOffer {
 /// [`ToolReply`]. For `Provider`, the model service handles the call. Keep it
 /// in the conversation without running it again or sending a separate reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolExecutor {
     /// The caller authorizes the work and returns a result.
@@ -101,6 +103,7 @@ pub enum ToolExecutor {
 /// match each answer to its request. Keep any signature on the original message
 /// block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolCall {
     /// The id the model assigned to this call, echoed back with its result.
@@ -260,6 +263,7 @@ impl<'a> Iterator for ToolArgumentNames<'a> {
 /// receive them. A reply needs at least one part. If the tool returned nothing,
 /// use a text part with an empty string.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolReplyPart {
     /// Text, including an empty string for a tool returning nothing.
@@ -278,6 +282,7 @@ pub enum ToolReplyPart {
 /// reply to its request. Include at least one content part and provide one
 /// reply per pending client call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolReply {
     /// The id of the call being answered.

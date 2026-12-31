@@ -107,6 +107,9 @@ criterion = "0.5"
 # The Engine's GetDynamicTools pattern search; already in the tree through
 # criterion.
 regex = "1"
+# Optional JSON Schema generation for wire types behind the additive `schema`
+# feature; default-features off avoids `preserve_order`.
+schemars = { version = "1", default-features = false, features = ["derive"] }
 
 # The dylint libraries `cargo dylint --all` runs. The lints live in their
 # own repository, shared across the runvil project, because they build on
