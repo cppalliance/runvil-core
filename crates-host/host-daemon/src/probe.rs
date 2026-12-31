@@ -56,8 +56,14 @@ pub async fn probe_health(port: u16, timeout: Duration) -> Result<HealthSnapshot
 }
 
 async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, DaemonError> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-    stream.set_nodelay(true)?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|err| {
+            DaemonError::io_context(format!("connect GET /health to 127.0.0.1:{port}"), &err)
+        })?;
+    stream.set_nodelay(true).map_err(|err| {
+        DaemonError::io_context(format!("configure socket for 127.0.0.1:{port}"), &err)
+    })?;
 
     let request = format!(
         "GET /health HTTP/1.1\r\n\
@@ -66,10 +72,14 @@ async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, DaemonError> {
          Connection: close\r\n\
          \r\n"
     );
-    stream.write_all(request.as_bytes()).await?;
-    stream.flush().await?;
+    stream.write_all(request.as_bytes()).await.map_err(|err| {
+        DaemonError::io_context(format!("write GET /health to 127.0.0.1:{port}"), &err)
+    })?;
+    stream.flush().await.map_err(|err| {
+        DaemonError::io_context(format!("flush GET /health to 127.0.0.1:{port}"), &err)
+    })?;
 
-    let (status, body) = read_http_response(&mut stream).await?;
+    let (status, body) = read_http_response(&mut stream, port).await?;
     if status != 200 {
         return Err(DaemonError::Protocol(format!(
             "GET /health returned HTTP {status}"
@@ -132,9 +142,16 @@ async fn request_shutdown_inner(
     let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(stream) => stream,
         Err(err) if err.kind() == ErrorKind::ConnectionRefused => return Ok(false),
-        Err(err) => return Err(DaemonError::Io(err)),
+        Err(err) => {
+            return Err(DaemonError::io_context(
+                format!("connect POST {ROUTE_SHUTDOWN} to 127.0.0.1:{port}"),
+                &err,
+            ));
+        }
     };
-    stream.set_nodelay(true)?;
+    stream.set_nodelay(true).map_err(|err| {
+        DaemonError::io_context(format!("configure socket for 127.0.0.1:{port}"), &err)
+    })?;
 
     // Older daemons still get the client-side health check before replacement.
     let condition = match mode {
@@ -149,10 +166,20 @@ async fn request_shutdown_inner(
          Connection: close\r\n\
          \r\n"
     );
-    stream.write_all(request.as_bytes()).await?;
-    stream.flush().await?;
+    stream.write_all(request.as_bytes()).await.map_err(|err| {
+        DaemonError::io_context(
+            format!("write POST {ROUTE_SHUTDOWN} to 127.0.0.1:{port}"),
+            &err,
+        )
+    })?;
+    stream.flush().await.map_err(|err| {
+        DaemonError::io_context(
+            format!("flush POST {ROUTE_SHUTDOWN} to 127.0.0.1:{port}"),
+            &err,
+        )
+    })?;
 
-    let (status, _body) = read_http_response(&mut stream).await?;
+    let (status, _body) = read_http_response(&mut stream, port).await?;
     if status == 409 && matches!(mode, Shutdown::IfIdle) {
         return Err(DaemonError::Protocol(
             "daemon became busy; wait for active jobs to finish and retry".into(),
@@ -172,7 +199,10 @@ struct ParsedHead {
     chunked: bool,
 }
 
-async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), DaemonError> {
+async fn read_http_response(
+    stream: &mut TcpStream,
+    port: u16,
+) -> Result<(u16, Vec<u8>), DaemonError> {
     let mut buf = Vec::with_capacity(1024);
     let mut scratch = [0_u8; READ_CHUNK_BYTES];
 
@@ -185,7 +215,12 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Da
                 "HTTP response headers exceeded size limit",
             )));
         }
-        let read = stream.read(&mut scratch).await?;
+        let read = stream.read(&mut scratch).await.map_err(|err| {
+            DaemonError::io_context(
+                format!("read HTTP response headers from 127.0.0.1:{port}"),
+                &err,
+            )
+        })?;
         if read == 0 {
             return Err(DaemonError::Protocol(String::from(
                 "connection closed before HTTP response headers completed",
@@ -198,7 +233,7 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Da
     let mut body = buf.split_off(header_end + 4);
 
     if head.chunked {
-        let decoded = read_chunked_body(stream, body).await?;
+        let decoded = read_chunked_body(stream, body, port).await?;
         return Ok((head.status, decoded));
     }
 
@@ -209,7 +244,12 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Da
             )));
         }
         while body.len() < expected {
-            let read = stream.read(&mut scratch).await?;
+            let read = stream.read(&mut scratch).await.map_err(|err| {
+                DaemonError::io_context(
+                    format!("read HTTP response body from 127.0.0.1:{port}"),
+                    &err,
+                )
+            })?;
             if read == 0 {
                 return Err(DaemonError::Protocol(format!(
                     "truncated HTTP response body: expected {expected} bytes, got {}",
@@ -233,7 +273,12 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), Da
                 "HTTP response body exceeded size limit",
             )));
         }
-        let read = stream.read(&mut scratch).await?;
+        let read = stream.read(&mut scratch).await.map_err(|err| {
+            DaemonError::io_context(
+                format!("read HTTP response body from 127.0.0.1:{port}"),
+                &err,
+            )
+        })?;
         if read == 0 {
             break;
         }
@@ -308,6 +353,7 @@ fn parse_http_head(raw: &[u8]) -> Result<ParsedHead, DaemonError> {
 async fn read_chunked_body(
     stream: &mut TcpStream,
     mut raw: Vec<u8>,
+    port: u16,
 ) -> Result<Vec<u8>, DaemonError> {
     let mut decoded = Vec::new();
     let mut cursor = 0_usize;
@@ -319,7 +365,7 @@ async fn read_chunked_body(
                 break cursor + rel;
             }
             check_chunked_limit(&raw)?;
-            if stream_read_into(stream, &mut raw, &mut scratch).await? == 0 {
+            if stream_read_into(stream, &mut raw, &mut scratch, port).await? == 0 {
                 return Err(DaemonError::Protocol(String::from(
                     "unexpected EOF while reading chunk size",
                 )));
@@ -348,7 +394,7 @@ async fn read_chunked_body(
             .ok_or_else(|| DaemonError::Protocol(String::from("chunk size overflow")))?;
         while raw.len() < needed {
             check_chunked_limit(&raw)?;
-            if stream_read_into(stream, &mut raw, &mut scratch).await? == 0 {
+            if stream_read_into(stream, &mut raw, &mut scratch, port).await? == 0 {
                 return Err(DaemonError::Protocol(String::from(
                     "unexpected EOF inside chunk payload",
                 )));
@@ -377,8 +423,14 @@ async fn stream_read_into(
     stream: &mut TcpStream,
     buf: &mut Vec<u8>,
     scratch: &mut [u8],
+    port: u16,
 ) -> Result<usize, DaemonError> {
-    let read = stream.read(scratch).await?;
+    let read = stream.read(scratch).await.map_err(|err| {
+        DaemonError::io_context(
+            format!("read chunked HTTP response from 127.0.0.1:{port}"),
+            &err,
+        )
+    })?;
     buf.extend_from_slice(&scratch[..read]);
     Ok(read)
 }

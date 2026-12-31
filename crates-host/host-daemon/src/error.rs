@@ -1,5 +1,6 @@
 //! Typed error hierarchy for loopback daemon discovery, probing, and lifecycle.
 
+use std::fmt;
 use std::io;
 
 /// Failures returned by daemon discovery, loopback probing, lockfile
@@ -34,4 +35,10 @@ pub enum DaemonError {
     /// Refused to replace a daemon that has active jobs or a newer version.
     #[error("{0}")]
     ReplacementRefused(String),
+}
+
+impl DaemonError {
+    pub(crate) fn io_context(context: impl fmt::Display, err: &io::Error) -> Self {
+        Self::Io(io::Error::new(err.kind(), format!("{context}: {err}")))
+    }
 }

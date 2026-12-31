@@ -450,7 +450,9 @@ async fn send_gateway_infer(
                     "gateway response stream exceeds the {max_bytes}-byte limit"
                 ))
             })?;
-            decoder.push(&chunk, &emit)?;
+            if let Some(terminal) = decoder.push(&chunk, &emit)? {
+                return Ok(terminal);
+            }
         }
         decoder.finish()
     } else {

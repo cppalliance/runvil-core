@@ -102,6 +102,7 @@ pub(super) async fn handle_models(
         Err(err) => return gateway_error_response(err),
     };
 
+    let _guard = ActiveGatewayGuard::acquire(state);
     match state
         .runtime
         .gateway_models(query.provider.as_deref(), query.discover)

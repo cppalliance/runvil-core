@@ -24,12 +24,16 @@ use tempfile::TempDir;
 use super::{MockHttp, call_tool, http_ok, init_session, loopback_client, read_req};
 
 fn isolated(test: &str) -> bool {
+    isolated_with_env(test, &[])
+}
+
+fn isolated_with_env(test: &str, extra_env: &[(&str, &str)]) -> bool {
     if std::env::var_os("RUNVIL_TEST_GATEWAY_ISOLATED").is_some() {
         return true;
     }
     let home = TempDir::new().expect("isolated home");
-    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", &format!("gateway::{test}")])
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    cmd.args(["--exact", &format!("gateway::{test}")])
         .env_clear()
         .envs(
             [
@@ -47,9 +51,11 @@ fn isolated(test: &str) -> bool {
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("RUNVIL_TEST_GATEWAY_ISOLATED", "1")
-        .env("NO_PROXY", "*")
-        .output()
-        .expect("isolated gateway test");
+        .env("NO_PROXY", "*");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let child = cmd.output().expect("isolated gateway test");
     assert!(child.status.success(), "{child:?}");
     false
 }
@@ -851,5 +857,199 @@ async fn shutdown_enforces_if_idle_during_active_gateway_stream_cancels_on_drop_
         .expect("daemon drained cleanly");
 
     let _ = release_tx.send(());
+    llm_mock.stop();
+}
+
+#[tokio::test]
+async fn gateway_search_honors_runvil_search_rps_env_when_cli_flag_is_unset() {
+    if !isolated_with_env(
+        "gateway_search_honors_runvil_search_rps_env_when_cli_flag_is_unset",
+        &[("RUNVIL_SEARCH_RPS", "5")],
+    ) {
+        return;
+    }
+
+    let arrivals = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let arrivals_srv = Arc::clone(&arrivals);
+    let brave_mock = MockHttp::start(move |mut stream| {
+        if read_req(&mut stream).is_none() {
+            return;
+        }
+        arrivals_srv.lock().expect("arrivals").push(Instant::now());
+        let body = r#"{"web":{"results":[{"title":"Env RPS","url":"https://example.com","description":"ok"}]}}"#;
+        let _ = stream.write_all(&http_ok("application/json", body));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store.set("brave", "BSA-env-rps-key").expect("brave key");
+    store
+        .set_base_url("brave", Some(&format!("http://{}", brave_mock.addr)))
+        .expect("brave url");
+
+    // Note: search_rps is None here so the daemon must fall back to RUNVIL_SEARCH_RPS=5.
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        search_rps: None,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let url = format!("{}{ROUTE_SEARCH}", handle.base_url());
+    let token = handle.daemon_token().to_owned();
+
+    let mut set = tokio::task::JoinSet::new();
+    for idx in 0..5 {
+        let c = client.clone();
+        let u = url.clone();
+        let t = token.clone();
+        set.spawn(async move {
+            let mut req = SearchRequest::new(format!("env rps {idx}"));
+            req.count = Some(1);
+            let resp = c
+                .post(&u)
+                .bearer_auth(&t)
+                .json(&req)
+                .send()
+                .await
+                .expect("send search");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<SearchResults>().await.expect("search results")
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        assert_eq!(res.expect("join").results.len(), 1);
+    }
+
+    handle.shutdown().await;
+    brave_mock.stop();
+
+    let log = arrivals.lock().expect("arrivals");
+    assert_eq!(log.len(), 5);
+    let span = log[4].saturating_duration_since(log[0]);
+    assert!(
+        span >= Duration::from_millis(700),
+        "expected RUNVIL_SEARCH_RPS=5 spacing (>=700ms across 5 calls), got {span:?}"
+    );
+}
+
+#[tokio::test]
+async fn models_discovery_counts_as_active_work_for_health_and_if_idle_shutdown() {
+    if !isolated("models_discovery_counts_as_active_work_for_health_and_if_idle_shutdown") {
+        return;
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_srv = Arc::clone(&entered);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        if read_req(&mut stream).is_none() {
+            return;
+        }
+        entered_srv.notify_one();
+        let _ = release_rx
+            .lock()
+            .expect("release lock")
+            .recv_timeout(Duration::from_secs(10));
+        let body = r#"{"data":[{"id":"slow-model"}]}"#;
+        let _ = stream.write_all(&http_ok("application/json", body));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/custom/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some("sk-models-guard"),
+        )
+        .expect("endpoint");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let base = handle.base_url();
+    let token = handle.daemon_token().to_owned();
+
+    let models_client = client.clone();
+    let models_url = format!("{base}{ROUTE_MODELS}?discover=true");
+    let models_token = token.clone();
+    let models_task = tokio::spawn(async move {
+        models_client
+            .get(&models_url)
+            .bearer_auth(&models_token)
+            .send()
+            .await
+            .expect("models request")
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("mock /models entered");
+
+    let health: Value = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .expect("health")
+        .json()
+        .await
+        .expect("health json");
+    assert_eq!(health["active_jobs"], 1, "{health}");
+
+    let conflict = client
+        .post(format!("{base}{ROUTE_SHUTDOWN}"))
+        .bearer_auth(&token)
+        .header("x-runvil-if-idle", "1")
+        .send()
+        .await
+        .expect("if-idle shutdown during models discovery");
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+
+    let _ = release_tx.send(());
+    let models_resp = models_task.await.expect("models task join");
+    assert_eq!(models_resp.status(), reqwest::StatusCode::OK);
+
+    let health_after: Value = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .expect("health after")
+        .json()
+        .await
+        .expect("health after json");
+    assert_eq!(health_after["active_jobs"], 0, "{health_after}");
+
+    let ok = client
+        .post(format!("{base}{ROUTE_SHUTDOWN}"))
+        .bearer_auth(&token)
+        .header("x-runvil-if-idle", "1")
+        .send()
+        .await
+        .expect("if-idle shutdown after models discovery");
+    assert_eq!(ok.status(), reqwest::StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .expect("daemon drained cleanly");
     llm_mock.stop();
 }

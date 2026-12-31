@@ -325,15 +325,9 @@ pub fn current_build_id() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
-pub(crate) fn target_build_id(config: &DaemonConfig) -> String {
-    let resolved = config
-        .exe_path
-        .clone()
-        .or_else(|| resolve_runvil_binary().ok());
-    resolved
-        .as_deref()
-        .and_then(build_id_for_path)
-        .unwrap_or_else(current_build_id)
+pub(crate) fn target_build_id(config: &DaemonConfig) -> Option<String> {
+    let resolved = config.resolve_exe_path().ok()?;
+    build_id_for_path(&resolved)
 }
 
 fn build_id_for_path(exe: &Path) -> Option<String> {
@@ -490,12 +484,27 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), DaemonError> {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true).mode(0o700);
-        builder.create(dir)?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        builder.create(dir).map_err(|err| {
+            DaemonError::io_context(
+                format!("create runtime directory `{}`", dir.display()),
+                &err,
+            )
+        })?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
+            DaemonError::io_context(
+                format!("set permissions on runtime directory `{}`", dir.display()),
+                &err,
+            )
+        })?;
     }
     #[cfg(not(unix))]
     {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).map_err(|err| {
+            DaemonError::io_context(
+                format!("create runtime directory `{}`", dir.display()),
+                &err,
+            )
+        })?;
     }
     Ok(())
 }
@@ -535,12 +544,19 @@ fn write_and_sync(file: &mut fs::File, path: &Path, contents: &[u8]) -> Result<(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|err| {
+            DaemonError::io_context(
+                format!("set permissions on daemon file `{}`", path.display()),
+                &err,
+            )
+        })?;
     }
-    #[cfg(not(unix))]
-    let _ = path;
-    file.write_all(contents)?;
-    file.sync_all()?;
+    file.write_all(contents).map_err(|err| {
+        DaemonError::io_context(format!("write daemon file `{}`", path.display()), &err)
+    })?;
+    file.sync_all().map_err(|err| {
+        DaemonError::io_context(format!("sync daemon file `{}`", path.display()), &err)
+    })?;
     Ok(())
 }
 

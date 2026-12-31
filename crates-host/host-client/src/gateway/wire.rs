@@ -417,7 +417,11 @@ impl GatewaySseDecoder {
         }
     }
 
-    pub(crate) fn push(&mut self, chunk: &[u8], emit: &impl Fn(StreamEvent)) -> Result<(), Error> {
+    pub(crate) fn push(
+        &mut self,
+        chunk: &[u8],
+        emit: &impl Fn(StreamEvent),
+    ) -> Result<Option<InferenceResponse>, Error> {
         check_incremental_utf8(chunk, &mut self.partial_utf8).map_err(|err| {
             Error::malformed("gateway event stream was not UTF-8").with_cause(&err)
         })?;
@@ -436,7 +440,7 @@ impl GatewaySseDecoder {
                 InferWireEvent::Error(error) => return Err(super::sanitize_gateway_error(error)),
             }
         }
-        Ok(())
+        Ok(self.terminal.take())
     }
 
     pub(crate) fn finish(mut self) -> Result<InferenceResponse, Error> {

@@ -119,17 +119,17 @@ pub async fn ensure_running(config: &DaemonConfig) -> Result<DaemonInfo, DaemonE
     let build_id = target_build_id(config);
 
     if let Some((info, health)) = read_live_daemon(&dir).await?
-        && !should_replace_daemon(&health, current_version, &build_id)
+        && !should_replace_daemon(&health, current_version, build_id.as_deref())
     {
-        notify_busy_upgrade(&health, &build_id);
+        notify_busy_upgrade(&health, build_id.as_deref());
         return Ok(info);
     }
 
     let _lock = DaemonLock::acquire(&dir).await?;
 
     if let Some((info, health)) = read_live_daemon(&dir).await? {
-        if !should_replace_daemon(&health, current_version, &build_id) {
-            notify_busy_upgrade(&health, &build_id);
+        if !should_replace_daemon(&health, current_version, build_id.as_deref()) {
+            notify_busy_upgrade(&health, build_id.as_deref());
             return Ok(info);
         }
         stop_verified_daemon(&dir, &info, Shutdown::IfIdle).await?;
@@ -220,8 +220,11 @@ async fn stop_verified_daemon(
     Ok(accepted)
 }
 
-fn notify_busy_upgrade(health: &HealthSnapshot, current_build_id: &str) {
-    if health.build_id != current_build_id && health.active_jobs > 0 {
+fn notify_busy_upgrade(health: &HealthSnapshot, target_build_id: Option<&str>) {
+    if let Some(target_build_id) = target_build_id
+        && health.build_id != target_build_id
+        && health.active_jobs > 0
+    {
         eprintln!(
             "runvil: daemon upgrade waiting for {} active job(s) to finish",
             health.active_jobs
@@ -232,9 +235,12 @@ fn notify_busy_upgrade(health: &HealthSnapshot, current_build_id: &str) {
 pub(crate) fn should_replace_daemon(
     health: &HealthSnapshot,
     current_version: &str,
-    current_build_id: &str,
+    target_build_id: Option<&str>,
 ) -> bool {
-    if health.build_id == current_build_id {
+    let Some(target_build_id) = target_build_id else {
+        return false;
+    };
+    if health.build_id == target_build_id {
         return false;
     }
     if health.active_jobs > 0 {
@@ -631,41 +637,52 @@ mod tests {
 
     #[test]
     fn should_replace_daemon_enforces_forward_only_and_job_safety() {
+        // Unresolvable target binary -> never replace a healthy live daemon.
+        let older = make_health("0.1.9", "build-old", 0, 100);
+        assert!(!should_replace_daemon(&older, "0.2.0", None));
+
         // Same build_id -> reuse.
         let same = make_health("0.2.0", "build-a", 0, 100);
-        assert!(!should_replace_daemon(&same, "0.2.0", "build-a"));
+        assert!(!should_replace_daemon(&same, "0.2.0", Some("build-a")));
 
         // Different build_id + active_jobs > 0 -> reuse.
         let busy = make_health("0.1.0", "build-old", 2, 100);
-        assert!(!should_replace_daemon(&busy, "0.2.0", "build-new"));
+        assert!(!should_replace_daemon(&busy, "0.2.0", Some("build-new")));
 
         // Older daemon + active_jobs == 0 -> replace.
-        let older = make_health("0.1.9", "build-old", 0, 100);
-        assert!(should_replace_daemon(&older, "0.2.0", "build-new"));
+        assert!(should_replace_daemon(&older, "0.2.0", Some("build-new")));
 
         // Same version dev rebuild (different build_id) + active_jobs == 0 -> replace.
         let rebuild = make_health("0.2.0", "build-old", 0, 100);
-        assert!(should_replace_daemon(&rebuild, "0.2.0", "build-new"));
+        assert!(should_replace_daemon(&rebuild, "0.2.0", Some("build-new")));
 
         // Newer semver daemon -> reuse (never downgrade).
         let newer = make_health("0.3.0", "build-future", 0, 100);
-        assert!(!should_replace_daemon(&newer, "0.2.0", "build-cur"));
+        assert!(!should_replace_daemon(&newer, "0.2.0", Some("build-cur")));
 
         // Multi-digit numeric semver (0.10.0 > 0.2.0) -> reuse.
         let newer_double_digit = make_health("0.10.0", "build-future", 0, 100);
         assert!(!should_replace_daemon(
             &newer_double_digit,
             "0.2.0",
-            "build-cur"
+            Some("build-cur")
         ));
 
         // Release > pre-release -> reuse (never downgrade 1.0.0 to 1.0.0-rc.1).
         let release = make_health("1.0.0", "build-rel", 0, 100);
-        assert!(!should_replace_daemon(&release, "1.0.0-rc.1", "build-rc"));
+        assert!(!should_replace_daemon(
+            &release,
+            "1.0.0-rc.1",
+            Some("build-rc")
+        ));
 
         // Pre-release < release -> replace (upgrade 1.0.0-rc.1 to 1.0.0).
         let prerelease = make_health("1.0.0-rc.1", "build-rc", 0, 100);
-        assert!(should_replace_daemon(&prerelease, "1.0.0", "build-rel"));
+        assert!(should_replace_daemon(
+            &prerelease,
+            "1.0.0",
+            Some("build-rel")
+        ));
     }
 
     #[tokio::test]
@@ -913,9 +930,11 @@ mod tests {
                 }
             });
             let err = if upgrade {
+                let fake_exe = dir.path().join("never-spawn");
+                fs::write(&fake_exe, b"placeholder").expect("write placeholder exe");
                 ensure_running(&DaemonConfig {
                     run_dir: Some(dir.path().to_owned()),
-                    exe_path: Some(dir.path().join("never-spawn")),
+                    exe_path: Some(fake_exe),
                     ..DaemonConfig::default()
                 })
                 .await
@@ -1077,6 +1096,70 @@ mod tests {
             assert_eq!(reused, info);
             server.await.expect("server join");
         }
+    }
+
+    #[tokio::test]
+    async fn ensure_running_does_not_stop_live_daemon_when_target_binary_is_unresolvable() {
+        let dir = TempDir::new().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let pid = 4444;
+
+        let info = DaemonInfo {
+            port,
+            pid,
+            token: String::from("live-tok"),
+            version: String::from("0.0.0"),
+            build_id: String::from("older-build"),
+            started_at: String::from("2026-12-22T00:00:00Z"),
+        };
+        write_daemon_file(dir.path(), &info).expect("write daemon.json");
+
+        let shutdown_seen = Arc::new(AtomicBool::new(false));
+        let shutdown_seen_srv = Arc::clone(&shutdown_seen);
+        let health_json =
+            serde_json::to_string(&make_health("0.0.0", "older-build", 0, pid)).expect("json");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req = [0_u8; 512];
+            let n = sock.read(&mut req).await.expect("read");
+            if req[..n].starts_with(b"POST /runvil/v1/shutdown ") {
+                shutdown_seen_srv.store(true, AtomicOrdering::SeqCst);
+            }
+            assert!(req[..n].starts_with(b"GET /health "));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{health_json}",
+                health_json.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let missing_exe = dir.path().join("missing-runvil-binary");
+        let cfg = DaemonConfig {
+            port,
+            run_dir: Some(dir.path().to_path_buf()),
+            exe_path: Some(missing_exe.clone()),
+            ..DaemonConfig::default()
+        };
+        let reused = ensure_running(&cfg)
+            .await
+            .expect("must reuse live healthy daemon instead of killing it");
+        assert_eq!(reused, info);
+        assert!(!shutdown_seen.load(AtomicOrdering::SeqCst));
+        assert_eq!(read_daemon_file(dir.path()).expect("read"), Some(info));
+        server.await.expect("server join");
+
+        // With no live daemon, an unresolvable exe fails with LaunchFailed.
+        let empty_dir = TempDir::new().expect("empty tempdir");
+        let err = ensure_running(&DaemonConfig {
+            port: 0,
+            run_dir: Some(empty_dir.path().to_path_buf()),
+            exe_path: Some(missing_exe),
+            ..DaemonConfig::default()
+        })
+        .await
+        .expect_err("must fail when no live daemon exists");
+        assert!(matches!(err, DaemonError::LaunchFailed(_)), "{err:?}");
     }
 
     #[test]

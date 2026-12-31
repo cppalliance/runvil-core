@@ -188,9 +188,8 @@ impl SharedRuntime {
             .application
             .as_ref()
             .and_then(|app| app.model.search_rps);
-        let started = self.application.is_some();
         let (resource, redactor) = tokio::task::spawn_blocking(move || {
-            resolve_gateway_search(policy.as_ref(), app_search_rps, started)
+            resolve_gateway_search(policy.as_ref(), app_search_rps)
         })
         .await
         .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))??;
@@ -432,7 +431,6 @@ fn prepare_gateway_broker(
 fn resolve_gateway_search(
     policy: Option<&CredentialPolicy>,
     app_search_rps: Option<f64>,
-    started: bool,
 ) -> Result<(WebSearchResource, Redactor), Error> {
     let (_, _, resolved) = resolve_secrets(policy)?;
 
@@ -456,12 +454,7 @@ fn resolve_gateway_search(
         .with_base_url(brave.base_url.url())
         .map_err(brave_base_url_error)?;
 
-    let rps = if started {
-        app_search_rps
-    } else {
-        resolve_search_rps(None)?
-    };
-    if let Some(rps) = rps {
+    if let Some(rps) = resolve_search_rps(app_search_rps)? {
         resource = resource
             .with_max_rps(rps)
             .map_err(|err| with_fact(err, ErrorFact::Reason, "cli_search_rps"))?;

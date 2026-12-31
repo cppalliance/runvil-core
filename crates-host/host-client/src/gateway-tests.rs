@@ -813,6 +813,111 @@ async fn gateway_broker_sanitizes_remote_errors_and_validates_models_inputs_and_
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn gateway_broker_resolves_sse_immediately_on_terminal_response_even_if_server_holds_connection_open()
+ {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let release = Arc::new(Notify::new());
+    let release_srv = Arc::clone(&release);
+
+    let reply = InferenceResponse::text("m", "Done immediately").expect("reply");
+    let mut sse = encode_sse_event(&InferWireEvent::Event(StreamEvent::BlockDelta {
+        at: StreamBlockPosition {
+            message: 0,
+            block: 0,
+        },
+        piece: StreamDelta::Text("Done immediately".into()),
+    }))
+    .expect("encode event");
+    sse.push_str(
+        &encode_sse_event(&InferWireEvent::Response(Box::new(reply))).expect("encode resp"),
+    );
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut req_buf = [0_u8; 4096];
+        let _ = sock.read(&mut req_buf).await.expect("read req");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{sse}\r\n",
+            sse.len()
+        );
+        sock.write_all(head.as_bytes()).await.expect("write sse");
+        sock.flush().await.expect("flush sse");
+        // Hold the SSE connection open (no closing `0\r\n\r\n` and no EOF).
+        release_srv.notified().await;
+        drop(sock);
+    });
+
+    let broker = GatewayBroker::new(
+        GatewayConfig::from_url(&format!("http://{addr}"))
+            .expect("url")
+            .with_request_limits(
+                Duration::from_secs(10),
+                NonZeroU64::new(1024 * 1024).expect("1 MiB"),
+            ),
+    )
+    .expect("broker");
+    let req = InferenceRequest::prompt(ModelId::new("a", "m").expect("id"), "hi");
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_cb = Arc::clone(&seen);
+    let got = tokio::time::timeout(
+        Duration::from_secs(2),
+        broker.infer(
+            req.clone(),
+            Some(Arc::new(move |ev| {
+                if let Some(StreamDelta::Text(t)) = ev.into_delta() {
+                    seen_cb.lock().expect("lock").push(t);
+                }
+            })),
+        ),
+    )
+    .await
+    .expect("must resolve immediately without waiting for EOF")
+    .expect("valid terminal response");
+
+    assert_eq!(got.visible_text(), "Done immediately");
+    assert_eq!(seen.lock().expect("lock").concat(), "Done immediately");
+
+    release.notify_one();
+    server.await.expect("server join");
+
+    // Trailing frame after terminal response in the same chunk is still rejected.
+    let trailing_app = Router::new().route(
+        ROUTE_INFER,
+        post(|| async {
+            let reply = InferenceResponse::text("m", "first").expect("reply");
+            let mut body =
+                encode_sse_event(&InferWireEvent::Response(Box::new(reply))).expect("resp");
+            body.push_str(
+                &encode_sse_event(&InferWireEvent::Event(StreamEvent::MessageStart {
+                    index: 0,
+                    role: runvil_types::MessageRole::Assistant,
+                }))
+                .expect("extra"),
+            );
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from(body))
+                .expect("resp")
+        }),
+    );
+    let trailing_broker =
+        GatewayBroker::new(GatewayConfig::from_url(&spawn_mock(trailing_app).await).expect("url"))
+            .expect("broker");
+    let err = trailing_broker
+        .infer(req, Some(Arc::new(|_| {})))
+        .await
+        .expect_err("data after terminal must fail");
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
+}
+
 /// Runs a 2-turn tool-calling exchange against `broker` and returns the final
 /// text plus any streamed events observed on turn 1.
 async fn run_two_turn_exchange(
