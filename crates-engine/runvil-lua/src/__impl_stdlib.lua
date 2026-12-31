@@ -8,8 +8,9 @@
 -- `tostring` and `string.format` print the address of a table, function,
 -- thread, or userdata. Each one is replaced here by a function whose
 -- result depends only on its arguments and on the VM's generator. The
--- chunk also holds the `table.concat` wrapper, which is no determinism
--- fix: it lets a value with `__tostring` join like a string.
+-- chunk also holds `table.concat`, which measures default raw table
+-- length up to the first nil and lets a value with `__tostring` join
+-- like a string.
 --
 -- The Engine compiles this chunk with no debug info, so a function of
 -- it has no line, as the C function it replaces has none. The author's
@@ -42,7 +43,9 @@
 --
 -- `unmeasured(list)` returns the text Lua refuses `#list` with when the
 -- `__len` of `list` is one it cannot call, for a table or a value that
--- has a `__len`, and nil otherwise.
+-- has a `__len`, and nil otherwise, followed by whether `list` is a
+-- table using default raw length (the deterministic count of consecutive
+-- entries from index 1).
 --
 -- `unordered(a, b)` returns the text Lua refuses `a < b` with when the
 -- `__lt` of the two is one it cannot call, for two values that are not
@@ -364,6 +367,16 @@ end
 -- no further than its arguments.
 local EMPTY = {}
 
+-- Default length of a table using raw length: indices from 1 up to the
+-- first nil, independent of Lua's hash seed.
+local function listed(list)
+  local n = 0
+  while rawget(list, n + 1) ~= nil do
+    n = n + 1
+  end
+  return n
+end
+
 function table.concat(...)
   local list, sep, i, j = ...
   if type(list) ~= "table" then
@@ -373,11 +386,14 @@ function table.concat(...)
       error(argument_error(1, "table.concat", 1, "table expected, got " .. got), 2)
     end
   end
-  local refusal = unmeasured(list)
+  local refusal, raw = unmeasured(list)
   if refusal ~= nil then error(refusal, 0) end
-  local n = tointeger(#list)
-  if n == nil then
-    error("object length is not an integer", 2)
+  local n
+  if not raw then
+    n = tointeger(#list)
+    if n == nil then
+      error("object length is not an integer", 2)
+    end
   end
   -- The stock function refuses a separator that is no string or number
   -- and a bound that is no integer. Over the empty list and that one
@@ -393,7 +409,7 @@ function table.concat(...)
     i = tointeger(i) or from_here("table.concat", pcall(joined, EMPTY, nil, i))
   end
   if j == nil then
-    j = n
+    j = raw and listed(list) or n
   else
     j = tointeger(j) or from_here("table.concat", pcall(joined, EMPTY, nil, nil, j))
   end
@@ -481,9 +497,9 @@ function table.sort(...)
       error(argument_error(1, "table.sort", 1, "table expected, got " .. got), 2)
     end
   end
-  local refusal = unmeasured(list)
+  local refusal, raw = unmeasured(list)
   if refusal ~= nil then error(refusal, 0) end
-  local n = tointeger(#list)
+  local n = raw and listed(list) or tointeger(#list)
   if n == nil then
     error("object length is not an integer", 2)
   end

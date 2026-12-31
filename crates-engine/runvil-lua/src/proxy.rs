@@ -191,6 +191,11 @@ fn view_backing(lua: &Lua, table: &Table) -> mlua::Result<Value> {
     registry.raw_get(table)
 }
 
+/// Whether `table` is a registered Engine view proxy.
+pub(crate) fn is_engine_view(lua: &Lua, table: &Table) -> mlua::Result<bool> {
+    Ok(view_backing(lua, table)? != Value::Nil)
+}
+
 #[cfg(test)]
 std::thread_local! {
     static LABEL_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -214,10 +219,10 @@ pub(crate) fn unseal(lua: &Lua, table: &Table) -> mlua::Result<Unsealed> {
 }
 
 /// The shared `__len` metamethod for table-backed Engine views: looks up the
-/// proxy's backing table in [`VIEW_BACKING_REGISTRY`] and returns its raw
-/// length, so `#`, `table.concat`, `table.unpack`, and `table.insert` measure
-/// the view as the table it stands for without pinning a per-table Rust
-/// reference on `mlua`'s auxiliary stack.
+/// proxy's backing table in [`VIEW_BACKING_REGISTRY`] and returns its
+/// [`listed`](crate::order::listed) length, so `#`, `table.concat`,
+/// `table.unpack`, and `table.insert` measure the view deterministically
+/// through one registry-cached function.
 pub(crate) fn view_len(lua: &Lua) -> mlua::Result<Function> {
     if let Value::Function(cached) = lua.named_registry_value::<Value>(VIEW_LEN_REGISTRY)? {
         return Ok(cached);
@@ -227,7 +232,7 @@ pub(crate) fn view_len(lua: &Lua) -> mlua::Result<Function> {
             return Ok(0);
         };
         let backing = view_data(lua, proxy)?;
-        Ok(backing.raw_len())
+        crate::order::listed(&backing)
     })?;
     lua.set_named_registry_value(VIEW_LEN_REGISTRY, &len)?;
     Ok(len)

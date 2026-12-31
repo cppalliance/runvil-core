@@ -973,7 +973,14 @@ impl<'lua> LuaHost<'lua> {
                 LuaStatus::Ok
             }
             Some(mt) if mt == marker => LuaStatus::Ok,
-            Some(_) => self.raise("the table already has a metatable"),
+            Some(mt) => match crate::globals::is_plain_metatable_guard(self.lua, &mt) {
+                Ok(true) => match t.set_metatable(Some(marker)) {
+                    Ok(()) => LuaStatus::Ok,
+                    Err(err) => self.lua_error(err),
+                },
+                Ok(false) => self.raise("the table already has a metatable"),
+                Err(err) => self.lua_error(err),
+            },
         }
     }
 
@@ -1176,8 +1183,8 @@ impl<'lua> LuaHost<'lua> {
         }
     }
 
-    /// Returns a table's raw Lua border length without invoking `__len`,
-    /// saturated to `i64::MAX` on overflow.
+    /// Returns the count of consecutive entries from index 1 up to the first
+    /// `nil`, ignoring `__len` and saturating to `i64::MAX` on overflow.
     ///
     /// Unwraps table-backed Engine views to their backing data table so the
     /// length matches [`LuaHost::raw_get`] and [`LuaHost::iter_begin`].
@@ -1186,7 +1193,8 @@ impl<'lua> LuaHost<'lua> {
     /// Returns [`LuaStatus::ErrFatal`] on a sticky fatal error or
     /// cancellation, [`LuaStatus::ErrMisuse`] if `table` is an invalid
     /// handle, [`LuaStatus::ErrType`] if `table` is not a table, or
-    /// [`LuaStatus::ErrLua`] if unwrapping an Engine view fails.
+    /// [`LuaStatus::ErrLua`] if unwrapping an Engine view or reading the
+    /// backing table fails.
     pub fn raw_len(&mut self, table: LuaValue) -> Result<i64, LuaStatus> {
         self.check_fatal()?;
         let val = self.resolve_value(table)?;
@@ -1194,7 +1202,8 @@ impl<'lua> LuaHost<'lua> {
             return Err(self.type_error(format!("expected table, got {}", val.type_name())));
         };
         let data = view_data(self.lua, &t).map_err(|err| self.lua_error(err))?;
-        Ok(i64::try_from(data.raw_len()).unwrap_or(i64::MAX))
+        let len = order::listed(&data).map_err(|err| self.lua_error(err))?;
+        Ok(i64::try_from(len).unwrap_or(i64::MAX))
     }
 
     /// Sets `metatable` (a table, or `nil` to clear it) on `table`.
@@ -1227,13 +1236,6 @@ impl<'lua> LuaHost<'lua> {
         if t == self.lua.globals() {
             return self.raise("cannot change a protected metatable");
         }
-        if let Some(existing) = t.metatable() {
-            match existing.raw_get::<Value>("__metatable") {
-                Ok(Value::Nil) => {}
-                Ok(_) => return self.raise("cannot change a protected metatable"),
-                Err(err) => return self.lua_error(err),
-            }
-        }
         let mt_opt = match mt_val {
             Value::Nil => None,
             Value::Table(mt) => {
@@ -1257,8 +1259,9 @@ impl<'lua> LuaHost<'lua> {
                 ));
             }
         };
-        match t.set_metatable(mt_opt) {
-            Ok(()) => LuaStatus::Ok,
+        match crate::globals::change_metatable(self.lua, &t, mt_opt) {
+            Ok(None) => LuaStatus::Ok,
+            Ok(Some(refusal)) => self.raise(refusal),
             Err(err) => self.lua_error(err),
         }
     }
@@ -2507,5 +2510,45 @@ mod tests {
         install_preludes(vm.lua(), &[prelude]).expect("prelude installs");
         let walked: bool = vm.eval("assert(k == json.null); return walked");
         assert!(walked);
+    }
+
+    #[test]
+    fn native_prelude_sparse_raw_len_and_attached_metatable_guards_stay_deterministic() {
+        crate::test_vm::for_each_vm_seed(16, |vm| {
+            let native = native_prelude(|cx, env, _pack| {
+                let sparse = cx.new_table(0, 5, 0).map_err(|_| "sparse".to_owned())?;
+                for k in [1, 2, 3, 5] {
+                    assert_eq!(
+                        cx.set(sparse, LuaValue::integer(k), LuaValue::integer(k)),
+                        LuaStatus::Ok
+                    );
+                }
+                assert_eq!(
+                    cx.set(sparse, LuaValue::boolean(false), LuaValue::boolean(true)),
+                    LuaStatus::Ok
+                );
+                assert_eq!(cx.raw_len(sparse), Ok(3));
+
+                let mt = cx.new_table(0, 0, 0).map_err(|_| "mt".to_owned())?;
+                let target = cx.new_table(0, 0, 0).map_err(|_| "target".to_owned())?;
+                assert_eq!(cx.set_metatable(target, mt), LuaStatus::Ok);
+                let v = cx.new_string(b"v").map_err(|_| "v".to_owned())?;
+                assert_eq!(cx.set_field(mt, "__mode", v), LuaStatus::ErrLua);
+                assert_eq!(cx.clear_error(), LuaStatus::Ok);
+                assert_eq!(cx.mark_list(mt), LuaStatus::Ok);
+                assert_eq!(cx.set_field(mt, "__mode", v), LuaStatus::ErrLua);
+                assert_eq!(cx.clear_error(), LuaStatus::Ok);
+                assert_eq!(cx.set_field(env, "exposed_mt", mt), LuaStatus::Ok);
+                assert_eq!(cx.set_field(env, "exposed_target", target), LuaStatus::Ok);
+                Ok(())
+            });
+            let prelude = Prelude::native(PackId::parse("guardkit").unwrap(), native);
+            install_preludes(vm.lua(), &[prelude]).expect("prelude installs");
+            let ok: bool = vm.eval(
+                "local view_len = #exposed_mt\n\
+                 return view_len == 0 and getmetatable(exposed_target) ~= nil",
+            );
+            assert!(ok);
+        });
     }
 }

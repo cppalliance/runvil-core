@@ -682,6 +682,7 @@ fn metatable(lua: &Lua) -> mlua::Result<Table> {
         .set_name(CONCAT_CHUNK_NAME)
         .call::<Function>(())?;
     metatable.raw_set("__concat", concat)?;
+    crate::globals::pin_engine_metatable(lua, &metatable)?;
     lua.set_named_registry_value(METATABLE_REGISTRY, &metatable)?;
     Ok(metatable)
 }

@@ -183,6 +183,7 @@ pub fn install_preludes(lua: &Lua, preludes: &[Prelude]) -> Result<()> {
             metatable
                 .raw_set("__index", lookup)
                 .map_err(error::make_lua_error)?;
+            crate::globals::pin_engine_metatable(lua, &metatable).map_err(error::make_lua_error)?;
             let env = lua.create_table().map_err(error::make_lua_error)?;
             env.set_metatable(Some(metatable))
                 .map_err(error::make_lua_error)?;

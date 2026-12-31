@@ -50,7 +50,11 @@
 //! - `getmetatable(_G)` returns `nil`, the author metatable's raw `__metatable`
 //!   field if non-nil, or the author metatable itself - never the guard.
 //! - On every target, `setmetatable` refuses a metatable with a raw `__gc` or
-//!   `__mode` field so finalizers and weak tables stay out of the sandbox.
+//!   `__mode` field, and every attached metatable continues refusing `__gc` and
+//!   `__mode` writes while attached so finalizers and weak tables stay out of
+//!   the sandbox. When an attached metatable also has its own author metatable,
+//!   newly added non-guard fields propagate live and `setmetatable` refreshes
+//!   reassigned or cleared fields, matching `_G`'s guard.
 //! - For values other than `_G`, `getmetatable` returns a Pack userdata
 //!   instance's protected type name when present before delegating to the base
 //!   `getmetatable`. Other behavior and argument errors match the base
@@ -128,11 +132,32 @@ const STATE_REGISTRY: &str = "runvil.globals.state";
 static GLOBALS_PROGRAM: LazyLock<Result<LuaProgram>> =
     LazyLock::new(|| LuaProgram::compile_internal_stripped(GLOBALS_SOURCE, GLOBALS_CHUNK_NAME));
 
-/// Installs the `_G` guard and the `setmetatable` and `getmetatable`
-/// replacements on a fresh VM.
+/// Marker stored in VM app data once `install` has populated `STATE_REGISTRY`
+/// so bare-VM callers skip interning `STATE_REGISTRY` in Lua's string table.
+struct GuardsInstalled;
+
+/// Installs the `_G` guard and the `setmetatable`, `getmetatable`, and
+/// pre-hardening `rawset` replacements on a fresh VM.
 pub(crate) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
     let state = lua.create_table().map_err(error::make_lua_error)?;
+    let weak_keys = lua.create_table().map_err(error::make_lua_error)?;
+    weak_keys
+        .raw_set("__mode", "k")
+        .map_err(error::make_lua_error)?;
+    state
+        .raw_set("weak_keys", weak_keys.clone())
+        .map_err(error::make_lua_error)?;
+    for slot in ["counts", "pinned", "authors", "mguards", "dependents"] {
+        let map = lua.create_table().map_err(error::make_lua_error)?;
+        map.set_metatable(Some(weak_keys.clone()))
+            .map_err(error::make_lua_error)?;
+        state.raw_set(slot, map).map_err(error::make_lua_error)?;
+    }
+    lua.set_named_registry_value(STATE_REGISTRY, &state)
+        .map_err(error::make_lua_error)?;
+    lua.set_app_data(GuardsInstalled);
+
     let refuse_args = refusal(lua, ARGS_ASSIGNMENT_REFUSAL)?;
     let refuse_item = refusal(lua, ITEM_ASSIGNMENT_REFUSAL)?;
     let refuse_prose = refusal(lua, crate::prose::ASSIGNMENT_REFUSAL)?;
@@ -141,7 +166,21 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
     let ud_type_name = lua
         .create_function(|_, v: Value| Ok(crate::prelude::native::userdata_type_name(&v)))
         .map_err(error::make_lua_error)?;
-    let (guard, replace_metatable, read_metatable): (Table, Function, Function) = GLOBALS_PROGRAM
+    let change_fn = lua
+        .create_function(|lua, (target, metatable): (Table, Option<Table>)| {
+            change_metatable(lua, &target, metatable)
+        })
+        .map_err(error::make_lua_error)?;
+    let current_fn = lua
+        .create_function(|lua, target: Table| current_metatable(lua, &target))
+        .map_err(error::make_lua_error)?;
+    let (guard, replace_metatable, read_metatable, guarded_rawset, array_newindex): (
+        Table,
+        Function,
+        Function,
+        Function,
+        Function,
+    ) = GLOBALS_PROGRAM
         .as_ref()
         .map_err(Error::clone)?
         .load(lua)?
@@ -154,15 +193,21 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
             refuse_context,
             argument_error,
             ud_type_name,
+            change_fn,
+            current_fn,
         ))
         .map_err(error::make_lua_error)?;
-    lua.set_named_registry_value(STATE_REGISTRY, state)
+    lua.array_metatable()
+        .raw_set("__newindex", array_newindex)
         .map_err(error::make_lua_error)?;
     globals
         .raw_set("setmetatable", replace_metatable)
         .map_err(error::make_lua_error)?;
     globals
         .raw_set("getmetatable", read_metatable)
+        .map_err(error::make_lua_error)?;
+    globals
+        .raw_set("rawset", guarded_rawset)
         .map_err(error::make_lua_error)?;
     globals
         .set_metatable(Some(guard))
@@ -336,20 +381,283 @@ pub(crate) fn install_untrusted(lua: &Lua, nonce: &GuardNonce) -> Result<()> {
     set_global_function(lua, "untrusted", &untrusted).map_err(error::make_lua_error)
 }
 
-/// Whether `function` is the guard's `__index` or its `__newindex`.
+/// Whether `function` is a metatable guard's `__index` or `__newindex`.
 ///
 /// # Errors
 /// Returns the `mlua` error of a read of the guard that fails.
 pub(crate) fn is_guard(lua: &Lua, function: &Function) -> mlua::Result<bool> {
-    let Some(guard) = lua.globals().metatable() else {
-        return Ok(false);
-    };
-    for event in ["__index", "__newindex"] {
-        if matches!(guard.raw_get::<Value>(event)?, Value::Function(ref f) if f == function) {
-            return Ok(true);
+    if let Some(guard) = lua.globals().metatable() {
+        for event in ["__index", "__newindex"] {
+            if matches!(guard.raw_get::<Value>(event)?, Value::Function(ref f) if f == function) {
+                return Ok(true);
+            }
+        }
+    }
+    if let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? {
+        for slot in ["mguard_index", "mguard_newindex"] {
+            if matches!(state.raw_get::<Value>(slot)?, Value::Function(ref f) if f == function) {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
+}
+
+/// Whether `metatable` is the shared guard attached to a plain metatable
+/// whose own author metatable is `nil`.
+pub(crate) fn is_plain_metatable_guard(lua: &Lua, metatable: &Table) -> mlua::Result<bool> {
+    let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        state.raw_get::<Value>("plain_guard")?,
+        Value::Table(ref plain) if plain == metatable
+    ))
+}
+
+/// Permanently guards an Engine-created metatable `metatable` against later
+/// `__gc` or `__mode` writes when exposed through `getmetatable`.
+pub(crate) fn pin_engine_metatable(lua: &Lua, metatable: &Table) -> mlua::Result<()> {
+    if lua.app_data_ref::<GuardsInstalled>().is_none() {
+        return Ok(());
+    }
+    let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? else {
+        return Ok(());
+    };
+    let pinned: Table = state.raw_get("pinned")?;
+    let counts: Table = state.raw_get("counts")?;
+    pinned.raw_set(metatable, true)?;
+    counts.raw_set(metatable, 1_i64)?;
+    ensure_attached_guard(lua, &state, metatable)
+}
+
+/// Returns the shared `plain_guard` table when `install` has run on `lua`.
+pub(crate) fn plain_guard_table(lua: &Lua) -> mlua::Result<Option<Table>> {
+    if lua.app_data_ref::<GuardsInstalled>().is_none() {
+        return Ok(None);
+    }
+    let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? else {
+        return Ok(None);
+    };
+    state.raw_get("plain_guard")
+}
+
+/// Returns `target`'s effective metatable (resolving `_G`'s `author` slot and
+/// any attached-metatable guard).
+pub(crate) fn current_metatable(lua: &Lua, target: &Table) -> mlua::Result<Option<Table>> {
+    let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? else {
+        return Ok(target.metatable());
+    };
+    current_metatable_in(lua, &state, target)
+}
+
+fn current_metatable_in(lua: &Lua, state: &Table, target: &Table) -> mlua::Result<Option<Table>> {
+    if *target == lua.globals() {
+        return state.raw_get("author");
+    }
+    let Some(real) = target.metatable() else {
+        return Ok(None);
+    };
+    let plain_guard: Table = state.raw_get("plain_guard")?;
+    if real == plain_guard {
+        return Ok(None);
+    }
+    let mguards: Table = state.raw_get("mguards")?;
+    if matches!(mguards.raw_get::<Option<Table>>(target)?, Some(mg) if mg == real) {
+        let authors: Table = state.raw_get("authors")?;
+        return authors.raw_get(target);
+    }
+    Ok(Some(real))
+}
+
+/// Applies `new_mt` to `target`, returning `Some(refusal)` when `target`'s
+/// current metatable is protected and keeping attached-metatable guards in
+/// sync.
+pub(crate) fn change_metatable(
+    lua: &Lua,
+    target: &Table,
+    new_mt: Option<Table>,
+) -> mlua::Result<Option<&'static str>> {
+    let Value::Table(state) = lua.named_registry_value::<Value>(STATE_REGISTRY)? else {
+        if let Some(existing) = target.metatable()
+            && existing.raw_get::<Value>("__metatable")? != Value::Nil
+        {
+            return Ok(Some("cannot change a protected metatable"));
+        }
+        target.set_metatable(new_mt)?;
+        return Ok(None);
+    };
+    let old_mt = current_metatable_in(lua, &state, target)?;
+    if let Some(existing) = &old_mt
+        && existing.raw_get::<Value>("__metatable")? != Value::Nil
+    {
+        return Ok(Some("cannot change a protected metatable"));
+    }
+    let counts: Table = state.raw_get("counts")?;
+    let pinned: Table = state.raw_get("pinned")?;
+    if old_mt != new_mt {
+        if let Some(old) = &old_mt
+            && !pinned.raw_get::<Option<bool>>(old)?.unwrap_or(false)
+        {
+            let current = counts.raw_get::<Option<i64>>(old)?.unwrap_or(0);
+            if current <= 1 {
+                counts.raw_set(old, Value::Nil)?;
+                if old != target {
+                    release_attached_guard(lua, &state, old)?;
+                }
+            } else {
+                counts.raw_set(old, current - 1)?;
+            }
+        }
+        if let Some(new) = &new_mt
+            && !pinned.raw_get::<Option<bool>>(new)?.unwrap_or(false)
+        {
+            let current = counts.raw_get::<Option<i64>>(new)?.unwrap_or(0);
+            counts.raw_set(new, current.saturating_add(1))?;
+            if current == 0 && new != target {
+                ensure_attached_guard(lua, &state, new)?;
+            }
+        }
+    }
+    apply_own_metatable(lua, &state, &counts, target, new_mt)?;
+    Ok(None)
+}
+
+fn ensure_attached_guard(lua: &Lua, state: &Table, mt: &Table) -> mlua::Result<()> {
+    if *mt == lua.globals() {
+        return Ok(());
+    }
+    match mt.metatable() {
+        None => {
+            let plain_guard: Table = state.raw_get("plain_guard")?;
+            mt.set_metatable(Some(plain_guard))
+        }
+        Some(real) => {
+            if real == lua.array_metatable() || crate::proxy::is_engine_view(lua, mt)? {
+                return Ok(());
+            }
+            let mguard = build_mguard(lua, state, &real)?;
+            let authors: Table = state.raw_get("authors")?;
+            let mguards: Table = state.raw_get("mguards")?;
+            authors.raw_set(mt, &real)?;
+            mguards.raw_set(mt, &mguard)?;
+            mt.set_metatable(Some(mguard))
+        }
+    }
+}
+
+fn release_attached_guard(lua: &Lua, state: &Table, old: &Table) -> mlua::Result<()> {
+    if *old == lua.globals() {
+        return Ok(());
+    }
+    let Some(real) = old.metatable() else {
+        return Ok(());
+    };
+    let plain_guard: Table = state.raw_get("plain_guard")?;
+    if real == plain_guard {
+        return old.set_metatable(None);
+    }
+    let mguards: Table = state.raw_get("mguards")?;
+    if matches!(mguards.raw_get::<Option<Table>>(old)?, Some(mg) if mg == real) {
+        let authors: Table = state.raw_get("authors")?;
+        let restored: Option<Table> = authors.raw_get(old)?;
+        unregister_dependent(state, old)?;
+        old.set_metatable(restored)?;
+    }
+    Ok(())
+}
+
+fn apply_own_metatable(
+    lua: &Lua,
+    state: &Table,
+    counts: &Table,
+    target: &Table,
+    new_mt: Option<Table>,
+) -> mlua::Result<()> {
+    if *target == lua.globals() {
+        if let Some(guard) = lua.globals().metatable() {
+            forward_fields(state, &guard, new_mt.as_ref())?;
+        }
+        return state.raw_set("author", new_mt);
+    }
+    if counts.raw_get::<Value>(target)? == Value::Nil {
+        unregister_dependent(state, target)?;
+        return target.set_metatable(new_mt);
+    }
+    match new_mt {
+        None => {
+            unregister_dependent(state, target)?;
+            let plain_guard: Table = state.raw_get("plain_guard")?;
+            target.set_metatable(Some(plain_guard))
+        }
+        Some(author) => {
+            let authors: Table = state.raw_get("authors")?;
+            let mguards: Table = state.raw_get("mguards")?;
+            if let (Some(existing_author), Some(existing_mg)) = (
+                authors.raw_get::<Option<Table>>(target)?,
+                mguards.raw_get::<Option<Table>>(target)?,
+            ) && existing_author == author
+            {
+                return forward_fields(state, &existing_mg, Some(&author));
+            }
+            unregister_dependent(state, target)?;
+            let mguard = build_mguard(lua, state, &author)?;
+            authors.raw_set(target, &author)?;
+            mguards.raw_set(target, &mguard)?;
+            target.set_metatable(Some(mguard))
+        }
+    }
+}
+
+fn build_mguard(lua: &Lua, state: &Table, author: &Table) -> mlua::Result<Table> {
+    let mguard = lua.create_table()?;
+    let index: Function = state.raw_get("mguard_index")?;
+    let newindex: Function = state.raw_get("mguard_newindex")?;
+    mguard.raw_set("__index", index)?;
+    mguard.raw_set("__newindex", newindex)?;
+    forward_fields(state, &mguard, Some(author))?;
+    register_dependent(lua, state, author, &mguard)?;
+    Ok(mguard)
+}
+
+fn register_dependent(
+    lua: &Lua,
+    state: &Table,
+    author: &Table,
+    mguard: &Table,
+) -> mlua::Result<()> {
+    let dependents: Table = state.raw_get("dependents")?;
+    let set = if let Some(existing) = dependents.raw_get::<Option<Table>>(author)? {
+        existing
+    } else {
+        let fresh = lua.create_table()?;
+        let weak_keys: Table = state.raw_get("weak_keys")?;
+        fresh.set_metatable(Some(weak_keys))?;
+        dependents.raw_set(author, &fresh)?;
+        fresh
+    };
+    set.raw_set(mguard, true)
+}
+
+fn unregister_dependent(state: &Table, target: &Table) -> mlua::Result<()> {
+    let authors: Table = state.raw_get("authors")?;
+    let mguards: Table = state.raw_get("mguards")?;
+    if let (Some(old_author), Some(old_mg)) = (
+        authors.raw_get::<Option<Table>>(target)?,
+        mguards.raw_get::<Option<Table>>(target)?,
+    ) {
+        let dependents: Table = state.raw_get("dependents")?;
+        if let Some(set) = dependents.raw_get::<Option<Table>>(&old_author)? {
+            set.raw_set(&old_mg, Value::Nil)?;
+        }
+    }
+    authors.raw_set(target, Value::Nil)?;
+    mguards.raw_set(target, Value::Nil)
+}
+
+fn forward_fields(state: &Table, guard: &Table, author: Option<&Table>) -> mlua::Result<()> {
+    let forward: Function = state.raw_get("forward_fields")?;
+    forward.call((guard, author))
 }
 
 /// Puts `value`, the read-only table of the chain's arguments, in the

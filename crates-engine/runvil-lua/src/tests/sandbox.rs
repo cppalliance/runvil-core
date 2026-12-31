@@ -979,6 +979,210 @@ fn setmetatable_refuses_finalizers_and_weak_globals_but_keeps_g_handlers() {
 }
 
 #[test]
+fn table_concat_and_table_sort_end_a_sparse_table_at_its_first_gap_on_every_vm() {
+    for_each_vm_seed(32, |vm| {
+        let data = vm
+            .lua()
+            .load("return { [1] = 'a', [2] = 'b', [3] = 'c', [5] = 'e', [false] = 'f' }")
+            .eval::<Value>()
+            .expect("sparse data table");
+        let view = crate::proxy::read_only_proxy(
+            vm.lua(),
+            data,
+            |_| "read-only".to_owned(),
+            "sparse view",
+        )
+        .expect("sparse view builds");
+        vm.lua()
+            .globals()
+            .raw_set("sparse_view", view)
+            .expect("view global installs");
+
+        let outcome = drive_scalar(
+            &vm,
+            "local t = { [1] = 'c', [2] = 'a', [3] = 'b', [5] = 'e', [false] = 'f' }\n\
+             local joined = table.concat(t, ',')\n\
+             local from_two = table.concat(t, ',', 2)\n\
+             local at_five = table.concat(t, ',', 5, 5)\n\
+             local ok_five, err_five = pcall(table.concat, t, ',', 1, 5)\n\
+             table.sort(t)\n\
+             local sorted = t[1] .. ',' .. t[2] .. ',' .. t[3] .. '|' .. tostring(t[4]) .. '|' .. t[5]\n\
+             local custom = setmetatable({ [1] = 'c', [2] = 'a', [3] = 'b', [5] = 'e', [false] = 'f' }, {\n\
+               __len = function() return 2 end,\n\
+             })\n\
+             local custom_join = table.concat(custom, ',')\n\
+             table.sort(custom)\n\
+             local custom_sort = custom[1] .. ',' .. custom[2] .. ',' .. custom[3]\n\
+             local locked = setmetatable({ [1] = 'c', [2] = 'a', [3] = 'b', [5] = 'e', [false] = 'f' }, {\n\
+               __metatable = 'locked',\n\
+               __index = function() error('uncalled') end,\n\
+             })\n\
+             local locked_join = table.concat(locked, ',')\n\
+             table.sort(locked)\n\
+             local locked_sort = locked[1] .. ',' .. locked[2] .. ',' .. locked[3]\n\
+             local view_info = tostring(#sparse_view) .. ':' .. table.concat(sparse_view, ',')\n\
+             return table.concat({\n\
+               joined,\n\
+               from_two,\n\
+               at_five,\n\
+               tostring(ok_five) .. ':' .. tostring(err_five),\n\
+               sorted,\n\
+               custom_join,\n\
+               custom_sort,\n\
+               locked_join,\n\
+               locked_sort,\n\
+               view_info,\n\
+             }, ' / ')",
+        )
+        .expect("sparse operations run deterministically");
+        assert_eq!(
+            outcome.as_deref(),
+            Some(
+                "c,a,b / a,b / e / false:invalid value (nil) at index 4 in table for 'concat' / \
+                 a,b,c|nil|e / c,a / a,c,b / c,a,b / a,b,c / 3:a,b,c"
+            )
+        );
+    });
+}
+
+#[test]
+fn attached_metatables_refuse_late_weak_mode_and_finalizers_and_keep_entries_across_gc() {
+    let vm = TestVm::new().shims().build();
+    let before = vm.eval::<String>(
+        "held_mt = {}\n\
+         held_table = setmetatable({ {} }, held_mt)\n\
+         local ok_v, err_v = pcall(function() held_mt.__mode = 'v' end)\n\
+         local ok_k, err_k = pcall(function() getmetatable(held_table).__mode = 'k' end)\n\
+         local ok_gc, err_gc = pcall(function() held_mt.__gc = function() end end)\n\
+         for _ = 1, 5000 do local _ = { 1, 2, 3, 4 } end\n\
+         return table.concat({\n\
+           tostring(ok_v),\n\
+           tostring(err_v),\n\
+           tostring(ok_k),\n\
+           tostring(err_k),\n\
+           tostring(ok_gc),\n\
+           tostring(err_gc),\n\
+         }, '|')",
+    );
+    vm.lua().gc_collect().expect("full GC runs");
+    let kept: String = vm.eval("return type(held_table[1])");
+    assert_eq!(kept, "table", "entry survived full GC");
+    let parts: Vec<&str> = before.split('|').collect();
+    let [ok_v, err_v, ok_k, err_k, ok_gc, err_gc] = parts.as_slice() else {
+        panic!("expected six parts, got {before}");
+    };
+    assert_eq!((*ok_v, *ok_k, *ok_gc), ("false", "false", "false"));
+    assert!(
+        err_v.ends_with("weak tables (__mode) are not available in the sandbox"),
+        "expected weak refusal, got {err_v}"
+    );
+    assert!(
+        err_k.ends_with("weak tables (__mode) are not available in the sandbox"),
+        "expected weak refusal, got {err_k}"
+    );
+    assert!(
+        err_gc.ends_with("finalizers (__gc) are not available in the sandbox"),
+        "expected finalizer refusal, got {err_gc}"
+    );
+
+    let extra: String = vm.eval(
+        "local plain = { __mode = 'v' }\n\
+         local assigned = {}\n\
+         assigned.__mode = 'k'\n\
+         local shared = {}\n\
+         local a = setmetatable({}, shared)\n\
+         local b = setmetatable({}, shared)\n\
+         setmetatable(a, nil)\n\
+         local still_attached = pcall(function() shared.__mode = 'v' end)\n\
+         setmetatable(b, nil)\n\
+         shared.__mode = 'v'\n\
+         local reattach = pcall(setmetatable, {}, shared)\n\
+         local g_target = setmetatable({}, _G)\n\
+         local g_mode = pcall(function() __mode = 'v' end)\n\
+         setmetatable(g_target, nil)\n\
+         local s_target = setmetatable({}, getmetatable(''))\n\
+         local s_mode = pcall(function() getmetatable('').__mode = 'v' end)\n\
+         setmetatable(s_target, nil)\n\
+         local self_mt = { n = 5 }\n\
+         setmetatable(self_mt, self_mt)\n\
+         local self_mode = pcall(function() self_mt.__mode = 'kv' end)\n\
+         self_mt.__tostring = function(t) return 'self:' .. t.n end\n\
+         self_mt.__add = function(a, b) return a.n + b.n end\n\
+         local self_shown = tostring(self_mt) .. ':' .. tostring(self_mt + self_mt)\n\
+         local _, err_obj = pcall(log)\n\
+         err_obj[1] = {}\n\
+         err_table = err_obj\n\
+         local err_mt = getmetatable(err_obj)\n\
+         local err_reattached = setmetatable({}, err_mt)\n\
+         setmetatable(err_reattached, nil)\n\
+         local err_mode = pcall(function() err_mt.__mode = 'v' end)\n\
+         local err_gc = pcall(function() err_mt.__gc = function() end end)\n\
+         setmetatable(err_obj, nil)\n\
+         local err_detached_gc = pcall(function() err_mt.__gc = function() end end)\n\
+         local fake = { __metatable = \"a library's environment is guarded\" }\n\
+         local forged_mt = setmetatable({}, fake)\n\
+         forged_table = setmetatable({ {} }, forged_mt)\n\
+         local forged_mode = pcall(function() forged_mt.__mode = 'v' end)\n\
+         local bool_m2 = { __metatable = false }\n\
+         local bool_m1 = setmetatable({}, bool_m2)\n\
+         local bool_child = setmetatable({}, bool_m1)\n\
+         local bool_mode = pcall(function() bool_m1.__mode = 'v' end)\n\
+         setmetatable(bool_child, nil)\n\
+         local post_arr_mt = {}\n\
+         post_arr_table = setmetatable({ {} }, post_arr_mt)\n\
+         json.array(post_arr_mt)\n\
+         local post_arr_mode = pcall(function() post_arr_mt.__mode = 'v' end)\n\
+         local nested_p2 = {}\n\
+         local nested_p1 = setmetatable({}, nested_p2)\n\
+         local nested_pchild = setmetatable({}, nested_p1)\n\
+         nested_p2.__pairs = function() return function(_, k) if k == nil then return 'custom', 1 end end, nil, nil end\n\
+         local pkey = (function() for k in pairs(nested_p1) do return k end end)()\n\
+         setmetatable(nested_pchild, nil)\n\
+         local arr = json.array()\n\
+         local arr_target = setmetatable({}, arr)\n\
+         local arr_mode = pcall(function() arr.__mode = 'v' end)\n\
+         setmetatable(arr_target, nil)\n\
+         local dyn = {}\n\
+         local obj = setmetatable({ n = 3 }, dyn)\n\
+         dyn.__index = { extra = 4 }\n\
+         dyn.__add = function(x, y) return x.n + y.extra end\n\
+         dyn.__metatable = 'sealed-dyn'\n\
+         local locked = pcall(setmetatable, obj, nil)\n\
+         return table.concat({\n\
+           plain.__mode,\n\
+           assigned.__mode,\n\
+           tostring(still_attached),\n\
+           tostring(reattach),\n\
+           tostring(g_mode),\n\
+           tostring(s_mode),\n\
+           tostring(self_mode),\n\
+           self_shown,\n\
+           tostring(err_mode),\n\
+           tostring(err_gc),\n\
+           tostring(err_detached_gc),\n\
+           tostring(forged_mode),\n\
+           tostring(getmetatable(bool_m1)),\n\
+           tostring(bool_mode),\n\
+           tostring(post_arr_mode),\n\
+           tostring(pkey),\n\
+           tostring(arr_mode),\n\
+           tostring(obj + obj),\n\
+           getmetatable(obj),\n\
+           tostring(locked),\n\
+         }, '|')",
+    );
+    vm.lua().gc_collect().expect("second full GC runs");
+    let survived: String = vm.eval(
+        "return type(err_table[1]) .. ':' .. type(forged_table[1]) .. ':' .. type(post_arr_table[1])",
+    );
+    assert_eq!(survived, "table:table:table");
+    assert_eq!(
+        extra,
+        "v|k|false|false|false|false|false|self:5:10|false|false|false|false|false|false|false|custom|false|7|sealed-dyn|false"
+    );
+}
+
+#[test]
 fn untrusted_global_preserves_text_and_rejects_tables() {
     let outcome = run(
         "return untrusted('a < b') .. '\\n@@SPLIT@@\\n' .. untrusted('same') .. '\\n@@SPLIT@@\\n' .. untrusted('same')",

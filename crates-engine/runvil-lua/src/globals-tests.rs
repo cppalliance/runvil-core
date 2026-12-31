@@ -383,6 +383,16 @@ case(function() return getmetatable('').__index == string end)
 case(function() return getmetatable(1) end)
 case(function() return select('#', setmetatable({}, nil)), select('#', getmetatable({})) end)
 case(function() return setmetatable({}, { __index = function(_, k) return k .. '!' end }).x end)
+case(function()
+  local mt = {}
+  local _t = setmetatable({}, mt)
+  mt[nil] = 1
+end)
+case(function()
+  local mt = {}
+  local _t = setmetatable({}, mt)
+  mt[0/0] = 1
+end)
 out[#out + 1] = tostring(select(2, pcall(setmetatable, 1, {})))
 out[#out + 1] = tostring(select(2, pcall(setmetatable, setmetatable({}, { __metatable = 1 }), {})))
 out[#out + 1] = tostring(select(2, pcall(getmetatable)))
@@ -435,6 +445,75 @@ fn setmetatable_refuses_weak_tables_on_any_table() {
     assert_eq!(values_err, format!("[string \"probe\"]:2: {expected}"));
     assert_eq!(both_err, format!("[string \"probe\"]:3: {expected}"));
     assert_eq!(globals_err, format!("[string \"probe\"]:4: {expected}"));
+}
+
+#[test]
+fn rawset_and_nested_metatable_guards_refuse_late_weak_mode_and_finalizers() {
+    let lua = Lua::new_with(
+        StdLib::STRING | StdLib::TABLE | StdLib::MATH | StdLib::UTF8,
+        LuaOptions::default(),
+    )
+    .expect("Lua VM builds");
+    super::install(&lua).expect("globals guard installs");
+    let before: String = lua
+        .load(
+            "held_mt = {}\n\
+             held = setmetatable({ {} }, held_mt)\n\
+             local ok_mode, err_mode = pcall(rawset, held_mt, '__mode', 'v')\n\
+             local ok_gc, err_gc = pcall(rawset, held_mt, '__gc', function() end)\n\
+             local unattached = rawset({}, '__mode', 'v')\n\
+             local m2 = { __metatable = 'locked', __index = { k = 9 } }\n\
+             local m1 = setmetatable({}, m2)\n\
+             local child = setmetatable({}, m1)\n\
+             local ok_m1_set = pcall(setmetatable, m1, {})\n\
+             local ok_m1_mode = pcall(function() m1.__mode = 'v' end)\n\
+             local ok_m1_raw = pcall(rawset, m1, '__mode', 'v')\n\
+             setmetatable(child, nil)\n\
+             return table.concat({\n\
+               tostring(ok_mode),\n\
+               tostring(err_mode),\n\
+               tostring(ok_gc),\n\
+               tostring(err_gc),\n\
+               unattached.__mode,\n\
+               getmetatable(m1),\n\
+               tostring(m1.k),\n\
+               tostring(ok_m1_set),\n\
+               tostring(ok_m1_mode),\n\
+               tostring(ok_m1_raw),\n\
+               getmetatable(m1),\n\
+             }, '|')",
+        )
+        .set_name("probe")
+        .eval()
+        .expect("probe evaluates");
+    lua.gc_collect().expect("full GC runs");
+    let kept: String = lua
+        .load("return type(held[1])")
+        .eval()
+        .expect("check entry");
+    assert_eq!(kept, "table", "rawset did not weaken held");
+    let parts: Vec<&str> = before.split('|').collect();
+    assert_eq!(parts[0], "false");
+    assert!(parts[1].ends_with("weak tables (__mode) are not available in the sandbox"));
+    assert_eq!(parts[2], "false");
+    assert!(parts[3].ends_with("finalizers (__gc) are not available in the sandbox"));
+    assert_eq!(
+        &parts[4..],
+        &["v", "locked", "9", "false", "false", "false", "locked"]
+    );
+
+    let vm = TestVm::new().build();
+    vm.exec(
+        "local mt = {}\n\
+         for i = 1, 50000 do mt['k' .. i] = i end\n\
+         setmetatable(_G, mt)",
+    );
+    let used = vm.lua().used_memory();
+    vm.lua()
+        .set_memory_limit(used + 256 * 1024)
+        .expect("tight limit sets");
+    let cleared: bool = vm.eval("setmetatable(_G, nil) return getmetatable(_G) == nil");
+    assert!(cleared);
 }
 
 #[test]

@@ -460,3 +460,28 @@ fn a_prelude_global_colliding_with_an_unreserved_engine_global_is_refused() {
         "unexpected message: {message}"
     );
 }
+
+#[test]
+fn a_prelude_environment_metatable_refuses_weak_mode_and_finalizers_and_reattaches() {
+    let vm = section_vm();
+    install_preludes(
+        vm.lua(),
+        &[prelude(
+            "kit",
+            "local env_mt = getmetatable(_ENV)\n\
+             local ok_mode = pcall(function() env_mt.__mode = 'v' end)\n\
+             local ok_gc = pcall(function() env_mt.__gc = function() end end)\n\
+             local clone = setmetatable({}, env_mt)\n\
+             setmetatable(clone, nil)\n\
+             local ok_after = pcall(function() env_mt.__mode = 'k' end)\n\
+             checked = tostring(ok_mode) .. ':' .. tostring(ok_gc) .. ':' .. tostring(ok_after)",
+        )],
+    )
+    .expect("prelude installs");
+    let checked: String = vm
+        .lua()
+        .load("return checked")
+        .eval()
+        .expect("global reads");
+    assert_eq!(checked, "false:false:false");
+}

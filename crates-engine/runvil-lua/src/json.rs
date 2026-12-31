@@ -82,6 +82,10 @@ fn array(lua: &Lua, value: Value) -> mlua::Result<Table> {
                 Ok(table)
             }
             Some(metatable) if metatable == marker => Ok(table),
+            Some(metatable) if crate::globals::is_plain_metatable_guard(lua, &metatable)? => {
+                table.set_metatable(Some(marker))?;
+                Ok(table)
+            }
             Some(_) => Err(author_refusal(
                 "json.array: the table already has a metatable".to_owned(),
             )),

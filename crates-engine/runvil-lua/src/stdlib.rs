@@ -8,8 +8,9 @@
 //! function whose result depends only on its arguments and on the VM's
 //! generator, which starts from a fixed seed until
 //! [`SectionVm::seed_random`](crate::SectionVm::seed_random) gives it the
-//! run's. The same chunk holds the `table.concat` wrapper, which lets a value
-//! with a `__tostring` metamethod join like a string.
+//! run's. The same chunk holds `table.concat`, which measures default raw
+//! table length up to the first `nil` and lets a value with a `__tostring`
+//! metamethod join like a string.
 //!
 //! The Lua side is two chunks. `__impl_stdlib.lua` holds the replacements
 //! and compiles with no debug info, so a replacement has no line and no
@@ -58,7 +59,7 @@
 
 use std::borrow::Cow;
 use std::io::Write as _;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use mlua::{Function, Lua, LuaString, Table, Value, Variadic};
 use runvil_types::Error;
@@ -84,9 +85,9 @@ use crate::program::LuaProgram;
 /// # Errors
 /// Returns a `LuaRuntime` failure if the chunk cannot load or run.
 pub(crate) fn install(lua: &Lua) -> Result<()> {
-    let events = Events::new(lua).map_err(error::make_lua_error)?;
+    let events = Arc::new(Events::new(lua).map_err(error::make_lua_error)?);
     let strings = events.strings.clone();
-    let read = events.clone();
+    let read = Arc::clone(&events);
     let unaddressed = lua
         .create_function(move |_, value: Value| {
             Ok(match unaddressed(&read, &value)? {
@@ -97,15 +98,18 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
             })
         })
         .map_err(error::make_lua_error)?;
-    let read = events.clone();
+    let read = Arc::clone(&events);
     let made_name = lua
         .create_function(move |lua, value: Value| made_name(lua, &read, &value))
         .map_err(error::make_lua_error)?;
-    let read = events.clone();
+    let read = Arc::clone(&events);
     let unmeasured = lua
-        .create_function(move |lua, list: Value| text(lua, length_refusal(&read, &list)?))
+        .create_function(move |lua, list: Value| {
+            let (refusal, raw) = length_refusal(&read, &list)?;
+            Ok((text(lua, refusal)?, raw))
+        })
         .map_err(error::make_lua_error)?;
-    let read = events.clone();
+    let read = Arc::clone(&events);
     let unordered = lua
         .create_function(move |lua, (left, right): (Value, Value)| {
             text(lua, order_refusal(&read, &left, &right)?)
@@ -268,7 +272,6 @@ fn stands_for_c(lua: &Lua, level: usize) -> mlua::Result<bool> {
 /// no Lua code runs, and inside a callback it would leave through the
 /// Rust frames of the callback. So nothing takes that metatable again
 /// once the run's limit is set.
-#[derive(Clone)]
 struct Events {
     tostring: LuaString,
     len: LuaString,
@@ -276,6 +279,7 @@ struct Events {
     call: LuaString,
     name: LuaString,
     strings: Option<Table>,
+    plain_guard: Option<Table>,
 }
 
 impl Events {
@@ -289,6 +293,7 @@ impl Events {
             call: lua.create_string("__call")?,
             name: lua.create_string("__name")?,
             strings: lua.type_metatable::<LuaString>(),
+            plain_guard: crate::globals::plain_guard_table(lua)?,
         })
     }
 }
@@ -367,18 +372,21 @@ fn made_name(lua: &Lua, events: &Events, value: &Value) -> mlua::Result<LuaStrin
 }
 
 /// The text Lua refuses `#list` with for a `__len` it cannot call, and
-/// `None` otherwise: `list` is a string, whose length Lua takes with no
-/// look at `__len`, or it has no `__len`, or one Lua can call. The caller
-/// passes a table, or a value that holds a `__len`.
+/// `None` otherwise, paired with whether `list` is a table that uses
+/// default raw table length. A string's length is its byte count
+/// regardless of `__len`.
 ///
 /// # Errors
 /// Returns the `mlua` error of a metatable read that fails.
-fn length_refusal(events: &Events, list: &Value) -> mlua::Result<Option<Vec<u8>>> {
+fn length_refusal(events: &Events, list: &Value) -> mlua::Result<(Option<Vec<u8>>, bool)> {
     let handler = metamethod(events, list, &events.len)?;
-    if handler == Value::Nil || list.is_string() {
-        return Ok(None);
+    if handler == Value::Nil {
+        return Ok((None, list.is_table()));
     }
-    call_refusal(events, handler)
+    if list.is_string() {
+        return Ok((None, false));
+    }
+    Ok((call_refusal(events, handler)?, false))
 }
 
 /// The text Lua refuses `left < right` with for a `__lt` it cannot call,
@@ -462,8 +470,8 @@ fn call_refusal(events: &Events, mut callee: Value) -> mlua::Result<Option<Vec<u
 fn metamethod(events: &Events, value: &Value, event: &LuaString) -> mlua::Result<Value> {
     match value {
         Value::Table(table) => match table.metatable() {
-            Some(metatable) => metatable.raw_get(event),
-            None => Ok(Value::Nil),
+            Some(real) if events.plain_guard.as_ref() != Some(&real) => real.raw_get(event),
+            _ => Ok(Value::Nil),
         },
         Value::UserData(userdata) => match userdata.metatable() {
             Ok(metatable) => match event.to_str() {

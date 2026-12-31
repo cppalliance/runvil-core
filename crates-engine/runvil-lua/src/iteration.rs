@@ -172,8 +172,10 @@ fn refused(function: &str, type_name: &str) -> mlua::Error {
 fn pairs(lua: &Lua, make_iterator: &Function, value: Value) -> mlua::Result<MultiValue> {
     let metamethod = match &value {
         Value::Table(table) => match table.metatable() {
-            Some(metatable) => metatable.raw_get::<Value>("__pairs")?,
-            None => Value::Nil,
+            Some(metatable) if !crate::globals::is_plain_metatable_guard(lua, &metatable)? => {
+                metatable.raw_get::<Value>("__pairs")?
+            }
+            _ => Value::Nil,
         },
         // mlua exposes no metatable for a userdata it did not create or one
         // already destructed, so such a value is refused like any userdata

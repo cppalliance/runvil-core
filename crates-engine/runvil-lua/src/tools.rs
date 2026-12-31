@@ -730,17 +730,19 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<(Table, usize)> {
     let data = view_data(lua, table)?;
     let has_len = data == *table
         && match table.metatable() {
-            Some(metatable) => match metatable.raw_get::<Value>("__len")? {
-                Value::Nil => false,
-                Value::Function(_) => true,
-                other => {
-                    let kind = other.type_name();
-                    return Err(mlua::Error::external(format!(
-                        "{verb} takes an array, got a table whose __len is of type {kind}, not a function"
-                    )));
+            Some(metatable) if !crate::globals::is_plain_metatable_guard(lua, &metatable)? => {
+                match metatable.raw_get::<Value>("__len")? {
+                    Value::Nil => false,
+                    Value::Function(_) => true,
+                    other => {
+                        let kind = other.type_name();
+                        return Err(mlua::Error::external(format!(
+                            "{verb} takes an array, got a table whose __len is of type {kind}, not a function"
+                        )));
+                    }
                 }
-            },
-            None => false,
+            }
+            _ => false,
         };
     let table = &data;
     let len = if has_len {
