@@ -1,8 +1,8 @@
 //! Session commit handling and committed item result plumbing.
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 use std::future::Future;
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 use std::sync::Arc;
 
 use super::state::{
@@ -10,7 +10,7 @@ use super::state::{
 };
 use crate::realtime::item::{CommitReceipt, CommittedItem};
 use crate::realtime::result_mailbox::{ItemFailure, ItemResult, MailboxError};
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 use crate::take::TakeFailure;
 
 impl Session {
@@ -72,7 +72,7 @@ impl Session {
             .count()
     }
 
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn replace_finalization<F>(
         &mut self,
         item_id: &str,

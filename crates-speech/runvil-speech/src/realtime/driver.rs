@@ -157,7 +157,7 @@ async fn complete(session: &mut Session, outbox: &Outbox) -> Result<(), SessionE
         session.catch_up_interim()?;
     }
     outbox.update(session.finalized_update());
-    for result in session.finish_ready().await? {
+    for result in session.finish_ready().await {
         let event = match result {
             ItemResult::Completed {
                 item_id,
@@ -212,5 +212,68 @@ pub(super) async fn run(
             outbox.push(Err(error.into()));
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{complete, events};
+    use crate::realtime::registry::SessionRegistry;
+    use crate::realtime::{Event, Session};
+
+    #[tokio::test]
+    async fn complete_delivers_other_takes_when_one_finalization_panics() {
+        let registration = SessionRegistry::default()
+            .register()
+            .expect("session registers");
+        let mut session = Session::new(registration, None);
+
+        session.append(&[0; 2_400]).expect("first audio appends");
+        let failed_id = session
+            .commit()
+            .expect("first item commits")
+            .item_id()
+            .to_owned();
+        session.append(&[0; 2_400]).expect("second audio appends");
+        let ok_id = session
+            .commit()
+            .expect("second item commits")
+            .item_id()
+            .to_owned();
+
+        session
+            .replace_finalization(&failed_id, async {
+                panic!("simulated driver finalization panic");
+            })
+            .expect("panicking task attaches");
+        session
+            .replace_finalization(&ok_id, async { Ok("healthy take".to_owned()) })
+            .expect("healthy task attaches");
+
+        let (outbox, mut rx) = events();
+        let mut delivered = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while delivered.len() < 2 {
+                complete(&mut session, &outbox)
+                    .await
+                    .expect("per-item finalization failure must not abort the driver");
+                while outbox.room() < super::EVENT_CAPACITY {
+                    delivered.push(rx.recv().await.expect("event is not a fatal driver error"));
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("driver delivers both terminal events");
+
+        assert!(delivered.iter().any(|event| matches!(
+            event,
+            Event::Failed { take, message } if take.as_str() == failed_id && !message.is_empty()
+        )));
+        assert!(delivered.iter().any(|event| matches!(
+            event,
+            Event::Completed { take, transcript, .. }
+                if take.as_str() == ok_id && transcript == "healthy take"
+        )));
     }
 }

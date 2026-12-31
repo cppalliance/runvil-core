@@ -123,8 +123,9 @@ impl CommittedItem {
         let Some(task) = self.finalization.as_mut() else {
             return Err(FinalizationError::NotFinalizing);
         };
-        let outcome = task.await.map_err(FinalizationError::Task)?;
+        let joined = task.await;
         self.finalization = None;
+        let outcome = joined.map_err(FinalizationError::Task)?;
         match outcome {
             Ok(transcript) => self
                 .completed(transcript)
@@ -139,7 +140,7 @@ impl CommittedItem {
         self.finalization.take()
     }
 
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(super) fn replace_finalization(&mut self, task: FinalizationTask) {
         if let Some(previous) = self.finalization.replace(task) {
             previous.abort();

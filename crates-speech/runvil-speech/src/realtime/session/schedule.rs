@@ -4,7 +4,7 @@ use crate::{Hypothesis, TakeId};
 
 use super::{Session, SessionError};
 use crate::audio::AudioError;
-use crate::realtime::result_mailbox::ItemResult;
+use crate::realtime::result_mailbox::{ItemFailure, ItemResult};
 use crate::realtime::session::state::InterimTaskOutput;
 use crate::take::{FinalizedRange, InterimSnapshot};
 use speech_engine::{DecodeMode, DecodeRequest, EnginePolicy, TranscribeError};
@@ -196,7 +196,7 @@ impl Session {
         }))
     }
 
-    pub(crate) async fn finish_ready(&mut self) -> Result<Vec<ItemResult>, SessionError> {
+    pub(crate) async fn finish_ready(&mut self) -> Vec<ItemResult> {
         let ready = self
             .committed
             .values()
@@ -204,9 +204,21 @@ impl Session {
             .map(|item| item.id().to_owned())
             .collect::<Vec<_>>();
         for item_id in ready {
-            self.finish_finalization(&item_id).await?;
+            if let Err(error) = self.finish_finalization(&item_id).await {
+                tracing::error!(
+                    item_id = %item_id,
+                    error = ?error,
+                    "committed item finalization failed"
+                );
+                if let Some(item) = self.committed.get_mut(&item_id)
+                    && let Some(terminal) =
+                        item.failed(ItemFailure::TranscriptionFailed(error.to_string()))
+                {
+                    let _ = self.results.set_terminal(&item_id, terminal);
+                }
+            }
         }
-        Ok(self.drain_results())
+        self.drain_results()
     }
 }
 

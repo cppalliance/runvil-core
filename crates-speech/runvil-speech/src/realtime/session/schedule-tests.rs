@@ -221,3 +221,63 @@ fn an_unchanged_hypothesis_keeps_its_revision_for_a_new_window() {
         Some(2)
     );
 }
+
+#[tokio::test]
+async fn finish_ready_isolates_panicking_finalization_from_other_committed_items() {
+    use crate::realtime::result_mailbox::ItemResult;
+
+    let registration = SessionRegistry::default()
+        .register()
+        .expect("session registers");
+    let mut session = Session::new(registration, None);
+
+    append_committable(&mut session);
+    let failed_id = session
+        .commit()
+        .expect("first item commits")
+        .item_id()
+        .to_owned();
+    append_committable(&mut session);
+    let ok_id = session
+        .commit()
+        .expect("second item commits")
+        .item_id()
+        .to_owned();
+
+    session
+        .replace_finalization(&failed_id, async {
+            panic!("simulated finalization task panic");
+        })
+        .expect("panicking task attaches");
+    session
+        .replace_finalization(&ok_id, async { Ok("second transcript".to_owned()) })
+        .expect("healthy task attaches");
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !session
+            .committed
+            .values()
+            .all(crate::realtime::item::CommittedItem::finalization_finished)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both finalization tasks settle");
+
+    let results = session.finish_ready().await;
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().any(|result| matches!(
+        result,
+        ItemResult::Failed { item_id, failure }
+            if item_id == &failed_id && !failure.diagnostic().is_empty()
+    )));
+    assert!(results.iter().any(|result| matches!(
+        result,
+        ItemResult::Completed { item_id, transcript, .. }
+            if item_id == &ok_id && transcript == "second transcript"
+    )));
+    assert_eq!(session.committed_count(), 0);
+    assert_eq!(session.finalizing_count(), 0);
+    assert!(session.finish_ready().await.is_empty());
+}
