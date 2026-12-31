@@ -338,7 +338,7 @@ impl DbWriter {
         point: ControlPoint,
         control: &Control,
     ) -> Result<(), JournalError> {
-        if point.after != self.end.0 {
+        if point.after != self.end.0 || !matches!(control, Control::Fail(_) | Control::Refusal(_)) {
             return Err(invalid());
         }
         let mut batch = ArchiveBatch::default();

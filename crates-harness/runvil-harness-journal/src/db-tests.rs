@@ -549,6 +549,65 @@ fn terminal_stops_are_ordered_notes_and_excluded_from_the_published_prefix() {
     assert!(db.stops(child.id()).unwrap().is_empty());
 }
 
+#[test]
+fn refusal_accepts_only_fail_and_refusal_controls() {
+    use runvil_harness::harness::{Control, ControlPoint};
+    use runvil_types::{Error, ErrorCode, ModelCatalog, ModelDescriptor, ModelId, ModelSelection};
+
+    let db = Db::memory();
+    let mut writer = start(&db, &manifest(), Origin::Root).unwrap();
+    let run = writer.id();
+    let point = ControlPoint {
+        after: 0,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let catalog = ModelCatalog::new([ModelDescriptor::new(
+        ModelId::new("test", "alt").unwrap(),
+        "alt",
+        None,
+        None,
+    )])
+    .unwrap();
+    for rejected in [
+        Control::Stop(0),
+        Control::Catalog(catalog, ModelSelection::default()),
+        Control::Cancel,
+    ] {
+        assert!(matches!(
+            writer.refusal(point, &rejected),
+            Err(JournalError::Corrupt(_))
+        ));
+    }
+    let view = db.view(run).unwrap();
+    assert!(view.notes(Position(0)..Position(1)).unwrap().is_empty());
+    assert!(view.attachments("models").unwrap().is_empty());
+    drop(view);
+
+    let err = Error::new(ErrorCode::Unavailable, "busy", "busy");
+    writer.refusal(point, &Control::Refusal(None)).unwrap();
+    writer
+        .refusal(point, &Control::Refusal(Some(err.clone())))
+        .unwrap();
+    writer.refusal(point, &Control::Fail(err.clone())).unwrap();
+
+    let view = db.view(run).unwrap();
+    let controls = db.controls(view.as_ref(), 1).unwrap();
+    assert_eq!(controls.len(), 3);
+    assert_eq!(controls[0].0, point);
+    assert!(matches!(controls[0].1, Control::Refusal(None)));
+    assert_eq!(controls[1].0, point);
+    assert!(matches!(
+        &controls[1].1,
+        Control::Refusal(Some(stored)) if stored.code == err.code && stored.message == err.message
+    ));
+    assert_eq!(controls[2].0, point);
+    assert!(matches!(
+        &controls[2].1,
+        Control::Fail(stored) if stored.code == err.code && stored.message == err.message
+    ));
+}
+
 // Preserve the published length while simulating a backend that returns only
 // a prefix. The adapter must reject this before replay or finalization.
 struct ShortRead<T> {
