@@ -1492,3 +1492,136 @@ async fn cancellation_at_zero_checks_precedes_the_first_step() {
     );
     resolver.assert_idle();
 }
+
+struct ToolGuard {
+    preparations: AtomicUsize,
+    control: OnceLock<RunControl>,
+    cancel_in_prepare: bool,
+    outcome: fn() -> Result<(), Error>,
+}
+
+impl LiveServices for ToolGuard {
+    fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
+        self.preparations.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(tool.to_string(), "probe/read");
+        if self.cancel_in_prepare {
+            self.control.get().unwrap().cancel();
+        }
+        let outcome = (self.outcome)();
+        Box::pin(async move { outcome })
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_tool_preparation_drops_live_and_waiting_calls() {
+    for prefix in [0, 4] {
+        for outcome in [(|| Ok(())) as fn() -> Result<(), Error>, || {
+            Err(Error::from_text(ErrorCode::Unavailable, "setup aborted"))
+        }] {
+            let mut resolver = Resolver::new(Replay::Live, Lookup::Refuse);
+            Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+                .unwrap()
+                .prefix = prefix;
+            let guard = Arc::new(ToolGuard {
+                preparations: AtomicUsize::new(0),
+                control: OnceLock::new(),
+                cancel_in_prepare: true,
+                outcome,
+            });
+            let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+                ## Only\n\n```lua\nreturn tools.call('probe/read')\n```\n";
+            let probe = Arc::new(Probe::default());
+            NEXT_PROBE.set(Some(Arc::clone(&probe)));
+            let host = Host::builder(FindTextPrompt::new("test", source))
+                .with_plugin(sdk::entry::<LinkedProbe>)
+                .build();
+            let prompt = host.parse("test").unwrap();
+            let harness = Harness::new(host, prompt, resolver.setup().live_services(guard.clone()));
+            guard.control.set(harness.control()).unwrap();
+            let report = harness.run().await.unwrap();
+            assert!(report.result.unwrap_err().is_canceled(), "prefix {prefix}");
+            assert_eq!(
+                guard.preparations.load(Ordering::SeqCst),
+                1,
+                "prefix {prefix}"
+            );
+            assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "prefix {prefix}");
+            let rows = resolver.history.recorder.records(report.run_id);
+            let answers: Vec<_> = rows
+                .iter()
+                .filter(|r| r.kind == RecordKind::Answer)
+                .collect();
+            assert_eq!(answers.len(), 1, "prefix {prefix}");
+            assert_eq!(answers[0].payload, "Dropped", "prefix {prefix}");
+        }
+    }
+
+    // With cap 1, completing the first canceled preparation refills the second
+    // waiting tool call; the second call skips both preparation and Pack::call.
+    let resolver = Resolver::new(Replay::Live, Lookup::Refuse);
+    let guard = Arc::new(ToolGuard {
+        preparations: AtomicUsize::new(0),
+        control: OnceLock::new(),
+        cancel_in_prepare: true,
+        outcome: || Ok(()),
+    });
+    let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+        ## Only\n\n```lua\ntasks.fanout('Worker', {'one', 'two'})\nreturn 'done'\n```\n\n\
+        ### Worker\n\n```lua\nreturn tools.call('probe/read')\n```\n";
+    let probe = Arc::new(Probe::default());
+    NEXT_PROBE.set(Some(Arc::clone(&probe)));
+    let host = Host::builder(FindTextPrompt::new("test", source))
+        .with_plugin(sdk::entry::<LinkedProbe>)
+        .build();
+    let prompt = host.parse("test").unwrap();
+    let mut setup = resolver.setup().live_services(guard.clone());
+    setup.max_tool_calls_in_flight = std::num::NonZeroUsize::MIN;
+    let harness = Harness::new(host, prompt, setup);
+    guard.control.set(harness.control()).unwrap();
+    let report = harness.run().await.unwrap();
+    assert!(report.result.unwrap_err().is_canceled());
+    assert_eq!(guard.preparations.load(Ordering::SeqCst), 1);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+    let rows = resolver.history.recorder.records(report.run_id);
+    let answers: Vec<_> = rows
+        .iter()
+        .filter(|r| r.kind == RecordKind::Answer)
+        .collect();
+    assert_eq!(answers.len(), 2);
+    assert!(answers.iter().all(|a| a.payload == "Dropped"));
+
+    // When the run stays active, a preparation error answers ToolCall(Err).
+    let resolver = Resolver::new(Replay::Live, Lookup::Refuse);
+    let expected = Error::from_text(ErrorCode::ToolBackend, "setup refused");
+    let guard = Arc::new(ToolGuard {
+        preparations: AtomicUsize::new(0),
+        control: OnceLock::new(),
+        cancel_in_prepare: false,
+        outcome: || Err(Error::from_text(ErrorCode::ToolBackend, "setup refused")),
+    });
+    let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+        ## Only\n\n```lua\nreturn tools.call('probe/read')\n```\n";
+    let probe = Arc::new(Probe::default());
+    NEXT_PROBE.set(Some(Arc::clone(&probe)));
+    let host = Host::builder(FindTextPrompt::new("test", source))
+        .with_plugin(sdk::entry::<LinkedProbe>)
+        .build();
+    let prompt = host.parse("test").unwrap();
+    let report = Harness::new(host, prompt, resolver.setup().live_services(guard.clone()))
+        .run()
+        .await
+        .unwrap();
+    let error = report.result.unwrap_err();
+    assert_eq!(error.code, expected.code);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+    let rows = resolver.history.recorder.records(report.run_id);
+    let answers: Vec<_> = rows
+        .iter()
+        .filter(|r| r.kind == RecordKind::Answer)
+        .collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0].payload,
+        EffectAnswer::ToolCall(Err(expected)).record()
+    );
+}

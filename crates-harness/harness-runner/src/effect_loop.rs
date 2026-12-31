@@ -1176,6 +1176,7 @@ impl Driver<'_> {
             } => {
                 let desk = CallDesk::open(id, &self.asked);
                 let prepare = setup.tool_services().map(|s| (s.clone(), tool.clone()));
+                let cancel = self.control.cancel.clone();
                 let call = self
                     .packs
                     .call(
@@ -1189,10 +1190,17 @@ impl Driver<'_> {
                     )
                     .map(EffectAnswer::ToolCall);
                 let answer = Box::pin(async move {
-                    if let Some((services, tool)) = prepare
-                        && let Err(error) = services.prepare_tool(&tool).await
-                    {
-                        return EffectAnswer::ToolCall(Err(error));
+                    if cancel.is_canceled() {
+                        return EffectAnswer::Dropped;
+                    }
+                    if let Some((services, tool)) = prepare {
+                        let prepared = services.prepare_tool(&tool).await;
+                        if cancel.is_canceled() {
+                            return EffectAnswer::Dropped;
+                        }
+                        if let Err(error) = prepared {
+                            return EffectAnswer::ToolCall(Err(error));
+                        }
                     }
                     call.await
                 });
