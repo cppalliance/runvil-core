@@ -12,9 +12,17 @@ use super::{
     RunRequest, SharedHooks, execute_local, sys,
 };
 
+struct CancelOnDrop(RunCancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub(super) async fn execute(
     request: RunRequest,
-    hooks: SharedHooks,
+    mut hooks: SharedHooks,
     redactor: Redactor,
 ) -> Result<RunOutcome, HostFailure> {
     let offline = request.model.offline;
@@ -22,6 +30,9 @@ pub(super) async fn execute(
         .prompt
         .as_ref()
         .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+    let caller_drop = RunCancel::new();
+    let _drop_guard = CancelOnDrop(caller_drop.clone());
+    hooks.caller_drop = Some(caller_drop);
     let work = Box::pin(execute_local(request, hooks, redactor.clone()));
     on_thread(work).await.map_err(|error| {
         HostFailure::new(
@@ -81,6 +92,7 @@ fn monitor(
     control: RunControl,
     timeout: Option<Duration>,
     external: Option<RunCancel>,
+    caller_drop: Option<RunCancel>,
 ) -> oneshot::Receiver<(CancelCause, Instant)> {
     let (mut notify, canceled) = oneshot::channel();
     let timer = timeout.map(|duration| (tokio::time::sleep(duration), duration.as_secs()));
@@ -92,17 +104,26 @@ fn monitor(
             timer.await;
             CancelCause::Timeout(seconds)
         };
+        let dropped = async {
+            let Some(cancel) = caller_drop else {
+                return std::future::pending().await;
+            };
+            cancel.canceled().await;
+            CancelCause::Signal("CANCEL")
+        };
         let cause = if let Some(cancel) = external {
             tokio::select! {
                 biased;
                 () = notify.closed() => return,
                 () = cancel.canceled() => CancelCause::Signal("CANCEL"),
+                cause = dropped => cause,
                 cause = deadline => cause,
             }
         } else {
             tokio::select! {
                 biased;
                 () = notify.closed() => return,
+                cause = dropped => cause,
                 cause = deadline => cause,
                 signal = sys::shutdown_signal() => CancelCause::Signal(signal),
             }
@@ -122,8 +143,9 @@ pub(super) async fn drive<T>(
     control: RunControl,
     timeout: Option<Duration>,
     external: Option<RunCancel>,
+    caller_drop: Option<RunCancel>,
 ) -> Result<T, (CancelCause, Option<T>)> {
-    let mut canceled = monitor(control, timeout, external);
+    let mut canceled = monitor(control, timeout, external, caller_drop);
     let mut run = Box::pin(run);
     tokio::select! {
         biased;
@@ -190,7 +212,7 @@ mod tests {
         let harness = Harness::new(host, prompt, setup);
         let control = harness.control();
         let cancel = RunCancel::new();
-        let canceled = monitor(control.clone(), None, Some(cancel.clone()));
+        let canceled = monitor(control.clone(), None, Some(cancel.clone()), None);
         let work = on_thread(harness.run());
         let steer = async {
             let release = blocked.await.unwrap();
@@ -239,5 +261,86 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(runtime.acquire_journal_path(&path).is_ok());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_execution_future_cancels_a_synchronous_store_loop() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prompt = dir.path().join("spin.md");
+        std::fs::write(
+            &prompt,
+            "---\nname: spin\ndescription: Spin\nrunvil: 0\n---\n\n## Run\n\n```lua\n\
+             local i = 0\n\
+             while true do\n\
+               i = i + 1\n\
+               store.write('n', tostring(i))\n\
+             end\n\
+             ```\n",
+        )
+        .unwrap();
+        let journal = dir.path().join("spin.db");
+        let runtime = super::super::SharedRuntime::new();
+        let mut request = RunRequest {
+            prompt: Some(prompt),
+            plugins: crate::plugins::PluginOptions {
+                no_user: true,
+                no_system: true,
+                ..crate::plugins::PluginOptions::default()
+            },
+            ..RunRequest::default()
+        };
+        request.model.offline = true;
+        request.journal.journal = Some(journal.clone());
+        request.timeout = std::num::NonZeroU64::new(5);
+
+        let mut work = Box::pin(runtime.execute(request));
+        // Poll until the worker has acquired the journal path and started recording.
+        let started = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < started {
+            tokio::select! {
+                res = &mut work => panic!("looping prompt finished unexpectedly: {res:?}"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+            if runtime.acquire_journal_path(&journal).is_err()
+                && Journal::open_read_only(&journal)
+                    .ok()
+                    .flatten()
+                    .and_then(|j| j.runs().ok())
+                    .is_some_and(|runs| runs.first().is_some_and(|r| r.record_count >= 5))
+            {
+                break;
+            }
+        }
+        assert!(
+            runtime.acquire_journal_path(&journal).is_err(),
+            "worker should hold the journal guard while running"
+        );
+
+        drop(work);
+
+        // Dropping the execution future must interrupt the synchronous store loop
+        // promptly and release the journal guard well before the 5s safety timeout.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut reacquired = false;
+        while tokio::time::Instant::now() < deadline {
+            if runtime.acquire_journal_path(&journal).is_ok() {
+                reacquired = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            reacquired,
+            "worker stayed stranded in synchronous store loop after caller dropped"
+        );
+        let opened = Journal::open_read_only(&journal).unwrap().unwrap();
+        let runs = opened.runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].status,
+            RunStatus::Canceled,
+            "run should be canceled, not failed early: {:?}",
+            runs[0]
+        );
     }
 }

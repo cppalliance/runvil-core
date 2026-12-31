@@ -482,12 +482,18 @@ impl JournalState {
 struct SharedHooks {
     runtime: SharedRuntime,
     cancel: Option<RunCancel>,
+    caller_drop: Option<RunCancel>,
     progress: Option<RunProgress>,
 }
 
 impl SharedHooks {
     fn check_cancel(&self) -> Result<(), HostError> {
-        if self.cancel.as_ref().is_some_and(RunCancel::is_canceled) {
+        if self.cancel.as_ref().is_some_and(RunCancel::is_canceled)
+            || self
+                .caller_drop
+                .as_ref()
+                .is_some_and(RunCancel::is_canceled)
+        {
             return Err(HostError::Interrupted { signal: "CANCEL" });
         }
         Ok(())
@@ -622,6 +628,7 @@ impl SharedRuntime {
             SharedHooks {
                 runtime: self.clone(),
                 cancel: None,
+                caller_drop: None,
                 progress: None,
             },
         )
@@ -659,6 +666,7 @@ pub async fn execute_shared(
     let hooks = SharedHooks {
         runtime: runtime.clone(),
         cancel: Some(cancel),
+        caller_drop: None,
         progress,
     };
     execute_with_hooks(request, hooks).await
@@ -1323,13 +1331,20 @@ async fn drive_and_finalize(
         .request
         .timeout
         .map(|secs| Duration::from_secs(secs.get()));
-    let report_result =
-        match worker::drive(harness.run(), control, timeout, env.hooks.cancel.take()).await {
-            Ok(result) => result,
-            Err((cause, grace)) => {
-                return handle_cancel(cause, grace.as_ref(), trace_recorder.as_ref(), env);
-            }
-        };
+    let report_result = match worker::drive(
+        harness.run(),
+        control,
+        timeout,
+        env.hooks.cancel.take(),
+        env.hooks.caller_drop.take(),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err((cause, grace)) => {
+            return handle_cancel(cause, grace.as_ref(), trace_recorder.as_ref(), env);
+        }
+    };
 
     let report = match report_result {
         Ok(report) => report,
@@ -1764,6 +1779,7 @@ mod tests {
         let hooks = SharedHooks {
             runtime: SharedRuntime::new(),
             cancel: None,
+            caller_drop: None,
             progress: None,
         };
         let redactor = request_redactor(&request, &hooks);
@@ -1791,6 +1807,7 @@ mod tests {
         let hooks = SharedHooks {
             runtime: SharedRuntime::new(),
             cancel: None,
+            caller_drop: None,
             progress: None,
         };
         let redactor = request_redactor(&request, &hooks);
