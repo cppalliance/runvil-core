@@ -434,7 +434,9 @@ async fn setup_stops_and_cancellation_each_invalidate_end_and_zero_cut_forks() {
             ..ArchiveBatch::default()
         };
         let stop = |check: u32| ArchiveBatch {
-            notes: vec![json!({"check":check, "at":"after_step", "reached":0}).to_string()],
+            notes: vec![
+                json!({"kind":"stop", "check":check, "at":"after_step", "reached":0}).to_string(),
+            ],
             ..ArchiveBatch::default()
         };
         let metadata = update(&state);
