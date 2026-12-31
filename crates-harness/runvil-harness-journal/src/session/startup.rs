@@ -232,11 +232,20 @@ impl Shared {
         if self.has_prefix() && self.startup_manifest()["ready"] != true {
             return Ok(());
         }
-        let records = {
+        let (records, cut_controls) = {
             let mut state = self.state();
-            if state.published || !state.inherited_matched() {
+            if state.published || !state.matched() {
                 return Ok(());
             }
+            let count = state.old.len() as u64;
+            let cut_controls: Vec<_> = self
+                .controls
+                .iter()
+                .filter(|(p, c)| {
+                    p.after == count && !matches!(c, runvil_harness::harness::Control::Cancel)
+                })
+                .cloned()
+                .collect();
             // No recorded answer can follow this boundary. Keep the live
             // counters and pending breakpoints, release the comparison data.
             state.cursor = 0;
@@ -245,9 +254,11 @@ impl Shared {
             state.files = HashMap::new();
             state.outstanding = HashMap::new();
             state.releases = Vec::new();
-            std::mem::take(&mut state.old)
+            (std::mem::take(&mut state.old), cut_controls)
         };
-        self.write(run, |writer| writer.publish_verified(records))?;
+        self.write(run, |writer| {
+            writer.publish_verified(records, &cut_controls)
+        })?;
         self.state().published = true;
         Ok(())
     }

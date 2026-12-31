@@ -278,7 +278,10 @@ impl Db {
         let mut controls = self.controls(view.as_ref(), limit as u64)?;
         if matches!(point, ForkPoint::PauseOrEnd)
             && limit == total
-            && info.status == crate::inspect::RunStatus::Failed
+            && !matches!(
+                info.status,
+                crate::inspect::RunStatus::Completed | crate::inspect::RunStatus::Paused
+            )
         {
             let with_tail = self.controls(view.as_ref(), limit as u64 + 1)?;
             if with_tail.iter().any(|(p, c)| {

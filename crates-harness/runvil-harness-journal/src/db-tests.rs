@@ -860,8 +860,8 @@ impl RunWriter<ArchiveBatch> for RejectFirstFinish {
 }
 
 impl ArchiveWriter for RejectFirstFinish {
-    fn publish_prefix(&mut self) -> BackendResult<Position> {
-        self.inner.publish_prefix()
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> BackendResult<Position> {
+        self.inner.publish_prefix_with(batch)
     }
 }
 
@@ -1155,7 +1155,7 @@ fn finalization_uses_the_verified_file_projection_without_rereading_history() {
     assert_eq!(db.run_info(child.id()).unwrap().replayed_records, 0);
     assert_eq!(db.run_info(child.id()).unwrap().status, RunStatus::Running);
     assert!(db.outputs(child.id()).unwrap().is_none());
-    child.publish_verified(verified).unwrap();
+    child.publish_verified(verified, &[]).unwrap();
     write(&mut child, 2, "0", "local", "suffix");
     child
         .end_archive("completed", "ok", None, &[], None)

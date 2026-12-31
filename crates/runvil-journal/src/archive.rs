@@ -73,11 +73,19 @@ pub trait ForkJournal: Journal + ArchiveReader {
 
 /// A child may record setup or failure before publishing verified ancestry.
 pub trait ArchiveWriter: RunWriter<ArchiveBatch> {
+    /// Publish the selected parent range together with verified boundary notes and attachments at `end`.
+    ///
+    /// # Errors
+    /// Rejects roots, repeated publication, entry or terminal changes, sealed or stale writers.
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> Result<Position>;
+
     /// Publish the selected parent range exactly once after verification.
     ///
     /// # Errors
     /// Rejects roots, repeated publication, sealed or stale writers.
-    fn publish_prefix(&mut self) -> Result<Position>;
+    fn publish_prefix(&mut self) -> Result<Position> {
+        self.publish_prefix_with(&ArchiveBatch::default())
+    }
 }
 
 /// Starting point for a new archive.

@@ -147,9 +147,7 @@ impl Session {
     #[must_use]
     pub fn replaying(&self) -> bool {
         let state = self.shared.state();
-        (!state.published || state.pending().is_some())
-            && !state.failed
-            && state.divergence.is_none()
+        !state.published && !state.failed && state.divergence.is_none()
     }
 
     pub(crate) fn new(db: Db, launch: Launch, selection: Option<Selection>) -> Self {
@@ -442,7 +440,7 @@ impl Shared {
     pub(crate) fn release(&self) {
         self.writer().take();
         let mut state = self.state();
-        if !state.published || state.pending().is_some() {
+        if !state.published {
             state.failed = true;
         }
     }
@@ -453,11 +451,6 @@ impl Shared {
             Some(hook) => hook(run, meta),
             None => Ok(()),
         }
-    }
-
-    pub(crate) fn has_post_publish_control(&self) -> bool {
-        let state = self.state();
-        state.published && state.pending().is_some()
     }
 
     pub(crate) fn checkpoint(&self) {
@@ -656,9 +649,9 @@ impl Shared {
             && roles.selected_model == selection.selected_model
         {
             state.consumed += 1;
-            return Ok(state.published);
+            return Ok(false);
         }
-        if state.published && state.pending().is_none() {
+        if state.published {
             return Ok(true);
         }
         state.failed = true;
@@ -684,9 +677,9 @@ impl Shared {
             }
         {
             state.consumed += 1;
-            return Ok(state.published);
+            return Ok(false);
         }
-        if state.published && state.pending().is_none() {
+        if state.published {
             return Ok(true);
         }
         state.failed = true;
@@ -704,9 +697,9 @@ impl Shared {
         if state.next_stop() == Some(stop) && pos == stop.after {
             state.safe.stop(stop);
             state.consumed += 1;
-            return Ok(state.published);
+            return Ok(false);
         }
-        if state.published && state.pending().is_none() {
+        if state.published {
             state.safe.stop(stop);
             return Ok(true);
         }
@@ -781,16 +774,6 @@ impl State {
         } else {
             self.cursor as u64
         }
-    }
-
-    fn inherited_matched(&self) -> bool {
-        !self.failed
-            && self.divergence.is_none()
-            && self.cursor == self.old.len()
-            && self.stopped.is_empty()
-            && self
-                .pending()
-                .is_none_or(|point| point.after >= self.old.len() as u64)
     }
 
     fn matched(&self) -> bool {

@@ -242,6 +242,76 @@ impl Db {
     }
 }
 
+pub(super) fn encode_control(
+    batch: &mut ArchiveBatch,
+    owner: i64,
+    point: ControlPoint,
+    ordinal: u64,
+    control: &Control,
+) -> Result<(), JournalError> {
+    match control {
+        Control::Stop(reached) => {
+            if point.check == 0 {
+                return Err(JournalError::Corrupt(format!(
+                    "invalid stop at record {}",
+                    point.after
+                )));
+            }
+            batch.notes.push(
+                json!({
+                    "kind": "stop",
+                    "check": point.check,
+                    "at": point.at.as_str(),
+                    "reached": reached,
+                })
+                .to_string(),
+            );
+        }
+        Control::Catalog(catalog, selection) => {
+            let name = format!("{}:{ordinal}", point.after);
+            batch.notes.push(
+                json!({
+                    "kind": "catalog_switch",
+                    "check": point.check,
+                    "at": point.at.as_str(),
+                    "owner": owner,
+                    "models": name,
+                })
+                .to_string(),
+            );
+            batch
+                .attachments
+                .push(attachment(name, catalog, selection)?);
+        }
+        Control::Fail(e) => {
+            let stored = Some(crate::answer::StoredError::of(e));
+            batch.notes.push(
+                json!({
+                    "kind": "fail",
+                    "check": point.check,
+                    "at": point.at.as_str(),
+                    "error": stored,
+                })
+                .to_string(),
+            );
+        }
+        Control::Refusal(error) => {
+            let stored = error.as_ref().map(crate::answer::StoredError::of);
+            batch.notes.push(
+                json!({
+                    "kind": "refusal",
+                    "check": point.check,
+                    "at": point.at.as_str(),
+                    "error": stored,
+                })
+                .to_string(),
+            );
+        }
+        Control::Cancel => return Err(invalid()),
+    }
+    Ok(())
+}
+
 impl DbWriter {
     pub(crate) fn switch(
         &mut self,
@@ -252,12 +322,15 @@ impl DbWriter {
         if point.after != self.end.0 {
             return Err(invalid());
         }
-        let name = format!("{}:{}", point.after, self.ordinal);
-        self.commit(&ArchiveBatch {
-            notes: vec![json!({"kind":"catalog_switch","check":point.check,"at":point.at.as_str(),"owner":self.id(),"models":name}).to_string()],
-            attachments:vec![attachment(name,catalog,selection)?],
-            ..Default::default()
-        })
+        let mut batch = ArchiveBatch::default();
+        encode_control(
+            &mut batch,
+            self.id(),
+            point,
+            self.ordinal,
+            &Control::Catalog(catalog.clone(), selection.clone()),
+        )?;
+        self.commit(&batch)
     }
 
     pub(crate) fn refusal(
@@ -268,18 +341,8 @@ impl DbWriter {
         if point.after != self.end.0 {
             return Err(invalid());
         }
-        let (kind, error) = match control {
-            Control::Fail(e) => ("fail", Some(e)),
-            Control::Refusal(e) => ("refusal", e.as_ref()),
-            _ => return Err(invalid()),
-        };
-        let stored = error.map(crate::answer::StoredError::of);
-        self.commit(&ArchiveBatch {
-            notes: vec![
-                json!({"kind":kind,"check":point.check,"at":point.at.as_str(),"error":stored})
-                    .to_string(),
-            ],
-            ..Default::default()
-        })
+        let mut batch = ArchiveBatch::default();
+        encode_control(&mut batch, self.id(), point, self.ordinal, control)?;
+        self.commit(&batch)
     }
 }

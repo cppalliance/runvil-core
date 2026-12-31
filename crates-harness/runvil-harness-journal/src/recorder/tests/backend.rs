@@ -85,11 +85,11 @@ impl RunWriter<ArchiveBatch> for Reject<Box<dyn ArchiveWriter>> {
 }
 
 impl ArchiveWriter for Reject<Box<dyn ArchiveWriter>> {
-    fn publish_prefix(&mut self) -> Result<Position> {
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> Result<Position> {
         if matches!(self.mode, RejectMode::Publication) {
             return Err(Error::Invalid("publication refused".into()));
         }
-        self.inner.publish_prefix()
+        self.inner.publish_prefix_with(batch)
     }
 }
 

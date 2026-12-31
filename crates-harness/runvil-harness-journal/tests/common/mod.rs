@@ -192,10 +192,18 @@ impl RunWriter<ArchiveBatch> for CaptureWriter {
 }
 
 impl ArchiveWriter for CaptureWriter {
-    fn publish_prefix(&mut self) -> Result<Position> {
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> Result<Position> {
         if self.fail_publish {
             return Err(Error::Invalid("injected prefix publication failure".into()));
         }
-        self.writer.publish_prefix()
+        let end = self.writer.publish_prefix_with(batch)?;
+        if !batch.notes.is_empty()
+            || !batch.attachments.is_empty()
+            || batch.changes.state.is_some()
+            || batch.summary.is_some()
+        {
+            self.last.lock().unwrap().batches.push(batch.clone());
+        }
+        Ok(end)
     }
 }

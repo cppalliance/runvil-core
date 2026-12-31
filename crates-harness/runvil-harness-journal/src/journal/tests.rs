@@ -858,7 +858,7 @@ fn unfinished_queries_skip_completed_summaries_and_preserve_lease_rechecks() {
                     &manifest,
                 )
                 .unwrap();
-            writer.publish_verified(vec![timer(1)]).unwrap();
+            writer.publish_verified(vec![timer(1)], &[]).unwrap();
             RunId::from_raw(writer.id())
         };
         assert!(parent.get() < child.get());
@@ -974,7 +974,7 @@ fn unfinished_queries_call_unfinished_runs_without_enumerating_all_runs() {
                 &manifest,
             )
             .unwrap();
-        writer.publish_verified(vec![timer(1)]).unwrap();
+        writer.publish_verified(vec![timer(1)], &[]).unwrap();
         let _ = ArchiveBatch::default();
         RunId::from_raw(writer.id())
     };

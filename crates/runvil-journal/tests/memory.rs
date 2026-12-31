@@ -472,6 +472,37 @@ fn forks(journal: &impl ForkJournal) -> Result<()> {
             .entries(Position(0)..Position(2))?,
         entries(&["a", "new"])
     );
+    let cut_sel = selection(journal, nested.id(), 2)?;
+    drop(nested);
+    let mut boundary = journal.begin_archive(Origin::Fork(cut_sel.clone()), "boundary")?;
+    assert!(matches!(
+        boundary.publish_prefix_with(&ArchiveBatch {
+            changes: Batch {
+                entries: entries(&["no"]),
+                ..Batch::default()
+            },
+            ..ArchiveBatch::default()
+        }),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        boundary.publish_prefix_with(&ArchiveBatch {
+            changes: Batch {
+                state: Some("published-state".into()),
+                ..Batch::default()
+            },
+            summary: Some("published-summary".into()),
+            notes: vec!["cut-note".into()],
+            attachments: vec![file("cut-att", 9)],
+        })?,
+        Position(2)
+    );
+    let bview = journal.archive(boundary.id())?;
+    assert_eq!(bview.info().parent, Some(cut_sel));
+    assert_eq!(bview.info().summary, "published-summary");
+    assert_eq!(bview.head().state.as_deref(), Some("published-state"));
+    assert_eq!(bview.attachments("files")?, [file("cut-att", 9)]);
+    assert_eq!(bview.notes(Position(2)..Position(3))?[0].body, "cut-note");
     Ok(())
 }
 

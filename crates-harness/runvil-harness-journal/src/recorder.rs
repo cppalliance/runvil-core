@@ -262,15 +262,6 @@ impl RunRecorder for JournalRecorder {
 impl JournalRecorder {
     fn record_cancel(&self, run: RunId, point: ControlPoint) -> Result<(), Error> {
         self.check_run(run)?;
-        if self.shared.has_post_publish_control() {
-            return Err(self.shared.diverged(
-                run,
-                format!(
-                    "replay diverged at record {}: unexpected cancellation before a recorded control",
-                    point.after
-                ),
-            ));
-        }
         let mut manifest = self
             .shared
             .manifest

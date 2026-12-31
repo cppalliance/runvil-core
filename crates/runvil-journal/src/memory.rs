@@ -708,7 +708,12 @@ impl RunWriter<ArchiveBatch> for Writer<Recording> {
 }
 
 impl ArchiveWriter for Writer<Recording> {
-    fn publish_prefix(&mut self) -> Result<Position> {
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> Result<Position> {
+        if !batch.changes.entries.is_empty() || batch.changes.terminal.is_some() {
+            return Err(Error::Invalid(
+                "prefix publication cannot append entries or close the run".into(),
+            ));
+        }
         if self.recording.lease.is_none() {
             return Err(Error::Ended(self.id));
         }
@@ -726,13 +731,30 @@ impl ArchiveWriter for Writer<Recording> {
         let notes = &archives[&prefix.parent].notes;
         let inherited_notes = notes.partition_point(|n| n.at < end);
         let entries = Arc::new(entries.to_vec());
-        let notes = Arc::new(notes[..inherited_notes].to_vec());
+        let mut notes = notes[..inherited_notes].to_vec();
+        for (ordinal, body) in (0..).zip(&batch.notes) {
+            notes.push(Arc::new(Note {
+                at: end,
+                ordinal,
+                body: body.clone(),
+            }));
+        }
         let archive = archives.get_mut(&self.id).ok_or(Error::Unknown(self.id))?;
         let run = runs.get_mut(&self.id).ok_or(Error::Unknown(self.id))?;
         archive.info.revision = nonce().try_into()?;
         archive.info.parent = self.recording.pending.take();
         archive.info.end = end;
-        archive.notes = notes;
+        if let Some(summary) = &batch.summary {
+            archive.info.summary.clone_from(summary);
+        }
+        archive.notes = Arc::new(notes);
+        for file in &batch.attachments {
+            let group = archive.groups.entry(file.group.clone()).or_default();
+            Arc::make_mut(group).insert(file.name.clone(), file.clone());
+        }
+        if let Some(state) = &batch.changes.state {
+            run.head.state = Some(state.clone());
+        }
         run.head.end = end;
         run.entries = entries;
         Ok(end)

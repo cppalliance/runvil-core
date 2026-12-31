@@ -273,7 +273,12 @@ impl RunWriter<ArchiveBatch> for Writer {
 }
 
 impl ArchiveWriter for Writer {
-    fn publish_prefix(&mut self) -> Result<Position> {
+    fn publish_prefix_with(&mut self, batch: &ArchiveBatch) -> Result<Position> {
+        if !batch.changes.entries.is_empty() || batch.changes.terminal.is_some() {
+            return Err(Error::Invalid(
+                "prefix publication cannot append entries or close the run".into(),
+            ));
+        }
         if self.lease.is_none() {
             return Err(Error::Ended(self.id));
         }
@@ -281,7 +286,7 @@ impl ArchiveWriter for Writer {
             return Err(Error::Invalid("expected an unpublished fork".into()));
         };
         let end = prefix.end.0;
-        let position = self.publish(end, None, None, |db, id| {
+        let position = self.publish(end, batch.changes.state.as_deref(), None, |db, id| {
             if db.execute(
                 "UPDATE archives SET parent=?,selected=?,inherited=?,revision=randomblob(16)
                  WHERE run=? AND parent IS NULL",
@@ -295,7 +300,7 @@ impl ArchiveWriter for Writer {
             {
                 return Err(Error::Changed(id).into());
             }
-            Ok(())
+            append_details(db, id, end, batch)
         })?;
         self.pending = None;
         Ok(position)

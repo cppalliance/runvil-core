@@ -290,6 +290,31 @@ fn rollback_leaves_owner_and_version_usable() -> Test {
     assert_eq!(journal.runs()?[1].parent, None);
     db.execute_batch("DROP TRIGGER refuse")?;
     assert_eq!(fork.publish_prefix()?, Position(1));
+    drop(fork);
+
+    // Multi-table rollback inside `publish_prefix_with` leaves `parent` unpublished on note abort.
+    let mut with_note =
+        journal.begin_archive(Origin::Fork(prefix(&journal.runs()?[0], 1)), "with-note")?;
+    db.execute_batch(
+        "CREATE TRIGGER refuse_note BEFORE INSERT ON notes
+                      BEGIN SELECT RAISE(ABORT,'injected'); END;",
+    )?;
+    let cut_batch = ArchiveBatch {
+        notes: vec!["boundary".into()],
+        attachments: vec![attachment("cut")],
+        ..ArchiveBatch::default()
+    };
+    assert!(matches!(
+        with_note.publish_prefix_with(&cut_batch),
+        Err(Error::Storage { .. })
+    ));
+    assert_eq!(journal.archive(with_note.id())?.head().end, Position(0));
+    assert_eq!(journal.runs()?[2].parent, None);
+    db.execute_batch("DROP TRIGGER refuse_note")?;
+    assert_eq!(with_note.publish_prefix_with(&cut_batch)?, Position(1));
+    let view = journal.archive(with_note.id())?;
+    assert_eq!(view.attachments("files")?, cut_batch.attachments);
+    assert_eq!(view.notes(Position(1)..Position(2))?[0].body, "boundary");
     Ok(())
 }
 

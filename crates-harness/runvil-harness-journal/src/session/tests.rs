@@ -757,46 +757,7 @@ fn test_control() -> RunControl {
 }
 
 #[test]
-fn post_publish_pending_control_guards_record_cancel_and_release() {
-    let journal = crate::Journal::open(std::path::Path::new(":memory:")).unwrap();
-    let session = journal.start(launch());
-    let recorder = session.test_recorder();
-    let run = recorder.begin_run(meta()).unwrap();
-    {
-        let mut state = session.shared.state();
-        state.published = true;
-        state.controls = Arc::from([(
-            runvil_harness::harness::ControlPoint {
-                after: 0,
-                check: 1,
-                at: StopCheck::BeforeStep,
-            },
-            runvil_harness::harness::Control::Fail(runvil_types::Error::unavailable()),
-        )]);
-    }
-    assert!(session.replaying());
-    let refused = recorder
-        .record_control(
-            run,
-            runvil_harness::harness::ControlPoint {
-                after: 0,
-                check: 0,
-                at: StopCheck::BeforeStep,
-            },
-            &runvil_harness::harness::Control::Cancel,
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, runvil_types::ErrorCode::RecorderFailed);
-    assert!(!session.replaying());
-    assert!(
-        journal
-            .manifest(run)
-            .unwrap()
-            .is_none_or(|m| m.get("cancel").is_none())
-    );
-
-    // Dropping/releasing after publication while a cut-position control is
-    // still pending clears `replaying()`.
+fn release_marks_unpublished_session_failed() {
     let stop = StopAt {
         after: 0,
         check: 1,
@@ -804,7 +765,6 @@ fn post_publish_pending_control_guards_record_cancel_and_release() {
         reached: 0,
     };
     let pending = replay_session(vec![], vec![stop]);
-    pending.shared.state().published = true;
     assert!(pending.replaying());
     pending.shared.release();
     assert!(!pending.replaying());
@@ -812,9 +772,18 @@ fn post_publish_pending_control_guards_record_cancel_and_release() {
 
 #[tokio::test]
 async fn zero_record_terminal_fail_replays_with_pre_start_send_and_nests() {
+    for backend in [
+        Arc::new(runvil_journal::SqliteJournal::memory().unwrap())
+            as Arc<dyn runvil_journal::ForkJournal>,
+        Arc::new(runvil_journal::MemoryJournal::new()),
+    ] {
+        verify_zero_record_terminal_fail(backend).await;
+    }
+}
+
+async fn verify_zero_record_terminal_fail(backend: Arc<dyn runvil_journal::ForkJournal>) {
     let source = "---\nname: stub\ndescription: stub\nrunvil: 0\n---\n\n## Only\n\n```lua\nerror('must not run')\n```\n";
     let seed_source = "---\nname: stub\ndescription: stub\nrunvil: 0\n---\n\n## Only\n\n```lua\nreturn 'ok'\n```\n";
-    let backend = Arc::new(runvil_journal::SqliteJournal::memory().unwrap());
     let journal = crate::Journal::from_backend(backend.clone());
     let db = Db::from_backend(backend);
     let seed_host = Host::builder(Arc::new(move |_: &str| Ok(seed_source.to_owned()))).build();
@@ -861,13 +830,24 @@ async fn zero_record_terminal_fail_replays_with_pre_start_send_and_nests() {
                 &runvil_types::ModelSelection::default(),
             )
             .unwrap();
+        let point = runvil_harness::harness::ControlPoint {
+            after: 0,
+            check: 1,
+            at: StopCheck::BeforeStep,
+        };
+        let alt = runvil_types::ModelCatalog::new([runvil_types::ModelDescriptor::new(
+            runvil_types::ModelId::new("test", "alt").unwrap(),
+            "alt",
+            None,
+            None,
+        )])
+        .unwrap();
+        writer
+            .switch(point, &alt, &runvil_types::ModelSelection::default())
+            .unwrap();
         writer
             .refusal(
-                runvil_harness::harness::ControlPoint {
-                    after: 0,
-                    check: 1,
-                    at: StopCheck::BeforeStep,
-                },
+                point,
                 &runvil_harness::harness::Control::Fail(reason.clone()),
             )
             .unwrap();
@@ -878,6 +858,31 @@ async fn zero_record_terminal_fail_replays_with_pre_start_send_and_nests() {
     };
     let host = Host::builder(Arc::new(move |_: &str| Ok(source.to_owned()))).build();
     let prompt = host.parse("stub.md").unwrap();
+
+    // Canceling a child before `Control::Fail` is verified leaves it unpublished
+    // so a grandchild fork cannot drop the parent's fatal refusal.
+    let canceled_fork = journal
+        .fork(zero_fail, crate::ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let canceled_run = Harness::new(
+        host.clone(),
+        prompt.clone(),
+        canceled_fork.setup(Arc::new(OfflineBroker), Arc::new(StubTimer)),
+    );
+    canceled_run.control().cancel();
+    assert_eq!(
+        canceled_run.run().await.unwrap_err().code,
+        runvil_types::ErrorCode::RecorderFailed
+    );
+    let canceled_child = canceled_fork.run_id().unwrap();
+    assert!(
+        journal
+            .fork(canceled_child, crate::ForkPoint::PauseOrEnd, None)
+            .unwrap_err()
+            .to_string()
+            .contains("incomplete fork")
+    );
+
     let mut parent = zero_fail;
     for _ in 0..2 {
         let fork = journal
@@ -896,4 +901,44 @@ async fn zero_record_terminal_fail_replays_with_pre_start_send_and_nests() {
         assert!(!fork.replaying());
         parent = report.run_id;
     }
+
+    // Even if a child crashes after `publish_prefix_with` and before `end_archive`
+    // (`RunStatus::Running`), `PauseOrEnd` still preserves `Control::Fail`.
+    let crashed_fork = journal
+        .fork(parent, crate::ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let mut crashed_setup = crashed_fork.setup(Arc::new(OfflineBroker), Arc::new(StubTimer));
+    crashed_fork
+        .shared
+        .start_program(test_control(), &prompt, &mut crashed_setup)
+        .unwrap();
+    let crashed_rec = crashed_fork.test_recorder();
+    let crashed_id = crashed_rec.begin_run(meta()).unwrap();
+    crashed_fork
+        .shared
+        .prepare_program(
+            crashed_id,
+            journal.manifest(parent).unwrap().unwrap()["packs"].clone(),
+        )
+        .unwrap();
+    for (pt, ctrl) in crashed_setup.controls.clone() {
+        crashed_rec.record_control(crashed_id, pt, &ctrl).unwrap();
+    }
+    drop(crashed_rec);
+    assert_eq!(
+        journal.run_info(crashed_id).unwrap().status,
+        crate::RunStatus::Running
+    );
+    let recovered = journal
+        .fork(crashed_id, crate::ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let recovered_report = Harness::new(
+        host,
+        prompt,
+        recovered.setup(Arc::new(OfflineBroker), Arc::new(StubTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(recovered_report.result, Err(reason));
 }

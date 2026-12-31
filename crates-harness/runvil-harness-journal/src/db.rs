@@ -478,17 +478,36 @@ impl DbWriter {
         Ok(())
     }
 
-    pub(crate) fn publish_verified(&mut self, records: Vec<Stored>) -> Result<(), JournalError> {
+    pub(crate) fn publish_verified(
+        &mut self,
+        records: Vec<Stored>,
+        cut_controls: &[(
+            runvil_harness::harness::ControlPoint,
+            runvil_harness::harness::Control,
+        )],
+    ) -> Result<(), JournalError> {
         let count = records.len() as u64;
         if self.selected != Some(Position(count)) {
             return Err(JournalError::Changed(self.id()));
         }
-        let end = self.writer.publish_prefix()?;
+        let mut batch = ArchiveBatch::default();
+        for (ordinal, (point, control)) in (0_u64..).zip(cut_controls) {
+            if point.after != count {
+                return Err(JournalError::Corrupt("invalid cut control position".into()));
+            }
+            models::encode_control(&mut batch, self.id(), *point, ordinal, control)?;
+        }
+        let end = if batch.notes.is_empty() && batch.attachments.is_empty() {
+            self.writer.publish_prefix()?
+        } else {
+            self.writer.publish_prefix_with(&batch)?
+        };
         if end.0 != count {
             return Err(JournalError::Changed(self.id()));
         }
         self.selected = None;
         self.end = end;
+        self.ordinal = batch.notes.len() as u64;
         for (seq, row) in (0..).zip(records) {
             self.outputs.observe(seq, Cow::Owned(row.record));
         }
@@ -505,7 +524,7 @@ impl DbWriter {
             let view = self.db.view(parent.get())?;
             History::new(view.as_ref()).records(usize::try_from(count).unwrap())?
         };
-        self.publish_verified(records)
+        self.publish_verified(records, &[])
     }
 
     pub(crate) fn append(
@@ -554,15 +573,19 @@ impl DbWriter {
                 stop.after
             )));
         }
-        self.commit(&ArchiveBatch {
-            notes: vec![serde_json::to_string(&Stop {
-                kind: "stop".into(),
+        let mut batch = ArchiveBatch::default();
+        models::encode_control(
+            &mut batch,
+            self.id(),
+            runvil_harness::harness::ControlPoint {
+                after: stop.after,
                 check: stop.check,
-                at: stop.at.as_str().to_owned(),
-                reached: stop.reached,
-            })?],
-            ..ArchiveBatch::default()
-        })
+                at: stop.at,
+            },
+            self.ordinal,
+            &runvil_harness::harness::Control::Stop(stop.reached),
+        )?;
+        self.commit(&batch)
     }
 }
 
