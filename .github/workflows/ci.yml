@@ -28,6 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s extglob
           core=false
           help=false
           plugin_api=false
@@ -78,19 +79,19 @@ jobs:
                 all_plugins=true
                 ;;
               crates-tools/help/*) help=true ;;
-              crates-plugin-api/*.md) ;;
+              crates-plugin-api/+([^/]).md) ;;
               crates-plugin-api/*)
                 plugin_api=true
                 core=true
                 all_plugins=true
                 ;;
-              crates-plugins/*/*.md) ;;
+              crates-plugins/+([^/])/+([^/]).md) ;;
               crates-plugins/*)
                 rest="${f#crates-plugins/}"
                 add_plugin "${rest%%/*}"
                 ;;
               crates-build/*) ;;
-              *.md|plan/*|decisions/*|docs/*) ;;
+              +([^/]).md|plan/*|decisions/*|docs/*) ;;
               *)
                 core=true
                 ;;
