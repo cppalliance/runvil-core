@@ -33,11 +33,10 @@ impl Watermark {
 
     // A zero upper bound denotes a polling cursor, including receipts.
     pub(super) fn token(&self, pos: i64, until: i64) -> Sql<Cursor> {
-        let mut bytes = Vec::with_capacity(32 + self.stream.as_ref().len());
+        let mut bytes = Vec::with_capacity(32);
         bytes.extend(self.generation);
         bytes.extend(pos.to_be_bytes());
         bytes.extend(until.to_be_bytes());
-        bytes.extend(self.stream.as_ref().as_bytes());
         Ok(Cursor::try_from(bytes)?)
     }
 
@@ -54,9 +53,7 @@ impl Watermark {
 
     fn resume(&mut self, token: &Cursor) -> Sql<i64> {
         let bytes = token.as_ref();
-        if bytes.get(..16) != Some(self.generation.as_slice())
-            || bytes.get(32..) != Some(self.stream.as_ref().as_bytes())
-        {
+        if bytes.len() != 32 || bytes[..16] != self.generation {
             return Err(Error::Gap.into());
         }
         let pos = i64::from_be_bytes(bytes[16..24].try_into().map_err(|_| Error::Gap)?);

@@ -198,6 +198,139 @@ fn streams<J: StreamJournal + Clone>(journal: &J, fresh: &J) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn public_cursors_omit_stream_names_and_enforce_exact_boundaries() -> Result<()> {
+    cursor_privacy(&MemoryJournal::new(), &MemoryJournal::new())?;
+    #[cfg(feature = "sqlite")]
+    cursor_privacy(&SqliteJournal::memory()?, &SqliteJournal::memory()?)?;
+    Ok(())
+}
+
+fn cursor_privacy<J: StreamJournal>(journal: &J, fresh: &J) -> Result<()> {
+    let stream: Stream = "secret-account-stream-42".parse()?;
+    let key = "turn-1".parse()?;
+    let assert_opaque = |cursor: &Cursor| {
+        assert!(!String::from_utf8_lossy(cursor.as_ref()).contains("secret-account"));
+        assert_eq!(cursor.as_ref().len(), 32);
+    };
+    let Admission::New(mut writer) = journal.admit(&stream, &key, "private")? else {
+        panic!("expected new stream admission")
+    };
+    let run = writer.id();
+    let reader = journal.reader(&stream)?;
+
+    let empty = reader.read(None, NonZeroU32::MIN)?;
+    assert!(empty.facts.is_empty());
+    assert_opaque(&empty.next);
+    assert_opaque(&empty.high_water);
+
+    let mut first_batch = StreamBatch::new("b1".parse()?, "a");
+    first_batch.push("b");
+    first_batch.push("c");
+    let first_receipt = writer.commit(&first_batch)?;
+    assert_opaque(&first_receipt.first);
+    assert_opaque(&first_receipt.last);
+    assert_eq!(
+        journal.receipt(run, &first_batch.id)?,
+        Some(first_receipt.clone())
+    );
+
+    let page1 = reader.read(None, NonZeroU32::MIN)?;
+    assert_eq!(page1.facts.len(), 1);
+    assert_eq!(page1.facts[0].value, "a");
+    assert_opaque(&page1.facts[0].cursor);
+    assert_opaque(&page1.next);
+    assert_opaque(&page1.high_water);
+    assert_eq!(page1.high_water, first_receipt.last);
+
+    let mut second_batch = StreamBatch::new("b2".parse()?, "d");
+    second_batch.snapshot = Some("abcd".into());
+    let second_receipt = writer.commit(&second_batch)?;
+    assert_opaque(&second_receipt.first);
+    assert_opaque(&second_receipt.last);
+
+    // Resuming an in-progress page stays bounded by the original high-water mark.
+    let page2 = reader.read(Some(&page1.next), NonZeroU32::MAX)?;
+    assert_eq!(
+        page2
+            .facts
+            .iter()
+            .map(|f| f.value.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "c"]
+    );
+    for fact in &page2.facts {
+        assert_opaque(&fact.cursor);
+    }
+    assert_opaque(&page2.next);
+    assert_opaque(&page2.high_water);
+    assert_eq!(page2.next, page1.high_water);
+
+    let page3 = reader.read(Some(&page2.next), NonZeroU32::MAX)?;
+    assert_eq!(page3.facts.len(), 1);
+    assert_eq!(page3.facts[0].value, "d");
+    assert_opaque(&page3.facts[0].cursor);
+    assert_opaque(&page3.next);
+    assert_eq!(page3.next, second_receipt.last);
+
+    let from_receipt = reader.read(Some(&first_receipt.first), NonZeroU32::MAX)?;
+    assert_eq!(
+        from_receipt
+            .facts
+            .iter()
+            .map(|f| f.value.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "c", "d"]
+    );
+    assert!(
+        reader
+            .read(Some(&second_receipt.last), NonZeroU32::MAX)?
+            .facts
+            .is_empty()
+    );
+
+    let reloaded = reader.read(None, NonZeroU32::MAX)?;
+    let snap = reloaded.snapshot.ok_or(Error::Gap)?;
+    assert_opaque(&snap.cursor);
+
+    let other: Stream = "other-stream".parse()?;
+    journal.admit(&other, &key, "other")?;
+    fresh.admit(&stream, &key, "other")?;
+    for foreign in [journal.reader(&other)?, fresh.reader(&stream)?] {
+        for cursor in [
+            &empty.next,
+            &page1.next,
+            &first_receipt.first,
+            &second_receipt.last,
+        ] {
+            assert!(matches!(
+                foreign.read(Some(cursor), NonZeroU32::MIN),
+                Err(Error::Gap)
+            ));
+        }
+    }
+
+    let raw = page1.next.as_ref();
+    let mut trailing_byte = raw.to_vec();
+    trailing_byte.push(0);
+    let mut trailing_name = raw.to_vec();
+    trailing_name.extend_from_slice(stream.as_ref().as_bytes());
+    for invalid in [
+        vec![0_u8],
+        raw[..16].to_vec(),
+        raw[..31].to_vec(),
+        trailing_byte,
+        trailing_name,
+    ] {
+        let bad = Cursor::try_from(invalid)?;
+        assert!(matches!(
+            reader.read(Some(&bad), NonZeroU32::MIN),
+            Err(Error::Gap)
+        ));
+    }
+    Ok(())
+}
+
 fn file(name: &str, value: u8) -> Attachment {
     Attachment {
         group: "files".into(),
