@@ -960,7 +960,6 @@ fn assert_local_modes_skip_daemon(
             "via-flag",
             "--no-daemon",
             "--no-default-plugins",
-            "--no-keyring",
         ])
         .output()
         .unwrap();
@@ -980,7 +979,6 @@ fn assert_local_modes_skip_daemon(
             "--input",
             "via-env",
             "--no-default-plugins",
-            "--no-keyring",
         ])
         .output()
         .unwrap();
@@ -1383,6 +1381,8 @@ fn serve_catalog_and_mcp_catalog_bridge_with_scoped_token() {
     drop(stdin);
     assert_eq!(bridge.wait().unwrap().code(), Some(0));
 
+    assert_url_bridge_ignores_catalog_token_env(temp.path(), port, token);
+
     let stop_out = isolated_bin(temp.path())
         .args(["service", "stop", "--json"])
         .env("RUNVIL_RUN_DIR", &run_dir)
@@ -1391,4 +1391,74 @@ fn serve_catalog_and_mcp_catalog_bridge_with_scoped_token() {
     assert_eq!(stop_out.status.code(), Some(0), "{stop_out:?}");
     let serve_exit = serve_child.0.take().unwrap().wait().unwrap();
     assert!(serve_exit.success(), "{serve_exit:?}");
+}
+
+fn assert_url_bridge_ignores_catalog_token_env(creds_dir: &Path, port: u16, token: &str) {
+    let url = format!("http://127.0.0.1:{port}/mcp/wg21");
+
+    // `--url` must NOT read `RUNVIL_CATALOG_TOKEN` (prevents leaking the token to arbitrary URLs).
+    let mut unauth = isolated_bin(creds_dir)
+        .args(["mcp", "--url", &url])
+        .env("RUNVIL_CATALOG_TOKEN", token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut u_in = unauth.stdin.take().unwrap();
+    let mut u_out = BufReader::new(unauth.stdout.take().unwrap());
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-tests", "version": "1.0" }
+        }
+    });
+    writeln!(u_in, "{init_req}").unwrap();
+    u_in.flush().unwrap();
+    let rejected = read_json_line(&mut u_out);
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("401")),
+        "--url must not attach RUNVIL_CATALOG_TOKEN: {rejected}"
+    );
+    drop(u_in);
+    let _ = unauth.wait();
+
+    // Explicit `--token` still authenticates `--url`.
+    let mut auth = isolated_bin(creds_dir)
+        .args(["mcp", "--url", &url, "--token", token])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut a_in = auth.stdin.take().unwrap();
+    let mut a_out = BufReader::new(auth.stdout.take().unwrap());
+    let init = initialize(&mut a_in, &mut a_out);
+    assert_eq!(init["result"]["serverInfo"]["name"], "runvil-catalog-wg21");
+    drop(a_in);
+    assert_eq!(auth.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn mcp_catalog_without_live_daemon_fails_without_autostarting() {
+    let temp = TempDir::new().unwrap();
+    let run_dir = temp.path().join("run");
+    let out = isolated_bin(temp.path())
+        .args(["mcp", "--catalog", "wg21"])
+        .env("RUNVIL_RUN_DIR", &run_dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("runvil serve --catalog wg21="),
+        "expected actionable catalog start hint, got: {stderr}"
+    );
+    assert!(!run_dir.join("daemon.json").exists());
 }

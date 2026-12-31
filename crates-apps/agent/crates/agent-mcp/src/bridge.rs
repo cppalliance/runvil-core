@@ -121,6 +121,15 @@ async fn resolve_target_url(
     };
 
     let dir = options.run_dir.clone().unwrap_or_else(run_dir);
+    if let Some(ref slug) = options.catalog {
+        let Some((info, _health)) = read_live_daemon(&dir).await? else {
+            return Err(McpError::Unavailable(format!(
+                "no live `runvil serve` daemon found for catalog `{slug}` \
+                 (start one with `runvil serve --catalog {slug}=<dir>`)"
+            )));
+        };
+        return Ok((endpoint(&info), Some((dir, info))));
+    }
     if options.no_autostart {
         let Some((info, _health)) = read_live_daemon(&dir).await? else {
             return Err(McpError::Unavailable(String::from(
@@ -305,6 +314,26 @@ mod tests {
             resolve_target_url(&options).await,
             Err(McpError::Config(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn catalog_bridge_fails_without_autostarting_when_no_daemon_is_live() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let options = BridgeOptions {
+            catalog: Some("wg21".into()),
+            no_autostart: false,
+            run_dir: Some(dir.path().to_path_buf()),
+            ..BridgeOptions::default()
+        };
+        let err = resolve_target_url(&options).await.unwrap_err();
+        match err {
+            McpError::Unavailable(msg) => {
+                assert!(msg.contains("wg21"), "{msg}");
+                assert!(msg.contains("runvil serve --catalog wg21="), "{msg}");
+            }
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
+        assert!(!dir.path().join("daemon.json").exists());
     }
 
     async fn first_post(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, TestError> {

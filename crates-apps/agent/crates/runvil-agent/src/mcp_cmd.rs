@@ -240,11 +240,8 @@ pub(crate) async fn execute_mcp(args: McpArgs) -> Result<(), Diagnostic> {
             .map_err(|err| map_mcp_error(&err));
     }
 
-    let bearer_token = match args.token {
-        Some(secret) => Some(secret),
-        None if args.catalog.is_some() || args.url.is_some() => catalog_token_from_env()?,
-        None => None,
-    };
+    let bearer_token =
+        resolve_bridge_bearer_token(args.token, args.catalog.is_some(), catalog_token_from_env)?;
     let options = BridgeOptions {
         url: args.url,
         catalog: args.catalog,
@@ -260,6 +257,18 @@ pub(crate) async fn execute_mcp(args: McpArgs) -> Result<(), Diagnostic> {
     run_stdio_bridge(options)
         .await
         .map_err(|err| map_mcp_error(&err))
+}
+
+fn resolve_bridge_bearer_token(
+    explicit: Option<SecretString>,
+    for_catalog: bool,
+    read_env: impl FnOnce() -> Result<Option<SecretString>, Diagnostic>,
+) -> Result<Option<SecretString>, Diagnostic> {
+    match explicit {
+        Some(secret) => Ok(Some(secret)),
+        None if for_catalog => read_env(),
+        None => Ok(None),
+    }
 }
 
 fn catalog_token_from_env() -> Result<Option<SecretString>, Diagnostic> {
@@ -549,5 +558,34 @@ mod tests {
                 err.message()
             );
         }
+    }
+
+    #[test]
+    fn resolve_bridge_bearer_token_only_reads_env_for_catalog() {
+        let env_secret = || Ok(Some(SecretString::new("env-catalog-secret").unwrap()));
+        let explicit = SecretString::new("cli-explicit-secret").unwrap();
+
+        // Explicit `--token` always takes precedence (for both `--catalog` and `--url`).
+        let got = resolve_bridge_bearer_token(Some(explicit.clone()), false, env_secret)
+            .unwrap()
+            .expect("explicit token for --url");
+        assert_eq!(got.expose_secret(), "cli-explicit-secret");
+        let got = resolve_bridge_bearer_token(Some(explicit), true, env_secret)
+            .unwrap()
+            .expect("explicit token for --catalog");
+        assert_eq!(got.expose_secret(), "cli-explicit-secret");
+
+        // `--catalog` without `--token` reads `RUNVIL_CATALOG_TOKEN`.
+        let got = resolve_bridge_bearer_token(None, true, env_secret)
+            .unwrap()
+            .expect("env token for --catalog");
+        assert_eq!(got.expose_secret(), "env-catalog-secret");
+
+        // `--url` (or bare `/mcp`) without `--token` never reads or attaches `RUNVIL_CATALOG_TOKEN`.
+        let got = resolve_bridge_bearer_token(None, false, || {
+            panic!("must not read RUNVIL_CATALOG_TOKEN when --catalog is absent")
+        })
+        .unwrap();
+        assert_eq!(got, None);
     }
 }

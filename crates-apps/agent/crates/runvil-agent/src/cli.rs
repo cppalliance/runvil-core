@@ -135,7 +135,7 @@ pub(crate) struct McpArgs {
         value_name = "TOKEN",
         conflicts_with = "workspace",
         value_parser = parse_secret_token,
-        help = "Bearer token sent when bridging to a token-protected catalog (also RUNVIL_CATALOG_TOKEN)"
+        help = "Bearer token sent when bridging (for `--catalog`, also read from RUNVIL_CATALOG_TOKEN)"
     )]
     pub(crate) token: Option<SecretString>,
     #[arg(
