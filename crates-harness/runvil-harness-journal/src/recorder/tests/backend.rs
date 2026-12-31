@@ -110,6 +110,76 @@ async fn publication_failure_seals_an_unverified_child_even_at_zero() {
         harness(setup(&retry)).run().await.unwrap().result.unwrap(),
         "ok"
     );
+
+    // Zero-record fork with cut-position controls publishes in prepare_inputs and
+    // must still seal as Failed on publication failure.
+    let backend2 = SqliteJournal::memory().unwrap();
+    let journal2 = Journal::from_backend(Arc::new(backend2.clone()));
+    let seed = harness(setup(&journal2.start(launch())))
+        .run()
+        .await
+        .unwrap()
+        .run_id;
+    let mut saved = journal2.manifest(seed).unwrap().unwrap();
+    if let Some(fields) = saved.as_object_mut() {
+        fields.remove("unread");
+        fields.remove("failure");
+        fields.remove("vfs_unavailable");
+    }
+    saved["cancel"] = serde_json::json!({
+        "after": 0, "checks_done": 1, "at": "before_step"
+    });
+    let db2 = crate::db::Db::from_backend(Arc::new(backend2.clone()));
+    let zero_parent = {
+        let mut writer = db2
+            .begin_archive(
+                &launch(),
+                meta().seed,
+                meta().started_at,
+                Origin::Root,
+                &saved,
+            )
+            .unwrap();
+        writer
+            .stop(runvil_harness::harness::StopAt {
+                after: 0,
+                check: 1,
+                at: runvil_harness::harness::StopCheck::BeforeStep,
+                reached: 0,
+            })
+            .unwrap();
+        saved.as_object_mut().unwrap().remove("sources");
+        saved["models"] = serde_json::Value::Null;
+        writer
+            .ready(
+                &mut saved,
+                &runvil_types::ModelCatalog::empty(),
+                &runvil_types::ModelSelection::default(),
+            )
+            .unwrap();
+        RunId::from_raw(writer.id())
+    };
+    let failing2 = Journal::from_backend(Arc::new(Reject {
+        inner: backend2,
+        publication: true,
+    }));
+    let child = failing2
+        .fork(zero_parent, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let finished = Arc::new(Finished {
+        journal: journal2.clone(),
+        ends: AtomicUsize::new(0),
+    });
+    child.set_observer(finished.clone());
+    let error = harness(setup(&child)).run().await.unwrap_err();
+    assert!(
+        error.message.contains("could not publish replay"),
+        "{error}"
+    );
+    assert_eq!(finished.ends.load(Ordering::Relaxed), 1);
+    let id = child.run_id().unwrap();
+    assert_eq!(journal2.run_info(id).unwrap().status, RunStatus::Failed);
+    assert!(!child.replaying());
 }
 
 #[test]

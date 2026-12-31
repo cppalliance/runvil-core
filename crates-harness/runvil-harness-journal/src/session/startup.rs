@@ -139,13 +139,16 @@ impl Shared {
         next["sources"] = sources;
         prepare_files(setup, prefix, answers, &raw, &mut next["config"])?;
         // Keep the child's cutoffs, but never inherit the parent's terminal snapshot.
-        for key in ["agent", "requested_cutoff", "actual_cutoff", "cancel"] {
+        // Cancellation is written by `record_cancel` once replay actually reaches it.
+        for key in ["agent", "requested_cutoff", "actual_cutoff"] {
             if let Some(value) = raw.get_mut(key) {
                 next[key] = value.take();
             }
         }
         if prepared {
-            next["models"] = raw["models"].take();
+            if self.replayed_prefix_len() != 0 {
+                next["models"] = raw["models"].take();
+            }
             next["packs"] = raw["packs"].take();
             if let Some(refusal) = raw["config"].get("offline_refusal") {
                 next["config"]["offline_refusal"] = refusal.clone();
@@ -221,14 +224,18 @@ impl Shared {
         drop(raw);
         result
             .inspect_err(|_| self.state().failed = true)
-            .map_err(make_recorder_error)
+            .map_err(make_recorder_error)?;
+        self.publish_or_diverge(run)
     }
 
     /// Publish after the final comparison, including when the cut is zero.
     pub(crate) fn publish_if_matched(&self, run: RunId) -> Result<(), JournalError> {
+        if self.has_prefix() && self.startup_manifest()["ready"] != true {
+            return Ok(());
+        }
         let records = {
             let mut state = self.state();
-            if state.published || !state.matched() {
+            if state.published || !state.inherited_matched() {
                 return Ok(());
             }
             // No recorded answer can follow this boundary. Keep the live

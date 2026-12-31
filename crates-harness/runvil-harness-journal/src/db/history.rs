@@ -274,7 +274,21 @@ impl Db {
         // records to explain an out-of-range cut.
         let limit = cut.min(clean);
         history.through(limit)?;
-        let controls = self.controls(view.as_ref(), limit as u64)?;
+        let terminal_cancel = matches!(point, ForkPoint::PauseOrEnd)
+            && limit == total
+            && info.status != crate::inspect::RunStatus::Paused
+            && manifest
+                .as_ref()
+                .and_then(|m| m["cancel"]["after"].as_u64())
+                == Some(limit as u64);
+        let controls = self.controls(
+            view.as_ref(),
+            if terminal_cancel {
+                limit as u64 + 1
+            } else {
+                limit as u64
+            },
+        )?;
         let models = manifest
             .as_ref()
             .filter(|m| m["ready"] == true)
@@ -287,7 +301,10 @@ impl Db {
                 )
             })
             .transpose()?;
-        let stops = super::models::stops(&controls);
+        let stops: Vec<_> = super::models::stops(&controls)
+            .into_iter()
+            .filter(|stop| stop.after < limit as u64)
+            .collect();
         let receipts = journal::replay::check_cut(
             &row,
             &history.selected,

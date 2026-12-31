@@ -150,6 +150,9 @@ impl Driver<'_> {
                 return Ok(());
             }
             if self.log.remaining() {
+                if self.log.control_ahead(point) {
+                    return Ok(());
+                }
                 return Err(self.log.missed());
             }
             if !replay.turns.is_empty()
