@@ -537,7 +537,7 @@ enum Woken {
 impl Driver<'_> {
     /// Drives the run to its end.
     async fn drive(&mut self) -> Result<RunReport, DriveError> {
-        let early = if self.replay.as_ref().is_some_and(|r| r.end > 0) {
+        let early = if self.replay.as_ref().is_some_and(|r| r.end > 0) || self.log.blocked() {
             self.replay_inbox()
         } else {
             self.control.sends.take()

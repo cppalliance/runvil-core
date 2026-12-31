@@ -456,7 +456,11 @@ impl Journal {
 
         let prefix_len = records.len();
         let at_end = prefix_len == snapshot.info.record_count;
-        replay::validate_setup(row.id, manifest.as_ref(), prefix_len != 0)?;
+        replay::validate_setup(
+            row.id,
+            manifest.as_ref(),
+            prefix_len != 0 || !controls.is_empty(),
+        )?;
         replay::validate_pairs(
             row.id,
             &mut records,

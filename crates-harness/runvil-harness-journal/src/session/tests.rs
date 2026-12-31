@@ -755,3 +755,145 @@ fn test_control() -> RunControl {
     )
     .control()
 }
+
+#[test]
+fn post_publish_pending_control_guards_record_cancel_and_release() {
+    let journal = crate::Journal::open(std::path::Path::new(":memory:")).unwrap();
+    let session = journal.start(launch());
+    let recorder = session.test_recorder();
+    let run = recorder.begin_run(meta()).unwrap();
+    {
+        let mut state = session.shared.state();
+        state.published = true;
+        state.controls = Arc::from([(
+            runvil_harness::harness::ControlPoint {
+                after: 0,
+                check: 1,
+                at: StopCheck::BeforeStep,
+            },
+            runvil_harness::harness::Control::Fail(runvil_types::Error::unavailable()),
+        )]);
+    }
+    assert!(session.replaying());
+    let refused = recorder
+        .record_control(
+            run,
+            runvil_harness::harness::ControlPoint {
+                after: 0,
+                check: 0,
+                at: StopCheck::BeforeStep,
+            },
+            &runvil_harness::harness::Control::Cancel,
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, runvil_types::ErrorCode::RecorderFailed);
+    assert!(!session.replaying());
+    assert!(
+        journal
+            .manifest(run)
+            .unwrap()
+            .is_none_or(|m| m.get("cancel").is_none())
+    );
+
+    // Dropping/releasing after publication while a cut-position control is
+    // still pending clears `replaying()`.
+    let stop = StopAt {
+        after: 0,
+        check: 1,
+        at: StopCheck::BeforeStep,
+        reached: 0,
+    };
+    let pending = replay_session(vec![], vec![stop]);
+    pending.shared.state().published = true;
+    assert!(pending.replaying());
+    pending.shared.release();
+    assert!(!pending.replaying());
+}
+
+#[tokio::test]
+async fn zero_record_terminal_fail_replays_with_pre_start_send_and_nests() {
+    let source = "---\nname: stub\ndescription: stub\nrunvil: 0\n---\n\n## Only\n\n```lua\nerror('must not run')\n```\n";
+    let seed_source = "---\nname: stub\ndescription: stub\nrunvil: 0\n---\n\n## Only\n\n```lua\nreturn 'ok'\n```\n";
+    let backend = Arc::new(runvil_journal::SqliteJournal::memory().unwrap());
+    let journal = crate::Journal::from_backend(backend.clone());
+    let db = Db::from_backend(backend);
+    let seed_host = Host::builder(Arc::new(move |_: &str| Ok(seed_source.to_owned()))).build();
+    let seed_prompt = seed_host.parse("stub.md").unwrap();
+    let seed_id = Harness::new(
+        seed_host,
+        seed_prompt,
+        journal
+            .start(launch())
+            .setup(Arc::new(OfflineBroker), Arc::new(StubTimer)),
+    )
+    .run()
+    .await
+    .unwrap()
+    .run_id;
+    let mut saved = journal.manifest(seed_id).unwrap().unwrap();
+    saved["sources"] = json!({"stub.md": source});
+    saved["entry"] = json!("stub.md");
+    if let Some(fields) = saved.as_object_mut() {
+        fields.remove("unread");
+        fields.remove("failure");
+        fields.remove("vfs_unavailable");
+    }
+    let reason = runvil_types::Error::from_text(
+        runvil_types::ErrorCode::RequirementsUnmet,
+        "missing role at zero",
+    );
+    let zero_fail = {
+        let mut writer = db
+            .begin_archive(
+                &launch(),
+                meta().seed,
+                meta().started_at,
+                runvil_journal::Origin::Root,
+                &saved,
+            )
+            .unwrap();
+        saved.as_object_mut().unwrap().remove("sources");
+        saved["models"] = Value::Null;
+        writer
+            .ready(
+                &mut saved,
+                &runvil_types::ModelCatalog::empty(),
+                &runvil_types::ModelSelection::default(),
+            )
+            .unwrap();
+        writer
+            .refusal(
+                runvil_harness::harness::ControlPoint {
+                    after: 0,
+                    check: 1,
+                    at: StopCheck::BeforeStep,
+                },
+                &runvil_harness::harness::Control::Fail(reason.clone()),
+            )
+            .unwrap();
+        writer
+            .end_archive("failed", &reason.located_message(), None, &[], None)
+            .unwrap();
+        RunId::from_raw(writer.id())
+    };
+    let host = Host::builder(Arc::new(move |_: &str| Ok(source.to_owned()))).build();
+    let prompt = host.parse("stub.md").unwrap();
+    let mut parent = zero_fail;
+    for _ in 0..2 {
+        let fork = journal
+            .fork(parent, crate::ForkPoint::PauseOrEnd, None)
+            .unwrap();
+        let run = Harness::new(
+            host.clone(),
+            prompt.clone(),
+            fork.setup(Arc::new(OfflineBroker), Arc::new(StubTimer)),
+        );
+        assert!(run.control().send("early".to_owned()));
+        let report = run.run().await.unwrap();
+        assert_eq!(report.result, Err(reason.clone()));
+        assert_eq!(report.unread, ["early"]);
+        assert!(journal.records(report.run_id).unwrap().is_empty());
+        assert!(!fork.replaying());
+        parent = report.run_id;
+    }
+}

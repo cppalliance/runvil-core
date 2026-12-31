@@ -716,6 +716,45 @@ async fn handoff_failure_is_terminal_even_with_a_saved_catalog() {
     .unwrap();
     assert_eq!(copy.result, invalid.result);
     assert_eq!(ECHO_RENDERS.get(), 1);
+
+    // Zero-trailing-record fatal handoff while Engine is still in Phase::Fresh
+    // (after the early inbox_message at record 0) must still replay fatally.
+    assert_eq!(rows[0].payload["kind"], "inbox_message");
+    let fresh_invalid = run(fork(parent.run_id, ForkPoint::Record(1))
+        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
+        .role_model(ModelRole::Strong, id("missing")))
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(
+        fresh_invalid.result.as_ref().unwrap_err().code,
+        ErrorCode::RequirementsUnmet
+    );
+    assert_eq!(journal.records(fresh_invalid.run_id).unwrap().len(), 1);
+    let fresh_broker = SharedBroker::new(PRO, FLASH);
+    let mut fresh_parent = fresh_invalid.run_id;
+    for _ in 0..2 {
+        let fresh_copy = run(fork(fresh_parent, ForkPoint::PauseOrEnd)
+            .setup(fresh_broker.clone(), Arc::new(FixedTimer)))
+        .run()
+        .await
+        .unwrap();
+        assert_eq!(fresh_copy.result, fresh_invalid.result);
+        assert_eq!(fresh_copy.unread, ["unread"]);
+        assert_eq!(ECHO_RENDERS.get(), 1);
+        assert!(fresh_broker.calls.lock().unwrap().is_empty());
+        fresh_parent = fresh_copy.run_id;
+    }
+    // Explicit Record(1) on fresh_invalid excludes the cut-position Control::Fail so retry succeeds.
+    let fresh_retry =
+        run(fork(fresh_invalid.run_id, ForkPoint::Record(1))
+            .setup(fresh_broker, Arc::new(FixedTimer)))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(fresh_retry.result.unwrap(), PRO);
+    assert_eq!(ECHO_RENDERS.get(), 2);
+
     for kind in ["Render", "Chat"] {
         let at = rows
             .iter()
