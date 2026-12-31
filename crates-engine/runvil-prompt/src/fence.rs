@@ -142,16 +142,16 @@ fn fence_violation(
 }
 
 /// Byte range of the line starting at `start`, without its terminator.
-fn line_at(content: &str, start: usize) -> Range<usize> {
+pub(crate) fn line_at(content: &str, start: usize) -> Range<usize> {
     let rest = &content[start..];
     let line = rest.find('\n').map_or(rest, |end| &rest[..end]);
     let line = line.strip_suffix('\r').unwrap_or(line);
     start..start + line.len()
 }
 
-/// Byte range of the closing line of an exact `lua` fence whose block covers
+/// Byte range of the closing line of a three-backtick fence whose block covers
 /// `extent`, or `None` when the block is unclosed.
-fn closing_line(body: &str, extent: Range<usize>) -> Option<Range<usize>> {
+pub(crate) fn closing_line(body: &str, extent: Range<usize>) -> Option<Range<usize>> {
     let block = body[extent.clone()].trim_end_matches(['\r', '\n']);
     let last = block.rfind('\n')? + 1;
     let line = line_at(body, extent.start + last);

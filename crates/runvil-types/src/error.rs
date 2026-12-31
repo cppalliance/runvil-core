@@ -1019,8 +1019,8 @@ define_error_codes! {
     /// The frontmatter is missing, unclosed, not valid YAML, or breaks its
     /// schema.
     FrontmatterInvalid = 101 => "frontmatter_invalid",
-        "The frontmatter is invalid. Fix the YAML between the `---` lines so it matches the \
-         frontmatter schema.";
+        "The frontmatter is invalid. Fix the YAML in the `---` header or trailing ```yaml fence \
+         so it matches the frontmatter schema.";
     /// The document structure is invalid, such as a heading that skips a
     /// level or a duplicate sibling section.
     StructureInvalid = 102 => "structure_invalid",

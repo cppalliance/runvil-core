@@ -22,14 +22,16 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use runvil_engine_types::packs::PackRef;
 use runvil_types::{ErrorCode, ModelRole, ToolDescriptor};
 use serde::Deserialize;
 
 use crate::args::{check_alias, deserialize_contract_map};
-use crate::{Result, args, error};
+use crate::{Result, args, error, fence};
 
 /// The frontmatter key that lists a prompt's prompts.
 pub(crate) const PROMPTS_KEY: &str = "prompts";
@@ -162,17 +164,17 @@ where
     u32::deserialize(deserializer).map(Some)
 }
 
-/// The validated YAML header of a prompt file, holding its tool metadata,
+/// The validated YAML frontmatter of a prompt file, holding its tool metadata,
 /// optional language version and tool-loop cap, required Packs, argument
 /// schema, model role requirements, and listed child prompts.
 ///
 /// Most callers obtain a `Frontmatter` from [`Prompt::frontmatter`](crate::Prompt::frontmatter)
 /// after calling [`Prompt::parse`](crate::Prompt::parse), which also checks
-/// the `---` delimiters, parses the Markdown body, compiles every Lua fence,
-/// and loads linked prompts. Deserialize `Frontmatter` directly with `serde`
-/// (for example, from standalone YAML text) when you want to inspect only a
-/// header without loading a prompt body or calling a
-/// [`PromptFinder`](crate::PromptFinder).
+/// the opening `---` header and any trailing `yaml` fence, parses the Markdown
+/// body, compiles every Lua fence, and loads linked prompts. Deserialize
+/// `Frontmatter` directly with `serde` (for example, from standalone YAML text)
+/// when you want to inspect only frontmatter without loading a prompt body or
+/// calling a [`PromptFinder`](crate::PromptFinder).
 ///
 /// ```text
 /// name: summarize
@@ -564,15 +566,38 @@ impl Frontmatter {
     }
 }
 
+/// A trailing column-0 `yaml` frontmatter fence stripped from the end of a
+/// prompt body.
+#[derive(Debug, Clone, Copy)]
+struct TailYaml<'a> {
+    /// The raw YAML lines inside the fence, excluding both fence lines.
+    yaml: &'a str,
+    /// The 1-based file line of the first line inside `yaml`.
+    content_line: u32,
+}
+
+/// The YAML segment(s) extracted by [`split_frontmatter`].
+#[derive(Debug)]
+enum FrontmatterYaml<'a> {
+    /// Only the opening `---` ... `---` header is present.
+    Top(&'a str),
+    /// Only a trailing `yaml` fence at the end of the file is present.
+    Tail(TailYaml<'a>),
+    /// Both an opening `---` ... `---` header and a trailing `yaml` fence are
+    /// present; the tail is logically appended to the header.
+    Both { top: &'a str, tail: TailYaml<'a> },
+}
+
 /// A prompt file split at its frontmatter by [`split_frontmatter`].
 #[derive(Debug)]
 pub(crate) struct SplitSource<'a> {
-    /// The opening newline and YAML text, so line numbers match the file.
-    yaml: &'a str,
-    /// The markdown body after the closing `---` line.
+    /// The YAML segment(s) to assemble and decode, with file-aligned lines.
+    yaml: FrontmatterYaml<'a>,
+    /// The markdown body between the opening `---` header (if any) and the
+    /// trailing `yaml` fence (if any).
     pub(crate) body: &'a str,
-    /// The number of lines consumed by the frontmatter block (both `---`
-    /// delimiters and everything between them).
+    /// The number of lines consumed by the opening `---` header (both `---`
+    /// delimiters and everything between them), or `0` when omitted.
     pub(crate) frontmatter_lines: u32,
     /// The file line of each top-level key that exactly one YAML line
     /// declares, by the key's name.
@@ -623,74 +648,289 @@ fn normalize(input: &str) -> Cow<'_, str> {
 /// [`Frontmatter`], and checks its `uses:` and `prompts:` lists.
 pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
     let split = split_frontmatter(input)?;
-    let raw = serde_yaml_ng::from_str(&normalize(split.yaml))
+    let yaml = assemble_yaml(&split)?;
+    let raw = serde_yaml_ng::from_str(&yaml)
         .map_err(|cause| error::make_frontmatter_decode_error(&cause))?;
     let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
     Ok((frontmatter, split))
 }
 
-/// Splits a file into its YAML frontmatter and its markdown body, and finds
-/// the line of each top-level key.
+/// Builds a normalized YAML document whose 1-based line numbers match the
+/// prompt file across both the opening header and any trailing `yaml` fence.
+fn assemble_yaml<'a>(split: &SplitSource<'a>) -> Result<Cow<'a, str>> {
+    match split.yaml {
+        FrontmatterYaml::Top(top) => Ok(normalize(top)),
+        FrontmatterYaml::Tail(tail) => {
+            let pad = usize::try_from(tail.content_line - 1).map_err(|_| {
+                error::make_internal_error("parser: frontmatter line count exceeded usize range")
+            })?;
+            let tail_norm = normalize(tail.yaml);
+            let mut combined = String::with_capacity(pad + tail_norm.len());
+            combined.extend(std::iter::repeat_n('\n', pad));
+            combined.push_str(&tail_norm);
+            Ok(Cow::Owned(combined))
+        }
+        FrontmatterYaml::Both { top, tail } => {
+            let top_norm = normalize(top);
+            let tail_norm = normalize(tail.yaml);
+            // `top_norm` ends on the closing `---` line (`frontmatter_lines`).
+            // Writing a column-0 `#` comment on that line terminates any `|+`
+            // keep-chomping block scalar from the header so it cannot absorb
+            // the blank padding lines that align `tail_norm` to its file line.
+            let after_close = crate::sections::line_add(split.frontmatter_lines, 1)?;
+            let gap = tail.content_line.checked_sub(after_close).ok_or_else(|| {
+                error::make_internal_error("parser: trailing yaml line preceded top frontmatter")
+            })?;
+            let gap = usize::try_from(gap).map_err(|_| {
+                error::make_internal_error("parser: frontmatter line gap exceeded usize range")
+            })?;
+            let mut combined = String::with_capacity(top_norm.len() + 2 + gap + tail_norm.len());
+            combined.push_str(&top_norm);
+            combined.push_str("#\n");
+            combined.extend(std::iter::repeat_n('\n', gap));
+            combined.push_str(&tail_norm);
+            Ok(Cow::Owned(combined))
+        }
+    }
+}
+
+/// Splits a file into its YAML frontmatter (an optional opening `---` header
+/// and/or a trailing column-0 `yaml` fence) and its markdown body, and finds
+/// the file line of each uniquely declared top-level key.
 pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
     let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let first = first_line(stripped);
-    if first.trim() != "---" {
-        return Err(error::on_line(
-            runvil_types::make_failure_error(
-                ErrorCode::FrontmatterInvalid,
-                "file must begin with a --- frontmatter delimiter",
-            ),
-            Some(NonZeroU32::MIN),
-        ));
-    }
-    let yaml_start = first.len();
-    let mut end = yaml_start;
-    let mut yaml_end = yaml_start;
-    let mut closed = false;
-    let mut line_count: u32 = 1;
     let mut declared: BTreeMap<&str, Option<NonZeroU32>> = BTreeMap::new();
-    while end < stripped.len() {
-        let raw_line = first_line(&stripped[end..]);
-        let line_start = end;
-        end += raw_line.len();
-        line_count = crate::sections::line_add(line_count, 1)?;
-        let line = raw_line.trim_end_matches(['\r', '\n']);
-        if line.trim_end() == "---" {
-            yaml_end = line_start;
-            closed = true;
-            break;
+
+    let (top_yaml, raw_body, frontmatter_lines) = if first_line(stripped).trim() == "---" {
+        let first = first_line(stripped);
+        let yaml_start = first.len();
+        let mut end = yaml_start;
+        let mut yaml_end = yaml_start;
+        let mut closed = false;
+        let mut line_count: u32 = 1;
+        while end < stripped.len() {
+            let raw_line = first_line(&stripped[end..]);
+            let line_start = end;
+            end += raw_line.len();
+            line_count = crate::sections::line_add(line_count, 1)?;
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            if line.trim_end() == "---" {
+                yaml_end = line_start;
+                closed = true;
+                break;
+            }
+            record_key_line(line, line_count, &mut declared);
         }
-        if let Some(key) = declared_key(line) {
-            declared
-                .entry(key)
-                .and_modify(|first| *first = None)
-                .or_insert(NonZeroU32::new(line_count));
+        if !closed {
+            return Err(error::on_line(
+                runvil_types::make_failure_error(
+                    ErrorCode::FrontmatterInvalid,
+                    "frontmatter was not closed with ---",
+                ),
+                Some(NonZeroU32::MIN),
+            ));
         }
+        // Keep one byte of the opening line ending for YAML file coordinates.
+        // CRLF leaves its LF, and a lone CR becomes LF during normalization.
+        let parser_start = yaml_start - 1;
+        (
+            Some(&stripped[parser_start..yaml_end]),
+            &stripped[end..],
+            line_count,
+        )
+    } else {
+        (None, stripped, 0)
+    };
+
+    let (body, tail_yaml) = extract_tail_yaml(raw_body, frontmatter_lines)?;
+    if let Some(tail) = tail_yaml {
+        record_declared_keys(tail.yaml, tail.content_line, &mut declared)?;
     }
-    if !closed {
-        return Err(error::on_line(
-            runvil_types::make_failure_error(
-                ErrorCode::FrontmatterInvalid,
-                "frontmatter was not closed with ---",
-            ),
-            Some(NonZeroU32::MIN),
-        ));
-    }
+
+    let yaml = match (top_yaml, tail_yaml) {
+        (Some(top), None) => FrontmatterYaml::Top(top),
+        (None, Some(tail)) => FrontmatterYaml::Tail(tail),
+        (Some(top), Some(tail)) => FrontmatterYaml::Both { top, tail },
+        (None, None) => {
+            return Err(error::on_line(
+                runvil_types::make_failure_error(
+                    ErrorCode::FrontmatterInvalid,
+                    "file must begin with a --- frontmatter delimiter or end with a ```yaml fence",
+                ),
+                Some(NonZeroU32::MIN),
+            ));
+        }
+    };
+
     let key_lines: BTreeMap<String, NonZeroU32> = declared
         .into_iter()
         .filter_map(|(key, line)| Some((key.to_owned(), line?)))
         .collect();
-    // Keep one byte of the opening line ending for YAML file coordinates.
-    // CRLF leaves its LF, and a lone CR becomes LF during normalization.
-    let parser_start = yaml_start - 1;
-    let yaml = &stripped[parser_start..yaml_end];
-    let body = &stripped[end..];
     Ok(SplitSource {
         yaml,
         body,
-        frontmatter_lines: line_count,
+        frontmatter_lines,
         key_lines,
     })
+}
+
+/// Checks whether the final top-level Markdown element of `raw_body` is a
+/// strict column-0 `yaml` fence with nothing after it (no thematic break,
+/// prose, or link reference definition), stripping it from the body when so.
+fn extract_tail_yaml(
+    raw_body: &str,
+    frontmatter_lines: u32,
+) -> Result<(&str, Option<TailYaml<'_>>)> {
+    enum LastTopLevel {
+        None,
+        Other,
+        YamlFence(Range<usize>),
+    }
+
+    // Fast path: a strict column-0 `yaml` opener always contains this exact
+    // ASCII substring regardless of line ending style.
+    if !raw_body.contains("```yaml") {
+        return Ok((raw_body, None));
+    }
+
+    let normalized = normalize(raw_body);
+    let norm: &str = &normalized;
+    let mut depth: usize = 0;
+    let mut last = LastTopLevel::None;
+
+    for (event, range) in Parser::new_ext(norm, Options::empty()).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    last = match tag {
+                        Tag::CodeBlock(CodeBlockKind::Fenced(label))
+                            if label.as_ref() == "yaml" =>
+                        {
+                            LastTopLevel::YamlFence(range)
+                        }
+                        _ => LastTopLevel::Other,
+                    };
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+            }
+            _ if depth == 0 => {
+                last = LastTopLevel::Other;
+            }
+            _ => {}
+        }
+    }
+
+    let LastTopLevel::YamlFence(range) = last else {
+        return Ok((raw_body, None));
+    };
+    // Any non-whitespace after the fence (for example, a link reference
+    // definition, which emits no CommonMark event) means the fence is not
+    // the final piece of the prompt.
+    if !norm[range.end..].trim().is_empty() {
+        return Ok((raw_body, None));
+    }
+
+    let line_start = norm[..range.start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let extent = line_start..range.end;
+    let opening = fence::line_at(norm, extent.start);
+    if &norm[opening.clone()] != "```yaml" {
+        return Ok((raw_body, None));
+    }
+
+    let Some(closing) = fence::closing_line(norm, extent) else {
+        return Err(error::make_failure_at_error(
+            ErrorCode::FrontmatterInvalid,
+            "trailing yaml frontmatter fence was not closed with ```",
+            norm,
+            opening,
+            frontmatter_lines,
+        ));
+    };
+    if &norm[closing.clone()] != "```" {
+        return Err(error::make_failure_at_error(
+            ErrorCode::FrontmatterInvalid,
+            "trailing yaml frontmatter fence closing line must be exactly ```",
+            norm,
+            closing,
+            frontmatter_lines,
+        ));
+    }
+
+    let open_body_line_idx = norm[..line_start].matches('\n').count();
+    let open_body_line_u32 = u32::try_from(open_body_line_idx)
+        .map_err(|_| error::make_internal_error("parser: newline count exceeded u32 range"))?;
+    let open_body_line = crate::sections::line_add(open_body_line_u32, 1)?;
+    let open_file_line = crate::sections::line_add(frontmatter_lines, open_body_line)?;
+    let content_line = crate::sections::line_add(open_file_line, 1)?;
+
+    // Content lines sit strictly between the opening line's `\n` and `closing.start`.
+    let content_start = opening.end + 1;
+    let content_line_count = norm
+        .get(content_start..closing.start)
+        .ok_or_else(|| error::make_internal_error("parser: trailing yaml fence bounds broken"))?
+        .matches('\n')
+        .count();
+
+    // Map normalized line indices back onto `raw_body` so `SplitSource::body`
+    // and `TailYaml::yaml` borrow directly from `input` under LF, CRLF, and CR.
+    let raw_open_start = skip_raw_lines(raw_body, open_body_line_idx);
+    let raw_open_line = first_line(&raw_body[raw_open_start..]);
+    let raw_content_start = raw_open_start + raw_open_line.len();
+    let raw_content_end =
+        raw_content_start + skip_raw_lines(&raw_body[raw_content_start..], content_line_count);
+
+    Ok((
+        &raw_body[..raw_open_start],
+        Some(TailYaml {
+            yaml: &raw_body[raw_content_start..raw_content_end],
+            content_line,
+        }),
+    ))
+}
+
+fn skip_raw_lines(input: &str, count: usize) -> usize {
+    let mut offset = 0;
+    for _ in 0..count {
+        offset += first_line(&input[offset..]).len();
+    }
+    offset
+}
+
+fn record_key_line<'a>(
+    line: &'a str,
+    line_num: u32,
+    declared: &mut BTreeMap<&'a str, Option<NonZeroU32>>,
+) {
+    if let Some(key) = declared_key(line) {
+        declared
+            .entry(key)
+            .and_modify(|first| *first = None)
+            .or_insert(NonZeroU32::new(line_num));
+    }
+}
+
+fn record_declared_keys<'a>(
+    raw_yaml: &'a str,
+    first_line_num: u32,
+    declared: &mut BTreeMap<&'a str, Option<NonZeroU32>>,
+) -> Result<()> {
+    let mut offset = 0;
+    let mut line_num = first_line_num;
+    while offset < raw_yaml.len() {
+        let raw_line = first_line(&raw_yaml[offset..]);
+        offset += raw_line.len();
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        record_key_line(line, line_num, declared);
+        if offset < raw_yaml.len() {
+            line_num = crate::sections::line_add(line_num, 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// Returns the top-level key `line` declares, as [`parse_frontmatter`] reads

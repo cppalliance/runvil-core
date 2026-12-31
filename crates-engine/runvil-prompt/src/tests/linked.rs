@@ -428,7 +428,7 @@ fn a_refused_list_of_a_listed_prompt_is_located_in_that_prompt() {
     assert_eq!(
         error.prose,
         "b.md:5: invalid frontmatter: prompt c.md is listed more than once under prompts. The \
-         frontmatter is invalid. Fix the YAML between the `---` lines so it matches the \
-         frontmatter schema."
+         frontmatter is invalid. Fix the YAML in the `---` header or trailing ```yaml fence so \
+         it matches the frontmatter schema."
     );
 }

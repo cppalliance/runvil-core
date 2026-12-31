@@ -3,6 +3,8 @@ summary: Declare required fields, arguments, Pack dependencies and model require
 ---
 # Frontmatter
 
+Declare frontmatter in an opening `---` ... `---` header, in a trailing `yaml` fence at the very end of the file, or split across both. Open a trailing `yaml` fence with exact column-0 ```` ```yaml ```` and close it with exact column-0 ```` ``` ```` with nothing below it (blank lines only). When both are present, the trailing block appends to the header as one YAML document and duplicate keys fail. To keep a final `yaml` fence as ordinary Markdown rather than frontmatter, place a thematic break (`---`, `***` or `___`) or other content below it. Diagnostics report the actual file line in either block.
+
 - `name` (required): `^[A-Za-z][A-Za-z0-9_-]{0,63}$` (also the prompt tool name)
 - `description` (required): string describing the prompt. Use YAML `|` to keep line breaks.
 - `runvil`: `0` (required to run on root and every linked `prompts:` file)

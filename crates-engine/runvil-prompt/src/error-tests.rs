@@ -96,8 +96,8 @@ fn a_failure_with_no_line_names_only_the_file_in_its_prose() {
     assert_eq!(
         error.prose,
         "agents/demo.md: invalid frontmatter: Pack id web is declared more than once under uses. \
-         The frontmatter is invalid. Fix the YAML between the `---` lines so it matches the \
-         frontmatter schema."
+         The frontmatter is invalid. Fix the YAML in the `---` header or trailing ```yaml fence \
+         so it matches the frontmatter schema."
     );
 }
 
@@ -110,7 +110,7 @@ fn a_failure_that_knows_its_line_is_located_on_it() {
         (
             "## S\n\np\n",
             ErrorCode::FrontmatterInvalid,
-            "file must begin with a --- frontmatter delimiter",
+            "file must begin with a --- frontmatter delimiter or end with a ```yaml fence",
             1,
         ),
         (

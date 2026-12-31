@@ -312,3 +312,493 @@ fn a_parsed_prompt_gives_the_engine_the_line_of_each_key_it_declares() {
     assert_eq!((line("runvil"), line("uses")), (Some(4), Some(5)));
     assert_eq!(line("models"), None, "an absent key has no line");
 }
+
+#[test]
+fn trailing_yaml_fence_appends_to_top_frontmatter_and_strips_from_body() {
+    //  1: ---
+    //  2: name: split
+    //  3: description: Top description
+    //  4: ---
+    //  5:
+    //  6: ## Run
+    //  7:
+    //  8: Body text.
+    //  9:
+    // 10: ```yaml
+    // 11: runvil: 0
+    // 12: uses: [web]
+    // 13: max_tool_iterations: 12
+    // 14: ```
+    let src = concat!(
+        "---\n",
+        "name: split\n",
+        "description: Top description\n",
+        "---\n",
+        "\n",
+        "## Run\n",
+        "\n",
+        "Body text.\n",
+        "\n",
+        "```yaml\n",
+        "runvil: 0\n",
+        "uses: [web]\n",
+        "max_tool_iterations: 12\n",
+        "```\n",
+    );
+    let prompt = parse_ok(src);
+    assert_eq!(prompt.frontmatter().name(), "split");
+    assert_eq!(prompt.frontmatter().description(), "Top description");
+    assert_eq!(prompt.frontmatter().runvil(), Some(0));
+    assert_eq!(prompt.frontmatter().uses().len(), 1);
+    assert_eq!(prompt.frontmatter().uses()[0].id().to_string(), "web");
+    assert_eq!(
+        prompt.frontmatter().max_tool_iterations(),
+        NonZeroU32::new(12)
+    );
+    assert_eq!(prompt.sections.len(), 1);
+    assert_eq!(prompt.sections[0].prose(), "Body text.");
+    assert_eq!(prompt.sections[0].markdown(), "Body text.");
+    assert_eq!(prompt.source(), src);
+    assert_eq!(
+        crate::detail::key_line(&prompt, "name").map(NonZeroU32::get),
+        Some(2)
+    );
+    assert_eq!(
+        crate::detail::key_line(&prompt, "runvil").map(NonZeroU32::get),
+        Some(11)
+    );
+    assert_eq!(
+        crate::detail::key_line(&prompt, "uses").map(NonZeroU32::get),
+        Some(12)
+    );
+}
+
+#[test]
+fn trailing_yaml_fence_works_without_top_frontmatter_and_preserves_body_lines() {
+    //  1: # Title
+    //  2:
+    //  3: ## Run
+    //  4:
+    //  5: Say hi.
+    //  6:
+    //  7: ```lua
+    //  8: return prose
+    //  9: ```
+    // 10:
+    // 11: ```yaml
+    // 12: name: tail_only
+    // 13: description: All metadata at the end
+    // 14: runvil: 0
+    // 15: ```
+    let src = concat!(
+        "# Title\n",
+        "\n",
+        "## Run\n",
+        "\n",
+        "Say hi.\n",
+        "\n",
+        "```lua\n",
+        "return prose\n",
+        "```\n",
+        "\n",
+        "```yaml\n",
+        "name: tail_only\n",
+        "description: All metadata at the end\n",
+        "runvil: 0\n",
+        "```\n",
+    );
+    let prompt = parse_ok(src);
+    assert_eq!(prompt.frontmatter().name(), "tail_only");
+    assert_eq!(
+        prompt.frontmatter().description(),
+        "All metadata at the end"
+    );
+    assert_eq!(prompt.frontmatter().runvil(), Some(0));
+    assert_eq!(prompt.sections.len(), 1);
+    let section = &prompt.sections[0];
+    assert_eq!(section.name(), "Run");
+    assert_eq!(section.markdown_line().get(), 5);
+    assert_eq!(section.markdown(), "Say hi.\n\n```lua\nreturn prose\n```");
+    assert!(matches!(
+        section.blocks(),
+        [Block::Prose { text, line }, Block::Lua(program)]
+            if text == "Say hi." && line.get() == 5 && program.source_line().get() == 8
+    ));
+    assert_eq!(
+        crate::detail::key_line(&prompt, "runvil").map(NonZeroU32::get),
+        Some(14)
+    );
+}
+
+#[test]
+fn trailing_yaml_handles_empty_top_empty_tail_keep_chomping_and_tail_only_file() {
+    // Empty top header with all keys in the tail (`name: x` sits on line 9).
+    let empty_top = "---\n---\n\n## S\n\np\n\n```yaml\nname: x\ndescription: d\nrunvil: 0\n```\n";
+    let prompt = parse_ok(empty_top);
+    assert_eq!(prompt.frontmatter().name(), "x");
+    assert_eq!(
+        crate::detail::key_line(&prompt, "name").map(NonZeroU32::get),
+        Some(9)
+    );
+
+    // Empty trailing yaml fence is stripped without altering top frontmatter.
+    let empty_tail = "---\nname: x\ndescription: d\n---\n\n## S\n\np\n\n```yaml\n```\n";
+    let prompt = parse_ok(empty_tail);
+    assert_eq!(prompt.sections[0].prose(), "p");
+    assert_eq!(prompt.sections[0].markdown(), "p");
+
+    // A `|+` keep-chomping block scalar at the end of top frontmatter must not
+    // absorb the blank padding lines used to align the tail's line numbers.
+    let keep_chomp = concat!(
+        "---\n",
+        "name: x\n",
+        "description: |+\n",
+        "  first\n",
+        "  second\n",
+        "---\n",
+        "\n",
+        "## S\n",
+        "\n",
+        "p\n",
+        "\n",
+        "```yaml\n",
+        "runvil: 0\n",
+        "```\n",
+    );
+    let prompt = parse_ok(keep_chomp);
+    assert_eq!(prompt.frontmatter().description(), "first\nsecond\n");
+    assert_eq!(prompt.frontmatter().runvil(), Some(0));
+
+    // A file containing only a trailing yaml fence parses with zero sections.
+    let only_fence = "```yaml\nname: x\ndescription: d\nrunvil: 0\n```";
+    let prompt = parse_ok(only_fence);
+    assert_eq!(prompt.frontmatter().name(), "x");
+    assert!(prompt.sections.is_empty());
+
+    // A trailing yaml fence immediately after the closing `---` with zero body lines.
+    let adjacent = "---\nname: x\n---\n```yaml\ndescription: d\n```\n";
+    let prompt = parse_ok(adjacent);
+    assert_eq!(prompt.frontmatter().description(), "d");
+    assert_eq!(
+        crate::detail::key_line(&prompt, "description").map(NonZeroU32::get),
+        Some(5)
+    );
+}
+
+#[test]
+fn trailing_yaml_errors_report_exact_file_line_and_column() {
+    // Syntax error inside the tail (split across top and tail).
+    // 10: ```yaml
+    // 11: uses: [a, b}
+    let syntax_src = concat!(
+        "---\n",            // 1
+        "name: x\n",        // 2
+        "description: d\n", // 3
+        "---\n",            // 4
+        "\n",               // 5
+        "## S\n",           // 6
+        "\n",               // 7
+        "p\n",              // 8
+        "\n",               // 9
+        "```yaml\n",        // 10
+        "uses: [a, b}\n",   // 11
+        "```\n",            // 12
+    );
+    let error = parse_err(syntax_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 11, 12, 11, 12)));
+    assert!(
+        error.message.contains("at line 11 column 12"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("at line 11 column 7"),
+        "{}",
+        error.message
+    );
+
+    // Schema error inside a tail-only prompt (no top `---`).
+    //  5: ```yaml
+    //  6: name: 9bad
+    let schema_src = concat!(
+        "## S\n",           // 1
+        "\n",               // 2
+        "p\n",              // 3
+        "\n",               // 4
+        "```yaml\n",        // 5
+        "name: 9bad\n",     // 6
+        "description: d\n", // 7
+        "```\n",            // 8
+    );
+    let error = parse_err(schema_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 6, 7, 6, 7)));
+    assert!(
+        error.message.contains("at line 6 column 7"),
+        "{}",
+        error.message
+    );
+
+    // Unknown field inside the tail points at the tail key's line and column.
+    let unknown_src = concat!(
+        "---\n",            // 1
+        "name: x\n",        // 2
+        "description: d\n", // 3
+        "---\n",            // 4
+        "\n",               // 5
+        "## S\n",           // 6
+        "\n",               // 7
+        "```yaml\n",        // 8
+        "runvil: 0\n",      // 9
+        "unknown_key: 1\n", // 10
+        "```\n",            // 11
+    );
+    let error = parse_err(unknown_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 10, 1, 10, 1)));
+    assert!(
+        error.message.contains("unknown field `unknown_key`"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("at line 10 column 1"),
+        "{}",
+        error.message
+    );
+
+    // Invalid contract entry inside the tail points at the offending scalar's line and column.
+    let bad_pack_src = concat!(
+        "---\n",               // 1
+        "name: x\n",           // 2
+        "description: d\n",    // 3
+        "---\n",               // 4
+        "\n",                  // 5
+        "## S\n",              // 6
+        "\n",                  // 7
+        "```yaml\n",           // 8
+        "uses:\n",             // 9
+        "  - not a Pack id\n", // 10
+        "```\n",               // 11
+    );
+    let error = parse_err(bad_pack_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 10, 5, 10, 5)));
+    assert!(
+        error.message.contains("at line 10 column 5"),
+        "{}",
+        error.message
+    );
+
+    // Duplicate key across top header and tail is rejected as a duplicate field.
+    let dup_src = concat!(
+        "---\n",            // 1
+        "name: x\n",        // 2
+        "description: d\n", // 3
+        "uses: [web]\n",    // 4
+        "---\n",            // 5
+        "\n",               // 6
+        "## S\n",           // 7
+        "\n",               // 8
+        "```yaml\n",        // 9
+        "uses: [std]\n",    // 10
+        "```\n",            // 11
+    );
+    let error = parse_err(dup_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert!(
+        error.message.contains("duplicate field `uses`"),
+        "{}",
+        error.message
+    );
+
+    // Key-level refusal (`uses` duplicate Pack id) in the tail points at the tail line.
+    let pack_src = concat!(
+        "---\n",                   // 1
+        "name: x\n",               // 2
+        "description: d\n",        // 3
+        "---\n",                   // 4
+        "\n",                      // 5
+        "## S\n",                  // 6
+        "\n",                      // 7
+        "```yaml\n",               // 8
+        "uses: [web, acme/web]\n", // 9
+        "```\n",                   // 10
+    );
+    let error = parse_err(pack_src);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 9, 1, 10, 1)));
+
+    // `prompts:` declared in the tail locates a missing linked prompt on the tail line.
+    let linked_src = concat!(
+        "---\n",                   // 1
+        "name: x\n",               // 2
+        "description: d\n",        // 3
+        "---\n",                   // 4
+        "\n",                      // 5
+        "## S\n",                  // 6
+        "\n",                      // 7
+        "```yaml\n",               // 8
+        "prompts: [missing.md]\n", // 9
+        "```\n",                   // 10
+    );
+    let error = Prompt::parse(
+        &|name: &str| match name {
+            "main.md" => Ok(linked_src.to_owned()),
+            _ => Err(runvil_types::make_failure_error(
+                ErrorCode::NotFound,
+                format!("no prompt named {name}"),
+            )),
+        },
+        "main.md",
+    )
+    .expect_err("missing linked prompt must fail");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(location(&error), Some(("main.md", 9, 1, 10, 1)));
+
+    // `check_version` reports unsupported `runvil` declared in the tail on its tail line.
+    let version_src = concat!(
+        "---\n",            // 1
+        "name: x\n",        // 2
+        "description: d\n", // 3
+        "---\n",            // 4
+        "\n",               // 5
+        "## S\n",           // 6
+        "\n",               // 7
+        "```yaml\n",        // 8
+        "runvil: 99\n",     // 9
+        "```\n",            // 10
+    );
+    let prompt = parse_ok(version_src);
+    let error = prompt
+        .check_version()
+        .expect_err("version 99 must be refused");
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert_eq!(location(&error), Some(("prompt", 9, 1, 10, 1)));
+}
+
+#[test]
+fn trailing_yaml_above_thematic_break_or_other_content_stays_markdown() {
+    // A thematic break below a yaml fence keeps it as ordinary Markdown, not frontmatter.
+    for rule in ["---", "***", "___"] {
+        let src = format!(
+            "---\nname: x\ndescription: d\n---\n\n## S\n\n```yaml\nnot_a_real_field: 1\n```\n\n{rule}\n"
+        );
+        let prompt = parse_ok(&src);
+        assert!(
+            prompt.sections[0]
+                .markdown()
+                .contains("not_a_real_field: 1"),
+            "rule {rule} below yaml fence must keep it in body"
+        );
+    }
+
+    // A thematic break ABOVE the trailing yaml fence still allows it as frontmatter.
+    let below_rule = concat!(
+        "---\n",
+        "name: x\n",
+        "description: d\n",
+        "---\n",
+        "\n",
+        "## S\n",
+        "\n",
+        "```lua\n",
+        "return 1\n",
+        "```\n",
+        "\n",
+        "---\n",
+        "\n",
+        "```yaml\n",
+        "runvil: 0\n",
+        "```\n",
+    );
+    let prompt = parse_ok(below_rule);
+    assert_eq!(prompt.frontmatter().runvil(), Some(0));
+    assert!(!prompt.sections[0].markdown().contains("runvil: 0"));
+
+    // Trailing prose or a link reference definition below a yaml fence keeps it in body.
+    for after in ["\nAfter.\n", "\n[ref]: https://example.com\n"] {
+        let src = format!(
+            "---\nname: x\ndescription: d\n---\n\n## S\n\n```yaml\nnot_a_real_field: 1\n```\n{after}"
+        );
+        let prompt = parse_ok(&src);
+        assert!(
+            prompt.sections[0]
+                .markdown()
+                .contains("not_a_real_field: 1"),
+            "content {after:?} below yaml fence must keep it in body"
+        );
+    }
+
+    // Nested or non-exact yaml fences stay ordinary Markdown.
+    for non_tail in [
+        "> ```yaml\n> not_a_real_field: 1\n> ```\n",
+        "- ```yaml\n  not_a_real_field: 1\n  ```\n",
+        "````markdown\n```yaml\nnot_a_real_field: 1\n```\n````\n",
+        "~~~yaml\nnot_a_real_field: 1\n~~~\n",
+        " ```yaml\nnot_a_real_field: 1\n ```\n",
+        "```yaml \nnot_a_real_field: 1\n```\n",
+        "```YAML\nnot_a_real_field: 1\n```\n",
+        "```yml\nnot_a_real_field: 1\n```\n",
+    ] {
+        let src = format!("---\nname: x\ndescription: d\n---\n\n## S\n\n{non_tail}");
+        let prompt = parse_ok(&src);
+        assert!(
+            prompt.sections[0]
+                .markdown()
+                .contains("not_a_real_field: 1"),
+            "non-exact fence {non_tail:?} must stay in body"
+        );
+    }
+}
+
+#[test]
+fn unclosed_or_malformed_closer_on_trailing_yaml_fence_fails_at_its_line() {
+    // Unclosed exact column-0 ```yaml at EOF fails on its opening line (line 7).
+    let unclosed = "---\nname: x\ndescription: d\n---\n\n## S\n```yaml\nrunvil: 0\n";
+    let error = parse_err(unclosed);
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(
+        error.message,
+        "trailing yaml frontmatter fence was not closed with ```"
+    );
+    assert_eq!(location(&error), Some(("prompt", 7, 1, 7, 8)));
+
+    // Malformed closer on exact column-0 ```yaml fails on the closing line (line 9).
+    for bad_closer in ["  ```", "``` ", "````"] {
+        let src = format!(
+            "---\nname: x\ndescription: d\n---\n\n## S\n```yaml\nrunvil: 0\n{bad_closer}\n"
+        );
+        let error = parse_err(&src);
+        assert_eq!(error.code, ErrorCode::FrontmatterInvalid, "{bad_closer:?}");
+        assert_eq!(
+            error.message,
+            "trailing yaml frontmatter fence closing line must be exactly ```"
+        );
+        let end_col = u32::try_from(bad_closer.len()).expect("short") + 1;
+        assert_eq!(
+            location(&error),
+            Some(("prompt", 9, 1, 9, end_col)),
+            "{bad_closer:?}"
+        );
+    }
+}
+
+#[test]
+fn trailing_yaml_handles_crlf_bare_cr_bom_and_trailing_blank_lines() {
+    for end in ["\n", "\r\n", "\r"] {
+        let src = format!(
+            "\u{feff}## S{end}{end}Body.{end}{end}```yaml{end}name: x{end}description: d{end}runvil: 0{end}```{end}{end}  \t{end}"
+        );
+        let prompt = parse_ok(&src);
+        assert_eq!(prompt.frontmatter().name(), "x");
+        assert_eq!(prompt.frontmatter().description(), "d");
+        assert_eq!(prompt.frontmatter().runvil(), Some(0));
+        assert_eq!(prompt.sections[0].prose(), "Body.");
+        assert_eq!(
+            crate::detail::key_line(&prompt, "runvil").map(NonZeroU32::get),
+            Some(8)
+        );
+    }
+}

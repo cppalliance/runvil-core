@@ -423,7 +423,7 @@ fn build_fix_hint(error: &Error, offline: bool, prompt_cmd: &str, missing_includ
 
     match error.code {
         ErrorCode::FrontmatterInvalid => format!(
-            "Ensure the file starts and ends its YAML front matter with `---`, declares required `name` and `description` keys, and uses only supported front-matter keys (`name`, `title`, `description`, `runvil`, `max_tool_iterations`, `uses`, `args`, `models`, `prompts`, `annotations`), then re-run `runvil {prompt_cmd} --check`."
+            "Ensure the file declares valid YAML front matter in an opening `---` header, a trailing column-0 ```yaml fence, or both, declares required `name` and `description` keys, and uses only supported front-matter keys (`name`, `title`, `description`, `runvil`, `max_tool_iterations`, `uses`, `args`, `models`, `prompts`, `annotations`), then re-run `runvil {prompt_cmd} --check`."
         ),
         ErrorCode::StructureInvalid => format!(
             "Fix the markdown heading hierarchy so every section has a non-empty name unique among its siblings, no heading is shallower than the first heading, and child headings step down by one level at a time, then re-run `runvil {prompt_cmd} --check`."

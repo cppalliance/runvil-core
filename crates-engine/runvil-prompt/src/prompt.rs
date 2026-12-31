@@ -550,9 +550,11 @@ impl Prompt {
     /// `Internal`, which keeps no prompt `Name` fact and uses the default
     /// `Internal` prose) and one of these codes:
     ///
-    /// - `FrontmatterInvalid` when the opening or closing `---` delimiter is
-    ///   missing, the YAML fails to decode, or [`Frontmatter`] rejects a key
-    ///   or value (see [`Frontmatter`] for accepted keys and rules).
+    /// - `FrontmatterInvalid` when neither an opening `---` header nor a
+    ///   trailing column-0 `yaml` fence is present, a `---` header or trailing
+    ///   `yaml` fence is unclosed or has a malformed closing line, the YAML
+    ///   fails to decode, or [`Frontmatter`] rejects a key or value (see
+    ///   [`Frontmatter`] for accepted keys and rules).
     /// - `StructureInvalid` when a heading skips a level (such as an H4
     ///   directly under an H2, or a first heading deeper than a later one),
     ///   an extra H1 heading follows a leading H1 document title, a heading
