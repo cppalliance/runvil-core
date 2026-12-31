@@ -107,13 +107,32 @@ impl From<Error> for Failure {
     }
 }
 
-impl From<std::io::Error> for Failure {
-    fn from(source: std::io::Error) -> Self {
-        Self(Error::Storage {
-            run: None,
-            source: Box::new(source),
-        })
+#[derive(Debug)]
+struct IoContext {
+    context: String,
+    source: std::io::Error,
+}
+
+impl std::fmt::Display for IoContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.context, self.source)
     }
+}
+
+impl std::error::Error for IoContext {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+fn io_err(op: &str, path: impl AsRef<Path>, source: std::io::Error) -> Failure {
+    Failure(Error::Storage {
+        run: None,
+        source: Box::new(IoContext {
+            context: format!("{op} {}", path.as_ref().display()),
+            source,
+        }),
+    })
 }
 
 impl From<rusqlite::Error> for Failure {
@@ -170,10 +189,10 @@ fn schema(db: &Connection, create: bool) -> Sql<bool> {
     Ok(true)
 }
 
-fn lock_error(error: TryLockError) -> Failure {
+fn lock_error(op: &str, path: impl AsRef<Path>, error: TryLockError) -> Failure {
     match error {
         TryLockError::WouldBlock => Error::Busy(None).into(),
-        TryLockError::Error(source) => source.into(),
+        TryLockError::Error(source) => io_err(op, path, source),
     }
 }
 
@@ -183,13 +202,9 @@ fn claim(name: &str) -> Sql<File> {
         .truncate(false)
         .write(true)
         .open(name)
-        .map_err(|e| {
-            Failure::from(std::io::Error::new(
-                e.kind(),
-                format!("open lock file {name}: {e}"),
-            ))
-        })?;
-    file.try_lock().map_err(lock_error)?;
+        .map_err(|e| io_err("open lock file", name, e))?;
+    file.try_lock()
+        .map_err(|e| lock_error("lock file", name, e))?;
     Ok(file)
 }
 

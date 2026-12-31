@@ -1,20 +1,12 @@
 //! File identity, writer bootstrap and standalone read-only protection.
 
-use super::{Error, Sql, SqliteJournal, SqliteReader, TIMEOUT, schema};
+use super::{Error, Sql, SqliteJournal, SqliteReader, TIMEOUT, io_err, schema};
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use std::{
     fs, io,
     path::Path,
     sync::{Arc, Mutex},
 };
-
-fn io_err(op: &str, path: impl AsRef<Path>, error: &io::Error) -> super::Failure {
-    io::Error::new(
-        error.kind(),
-        format!("{op} {}: {error}", path.as_ref().display()),
-    )
-    .into()
-}
 
 fn canonical(path: &Path, create: bool) -> Sql<String> {
     if path.as_os_str().is_empty() || path == Path::new(":memory:") {
@@ -23,9 +15,9 @@ fn canonical(path: &Path, create: bool) -> Sql<String> {
     let path = match path.canonicalize() {
         Ok(resolved) => resolved,
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-            std::path::absolute(path).map_err(|err| io_err("resolve path", path, &err))?
+            std::path::absolute(path).map_err(|err| io_err("resolve path", path, err))?
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(io_err("resolve path", path, e)),
     };
     if let Ok(info) = path.metadata() {
         if !info.is_file() {
@@ -52,9 +44,9 @@ pub(super) fn open(path: &Path, create: bool) -> Sql<SqliteJournal> {
     // the schema on its own connection after acquiring the bootstrap gate.
     if Path::new(&name)
         .try_exists()
-        .map_err(|e| io_err("check journal path", &name, &e))?
+        .map_err(|e| io_err("check journal path", &name, e))?
         && fs::metadata(&name)
-            .map_err(|e| io_err("stat journal", &name, &e))?
+            .map_err(|e| io_err("stat journal", &name, e))?
             .len()
             != 0
     {
@@ -67,7 +59,11 @@ pub(super) fn open(path: &Path, create: bool) -> Sql<SqliteJournal> {
     let db = Connection::open_with_flags(&name, flags)?;
     // SQLite may retry a refused read-write open in read-only mode.
     if db.is_readonly(rusqlite::MAIN_DB)? {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        return Err(io_err(
+            "open journal",
+            &name,
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ));
     }
     let name = canonical(Path::new(&name), false)?;
     #[cfg(not(windows))]
@@ -114,7 +110,7 @@ impl Inspection {
 pub(super) fn inspect(path: &Path) -> Sql<SqliteReader> {
     let name = canonical(path, false)?;
     if fs::metadata(&name)
-        .map_err(|e| io_err("stat journal", &name, &e))?
+        .map_err(|e| io_err("stat journal", &name, e))?
         .len()
         == 0
     {
@@ -167,7 +163,7 @@ fn sidecar_exists(name: &str, suffix: &str) -> Sql<bool> {
     let path = format!("{name}-{suffix}");
     Path::new(&path)
         .try_exists()
-        .map_err(|e| io_err("check sidecar", &path, &e))
+        .map_err(|e| io_err("check sidecar", &path, e))
 }
 
 fn live_wal(name: &str) -> Sql<bool> {
@@ -185,21 +181,26 @@ fn live_wal(name: &str) -> Sql<bool> {
 fn guard_standalone(name: &str) -> Sql<fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const FILE_SHARE_READ: u32 = 1;
-    Ok(fs::File::options()
+    fs::File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .open(name)?)
+        .open(name)
+        .map_err(|e| io_err("open journal", name, e))
 }
 
 #[cfg(not(windows))]
 fn guard_standalone(name: &str) -> Sql<fs::File> {
-    let file = fs::File::open(name).map_err(|e| io_err("open journal", name, &e))?;
-    file.try_lock_shared().map_err(super::lock_error)?;
+    let file = fs::File::open(name).map_err(|e| io_err("open journal", name, e))?;
+    file.try_lock_shared()
+        .map_err(|e| super::lock_error("lock journal", name, e))?;
     // Probe the writer handoff without creating a file.
-    match fs::File::open(format!("{name}-open")) {
-        Ok(opening) => opening.try_lock_shared().map_err(super::lock_error)?,
+    let gate = format!("{name}-open");
+    match fs::File::open(&gate) {
+        Ok(opening) => opening
+            .try_lock_shared()
+            .map_err(|e| super::lock_error("lock writer gate", &gate, e))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(io_err("open writer gate", &gate, error)),
     }
     Ok(file)
 }
@@ -226,8 +227,9 @@ pub(super) fn guard_writer_open(name: &str) -> Sql<fs::File> {
         .read(true)
         .write(true)
         .open(name)
-        .map_err(|e| io_err("open journal for lock", name, &e))?;
-    file.try_lock().map_err(super::lock_error)?;
+        .map_err(|e| io_err("open journal for lock", name, e))?;
+    file.try_lock()
+        .map_err(|e| super::lock_error("lock journal", name, e))?;
     match opening {
         Some(opening) => Ok(opening),
         None => super::claim(&gate),

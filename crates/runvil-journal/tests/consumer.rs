@@ -564,3 +564,55 @@ fn resolved_consumer_dependencies_are_independent() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn filesystem_failures_preserve_os_error_and_path_context() -> Test {
+    use runvil_journal::{ForkJournal as _, Origin};
+
+    fn io_cause(err: &dyn std::error::Error) -> Option<&std::io::Error> {
+        std::iter::successors(err.source(), |cause| (*cause).source())
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+    }
+
+    let store = Store::new("os-error")?;
+    let journal = SqliteJournal::open_or_create(&store.0)?;
+    let lock_dir = PathBuf::from(format!("{}-lck", store.0.display()));
+    fs::create_dir(&lock_dir).map_err(|err| io_err("create lock dir", lock_dir.display(), &err))?;
+
+    let Err(err @ Error::Storage { run: None, .. }) = journal.begin_archive(Origin::Root, "root")
+    else {
+        return Err("expected lock file storage error".into());
+    };
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("open lock file") && rendered.contains("turns.db-lck"),
+        "expected lock operation and path in '{rendered}'"
+    );
+    let lock_io = io_cause(&err).ok_or("missing io::Error in lock error chain")?;
+    assert!(
+        lock_io.raw_os_error().is_some(),
+        "expected raw_os_error on lock failure, got {lock_io:?}"
+    );
+
+    let missing = store
+        .0
+        .parent()
+        .ok_or("missing parent")?
+        .join("missing-turns.db");
+    let Err(missing_err @ Error::Storage { run: None, .. }) =
+        SqliteJournal::open_existing(&missing)
+    else {
+        return Err("expected missing journal storage error".into());
+    };
+    let missing_rendered = missing_err.to_string();
+    assert!(
+        missing_rendered.contains("resolve path") && missing_rendered.contains("missing-turns.db"),
+        "expected resolve operation and path in '{missing_rendered}'"
+    );
+    let missing_io = io_cause(&missing_err).ok_or("missing io::Error in open_existing chain")?;
+    assert!(
+        missing_io.raw_os_error().is_some(),
+        "expected raw_os_error on missing file, got {missing_io:?}"
+    );
+    Ok(())
+}
