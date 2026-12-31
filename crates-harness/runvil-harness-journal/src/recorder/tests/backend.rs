@@ -13,9 +13,17 @@ use storage::{
 use super::{Finished, harness, launch, meta, setup};
 use crate::{ForkPoint, Journal, JournalError, RunStatus};
 
+#[derive(Clone, Copy)]
+enum RejectMode {
+    Publication,
+    Terminal,
+    Sources,
+    AmbiguousAdmit,
+}
+
 struct Reject<T> {
     inner: T,
-    publication: bool,
+    mode: RejectMode,
 }
 
 impl storage::Journal for Reject<SqliteJournal> {
@@ -38,9 +46,15 @@ impl ArchiveReader for Reject<SqliteJournal> {
 
 impl ForkJournal for Reject<SqliteJournal> {
     fn begin_archive(&self, origin: Origin, input: &str) -> Result<Box<dyn ArchiveWriter>> {
+        if matches!(self.mode, RejectMode::AmbiguousAdmit) {
+            return Err(Error::CommitUnknown {
+                run: None,
+                source: Box::new(std::io::Error::other("ambiguous admission")),
+            });
+        }
         Ok(Box::new(Reject {
             inner: self.inner.begin_archive(origin, input)?,
-            publication: self.publication,
+            mode: self.mode,
         }))
     }
     fn abandon(&self, run: storage::RunId, guard: AbandonGuard, outcome: &str) -> Result<()> {
@@ -53,10 +67,15 @@ impl RunWriter<ArchiveBatch> for Reject<Box<dyn ArchiveWriter>> {
         self.inner.id()
     }
     fn commit(&mut self, batch: &ArchiveBatch) -> Result<Position> {
-        if !self.publication && batch.changes.terminal.is_some() {
+        if matches!(self.mode, RejectMode::Terminal) && batch.changes.terminal.is_some() {
             assert!(batch.summary.is_some());
             assert!(batch.attachments.iter().any(|file| file.group == "final"));
             return Err(Error::Invalid("terminal write refused".into()));
+        }
+        if matches!(self.mode, RejectMode::Sources)
+            && batch.attachments.iter().any(|file| file.group == "sources")
+        {
+            return Err(Error::Invalid("source capture refused".into()));
         }
         self.inner.commit(batch)
     }
@@ -64,7 +83,7 @@ impl RunWriter<ArchiveBatch> for Reject<Box<dyn ArchiveWriter>> {
 
 impl ArchiveWriter for Reject<Box<dyn ArchiveWriter>> {
     fn publish_prefix(&mut self) -> Result<Position> {
-        if self.publication {
+        if matches!(self.mode, RejectMode::Publication) {
             return Err(Error::Invalid("publication refused".into()));
         }
         self.inner.publish_prefix()
@@ -82,7 +101,7 @@ async fn publication_failure_seals_an_unverified_child_even_at_zero() {
         .run_id;
     let failing = Journal::from_backend(Arc::new(Reject {
         inner: backend,
-        publication: true,
+        mode: RejectMode::Publication,
     }));
     for point in [ForkPoint::Record(0), ForkPoint::PauseOrEnd] {
         let child = failing.fork(parent, point, None).unwrap();
@@ -118,7 +137,7 @@ fn terminal_failure_releases_even_a_retained_recorder() {
     let reader = Journal::from_reader(Arc::new(backend.clone()));
     let journal = Journal::from_backend(Arc::new(Reject {
         inner: backend,
-        publication: false,
+        mode: RejectMode::Terminal,
     }));
     let session = journal.start(launch());
     let finished = Arc::new(Finished {
@@ -147,4 +166,58 @@ fn terminal_failure_releases_even_a_retained_recorder() {
             matches!(reader.run_info(RunId::from_raw(invalid)), Err(JournalError::UnknownRun(id)) if id == invalid)
         );
     }
+}
+
+#[tokio::test]
+async fn setup_attachment_failure_retains_confirmed_child_id_without_guessing_on_ambiguous_admit() {
+    let backend = SqliteJournal::memory().unwrap();
+    let journal = Journal::from_backend(Arc::new(backend.clone()));
+    // Create an interrupted parent run (open/unfinished) with a clean zero prefix.
+    let parent = {
+        let session = journal.start(launch());
+        let recorder = session.test_recorder();
+        recorder.begin_run(meta()).unwrap()
+    };
+    assert_eq!(journal.unfinished().unwrap(), Some((parent, launch())));
+
+    // Fork the interrupted parent and fail the first `sources` attachment commit.
+    let failing = Journal::from_backend(Arc::new(Reject {
+        inner: backend.clone(),
+        mode: RejectMode::Sources,
+    }));
+    let child = failing.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    let err = harness(setup(&child)).run().await.unwrap_err();
+    assert_eq!(err.code, runvil_types::ErrorCode::RecorderFailed);
+    let child_id = child
+        .run_id()
+        .expect("confirmed child id must remain visible after source capture failure");
+    assert_ne!(child_id, parent);
+    let info = journal.run_info(child_id).unwrap();
+    assert_eq!(info.status, RunStatus::Running);
+    assert_eq!(info.parent_run_id, Some(parent));
+
+    // Ownership was released, so abandoning the failed child leaves only the parent unfinished.
+    journal.abandon(child_id, "setup failed").unwrap();
+    assert_eq!(
+        journal.run_info(child_id).unwrap().status,
+        RunStatus::Failed
+    );
+    assert_eq!(journal.unfinished().unwrap(), Some((parent, launch())));
+
+    // A subsequent fork from the intact interrupted parent succeeds.
+    let retry = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    assert_eq!(
+        harness(setup(&retry)).run().await.unwrap().result.unwrap(),
+        "ok"
+    );
+
+    // Ambiguous admission must never guess or expose a run id.
+    let ambiguous = Journal::from_backend(Arc::new(Reject {
+        inner: backend,
+        mode: RejectMode::AmbiguousAdmit,
+    }));
+    let session = ambiguous.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    let err = harness(setup(&session)).run().await.unwrap_err();
+    assert_eq!(err.code, runvil_types::ErrorCode::RecorderFailed);
+    assert!(session.run_id().is_none());
 }

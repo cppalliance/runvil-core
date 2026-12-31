@@ -1349,7 +1349,7 @@ async fn drive_and_finalize(
     let report = match report_result {
         Ok(report) => report,
         Err(error) => {
-            if recording_interrupted(&error) {
+            if recording_interrupted(&error, &env.jstate) {
                 let reason = env.redactor.redact_str(&error.message);
                 env.jstate.abandon(&reason);
             }
@@ -1374,8 +1374,9 @@ async fn drive_and_finalize(
     (mapped, HostDropMode::WaitGracefully)
 }
 
-fn recording_interrupted(error: &Error) -> bool {
-    error.code == ErrorCode::RecorderFailed && error.facts.contains_key(&ErrorFact::Run)
+fn recording_interrupted(error: &Error, jstate: &JournalState) -> bool {
+    error.code == ErrorCode::RecorderFailed
+        && jstate.session.as_ref().and_then(Session::run_id).is_some()
 }
 
 fn handle_cancel(
@@ -1403,7 +1404,9 @@ fn handle_cancel(
             format!("run canceled by {signal}"),
         ),
     };
-    if grace.is_none() || matches!(grace, Some(Err(error)) if recording_interrupted(error)) {
+    if grace.is_none()
+        || matches!(grace, Some(Err(error)) if recording_interrupted(error, &env.jstate))
+    {
         env.jstate.abandon(&abandon_msg);
     }
     let drop_mode = if grace.is_some() {
@@ -2945,5 +2948,59 @@ mod tests {
             },
             ..RunRequest::default()
         }
+    }
+
+    #[tokio::test]
+    async fn recording_interrupted_consults_session_run_id_without_run_fact() {
+        let journal = Journal::open(Path::new(":memory:")).unwrap();
+        let session = journal.start(Launch {
+            prompt: "test.md".into(),
+            args: "{}".into(),
+            model: None,
+        });
+        let bare = Error::from_text(ErrorCode::RecorderFailed, "source capture refused");
+        let mut jstate = JournalState {
+            handle: Some(journal.clone()),
+            session: Some(session),
+            ..JournalState::default()
+        };
+        assert!(!recording_interrupted(&bare, &jstate));
+
+        // Park on `tasks.receive()`, drop the run future so the row stays
+        // unfinished with a confirmed `run_id()`, then verify cleanup abandons
+        // it even though `unrecorded(None, ...)` stripped `ErrorFact::Run`.
+        let prompt_src = "---\nname: test\ndescription: Test\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn tasks.receive()\n```\n";
+        let host = Host::builder(runvil_harness::harness::FindTextPrompt::new(
+            "test.md",
+            prompt_src.to_owned(),
+        ))
+        .build();
+        let parsed = host.parse("test.md").unwrap();
+        let setup = jstate.session.as_ref().unwrap().setup(
+            Arc::new(runvil_context::OfflineBroker),
+            Arc::new(tokio::time::sleep),
+        );
+        let mut run_future = Box::pin(Harness::new(host, parsed, setup).run());
+        tokio::select! {
+            _ = &mut run_future => panic!("prompt should stay parked on tasks.receive()"),
+            () = async {
+                while jstate.session.as_ref().and_then(Session::run_id).is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        drop(run_future);
+        let id = jstate.session.as_ref().and_then(Session::run_id).unwrap();
+        assert_eq!(
+            journal.run_info(id).unwrap().status,
+            runvil_harness_journal::RunStatus::Running
+        );
+        assert!(recording_interrupted(&bare, &jstate));
+        jstate.abandon("setup failed");
+        assert!(!jstate.abandon_pending);
+        assert_eq!(
+            journal.run_info(id).unwrap().status,
+            runvil_harness_journal::RunStatus::Failed
+        );
     }
 }

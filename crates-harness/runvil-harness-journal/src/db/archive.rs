@@ -111,7 +111,9 @@ impl Db {
         let root =
             matches!(origin, Origin::Root) || matches!(&origin,Origin::Fork(p) if p.end.0==0);
         let mut fields = manifest.clone();
-        let mut writer = self.admit(launch, seed, started_at, origin, &mut fields)?;
+        let mut writer = self
+            .admit(launch, seed, started_at, origin, &mut fields)
+            .map_err(|(_, err)| err)?;
         if root && fields["ready"] == true {
             fields["models"] = Value::Null;
             writer.ready(
@@ -130,8 +132,8 @@ impl Db {
         started_at: Timestamp,
         origin: Origin,
         manifest: &mut Value,
-    ) -> Result<DbWriter, JournalError> {
-        let backend = self.require_writer()?;
+    ) -> Result<DbWriter, (Option<i64>, JournalError)> {
+        let backend = self.require_writer().map_err(|err| (None, err))?;
         let (parent, selected) = match &origin {
             Origin::Root => (None, None),
             Origin::Fork(prefix) => (Some(prefix.parent), Some(prefix.end)),
@@ -148,8 +150,12 @@ impl Db {
         // leaves a recognizable interrupted run, never a partial source graph.
         let setup = (!manifest.is_null())
             .then(|| capture(manifest))
-            .transpose()?;
-        let writer = backend.begin_archive(origin, &serde_json::to_string(&summary)?)?;
+            .transpose()
+            .map_err(|err| (None, err))?;
+        let encoded = serde_json::to_string(&summary).map_err(|err| (None, err.into()))?;
+        let writer = backend
+            .begin_archive(origin, &encoded)
+            .map_err(|err| (None, err.into()))?;
         let mut active = DbWriter {
             ordinal: 0,
             #[cfg(test)]
@@ -161,8 +167,14 @@ impl Db {
             source_count: setup.as_ref().map_or(0, |batch| batch.attachments.len()),
             outputs: OutputLog::default(),
         };
-        if let Some(batch) = setup {
-            active.commit(&batch)?;
+        let id = active.id();
+        if let Some(batch) = setup
+            && let Err(err) = active.commit(&batch)
+        {
+            // Drop `active` first to release the archive writer lease before
+            // returning the confirmed run ID for caller inspection or cleanup.
+            drop(active);
+            return Err((Some(id), err));
         }
         Ok(active)
     }

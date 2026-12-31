@@ -377,18 +377,28 @@ impl Shared {
         }
         let origin = self.prefix.clone().map_or(Origin::Root, Origin::Fork);
         let mut manifest = self.manifest.lock().unwrap_or_else(PoisonError::into_inner);
-        let writer = self.db.admit(
+        let admitted = self.db.admit(
             &self.launch,
             meta.seed,
             meta.started_at,
             origin,
             &mut manifest,
-        )?;
+        );
         drop(manifest);
-        let id = writer.id();
-        *self.writer() = Some(writer);
-        self.state().run = Some(id);
-        Ok(RunId::from_raw(id))
+        match admitted {
+            Ok(writer) => {
+                let id = writer.id();
+                *self.writer() = Some(writer);
+                self.state().run = Some(id);
+                Ok(RunId::from_raw(id))
+            }
+            Err((id, err)) => {
+                if let Some(id) = id {
+                    self.state().run = Some(id);
+                }
+                Err(err)
+            }
+        }
     }
 
     fn writer(&self) -> MutexGuard<'_, Option<DbWriter>> {
