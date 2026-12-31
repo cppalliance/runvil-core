@@ -19,41 +19,62 @@ pub(crate) fn stem_word(word: &str) -> String {
     w
 }
 
-/// Whether byte `i` of `bytes` is a consonant under Porter's definition.
-fn is_consonant(bytes: &[u8], i: usize) -> bool {
-    match bytes.get(i).copied() {
-        Some(b'a' | b'e' | b'i' | b'o' | b'u') => false,
-        Some(b'y') => i == 0 || !is_consonant(bytes, i - 1),
+/// Classifies `byte` as a consonant given the preceding byte's classification.
+/// Pass `prev_is_consonant = false` at index 0 so a leading `y` is a consonant.
+const fn step_consonant(byte: u8, prev_is_consonant: bool) -> bool {
+    match byte {
+        b'a' | b'e' | b'i' | b'o' | b'u' => false,
+        b'y' => !prev_is_consonant,
         _ => true,
+    }
+}
+
+/// Whether byte `i` of `bytes` is a consonant under Porter's definition.
+fn is_consonant(bytes: &[u8], mut i: usize) -> bool {
+    let mut invert = false;
+    loop {
+        let base = match bytes.get(i).copied() {
+            Some(b'a' | b'e' | b'i' | b'o' | b'u') => false,
+            Some(b'y') if i > 0 => {
+                i -= 1;
+                invert = !invert;
+                continue;
+            }
+            _ => true,
+        };
+        return base ^ invert;
     }
 }
 
 /// Computes Porter's measure `m` (count of VC sequences) on `bytes`.
 fn measure(bytes: &[u8]) -> usize {
     let mut m = 0_usize;
-    let mut i = 0_usize;
-    let n = bytes.len();
-    while i < n && is_consonant(bytes, i) {
-        i += 1;
-    }
-    while i < n {
-        while i < n && !is_consonant(bytes, i) {
-            i += 1;
+    let mut in_vowel = false;
+    let mut prev_c = false;
+    for &byte in bytes {
+        let c = step_consonant(byte, prev_c);
+        if !c {
+            in_vowel = true;
+        } else if in_vowel {
+            m += 1;
+            in_vowel = false;
         }
-        if i >= n {
-            break;
-        }
-        while i < n && is_consonant(bytes, i) {
-            i += 1;
-        }
-        m += 1;
+        prev_c = c;
     }
     m
 }
 
 /// Whether `bytes` contains at least one vowel.
 fn contains_vowel(bytes: &[u8]) -> bool {
-    (0..bytes.len()).any(|i| !is_consonant(bytes, i))
+    let mut prev_c = false;
+    for &byte in bytes {
+        let c = step_consonant(byte, prev_c);
+        if !c {
+            return true;
+        }
+        prev_c = c;
+    }
+    false
 }
 
 /// Whether `bytes` ends with a doubled consonant.
