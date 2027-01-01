@@ -392,7 +392,7 @@ html, body {
 
 .row-summary {
   display: grid;
-  grid-template-columns: 14px minmax(140px, 185px) minmax(0, 1fr) 108px 104px;
+  grid-template-columns: 14px minmax(140px, 185px) minmax(0, 1fr) 108px 148px;
   align-items: center;
   gap: 10px;
   padding: 11px 16px;
@@ -549,10 +549,13 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  min-height: 22px;
+  line-height: 1;
   padding: 0 8px;
   border-radius: var(--radius-full);
   font-size: var(--font-size-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--cursor-stroke-secondary);
   color: var(--cursor-text-tertiary);
   background: var(--cursor-bg-quinary);
