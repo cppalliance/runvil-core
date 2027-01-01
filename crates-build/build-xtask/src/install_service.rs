@@ -2,14 +2,16 @@
 //! install directory, updates `PATH`, and installs or upgrades the user-level
 //! background service.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -235,7 +237,7 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
     let staged_runvil = layout.bin_dir.join(&runvil_name);
     let staged_sandbox = layout.bin_dir.join(&sandbox_name);
 
-    let upgrade_state_file =
+    let upgrade_state =
         if options.service_action == ServiceAction::Manage && staged_runvil.is_file() {
             Some(run_prepare_upgrade(
                 &staged_runvil,
@@ -246,24 +248,33 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
             None
         };
 
-    stage_replace_file(&runvil_src, &staged_runvil, platform)?;
-    stage_replace_file(&sandbox_src, &staged_sandbox, platform)?;
+    let stage_result = (|| -> Result<(), InstallError> {
+        stage_replace_file(&runvil_src, &staged_runvil, platform)?;
+        stage_replace_file(&sandbox_src, &staged_sandbox, platform)?;
 
-    let runtime_src = profile_dir.join("runvil-runtime");
-    if runtime_src.is_dir() {
-        let runtime_dst = layout.bin_dir.join("runvil-runtime");
-        let copied = copy_dir_atomic(&runtime_src, &runtime_dst, platform)?;
-        eprintln!(
-            "install-service: synced {copied} runtime file(s) into {}",
-            runtime_dst.display()
-        );
-    }
+        let runtime_src = profile_dir.join("runvil-runtime");
+        if runtime_src.is_dir() {
+            let runtime_dst = layout.bin_dir.join("runvil-runtime");
+            let copied = copy_dir_atomic(&runtime_src, &runtime_dst, platform)?;
+            eprintln!(
+                "install-service: synced {copied} runtime file(s) into {}",
+                runtime_dst.display()
+            );
+        }
+        Ok(())
+    })();
 
-    if options.path_action == PathAction::Update {
-        configure_path(&layout.bin_dir, platform)?;
+    if let Err(err) = stage_result {
+        if let Some(ref state) = upgrade_state {
+            best_effort_restore_service(&staged_runvil, state.state_file());
+        }
+        return Err(err);
     }
 
     if options.service_action == ServiceAction::Skip {
+        if options.path_action == PathAction::Update {
+            configure_path(&layout.bin_dir, platform)?;
+        }
         println!(
             "installed binaries to {} (--no-service: skipped OS service registration)",
             layout.bin_dir.display()
@@ -271,7 +282,13 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
         return Ok(());
     }
 
-    finish_or_install_service(&staged_runvil, upgrade_state_file.as_deref())?;
+    finish_or_install_service(
+        &staged_runvil,
+        upgrade_state.as_ref().map(UpgradeStateTemp::state_file),
+    )?;
+    if options.path_action == PathAction::Update {
+        configure_path(&layout.bin_dir, platform)?;
+    }
     let summary = query_service_summary(&staged_runvil)?;
     println!("{summary}");
     Ok(())
@@ -476,25 +493,108 @@ fn ensure_built_binary(path: &Path) -> Result<(), InstallError> {
     )))
 }
 
-fn unique_state_file_path() -> PathBuf {
-    let pid = std::process::id();
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    env::temp_dir().join(format!("runvil-install-service-{pid}-{seq}.json"))
+/// Private per-invocation temporary directory holding the upgrade state JSON.
+///
+/// Created atomically with owner-only permissions (`0700`) on Unix so no
+/// pre-existing symlink or recycled-PID file in the shared temp directory can
+/// interfere, and removed automatically when dropped.
+#[derive(Debug)]
+struct UpgradeStateTemp {
+    dir: PathBuf,
+    state_file: PathBuf,
+}
+
+impl UpgradeStateTemp {
+    fn create() -> Result<Self, InstallError> {
+        Self::create_in(&env::temp_dir())
+    }
+
+    fn create_in(base: &Path) -> Result<Self, InstallError> {
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |dur| dur.as_nanos());
+
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("runvil-install-service-{pid}-{nanos}-{seq}"));
+            match create_private_dir(&dir) {
+                Ok(()) => {
+                    let state_file = dir.join("upgrade-state.json");
+                    return Ok(Self { dir, state_file });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => {
+                    return Err(InstallError::io(
+                        "create temporary state directory",
+                        &dir,
+                        &err,
+                    ));
+                }
+            }
+        }
+
+        Err(InstallError::fail(format!(
+            "exhausted unique temporary directories under `{}`",
+            base.display()
+        )))
+    }
+
+    fn state_file(&self) -> &Path {
+        &self.state_file
+    }
+}
+
+impl Drop for UpgradeStateTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        DirBuilder::new().create(dir)
+    }
+}
+
+fn best_effort_restore_service(runvil_bin: &Path, state_file: &Path) {
+    if !state_file.is_file() || !runvil_bin.is_file() {
+        return;
+    }
+    let Ok(true) = read_was_installed(state_file) else {
+        return;
+    };
+    eprintln!(
+        "install-service: staging failed; attempting best-effort service restoration via `{}`",
+        runvil_bin.display()
+    );
+    let _ = Command::new(runvil_bin)
+        .args(["service", "finish-upgrade", "--state-file"])
+        .arg(state_file)
+        .output();
 }
 
 fn run_prepare_upgrade(
     existing_runvil: &Path,
     install_root: &Path,
     force: bool,
-) -> Result<PathBuf, InstallError> {
-    let state_file = unique_state_file_path();
+) -> Result<UpgradeStateTemp, InstallError> {
+    let state_temp = UpgradeStateTemp::create()?;
     let mut cmd = Command::new(existing_runvil);
     cmd.arg("service")
         .arg("prepare-upgrade")
         .arg("--install-dir")
         .arg(install_root)
         .arg("--state-file")
-        .arg(&state_file);
+        .arg(state_temp.state_file());
     if force {
         cmd.arg("--force");
     }
@@ -511,10 +611,9 @@ fn run_prepare_upgrade(
     })?;
 
     if output.status.success() {
-        return Ok(state_file);
+        return Ok(state_temp);
     }
 
-    let _ = fs::remove_file(&state_file);
     let detail = combined_output(&output);
     match output.status.code() {
         Some(3) => Err(InstallError::with_code(
@@ -682,20 +781,41 @@ fn copy_dir_atomic(
     let entries = fs::read_dir(src_dir)
         .map_err(|err| InstallError::io("read runtime directory", src_dir, &err))?;
 
+    let mut seen_names = BTreeSet::new();
     let mut copied = 0_usize;
     for entry in entries {
         let entry =
             entry.map_err(|err| InstallError::io("read runtime directory entry", src_dir, &err))?;
+        let name = entry.file_name();
         let src_path = entry.path();
-        let dst_path = dst_dir.join(entry.file_name());
+        let dst_path = dst_dir.join(&name);
         let file_type = entry
             .file_type()
             .map_err(|err| InstallError::io("inspect runtime entry", &src_path, &err))?;
         if file_type.is_dir() {
+            seen_names.insert(name);
             copied += copy_dir_atomic(&src_path, &dst_path, platform)?;
         } else if file_type.is_file() {
+            seen_names.insert(name);
             stage_replace_file(&src_path, &dst_path, platform)?;
             copied += 1;
+        }
+    }
+
+    // Best-effort prune of stale files or subdirectories removed from the
+    // source runtime tree; locked Windows files are ignored until the next
+    // upgrade sweep.
+    if let Ok(dst_entries) = fs::read_dir(dst_dir) {
+        for entry in dst_entries.flatten() {
+            if seen_names.contains(&entry.file_name()) {
+                continue;
+            }
+            let stale = entry.path();
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                let _ = fs::remove_dir_all(&stale);
+            } else {
+                let _ = fs::remove_file(&stale);
+            }
         }
     }
     Ok(copied)
@@ -904,6 +1024,10 @@ fn query_service_summary(staged_runvil: &Path) -> Result<String, InstallError> {
 fn format_status_summary(staged_runvil: &Path, status_json: &str) -> Result<String, InstallError> {
     let parsed: Value = serde_json::from_str(status_json)
         .map_err(|err| InstallError::fail(format!("parse `service status --json`: {err}")))?;
+    let installed = parsed
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let daemon = parsed.get("daemon").and_then(Value::as_object);
     let port = daemon
         .and_then(|obj| obj.get("port"))
@@ -918,13 +1042,22 @@ fn format_status_summary(staged_runvil: &Path, status_json: &str) -> Result<Stri
             staged_runvil.display()
         ));
     }
-    if let Some(mcp_url) = parsed.get("mcp_url").and_then(Value::as_str) {
+    if installed {
+        if let Some(mcp_url) = parsed.get("mcp_url").and_then(Value::as_str) {
+            return Ok(format!(
+                "service installed (not running): {} ({mcp_url})",
+                staged_runvil.display()
+            ));
+        }
         return Ok(format!(
-            "service ready: {} ({mcp_url})",
+            "service installed (not running): {}",
             staged_runvil.display()
         ));
     }
-    Ok(format!("service ready: {}", staged_runvil.display()))
+    Ok(format!(
+        "service not installed: {}",
+        staged_runvil.display()
+    ))
 }
 
 fn combined_output(output: &Output) -> String {
@@ -1168,13 +1301,44 @@ mod tests {
             .expect("locked target fallback");
         assert_eq!(fs::read(&dst).expect("read v3"), b"binary-v3");
 
-        // Sibling `runvil-runtime/` directory copies recursively via atomic staging.
+        // Sibling `runvil-runtime/` directory copies recursively via atomic staging
+        // and prunes obsolete files removed from the source tree.
         let runtime_dst = bin_dir.join("runvil-runtime");
+        fs::create_dir_all(&runtime_dst).expect("runtime dst");
+        let stale_lib = runtime_dst.join("obsolete-old.so");
+        fs::write(&stale_lib, b"stale").expect("write stale lib");
         let copied = copy_dir_atomic(&runtime_src, &runtime_dst, platform).expect("copy runtime");
         assert_eq!(copied, 1);
         assert_eq!(
             fs::read(runtime_dst.join("onnxruntime.so")).expect("read ort"),
             b"ort-v1"
+        );
+        assert!(!stale_lib.exists(), "obsolete runtime file must be pruned");
+    }
+
+    #[test]
+    fn upgrade_state_temp_creates_private_dir_and_cleans_up_on_drop() {
+        let base = TempDir::new().expect("tempdir");
+        let state_dir;
+        {
+            let temp = UpgradeStateTemp::create_in(base.path()).expect("create temp");
+            state_dir = temp.dir.clone();
+            assert!(state_dir.is_dir());
+            assert_eq!(temp.state_file(), state_dir.join("upgrade-state.json"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(&state_dir)
+                    .expect("stat state dir")
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o077, 0, "temp dir must be owner-only");
+            }
+            fs::write(temp.state_file(), b"{}").expect("write state");
+        }
+        assert!(
+            !state_dir.exists(),
+            "temporary upgrade state directory must be removed on drop"
         );
     }
 
@@ -1217,6 +1381,23 @@ mod tests {
             summary,
             "service ready: /opt/runvil/bin/runvil (port 8190, pid 4242)"
         );
+
+        let stopped = format_status_summary(
+            staged,
+            r#"{"installed":true,"platform":"linux","service_name":"runvil-agent.service","daemon":null,"mcp_url":"http://127.0.0.1:8190/mcp"}"#,
+        )
+        .expect("format stopped summary");
+        assert_eq!(
+            stopped,
+            "service installed (not running): /opt/runvil/bin/runvil (http://127.0.0.1:8190/mcp)"
+        );
+
+        let uninstalled = format_status_summary(
+            staged,
+            r#"{"installed":false,"platform":"linux","service_name":"runvil-agent.service","daemon":null,"mcp_url":"http://127.0.0.1:8190/mcp"}"#,
+        )
+        .expect("format uninstalled summary");
+        assert_eq!(uninstalled, "service not installed: /opt/runvil/bin/runvil");
 
         let dir = TempDir::new().expect("tempdir");
         let state_path = dir.path().join("state.json");
