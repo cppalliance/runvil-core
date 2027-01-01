@@ -13,6 +13,7 @@ mod auth_cmd;
 mod cli;
 mod daemon_cmd;
 mod diagnostics;
+mod exec_cmd;
 mod inspect;
 mod mcp_cmd;
 mod onboarding;
@@ -33,7 +34,7 @@ use crate::cli::ParseOutcome;
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
 
 fn main() -> ExitCode {
-    let outcome = match cli::parse(env::args().skip(1)) {
+    let outcome = match cli::parse(env::args_os().skip(1)) {
         Ok(outcome) => outcome,
         Err(error) => {
             let error_format = error.error_format;
@@ -51,6 +52,9 @@ fn main() -> ExitCode {
         ParseOutcome::Help(text) => {
             print!("{text}");
             return ExitCode::SUCCESS;
+        }
+        ParseOutcome::Exec(args) => {
+            return exec_cmd::execute(&args);
         }
         ParseOutcome::Schema(args) if args.catalogs.is_empty() => {
             return finish_command(args.error_format, mcp_cmd::execute_schema_static(&args));
@@ -90,7 +94,7 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
             let markdown = onboarding::render_live().await;
             emit_stdout(&markdown, ErrorFormat::Text)
         }
-        ParseOutcome::Help(_) => ExitCode::SUCCESS,
+        ParseOutcome::Help(_) | ParseOutcome::Exec(_) => ExitCode::SUCCESS,
         ParseOutcome::Schema(args) => {
             finish_command(args.error_format, mcp_cmd::execute_schema(args).await)
         }

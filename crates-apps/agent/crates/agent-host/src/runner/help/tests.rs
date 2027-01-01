@@ -474,3 +474,22 @@ fn bare_invocation_onboarding_guide_is_documented_in_cli_help() {
         "{cli}"
     );
 }
+
+#[test]
+fn exec_passthrough_is_documented_in_cli_help_and_keywords_resolve() {
+    let (set, _) = PluginSet::builder().build();
+    let cli = docs(&set, &["agent/cli"]);
+    assert_eq!(docs(&set, &["exec"]), cli);
+    assert_eq!(docs(&set, &["runvil-exec"]), cli);
+    assert_eq!(docs(&set, &["runvil_exec"]), cli);
+    for needle in [
+        "runvil exec [OPTIONS] [PROMPT | -]",
+        "runvil exec resume [--last | <THREAD_ID>] [PROMPT]",
+        "rv-assistant exec",
+        "RUNVIL_ASSISTANT_BIN",
+        "--output-last-message",
+        "--json",
+    ] {
+        assert!(cli.contains(needle), "missing `{needle}` in {cli}");
+    }
+}

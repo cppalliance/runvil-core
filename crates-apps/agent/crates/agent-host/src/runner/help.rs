@@ -43,6 +43,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "login",
             "auth",
             "credentials",
+            "exec",
         ],
     ),
     (
@@ -161,6 +162,7 @@ fn agent_topic(raw: &str) -> Option<&'static str> {
     {
         return match tool {
             "step" | "continue" => Some("replay"),
+            "exec" => Some("cli"),
             _ => operation(&tool.replace('_', "-")).map(|op| op.name),
         };
     }

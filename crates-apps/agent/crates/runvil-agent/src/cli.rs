@@ -4,6 +4,7 @@
 mod daemon;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ pub(crate) enum ParseOutcome {
     Onboarding,
     Help(String),
     HelpModel,
+    Exec(Vec<OsString>),
     Daemon(Box<DaemonArgs>),
     Doc(Box<DocArgs>),
     Auth(Box<AuthArgs>),
@@ -942,12 +944,25 @@ fn command() -> Command {
 pub(crate) fn parse<I, S>(arguments: I) -> Result<ParseOutcome, CliError>
 where
     I: IntoIterator<Item = S>,
-    S: Into<String>,
+    S: Into<OsString>,
 {
-    let raw_args: Vec<String> = arguments.into_iter().map(Into::into).collect();
-    if raw_args.is_empty() {
+    let mut raw_os: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    if raw_os.is_empty() {
         return Ok(ParseOutcome::Onboarding);
     }
+    if raw_os[0] == "exec" {
+        return Ok(ParseOutcome::Exec(raw_os.split_off(1)));
+    }
+    let raw_args: Vec<String> = raw_os
+        .into_iter()
+        .map(|arg| {
+            arg.into_string().map_err(|bad| CliError {
+                message: format!("argument is not valid UTF-8: {}", bad.display()),
+                fix: String::from("Pass valid UTF-8 arguments to `runvil`."),
+                error_format: ErrorFormat::Text,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if raw_args.len() == 1 && raw_args[0] == "--help-model" {
         return Ok(ParseOutcome::HelpModel);
     }
@@ -1068,6 +1083,7 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Mcp(mcp) => Ok(ParseOutcome::Mcp(mcp)),
         RawCommand::Service(service) => Ok(ParseOutcome::Service(service)),
         RawCommand::Schema(schema) => finish_schema(schema),
+        RawCommand::Exec(raw) => Ok(ParseOutcome::Exec(raw.args)),
         RawCommand::Login(login) => {
             let action = match login.provider.as_deref() {
                 Some(p) if p.eq_ignore_ascii_case("openrouter") => {
@@ -1307,6 +1323,23 @@ enum RawCommand {
     Service(Box<ServiceArgs>),
     #[command(about = "Export the OpenAPI 3.1 and MCP tool schema document offline as JSON")]
     Schema(SchemaArgs),
+    #[command(
+        about = "Run a headless coding agent turn via `rv-assistant exec`",
+        disable_help_flag = true,
+        disable_version_flag = true
+    )]
+    Exec(RawExecArgs),
+}
+
+#[derive(Args)]
+struct RawExecArgs {
+    #[arg(
+        value_name = "ARGS",
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        help = "Arguments forwarded verbatim to `rv-assistant exec` (including `-h`, `--help`, `-C`, `-m`, `--json`, `-o`, `-`, and `resume`)"
+    )]
+    args: Vec<OsString>,
 }
 
 enum RunPromptInput {
@@ -3052,5 +3085,50 @@ mod tests {
             assert_eq!(diag.exit_kind(), ExitKind::UsageOrCheck, "{args:?}");
             assert_eq!(diag.message(), "missing required prompt file", "{args:?}");
         }
+    }
+
+    #[test]
+    fn parses_exec_subcommand_and_forwards_all_trailing_arguments_verbatim() {
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["exec"], &[]),
+            (&["exec", "Fix clippy"], &["Fix clippy"]),
+            (&["exec", "-h"], &["-h"]),
+            (&["exec", "--help"], &["--help"]),
+            (&["exec", "-V"], &["-V"]),
+            (&["exec", "--version"], &["--version"]),
+            (
+                &["exec", "-C", "repo", "--json", "-"],
+                &["-C", "repo", "--json", "-"],
+            ),
+            (
+                &["exec", "resume", "--last", "Follow up"],
+                &["resume", "--last", "Follow up"],
+            ),
+            (&["exec", "--trace", "x"], &["--trace", "x"]),
+            (
+                &["exec", "--error-format", "json"],
+                &["--error-format", "json"],
+            ),
+        ];
+
+        for (input, expected) in cases {
+            let expected_os: Vec<OsString> = expected.iter().map(OsString::from).collect();
+            assert_eq!(
+                parse(input.iter().copied()).unwrap(),
+                ParseOutcome::Exec(expected_os),
+                "for {input:?}"
+            );
+        }
+
+        let ParseOutcome::Help(top_help) = parse(["--help"]).unwrap() else {
+            panic!("expected top-level help");
+        };
+        assert!(top_help.contains("exec"), "{top_help}");
+        assert!(top_help.contains("rv-assistant exec"), "{top_help}");
+
+        let ParseOutcome::Help(exec_help) = parse(["help", "exec"]).unwrap() else {
+            panic!("expected `runvil help exec` subcommand help");
+        };
+        assert!(exec_help.contains("rv-assistant exec"), "{exec_help}");
     }
 }

@@ -1258,3 +1258,218 @@ fn source_and_stdin_conflicts_fail_fast_without_reading_stdin() {
         assert_eq!(diag["code"], "cli.usage", "json for {args:?}: {diag}");
     }
 }
+
+const MOCK_ASSISTANT_RS: &str = r#"
+use std::env;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut stdin_text = String::new();
+    if args.iter().any(|arg| arg == "-") {
+        let _ = io::stdin().read_to_string(&mut stdin_text);
+    }
+    let _ = writeln!(io::stderr(), "mock-stderr:{}", args.len());
+    let _ = writeln!(io::stdout(), "ARGS={args:?}");
+    if !stdin_text.is_empty() {
+        let _ = writeln!(io::stdout(), "STDIN={stdin_text}");
+    }
+    let code = env::var("MOCK_ASSISTANT_EXIT")
+        .ok()
+        .and_then(|raw| raw.parse::<u8>().ok())
+        .unwrap_or(0);
+    ExitCode::from(code)
+}
+"#;
+
+fn compile_mock_assistant(dir: &std::path::Path) -> std::path::PathBuf {
+    let src = dir.join("mock_assistant.rs");
+    let bin_name = if cfg!(windows) {
+        "rv-assistant.exe"
+    } else {
+        "rv-assistant"
+    };
+    let out = dir.join(bin_name);
+    fs::write(&src, MOCK_ASSISTANT_RS).unwrap();
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| std::ffi::OsString::from("rustc"));
+    let compiled = std::process::Command::new(rustc)
+        .args(["--edition", "2021"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "rustc failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    out
+}
+
+#[test]
+fn exec_passthrough_forwards_args_streams_and_exit_codes() {
+    let temp = TempDir::new().unwrap();
+    let mock = compile_mock_assistant(temp.path());
+
+    // Exact arg forwarding, stdout/stderr separation, and exit code 0.
+    let ok = bin()
+        .env("RUNVIL_ASSISTANT_BIN", &mock)
+        .args([
+            "exec",
+            "hello world",
+            "--json",
+            "-C",
+            "repo",
+            "-m",
+            "gemini/gemini-2.5-flash",
+            "-o",
+            "last.txt",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0));
+    let stdout = String::from_utf8(ok.stdout).unwrap();
+    let stderr = String::from_utf8(ok.stderr).unwrap();
+    assert_eq!(
+        stdout.trim(),
+        r#"ARGS=["exec", "hello world", "--json", "-C", "repo", "-m", "gemini/gemini-2.5-flash", "-o", "last.txt"]"#
+    );
+    assert_eq!(stderr.trim(), "mock-stderr:9");
+
+    // Flags Clap would normally intercept (`-h`, `--help`, `-V`, `--version`,
+    // `--trace`, `--error-format`, `resume --last`) pass through verbatim.
+    for (cli_args, expected) in [
+        (&["exec", "-h"][..], r#"ARGS=["exec", "-h"]"#),
+        (&["exec", "--help"], r#"ARGS=["exec", "--help"]"#),
+        (&["exec", "-V"], r#"ARGS=["exec", "-V"]"#),
+        (&["exec", "--version"], r#"ARGS=["exec", "--version"]"#),
+        (
+            &["exec", "--trace", "x", "--error-format", "json"],
+            r#"ARGS=["exec", "--trace", "x", "--error-format", "json"]"#,
+        ),
+        (
+            &["exec", "resume", "--last", "Follow up"],
+            r#"ARGS=["exec", "resume", "--last", "Follow up"]"#,
+        ),
+    ] {
+        let out = bin()
+            .env("RUNVIL_ASSISTANT_BIN", &mock)
+            .args(cli_args.iter().copied())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{cli_args:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            expected,
+            "{cli_args:?}"
+        );
+    }
+
+    // Exact non-zero exit code propagation.
+    let failed = bin()
+        .env("RUNVIL_ASSISTANT_BIN", &mock)
+        .env("MOCK_ASSISTANT_EXIT", "42")
+        .args(["exec", "trigger-failure"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(42));
+    assert_eq!(
+        String::from_utf8(failed.stdout).unwrap().trim(),
+        r#"ARGS=["exec", "trigger-failure"]"#
+    );
+
+    // Piped stdin forwarding (`cat task | runvil exec -`).
+    let mut piped = bin()
+        .env("RUNVIL_ASSISTANT_BIN", &mock)
+        .args(["exec", "-", "-C", "my-project", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    piped
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Fix clippy lint\n")
+        .unwrap();
+    let piped_out = piped.wait_with_output().unwrap();
+    assert_eq!(piped_out.status.code(), Some(0));
+    let piped_stdout = String::from_utf8(piped_out.stdout).unwrap();
+    assert!(
+        piped_stdout.contains(r#"ARGS=["exec", "-", "-C", "my-project", "--json"]"#),
+        "{piped_stdout}"
+    );
+    assert!(
+        piped_stdout.contains("STDIN=Fix clippy lint"),
+        "{piped_stdout}"
+    );
+}
+
+#[test]
+fn exec_passthrough_resolves_path_and_reports_missing_binary() {
+    let temp = TempDir::new().unwrap();
+    let path_dir = temp.path().join("bin");
+    let empty_dir = temp.path().join("empty");
+    fs::create_dir_all(&path_dir).unwrap();
+    fs::create_dir_all(&empty_dir).unwrap();
+    let _mock = compile_mock_assistant(&path_dir);
+
+    // PATH lookup resolves rv-assistant when RUNVIL_ASSISTANT_BIN is unset.
+    let from_path = bin()
+        .env_remove("RUNVIL_ASSISTANT_BIN")
+        .env("PATH", &path_dir)
+        .args(["exec", "from-path"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        from_path.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&from_path.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(from_path.stdout).unwrap().trim(),
+        r#"ARGS=["exec", "from-path"]"#
+    );
+
+    // Invalid RUNVIL_ASSISTANT_BIN fails fast without falling back to PATH.
+    let invalid_env = bin()
+        .env("RUNVIL_ASSISTANT_BIN", temp.path().join("does-not-exist"))
+        .env("PATH", &path_dir)
+        .args(["exec", "nope"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid_env.status.code(), Some(1));
+    assert!(invalid_env.stdout.is_empty());
+    let invalid_err = String::from_utf8(invalid_env.stderr).unwrap();
+    assert!(
+        invalid_err.contains("error[exec.missing_binary]:"),
+        "{invalid_err}"
+    );
+    assert!(
+        invalid_err.contains("RUNVIL_ASSISTANT_BIN"),
+        "{invalid_err}"
+    );
+
+    // Missing everywhere emits actionable exec.missing_binary diagnostic.
+    let missing = bin()
+        .env_remove("RUNVIL_ASSISTANT_BIN")
+        .env("PATH", &empty_dir)
+        .args(["exec", "missing"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    let missing_err = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        missing_err.contains("error[exec.missing_binary]:"),
+        "{missing_err}"
+    );
+    assert!(
+        missing_err.contains("RUNVIL_ASSISTANT_BIN"),
+        "{missing_err}"
+    );
+}

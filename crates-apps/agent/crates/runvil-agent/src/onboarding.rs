@@ -410,6 +410,10 @@ fn render_cli_and_docs_section(out: &mut String) {
     );
     let _ = writeln!(
         out,
+        "- Headless coding turns: `runvil exec \"<task>\"`, `runvil exec resume --last \"<follow-up>\"` (delegates to `rv-assistant exec`)"
+    );
+    let _ = writeln!(
+        out,
         "- Docs and schemas: `runvil --help-model` (worked prompt example + topic index), `runvil doc <topic>`, `runvil schema` (OpenAPI 3.1 + MCP tool schemas), `runvil --help` (all CLI flags)"
     );
 }
@@ -463,6 +467,7 @@ mod tests {
             "runvil --source \"<markdown>\"",
             "runvil -",
             "runvil --check <file.md>",
+            "runvil exec \"<task>\"",
             "runvil --help-model",
             "runvil doc <topic>",
             "runvil schema",

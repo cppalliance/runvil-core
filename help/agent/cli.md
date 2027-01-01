@@ -26,6 +26,12 @@ To check syntax, includes, Plugins and supplied input **without execution**, use
 
 `runvil doc replay`, `runvil_doc({"topics":["runvil_replay"]})` and `runvil://docs/replay` show the same examples and daemon arguments on matching builds. `runvil daemon doc replay` queries the connected daemon. If a Pack owns a keyword, add `agent/` as in `agent/replay`. For local flags use `runvil help replay`. Check the local version and build time with `runvil --version` or `-V`.
 
+## Non-interactive coding turns (`runvil exec`)
+
+Use `runvil exec [OPTIONS] [PROMPT | -]` for freehand multi-step coding tasks and `runvil exec resume [--last | <THREAD_ID>] [PROMPT]` to continue a previous Runvil Assistant thread. `runvil exec` resolves `rv-assistant` (`RUNVIL_ASSISTANT_BIN`, then a sibling beside `runvil`, then `PATH`) and forwards all trailing arguments (including `-h`, `--help`, `-C`/`--cd`, `-m`/`--model`, `--json`, `-o`/`--output-last-message`, and `-` for stdin) along with `stdin`, `stdout`, `stderr`, Ctrl+C, and the exact exit code to `rv-assistant exec`.
+
+In default mode, `stdout` receives only the final assistant message and `stderr` receives progress and diagnostics. With `--json`, `stdout` emits one JSONL event per line.
+
 ## Background jobs
 
 For longer work use `runvil daemon run hello.md --offline --wait-seconds 0` and keep the returned handle. `runvil daemon get-job JOB_ID --wait-seconds 25` waits up to 25 seconds. `runvil daemon cancel JOB_ID` requests cancellation. Check again to confirm the outcome. `--wait-seconds` limits the wait, `--timeout-seconds` limits execution. Local `--timeout SECONDS` requests cancellation; cleanup can take longer.
@@ -190,6 +196,6 @@ Let cancellation finish. After interruption keep the database, `-wal` and `-shm`
 
 ## Environment Variables & Exit Codes
 
-- `RUNVIL_MODEL`, `BRAVE_API_KEY`, `RUNVIL_SEARCH_RPS`, `BRAVE_SEARCH_BASE_URL`, `<PROVIDER>_BASE_URL`, `RUNVIL_CREDENTIALS_DIR`, `RUNVIL_JOURNAL`, `RUNVIL_INCLUDE_DIRS`, `RUNVIL_SERVE_PORT`, `RUNVIL_RUN_DIR`, `RUNVIL_NO_DAEMON`, `RUNVIL_CATALOG_TOKEN`.
+- `RUNVIL_MODEL`, `BRAVE_API_KEY`, `RUNVIL_SEARCH_RPS`, `BRAVE_SEARCH_BASE_URL`, `<PROVIDER>_BASE_URL`, `RUNVIL_CREDENTIALS_DIR`, `RUNVIL_JOURNAL`, `RUNVIL_INCLUDE_DIRS`, `RUNVIL_SERVE_PORT`, `RUNVIL_RUN_DIR`, `RUNVIL_NO_DAEMON`, `RUNVIL_CATALOG_TOKEN`, `RUNVIL_ASSISTANT_BIN`.
 - `--error-format json` gives structured diagnostics on stderr; the default is text. With `runvil daemon` and `--json`, a structured reply goes to stdout even when it describes a failure.
 - Exit codes: 0 success or pause, 1 runtime or local daemon transport error, 2 usage, parse or check failure (including an unknown provider ID), 3 provider auth, configuration or transport failure, 4 timeout or cancellation, 5 Plugin load failure. A successful submission can still be pending. Follow its job handle.
