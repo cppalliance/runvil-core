@@ -51,8 +51,12 @@ return held.model_id..":"..role.model_id..":"..models.current().model_id..":"..m
 
 #[test]
 fn replacement_with_empty_selection_unbinds_default_without_hiding_catalog() {
-    let source = one_section(
+    let source = PromptSource::new().prose(
+        "Only",
         r#"
+```lua
+tools.call('tools/echo', { value = 'x' })
+assert(sys.model == "old")
 models.infer("pause")
 assert(sys.model == nil)
 assert(not pcall(function() models.current() end))
@@ -60,11 +64,18 @@ assert(not pcall(function() models.infer("implicit") end))
 local listed = models.available()[1]
 assert(listed.model_id == "new")
 return models.infer(listed, "explicit")
-"#,
+```"#,
     );
-    let mut run = Scenario::new(source)
+    let mut run = Scenario::new(source.front("uses: [tools]").build())
         .current_model(test_model("old"))
+        .tool(super::fixtures::echo_tool())
         .into_rig();
+    let (effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    run.resume(
+        effects[0].id,
+        EffectAnswer::ToolCall(Ok(ToolOutput::trusted("x"))),
+    );
     let (effects, _, _) = run.pending();
     assert_eq!(effects.len(), 1);
     run.set_models(

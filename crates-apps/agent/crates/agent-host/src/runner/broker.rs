@@ -298,7 +298,7 @@ fn resolve_gateway_snapshot(
 
     let mut local_config = live_base.clone();
     let mut selection = ModelSelection::default();
-    let mut extra_descriptors = Vec::new();
+    let mut extra_descriptors: BTreeMap<ModelId, ModelDescriptor> = BTreeMap::new();
 
     if let Some(binding) = &bindings.selected_model {
         match resolve_gateway_target(
@@ -316,7 +316,7 @@ fn resolve_gateway_snapshot(
             GatewayTarget::Daemon { id, descriptor } => {
                 selection.selected_model = Some(id);
                 if let Some(info) = descriptor {
-                    extra_descriptors.push(*info);
+                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
                 }
             }
         }
@@ -339,7 +339,7 @@ fn resolve_gateway_snapshot(
             Ok(GatewayTarget::Daemon { id, descriptor }) => {
                 selection.role_models.insert(role, id);
                 if let Some(info) = descriptor {
-                    extra_descriptors.push(*info);
+                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
                 }
             }
             Err(err)
@@ -367,7 +367,7 @@ fn resolve_gateway_snapshot(
             }
             GatewayTarget::Daemon { descriptor, .. } => {
                 if let Some(info) = descriptor {
-                    extra_descriptors.push(*info);
+                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
                 }
             }
         }
@@ -382,7 +382,7 @@ fn resolve_gateway_snapshot(
 
     let mut catalog = merge_catalogs(&local_broker.catalog(), daemon_catalog)?;
     if !extra_descriptors.is_empty() {
-        let extra = ModelCatalog::new(extra_descriptors)?;
+        let extra = ModelCatalog::new(extra_descriptors.into_values())?;
         catalog = merge_catalogs(&catalog, &extra)?;
     }
     Ok((selection, catalog))
@@ -407,34 +407,40 @@ fn resolve_gateway_target(
                 Some("provider_auth" | "provider_config")
             ) =>
         {
-            if let Some((server, name)) = direct_parts(slug)
-                && let Ok(id) = ModelId::new(server, name)
-            {
-                if daemon_catalog.get(&id).is_some() {
-                    return Ok(GatewayTarget::Daemon {
-                        id,
-                        descriptor: None,
-                    });
-                }
-                if daemon_servers.contains(server) {
-                    let descriptor = local_base
-                        .clone()
-                        .with_model(slug)
-                        .local_models()
-                        .ok()
-                        .and_then(|(_, catalog)| catalog.get(&id).cloned())
-                        .unwrap_or_else(|| {
-                            ModelDescriptor::new(
-                                id.clone(),
-                                format!("Gateway model `{server}/{name}`"),
-                                None,
-                                None,
-                            )
+            if let Some((raw_server, name)) = direct_parts(slug) {
+                let canonical = canonical_server(raw_server);
+                let server = daemon_servers
+                    .iter()
+                    .copied()
+                    .find(|existing| existing.eq_ignore_ascii_case(canonical))
+                    .unwrap_or(canonical);
+                if let Ok(id) = ModelId::new(server, name) {
+                    if daemon_catalog.get(&id).is_some() {
+                        return Ok(GatewayTarget::Daemon {
+                            id,
+                            descriptor: None,
                         });
-                    return Ok(GatewayTarget::Daemon {
-                        id,
-                        descriptor: Some(Box::new(descriptor)),
-                    });
+                    }
+                    if daemon_servers.contains(server) {
+                        let descriptor = local_base
+                            .clone()
+                            .with_model(slug)
+                            .local_models()
+                            .ok()
+                            .and_then(|(_, catalog)| catalog.get(&id).cloned())
+                            .unwrap_or_else(|| {
+                                ModelDescriptor::new(
+                                    id.clone(),
+                                    format!("Gateway model `{server}/{name}`"),
+                                    None,
+                                    None,
+                                )
+                            });
+                        return Ok(GatewayTarget::Daemon {
+                            id,
+                            descriptor: Some(Box::new(descriptor)),
+                        });
+                    }
                 }
             }
             Err(err)
@@ -467,8 +473,14 @@ pub(super) fn missing_gateway_servers(
     let mut missing: Vec<String> = bindings
         .all_slugs()
         .chain(options.catalog_models.iter().map(String::as_str))
-        .filter_map(|slug| direct_parts(slug).map(|(server, _)| server.to_owned()))
-        .filter(|server| !daemon_servers.contains(server.as_str()))
+        .filter_map(|slug| {
+            direct_parts(slug).map(|(server, _)| canonical_server(server).to_owned())
+        })
+        .filter(|server| {
+            !daemon_servers
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(server))
+        })
         .collect();
     missing.sort();
     missing.dedup();
@@ -1021,5 +1033,48 @@ mod tests {
             .insert("fast".into(), "runpod/b/team/model".into());
         assert!(local(&options, slug).is_err());
         assert!(live(&options, slug).is_err());
+    }
+
+    #[test]
+    fn gateway_fallback_canonicalizes_aliases_and_deduplicates_unlisted_daemon_models() {
+        let daemon_catalog = ModelCatalog::new([ModelDescriptor::new(
+            ModelId::new("gemini", "existing").unwrap(),
+            "Existing",
+            None,
+            None,
+        )])
+        .unwrap();
+        let options = ModelOptions {
+            model: Some("GOOGLE/unlisted".into()),
+            role_models: BTreeMap::from([("fast".into(), "GEMINI/unlisted".into())]),
+            catalog_models: vec!["gemini/unlisted".into()],
+            ..Default::default()
+        };
+        assert!(
+            missing_gateway_servers(&options, None, &ModelSelection::default(), &daemon_catalog)
+                .is_empty()
+        );
+        let resolved = resolve_gateway_broker(
+            &options,
+            None,
+            None,
+            &mut Redactor::default(),
+            &BrokerPool::default(),
+            GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
+            &daemon_catalog,
+            &ModelSelection::default(),
+        )
+        .unwrap();
+        let expected_id = ModelId::new("gemini", "unlisted").unwrap();
+        assert_eq!(
+            resolved.broker.model_selection().selected_model.as_ref(),
+            Some(&expected_id)
+        );
+        assert_eq!(
+            resolved.broker.model_selection().role_models[&ModelRole::Fast],
+            expected_id
+        );
+        assert!(resolved.broker.catalog().get(&expected_id).is_some());
+        assert_eq!(resolved.broker.catalog().models().len(), 2);
     }
 }
