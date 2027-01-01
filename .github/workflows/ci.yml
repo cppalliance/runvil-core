@@ -14,6 +14,9 @@ jobs:
   # Decide which workspaces need to build.
   changes:
     runs-on: [self-hosted, Linux, X64, runvil]
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       rust: ${{ steps.detect.outputs.core }}
       help: ${{ steps.detect.outputs.help }}
@@ -22,8 +25,20 @@ jobs:
       has_plugins: ${{ steps.detect.outputs.has_plugins }}
     steps:
       - uses: actions/checkout@v5
+      - id: changed
+        uses: cppalliance/.github/.github/actions/runvil-detect-changes@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          token: ${{ github.token }}
+          event-name: ${{ github.event_name }}
+          repository: ${{ github.repository }}
+          pr-number: ${{ github.event.pull_request.number }}
+          before-sha: ${{ github.event.before }}
+          sha: ${{ github.sha }}
       - id: detect
         shell: bash
+        env:
+          FALL_BACK_ALL: ${{ steps.changed.outputs.fall-back-all }}
+          CHANGED_FILES: ${{ steps.changed.outputs.files }}
         run: |
           set -euo pipefail
           shopt -s extglob
@@ -39,33 +54,13 @@ jobs:
               echo "$name" >> "$plugins_file"
             fi
           }
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$FALL_BACK_ALL" = "true" ]; then
             core=true
             plugin_api=true
             all_plugins=true
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-            if git fetch --no-tags --depth=1 origin "$base" 2>/dev/null \
-              && files="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null)"; then
-              :
-            else
-              files=""
-              core=true
-              plugin_api=true
-              all_plugins=true
-            fi
+            files=""
           else
-            before="${{ github.event.before }}"
-            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
-              && git fetch --no-tags --depth=1 origin "$before" 2>/dev/null \
-              && files="$(git diff --no-renames --name-only "${before}" "${{ github.sha }}" 2>/dev/null)"; then
-              :
-            else
-              files=""
-              core=true
-              plugin_api=true
-              all_plugins=true
-            fi
+            files="$CHANGED_FILES"
           fi
           while IFS= read -r f; do
             [ -z "$f" ] && continue
@@ -158,19 +153,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check preinstalled cargo-nextest
-        id: nextest-tool
-        shell: bash
-        run: |
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install cargo-nextest
-        if: steps.nextest-tool.outputs.installed != 'true'
-        uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
+      - name: Ensure cargo-nextest
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          binary: cargo-nextest
+          tool: cargo-nextest
 
       - name: Cache cargo
         if: runner.environment == 'github-hosted'
@@ -234,19 +221,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check preinstalled cargo-nextest
-        id: nextest-tool
-        shell: bash
-        run: |
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install cargo-nextest
-        if: steps.nextest-tool.outputs.installed != 'true'
-        uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
+      - name: Ensure cargo-nextest
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          binary: cargo-nextest
+          tool: cargo-nextest
 
       - name: Cache cargo
         if: runner.environment == 'github-hosted'
@@ -303,69 +282,10 @@ jobs:
   supply-chain:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, Linux, X64, runvil]
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Check preinstalled supply-chain tools
-        id: supply-tools
-        shell: bash
-        run: |
-          if command -v cargo-deny >/dev/null 2>&1 && command -v cargo-audit >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.supply-tools.outputs.installed != 'true'
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
-        with:
-          tool: cargo-deny, cargo-audit
-
-      - name: cargo deny
-        run: cargo deny check
-
-      - name: cargo audit
-        shell: bash
-        run: |
-          set -euo pipefail
-          db="${CARGO_HOME:-$HOME/.cargo}/advisory-db"
-          # Fetch with git (--depth=1) instead of cargo-audit's slow libgit2
-          # unshallow clone, and skip refetching if updated within the last hour.
-          if [ -d "$db/.git" ]; then
-            if [ -z "$(find "$db/.git/FETCH_HEAD" -mmin -60 2>/dev/null || true)" ]; then
-              git -C "$db" fetch --no-tags --depth=1 origin HEAD
-              git -C "$db" reset --hard FETCH_HEAD
-            fi
-          else
-            rm -rf "$db"
-            git clone --depth=1 https://github.com/RustSec/advisory-db.git "$db"
-          fi
-          cargo audit --no-fetch
-
-      # A Host that links these crates gets exactly one rustls crypto
-      # backend, aws-lc-rs. This fails when `ring` enters the workspace's
-      # normal-edge graph (through a reqwest or rmcp bump) and when
-      # `cargo tree` itself cannot run. It passes when `ring` is outside
-      # that graph, and when the lockfile does not hold it at all.
-      - name: One rustls crypto backend
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! out="$(cargo tree --locked --workspace -e normal -i ring --depth 0 2>&1)"; then
-            if printf '%s\n' "$out" | grep -q 'did not match any packages'; then
-              echo "ring is not in the lockfile"
-              exit 0
-            fi
-            echo "cargo tree failed:"
-            printf '%s\n' "$out"
-            exit 1
-          fi
-          if printf '%s\n' "$out" | grep -v '^warning: nothing to print' | grep -q '^ring v'; then
-            echo "ring is in the workspace's normal dependency graph; aws-lc-rs is the only permitted rustls backend"
-            printf '%s\n' "$out"
-            exit 1
-          fi
+    uses: cppalliance/.github/.github/workflows/runvil-supply-chain.yml@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+    with:
+      runs-on: '["self-hosted","Linux","X64","runvil"]'
+      check-single-rustls: true
 
   # `cargo xtask api` reads rustdoc JSON, which only a nightly emits, so this
   # job runs on the nightly pinned in crates-build/build-xtask/src/api/toolchain.rs.
@@ -397,19 +317,11 @@ jobs:
       - name: Install the pinned nightly
         run: rustup toolchain install "${{ steps.pin.outputs.nightly }}" --profile minimal
 
-      - name: Check preinstalled cargo-nextest
-        id: nextest-tool
-        shell: bash
-        run: |
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install cargo-nextest
-        if: steps.nextest-tool.outputs.installed != 'true'
-        uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
+      - name: Ensure cargo-nextest
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          binary: cargo-nextest
+          tool: cargo-nextest
 
       - name: Cache cargo
         if: runner.environment == 'github-hosted'
@@ -469,23 +381,19 @@ jobs:
             target/dylint
           key: dylint-${{ runner.os }}-6.3.2-${{ steps.dylint-meta.outputs.rev }}
 
-      - name: Check preinstalled dylint tools
-        id: dylint-tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$(cargo dylint --version 2>/dev/null || true)" = "cargo-dylint 6.3.2" ] && command -v dylint-link >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # The same release as the `dylint_linting` the library depends on.
-      - name: Install cargo-dylint and dylint-link
-        if: steps.dylint-tools.outputs.installed != 'true'
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
+      - name: Ensure cargo-dylint
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
         with:
-          tool: cargo-dylint@6.3.2, dylint-link@6.3.2
+          binary: cargo-dylint
+          tool: cargo-dylint@6.3.2
+          expected-version: cargo-dylint 6.3.2
+
+      - name: Ensure dylint-link
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          binary: dylint-link
+          tool: dylint-link@6.3.2
 
       - name: Cache cargo
         if: runner.environment == 'github-hosted'
@@ -536,19 +444,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check preinstalled cargo-nextest
-        id: nextest-tool
-        shell: bash
-        run: |
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install cargo-nextest
-        if: steps.nextest-tool.outputs.installed != 'true'
-        uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
+      - name: Ensure cargo-nextest
+        uses: cppalliance/.github/.github/actions/runvil-ensure-cargo-tool@1368bfde58fe1430801e40442bb6ffbd1ed4678d
+        with:
+          binary: cargo-nextest
+          tool: cargo-nextest
 
       - name: Cache cargo
         if: runner.environment == 'github-hosted'
