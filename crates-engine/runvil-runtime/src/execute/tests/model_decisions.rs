@@ -22,8 +22,13 @@ return held.model_id..":"..role.model_id..":"..models.current().model_id..":"..m
     let (effects, _, _) = run.pending();
     assert_eq!(effects.len(), 1);
     assert!(matches!(effects[0].effect, Effect::Chat { .. }));
-    let catalog = ModelCatalog::new([test_model("new")]).unwrap();
-    run.set_models(catalog.clone(), ModelSelection::default())
+    let new_model = test_model("new");
+    let new_selection = ModelSelection {
+        selected_model: Some(new_model.id().clone()),
+        ..Default::default()
+    };
+    let catalog = ModelCatalog::new([new_model]).unwrap();
+    run.set_models(catalog.clone(), new_selection.clone())
         .unwrap();
     let invalid = ModelSelection {
         selected_model: Some(test_model("missing").id().clone()),
@@ -39,11 +44,42 @@ return held.model_id..":"..role.model_id..":"..models.current().model_id..":"..m
     };
     assert_eq!(result.unwrap(), "old:old:new:new");
     assert_eq!(
-        run.set_models(catalog, ModelSelection::default())
-            .unwrap_err()
-            .code,
+        run.set_models(catalog, new_selection).unwrap_err().code,
         ErrorCode::InvalidValue
     );
+}
+
+#[test]
+fn replacement_with_empty_selection_unbinds_default_without_hiding_catalog() {
+    let source = one_section(
+        r#"
+models.infer("pause")
+assert(sys.model == nil)
+assert(not pcall(function() models.current() end))
+assert(not pcall(function() models.infer("implicit") end))
+local listed = models.available()[1]
+assert(listed.model_id == "new")
+return models.infer(listed, "explicit")
+"#,
+    );
+    let mut run = Scenario::new(source)
+        .current_model(test_model("old"))
+        .into_rig();
+    let (effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    run.set_models(
+        ModelCatalog::new([test_model("new")]).unwrap(),
+        ModelSelection::default(),
+    )
+    .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    let (effects, _, _) = run.pending();
+    assert_eq!(effects.len(), 1);
+    assert!(
+        matches!(&effects[0].effect, Effect::Chat { binding, .. } if binding.id().name() == "new")
+    );
+    run.resume(effects[0].id, chat_answer(&text("from-new")));
+    assert_eq!(run.finished().unwrap(), "from-new");
 }
 
 #[test]
@@ -89,9 +125,14 @@ fn installed_sys_changes_without_rewriting_prose() {
         EffectAnswer::ToolCall(Ok(ToolOutput::trusted("x"))),
     );
     let (effects, _, _) = run.pending();
+    let replacement = test_model("new");
+    let replacement_selection = ModelSelection {
+        selected_model: Some(replacement.id().clone()),
+        ..Default::default()
+    };
     run.set_models(
-        ModelCatalog::new([test_model("new")]).unwrap(),
-        ModelSelection::default(),
+        ModelCatalog::new([replacement]).unwrap(),
+        replacement_selection,
     )
     .unwrap();
     run.resume(effects[0].id, chat_answer(&text("ok")));
@@ -117,11 +158,13 @@ fn compaction_retry_rechecks_changed_limits_under_the_same_id() {
     else {
         panic!()
     };
-    run.set_models(
-        ModelCatalog::new([model(8)]).unwrap(),
-        ModelSelection::default(),
-    )
-    .unwrap();
+    let shrunk = model(8);
+    let shrunk_selection = ModelSelection {
+        selected_model: Some(shrunk.id().clone()),
+        ..Default::default()
+    };
+    run.set_models(ModelCatalog::new([shrunk]).unwrap(), shrunk_selection)
+        .unwrap();
     assert_eq!(binding.context(), NonZeroU32::new(4096));
     assert!(
         messages[0]

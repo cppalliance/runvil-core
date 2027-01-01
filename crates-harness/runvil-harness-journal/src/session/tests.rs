@@ -668,6 +668,13 @@ impl RecordObserver for EndCounter {
 struct ReplyBroker;
 
 impl InferenceBroker for ReplyBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(ModelId::new("test", "stub-model").unwrap()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(
@@ -697,6 +704,10 @@ struct PendingChatBroker {
 }
 
 impl InferenceBroker for PendingChatBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        ReplyBroker.model_selection()
+    }
+
     fn catalog(&self) -> ModelCatalog {
         ReplyBroker.catalog()
     }

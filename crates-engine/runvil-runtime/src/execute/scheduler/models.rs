@@ -1,9 +1,12 @@
 //! Local lookups against the active ordered catalog.
-use runvil_types::{Error, ErrorCode, ErrorFact, ModelCatalog, ModelId, ModelSelection};
 use std::collections::BTreeMap;
 
+use runvil_context::{lookup_catalog_model, resolve_model_selection};
 use runvil_lua::{Answer, ModelSelectTarget};
-use runvil_types::{ModelBinding, ModelBindingOptions, ModelDescriptor, ModelRole, ModelWorkload};
+use runvil_types::{
+    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelRole,
+    ModelSelection, ModelWorkload,
+};
 
 use super::{ChainIndex, Phase, Scheduler};
 use crate::Result;
@@ -23,42 +26,12 @@ pub(super) fn target_of(binding: &ModelBinding) -> ModelTarget {
     }
 }
 
-fn absent(id: &ModelId) -> Error {
-    let name = format!("{}/{}", id.server(), id.name());
-    let code = ErrorCode::RequirementsUnmet;
-    let mut error = Error::new(
-        code,
-        format!("model {name} is absent from the catalog"),
-        code.prose(),
-    );
-    error.facts.insert(ErrorFact::Name, name.into());
-    error.facts.insert(ErrorFact::Reason, "model_absent".into());
-    error
-}
 type Roles = BTreeMap<ModelRole, ModelDescriptor>;
 pub(in crate::execute) fn resolve(
     catalog: &ModelCatalog,
-    selection: ModelSelection,
+    selection: &ModelSelection,
 ) -> Result<Roles> {
-    let mut roles = Roles::new();
-    for (role, id) in selection.role_models {
-        let model = catalog.get(&id).ok_or_else(|| {
-            let mut error = absent(&id);
-            error.message = format!("role `{}`: {}", role.as_str(), error.message);
-            error
-        })?;
-        roles.insert(role, model.clone());
-    }
-    if let std::collections::btree_map::Entry::Vacant(entry) = roles.entry(ModelRole::Default) {
-        let default = match &selection.selected_model {
-            Some(id) => Some(catalog.get(id).ok_or_else(|| absent(id))?),
-            None => catalog.models().first(),
-        };
-        if let Some(default) = default {
-            entry.insert(default.clone());
-        }
-    }
-    Ok(roles)
+    resolve_model_selection(catalog, selection)
 }
 #[derive(Default)]
 pub(in crate::execute) struct Snapshot {
@@ -80,7 +53,7 @@ impl Snapshot {
                 .get(&role)
                 .or_else(|| self.roles.get(&ModelRole::Default))
                 .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired)),
-            ModelTarget::Id(id) => self.catalog.get(&id).ok_or_else(|| absent(&id)),
+            ModelTarget::Id(id) => lookup_catalog_model(&self.catalog, &id, None),
         }
     }
     pub(super) fn bind(&self, base: &ModelBinding) -> Result<ModelBinding> {
@@ -123,7 +96,7 @@ impl Scheduler {
     pub(in crate::execute) fn set_models(
         &mut self,
         catalog: ModelCatalog,
-        selection: ModelSelection,
+        selection: &ModelSelection,
     ) -> Result<()> {
         if matches!(self.phase, Phase::Ending(_) | Phase::Done) {
             return Err(Error::from_text(

@@ -13,11 +13,15 @@ use runvil_host::client::{
     WebSearchResource,
 };
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelCatalog, ModelId, ModelRole, ModelSelection, SecretString,
-    with_fact,
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+    SecretString, with_fact,
 };
 use url::Url;
 
+use super::precedence::{
+    BindingRequirement, RoleLayers, parse_role_entries as parse_precedence_roles,
+    resolve_role_bindings,
+};
 use crate::progress::RunCancel;
 use crate::redact::Redactor;
 
@@ -38,8 +42,13 @@ pub struct ModelOptions {
     pub model: Option<String>,
     /// Explicit `--role` CLI overrides (`role_name -> <endpoint>/<model>`).
     pub role_models: BTreeMap<String, String>,
+    /// Workspace `runvil.toml` `[models]` role bindings (`role_name -> <endpoint>/<model>`).
+    pub workspace_roles: BTreeMap<String, String>,
     /// Stored role bindings from the credential store (`role_name -> <provider>/<model>`).
     pub stored_role_models: BTreeMap<String, String>,
+    /// Explicit `<endpoint>/<model>` deployments registered into `ModelCatalog`
+    /// independently of bound roles.
+    pub catalog_models: Vec<String>,
     /// Explicit `--brave-key` override for direct Brave Search.
     pub brave_key: Option<String>,
     /// Effective Brave API root for this run, including an environment override.
@@ -60,7 +69,9 @@ impl fmt::Debug for ModelOptions {
             .field("offline", &self.offline)
             .field("explicit_model", &self.model.is_some())
             .field("roles", &self.role_models.len())
+            .field("workspace_roles", &self.workspace_roles.len())
             .field("stored_roles", &self.stored_role_models.len())
+            .field("catalog_models", &self.catalog_models.len())
             .field("endpoints", &self.endpoints.len())
             .field("search_rps", &self.search_rps)
             .finish_non_exhaustive()
@@ -231,49 +242,16 @@ pub(super) fn resolve_gateway_broker(
         });
     }
 
-    let mut merged = options.clone();
-    for (role, id) in &daemon_selection.role_models {
-        merged
-            .stored_role_models
-            .entry(role.as_str().to_owned())
-            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
-    }
-    if raw_model.is_none()
-        && let Some(id) = &daemon_selection.selected_model
-    {
-        merged
-            .stored_role_models
-            .entry(String::from("default"))
-            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
-    }
-
-    let (selection, catalog) = match prepare_broker(&merged, raw_model, redactor, pool, None) {
-        Ok(direct) => (
-            direct.model_selection(),
-            merge_catalogs(&direct.catalog(), daemon_catalog)?,
-        ),
-        Err(err)
-            if matches!(
-                err.facts
-                    .get(&ErrorFact::Reason)
-                    .and_then(serde_json::Value::as_str),
-                Some("provider_auth" | "provider_config")
-            ) =>
-        {
-            // When the daemon already knows the selected server(s) (for example
-            // from its own environment, keyring, or custom endpoint config),
-            // defer credential checks to the daemon instead of rejecting locally.
-            let local_cfg =
-                direct_config(&merged, raw_model, &merged.role_models, Resolution::Local)?;
-            let (selection, local_catalog) = local_cfg.local_models()?;
-            if selection_covered_by_daemon(&selection, daemon_catalog) {
-                (selection, merge_catalogs(&local_catalog, daemon_catalog)?)
-            } else {
-                return Err(err);
-            }
-        }
-        Err(err) => return Err(err),
-    };
+    let bindings = resolve_role_bindings(&RoleLayers {
+        request_model: options.model.as_deref(),
+        request_roles: Some(&options.role_models),
+        workspace_roles: Some(&options.workspace_roles),
+        host_default_model: raw_model,
+        stored_roles: Some(&options.stored_role_models),
+        daemon_selection: Some(daemon_selection),
+    })?;
+    let (selection, catalog) =
+        resolve_gateway_snapshot(options, &bindings, daemon_catalog, redactor, pool)?;
 
     let model_origin = Url::parse(gateway_config.base_url().url())
         .ok()
@@ -292,20 +270,177 @@ pub(super) fn resolve_gateway_broker(
     })
 }
 
-fn selection_covered_by_daemon(selection: &ModelSelection, daemon_catalog: &ModelCatalog) -> bool {
+enum GatewayTarget {
+    Local(ModelId),
+    Daemon {
+        id: ModelId,
+        descriptor: Option<Box<ModelDescriptor>>,
+    },
+}
+
+fn resolve_gateway_snapshot(
+    options: &ModelOptions,
+    bindings: &super::precedence::ResolvedRoleBindings,
+    daemon_catalog: &ModelCatalog,
+    redactor: &mut Redactor,
+    pool: &BrokerPool,
+) -> Result<(ModelSelection, ModelCatalog), Error> {
+    let all_selectors = bindings
+        .all_slugs()
+        .chain(options.catalog_models.iter().map(String::as_str));
+    let live_base = fresh_config(options, all_selectors)?;
+    let local_base = keyless_local_config(options)?;
     let daemon_servers: HashSet<&str> = daemon_catalog
         .models()
         .iter()
         .map(|m| m.id().server())
         .collect();
-    if daemon_servers.is_empty() {
-        return false;
+
+    let mut local_config = live_base.clone();
+    let mut selection = ModelSelection::default();
+    let mut extra_descriptors = Vec::new();
+
+    if let Some(binding) = &bindings.selected_model {
+        match resolve_gateway_target(
+            options,
+            &live_base,
+            &local_base,
+            daemon_catalog,
+            &daemon_servers,
+            &binding.slug,
+        )? {
+            GatewayTarget::Local(id) => {
+                local_config = local_config.with_model(&binding.slug);
+                selection.selected_model = Some(id);
+            }
+            GatewayTarget::Daemon { id, descriptor } => {
+                selection.selected_model = Some(id);
+                if let Some(info) = descriptor {
+                    extra_descriptors.push(*info);
+                }
+            }
+        }
     }
-    selection
-        .selected_model
-        .iter()
-        .chain(selection.role_models.values())
-        .all(|id| daemon_servers.contains(id.server()))
+
+    for (&role, binding) in &bindings.role_models {
+        let resolved = resolve_gateway_target(
+            options,
+            &live_base,
+            &local_base,
+            daemon_catalog,
+            &daemon_servers,
+            &binding.slug,
+        );
+        match resolved {
+            Ok(GatewayTarget::Local(id)) => {
+                local_config = local_config.with_role(role, &binding.slug);
+                selection.role_models.insert(role, id);
+            }
+            Ok(GatewayTarget::Daemon { id, descriptor }) => {
+                selection.role_models.insert(role, id);
+                if let Some(info) = descriptor {
+                    extra_descriptors.push(*info);
+                }
+            }
+            Err(err)
+                if binding.requirement(role) == BindingRequirement::Optional
+                    && !is_ambiguous_route(&err) => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    for raw_slug in &options.catalog_models {
+        let slug = raw_slug.trim();
+        if slug.is_empty() {
+            continue;
+        }
+        match resolve_gateway_target(
+            options,
+            &live_base,
+            &local_base,
+            daemon_catalog,
+            &daemon_servers,
+            slug,
+        )? {
+            GatewayTarget::Local(_) => {
+                local_config = local_config.with_catalog_model(slug);
+            }
+            GatewayTarget::Daemon { descriptor, .. } => {
+                if let Some(info) = descriptor {
+                    extra_descriptors.push(*info);
+                }
+            }
+        }
+    }
+
+    let local_broker = pool.prepare(local_config, None)?;
+    for (_, _, endpoint) in local_broker.routes() {
+        if let Some(key) = endpoint.key() {
+            redactor.add_secret(key.expose_secret());
+        }
+    }
+
+    let mut catalog = merge_catalogs(&local_broker.catalog(), daemon_catalog)?;
+    if !extra_descriptors.is_empty() {
+        let extra = ModelCatalog::new(extra_descriptors)?;
+        catalog = merge_catalogs(&catalog, &extra)?;
+    }
+    Ok((selection, catalog))
+}
+
+fn resolve_gateway_target(
+    options: &ModelOptions,
+    live_base: &BrokerConfig,
+    local_base: &BrokerConfig,
+    daemon_catalog: &ModelCatalog,
+    daemon_servers: &HashSet<&str>,
+    slug: &str,
+) -> Result<GatewayTarget, Error> {
+    check_endpoint_url(options, slug)?;
+    match live_base.resolve_model(slug) {
+        Ok((_, id)) => Ok(GatewayTarget::Local(id)),
+        Err(err)
+            if matches!(
+                err.facts
+                    .get(&ErrorFact::Reason)
+                    .and_then(serde_json::Value::as_str),
+                Some("provider_auth" | "provider_config")
+            ) =>
+        {
+            if let Some((server, name)) = direct_parts(slug)
+                && let Ok(id) = ModelId::new(server, name)
+            {
+                if daemon_catalog.get(&id).is_some() {
+                    return Ok(GatewayTarget::Daemon {
+                        id,
+                        descriptor: None,
+                    });
+                }
+                if daemon_servers.contains(server) {
+                    let descriptor = local_base
+                        .clone()
+                        .with_model(slug)
+                        .local_models()
+                        .ok()
+                        .and_then(|(_, catalog)| catalog.get(&id).cloned())
+                        .unwrap_or_else(|| {
+                            ModelDescriptor::new(
+                                id.clone(),
+                                format!("Gateway model `{server}/{name}`"),
+                                None,
+                                None,
+                            )
+                        });
+                    return Ok(GatewayTarget::Daemon {
+                        id,
+                        descriptor: Some(Box::new(descriptor)),
+                    });
+                }
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(super) fn missing_gateway_servers(
@@ -314,26 +449,14 @@ pub(super) fn missing_gateway_servers(
     daemon_selection: &ModelSelection,
     daemon_catalog: &ModelCatalog,
 ) -> Vec<String> {
-    let mut merged = options.clone();
-    for (role, id) in &daemon_selection.role_models {
-        merged
-            .stored_role_models
-            .entry(role.as_str().to_owned())
-            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
-    }
-    if raw_model.is_none()
-        && let Some(id) = &daemon_selection.selected_model
-    {
-        merged
-            .stored_role_models
-            .entry(String::from("default"))
-            .or_insert_with(|| format!("{}/{}", id.server(), id.name()));
-    }
-    let Ok(local_cfg) = direct_config(&merged, raw_model, &merged.role_models, Resolution::Local)
-    else {
-        return Vec::new();
-    };
-    let Ok((selection, _)) = local_cfg.local_models() else {
+    let Ok(bindings) = resolve_role_bindings(&RoleLayers {
+        request_model: options.model.as_deref(),
+        request_roles: Some(&options.role_models),
+        workspace_roles: Some(&options.workspace_roles),
+        host_default_model: raw_model,
+        stored_roles: Some(&options.stored_role_models),
+        daemon_selection: Some(daemon_selection),
+    }) else {
         return Vec::new();
     };
     let daemon_servers: HashSet<&str> = daemon_catalog
@@ -341,11 +464,10 @@ pub(super) fn missing_gateway_servers(
         .iter()
         .map(|m| m.id().server())
         .collect();
-    let mut missing: Vec<String> = selection
-        .selected_model
-        .iter()
-        .chain(selection.role_models.values())
-        .map(|id| id.server().to_owned())
+    let mut missing: Vec<String> = bindings
+        .all_slugs()
+        .chain(options.catalog_models.iter().map(String::as_str))
+        .filter_map(|slug| direct_parts(slug).map(|(server, _)| server.to_owned()))
         .filter(|server| !daemon_servers.contains(server.as_str()))
         .collect();
     missing.sort();
@@ -402,34 +524,34 @@ pub(super) fn local_models(
 pub(super) fn parse_role_entries(
     raw_roles: &BTreeMap<String, String>,
 ) -> Result<Vec<(ModelRole, String)>, Error> {
-    let mut out = Vec::with_capacity(raw_roles.len());
-    for (role_str, target) in raw_roles {
-        let trimmed_target = target.trim();
-        if trimmed_target.is_empty() {
-            continue;
-        }
-        let Some(role) = ModelRole::ALL
-            .into_iter()
-            .find(|r| r.as_str().eq_ignore_ascii_case(role_str.trim()))
-        else {
-            let err = Error::setup(
-                "provider_config",
-                format!(
-                    "unknown model role `{role_str}` (expected default, strong, small, fast, or creative)"
-                ),
-            )
-            .with_prose(ErrorCode::InvalidValue.prose());
-            return Err(with_fact(err, ErrorFact::Reason, "provider_config"));
-        };
-        out.push((role, trimmed_target.to_owned()));
-    }
-    Ok(out)
+    parse_precedence_roles(raw_roles)
 }
 
 #[derive(Clone, Copy)]
 enum Resolution {
+    #[cfg(test)]
     Local,
     Live,
+}
+
+fn keyless_local_config(options: &ModelOptions) -> Result<BrokerConfig, Error> {
+    // Keep custom names, dialects and deployment roots. Core can
+    // describe built-ins without reading environment keys or a vault.
+    let endpoints = options.endpoints.iter().map(|ep| {
+        Endpoint::new(
+            ep.id(),
+            Arc::clone(ep.provider()),
+            ep.base_url().clone(),
+            None,
+        )
+    });
+    Ok(BrokerConfig::new(endpoints.collect::<Result<_, _>>()?))
+}
+
+fn is_ambiguous_route(err: &Error) -> bool {
+    err.facts
+        .get(&ErrorFact::Reason)
+        .is_some_and(|reason| reason == "ambiguous_route")
 }
 
 fn direct_config(
@@ -438,79 +560,67 @@ fn direct_config(
     role_models: &BTreeMap<String, String>,
     resolution: Resolution,
 ) -> Result<BrokerConfig, Error> {
-    let cli_roles = parse_role_entries(role_models)?;
-    let stored_roles = parse_role_entries(&options.stored_role_models)?;
-    let stored = stored_roles.iter().filter(|(role, _)| {
-        (*role != ModelRole::Default || raw_model.is_none())
-            && !cli_roles.iter().any(|(r, _)| r == role)
-    });
+    let bindings = resolve_role_bindings(&RoleLayers {
+        request_model: options.model.as_deref(),
+        request_roles: Some(role_models),
+        workspace_roles: Some(&options.workspace_roles),
+        host_default_model: raw_model,
+        stored_roles: Some(&options.stored_role_models),
+        daemon_selection: None,
+    })?;
     let mut config = match resolution {
-        Resolution::Local => {
-            // Keep custom names, dialects and deployment roots. Core can
-            // describe built-ins without reading environment keys or a vault.
-            let endpoints = options.endpoints.iter().map(|ep| {
-                Endpoint::new(
-                    ep.id(),
-                    Arc::clone(ep.provider()),
-                    ep.base_url().clone(),
-                    None,
-                )
-            });
-            BrokerConfig::new(endpoints.collect::<Result<_, _>>()?)
-        }
+        #[cfg(test)]
+        Resolution::Local => keyless_local_config(options)?,
         Resolution::Live => {
-            let selectors = raw_model.into_iter().chain(
-                cli_roles
-                    .iter()
-                    .chain(stored.clone())
-                    .map(|(_, slug)| slug.as_str()),
-            );
+            let selectors = bindings
+                .all_slugs()
+                .chain(options.catalog_models.iter().map(String::as_str));
             fresh_config(options, selectors)?
         }
     };
-    if let Some(slug) = raw_model {
-        check_endpoint_url(options, slug)?;
-        config = config.with_model(slug);
+    if let Some(binding) = &bindings.selected_model {
+        check_endpoint_url(options, &binding.slug)?;
+        config = config.with_model(&binding.slug);
     }
-    let mut has_selection = raw_model.is_some() || !cli_roles.is_empty();
-    let mut fallback = None;
-    for (role, slug) in stored {
-        // Skip an unavailable optional role only if another route works.
-        // A conflicting endpoint or deployment must always fail the run.
-        let check = match resolution {
-            Resolution::Live => inspect_route(options, &config, slug).map(|_| ()),
-            Resolution::Local => check_endpoint_url(options, slug).and_then(|()| {
-                config
-                    .clone()
-                    .with_role(*role, slug)
-                    .local_models()
-                    .map(|_| ())
-            }),
-        };
-        if let Err(err) = check {
-            if *role == ModelRole::Default
-                || err
-                    .facts
-                    .get(&ErrorFact::Reason)
-                    .is_some_and(|r| r == "ambiguous_route")
-            {
-                return Err(err);
+    for (&role, binding) in &bindings.role_models {
+        match binding.requirement(role) {
+            BindingRequirement::Mandatory => {
+                check_endpoint_url(options, &binding.slug)?;
+                config = config.with_role(role, &binding.slug);
             }
-            fallback.get_or_insert(err);
+            BindingRequirement::Optional => {
+                // Skip an unavailable optional role so healthy bindings can
+                // still run. A conflicting endpoint or deployment always fails.
+                let check = match resolution {
+                    Resolution::Live => inspect_route(options, &config, &binding.slug).map(|_| ()),
+                    #[cfg(test)]
+                    Resolution::Local => {
+                        check_endpoint_url(options, &binding.slug).and_then(|()| {
+                            config
+                                .clone()
+                                .with_role(role, &binding.slug)
+                                .local_models()
+                                .map(|_| ())
+                        })
+                    }
+                };
+                if let Err(err) = check {
+                    if is_ambiguous_route(&err) {
+                        return Err(err);
+                    }
+                    continue;
+                }
+                config = config.with_role(role, &binding.slug);
+            }
+        }
+    }
+    for raw_slug in &options.catalog_models {
+        let slug = raw_slug.trim();
+        if slug.is_empty() {
             continue;
         }
-        config = config.with_role(*role, slug);
-        has_selection = true;
-    }
-    for (role, slug) in cli_roles {
-        check_endpoint_url(options, &slug)?;
-        config = config.with_role(role, slug);
-    }
-    if !has_selection {
-        return Err(fallback.unwrap_or_else(|| Error::setup(
-            "provider_config",
-            "Select a live model with `--model <endpoint>/<model>`, RUNVIL_MODEL or a role binding, or pass `--offline` for a model-free run.",
-        )));
+        check_endpoint_url(options, slug)?;
+        config = config.with_catalog_model(slug);
     }
     Ok(config)
 }

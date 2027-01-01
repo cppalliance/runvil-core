@@ -54,9 +54,11 @@ impl ModelRole {
 /// The model IDs a broker suggests when the Harness sets up a run.
 ///
 /// Use `role_models` for choices tied to specific roles. The Harness takes the
-/// default from the `default` role first, then `selected_model`, then the first
-/// catalog entry. An explicit choice must exist in the catalog. Other roles use
-/// that default unless you supply their own IDs.
+/// default from the `default` role first and then `selected_model`. When both
+/// are unset, `default` stays unbound and implicit model calls fail with
+/// [`ErrorCode::ModelRequired`](crate::ErrorCode::ModelRequired). An explicit
+/// choice must exist in the catalog. Other roles fall back to `default` when
+/// bound unless you supply their own IDs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]

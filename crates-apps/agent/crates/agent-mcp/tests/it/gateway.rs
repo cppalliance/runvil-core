@@ -1053,3 +1053,180 @@ async fn models_discovery_counts_as_active_work_for_health_and_if_idle_shutdown(
         .expect("daemon drained cleanly");
     llm_mock.stop();
 }
+
+#[tokio::test]
+async fn gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_only_endpoint() {
+    if !isolated(
+        "gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_only_endpoint",
+    ) {
+        return;
+    }
+
+    let models_json = serde_json::json!({
+        "object": "list",
+        "data": (0..100).map(|i| json!({"id": format!("model-{i:03}")})).collect::<Vec<_>>()
+    })
+    .to_string();
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let first_line = raw.lines().next().unwrap_or("");
+        if first_line.contains("/models") {
+            let _ = stream.write_all(&http_ok("application/json", &models_json));
+            return;
+        }
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        let parsed: Value = serde_json::from_slice(body.as_bytes()).unwrap_or(Value::Null);
+        let model = parsed["model"].as_str().unwrap_or("unknown");
+        if parsed["stream"].as_bool().unwrap_or(false) {
+            let chunk = json!({
+                "id": "chatcmpl-gw-100",
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": format!("gw:{model}")},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+            let _ = stream.write_all(&http_ok("text/event-stream", &sse));
+        } else {
+            let reply = json!({
+                "id": "chatcmpl-gw-100",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": format!("gw:{model}")},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let _ = stream.write_all(&http_ok("application/json", &reply));
+        }
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    // Register a custom endpoint that exists ONLY in the daemon's credential store.
+    store
+        .upsert_custom_endpoint(
+            "mock-hundred",
+            "Mock Hundred",
+            &format!("http://{}/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some("sk-hundred-secret"),
+        )
+        .expect("custom endpoint");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let base_url = handle.base_url();
+    let token = SecretString::new(handle.daemon_token()).expect("token");
+
+    // 1. GatewayBroker::connect with ZERO roles bound still exposes all 100 discovered models.
+    let broker = GatewayBroker::connect(
+        GatewayConfig::from_url(&base_url)
+            .expect("url")
+            .with_token(token.clone()),
+    )
+    .await
+    .expect("connect");
+    assert_eq!(broker.catalog().models().len(), 100);
+    assert!(broker.model_selection().selected_model.is_none());
+    assert!(broker.model_selection().role_models.is_empty());
+
+    let pick_id = ModelId::new("mock-hundred", "model-077").expect("model id");
+    let reply = broker
+        .infer(InferenceRequest::prompt(pick_id, "hello"), None)
+        .await
+        .expect("gateway infer on catalog handle");
+    assert_eq!(reply.visible_text(), "gw:model-077");
+
+    // 2. Gateway-routed agent-host runs (with local no_keyring so `mock-hundred` lives ONLY on daemon):
+    let gw_url = base_url.clone();
+    let gw_token = token.clone();
+    let runtime = agent_host::SharedRuntime::new()
+        .with_run_credentials(true, None)
+        .with_gateway_connector(move || {
+            let url = gw_url.clone();
+            let tok = gw_token.clone();
+            Box::pin(async move { Ok(GatewayConfig::from_url(&url)?.with_token(tok)) })
+        });
+
+    let catalog_slugs: Vec<String> = (0..100)
+        .map(|i| format!("mock-hundred/model-{i:03}"))
+        .collect();
+
+    let explicit_prompt = temp.path().join("explicit.md");
+    std::fs::write(
+        &explicit_prompt,
+        "---\nname: explicit\ndescription: Gateway 100\nrunvil: 0\n---\n\n## Run\n\n```lua\nlocal all = models.available()\nassert(#all == 100, 'expected 100, got ' .. #all)\nreturn models.infer(all[42], 'ping')\n```\n",
+    )
+    .expect("write explicit");
+    let implicit_prompt = temp.path().join("implicit.md");
+    std::fs::write(
+        &implicit_prompt,
+        "---\nname: implicit\ndescription: Gateway implicit\nrunvil: 0\n---\n\n## Run\n\n```lua\nlocal all = models.available()\nassert(#all == 100)\nreturn models.infer('ping')\n```\n",
+    )
+    .expect("write implicit");
+
+    // 2a. Zero roles bound + 100 catalog models on daemon-only custom endpoint: explicit handle works.
+    let mut zero_req = agent_host::RunRequest::file(&explicit_prompt);
+    zero_req.plugins.no_default = true;
+    zero_req.model.catalog_models = catalog_slugs.clone();
+    let agent_host::RunOutcome::Completed { output, .. } =
+        runtime.execute(zero_req).await.expect("zero-role explicit")
+    else {
+        panic!("expected gateway completion");
+    };
+    assert_eq!(output.as_deref(), Some("gw:model-041"));
+
+    // 2b. Zero roles bound + 100 catalog models: implicit `models.infer` fails cleanly at call site.
+    let mut zero_implicit = agent_host::RunRequest::file(&implicit_prompt);
+    zero_implicit.plugins.no_default = true;
+    zero_implicit.model.catalog_models = catalog_slugs.clone();
+    let err = runtime
+        .execute(zero_implicit)
+        .await
+        .expect_err("implicit infer without default must fail");
+    assert!(
+        matches!(err.kind(), agent_host::HostError::Runtime { error, .. } if error.code == runvil_types::ErrorCode::ModelRequired),
+        "{err:?}"
+    );
+
+    // 2c. Only `default` bound on daemon-only custom endpoint + 100 catalog models: succeeds.
+    store
+        .set_role(
+            parse_role("default").expect("default"),
+            Some("mock-hundred/model-005"),
+        )
+        .expect("set default role");
+    let mut default_req = agent_host::RunRequest::file(&implicit_prompt);
+    default_req.plugins.no_default = true;
+    default_req.model.catalog_models = catalog_slugs;
+    let agent_host::RunOutcome::Completed { output, .. } = runtime
+        .execute(default_req)
+        .await
+        .expect("default-only gateway run")
+    else {
+        panic!("expected gateway completion with default");
+    };
+    assert_eq!(output.as_deref(), Some("gw:model-005"));
+
+    handle.shutdown().await;
+    llm_mock.stop();
+}

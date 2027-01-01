@@ -246,12 +246,16 @@ impl Run {
     /// Replaces the active catalog between steps, preserving issued effects.
     /// # Errors
     /// Rejects missing selections and finished runs before changing the catalog.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public Run::set_models API takes ModelSelection by value"
+    )]
     pub fn set_models(
         &mut self,
         catalog: runvil_types::ModelCatalog,
         selection: runvil_types::ModelSelection,
     ) -> Result<(), Error> {
-        self.scheduler.set_models(catalog, selection)
+        self.scheduler.set_models(catalog, &selection)
     }
 
     /// Sets a terminal error for inference attempted against an empty catalog.

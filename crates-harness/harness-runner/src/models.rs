@@ -1,10 +1,11 @@
-use crate::harness::{RunSetup, lookup_catalog_model};
-use runvil_context::{InferenceBroker, InferenceRequest};
-use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelDescriptor, ModelRole,
-    ModelSelection,
-};
 use std::sync::Arc;
+
+use runvil_context::{InferenceBroker, InferenceRequest, lookup_catalog_model, resolve_role_id};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelRole, ModelSelection,
+};
+
+use crate::harness::RunSetup;
 
 /// Pre-resolved live routing so `Effect::Chat` binds synchronously and calls
 /// `broker.infer` on its first poll; keep async awaits out of `bind` and Chat dispatch.
@@ -56,12 +57,7 @@ impl LiveRouting {
             .find(|role| role.as_str() == binding.alias());
         let id = match role {
             None => binding.id(),
-            Some(role) => selection
-                .role_models
-                .get(&role)
-                .or_else(|| selection.role_models.get(&ModelRole::Default))
-                .or(selection.selected_model.as_ref())
-                .or_else(|| catalog.models().first().map(ModelDescriptor::id))
+            Some(role) => resolve_role_id(selection, role)
                 .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))?,
         };
         binding.rebind(lookup_catalog_model(catalog, id, role)?.clone())

@@ -115,6 +115,13 @@ impl SuiteBroker {
 }
 
 impl InferenceBroker for SuiteBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: self.catalog.models().first().map(|m| m.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalog.clone()
     }

@@ -48,6 +48,17 @@ impl RecordObserver for Probe {
 }
 
 impl InferenceBroker for Probe {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: two_models()
+                .unwrap()
+                .models()
+                .first()
+                .map(|m| m.id().clone()),
+            ..Default::default()
+        }
+    }
+
     // Compare both requests including their locally resolved options. Replay
     // reads the local view while fresh startup lists the same deployments.
     fn catalog(&self) -> ModelCatalog {

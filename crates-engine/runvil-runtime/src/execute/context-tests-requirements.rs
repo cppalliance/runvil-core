@@ -305,3 +305,20 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
         "expected refusal on strong's exact line 7, got {message}"
     );
 }
+
+#[test]
+fn bound_non_default_role_requirements_are_checked_even_when_default_is_absent() {
+    let source = "models:\n  fast: { min_context: 200000 }\n";
+    let fast_only = BTreeMap::from([(
+        ModelRole::Fast,
+        test_model_with("small-fast", 32_000, ThinkingSupport::Switchable),
+    )]);
+    let message = refusal(prompt(source), params().with_roles(fast_only))
+        .expect("fast min_context refusal is returned even without default");
+    assert!(message.contains("role 'fast'"), "{message}");
+    assert_eq!(
+        message.find(" (at ").map(|at| &message[at..]),
+        Some(" (at prompt:6)"),
+        "expected refusal on fast's exact line 6, got {message}"
+    );
+}

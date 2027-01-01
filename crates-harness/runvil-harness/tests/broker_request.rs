@@ -100,10 +100,13 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let model = deployment();
     let ctx = RunParams::new(RunSeed::from_bytes([7; 32]), Timestamp::UNIX_EPOCH);
     let catalog = ToolCatalog::new(tools).expect("the offered tools are distinct");
-    let ctx = ctx.with_tools(catalog).with_models(
-        runvil_types::ModelCatalog::new([model]).unwrap(),
-        runvil_types::ModelSelection::default(),
-    );
+    let selection = runvil_types::ModelSelection {
+        selected_model: Some(model.id().clone()),
+        ..Default::default()
+    };
+    let ctx = ctx
+        .with_tools(catalog)
+        .with_models(runvil_types::ModelCatalog::new([model]).unwrap(), selection);
     let mut run = Run::new(Arc::new(prompt), "{}", ctx);
     let mut rounds = Vec::new();
     let result = loop {

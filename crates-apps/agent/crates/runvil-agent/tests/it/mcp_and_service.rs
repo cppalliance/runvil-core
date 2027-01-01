@@ -349,7 +349,7 @@ fn assert_live_model_selection(dir: &Path, request: &mut impl FnMut(&str, Value)
     let missing = request("tools/call", json!({"name":"runvil_run", "arguments":args}));
     assert_eq!(missing["result"]["isError"], true, "{missing}");
     assert_eq!(
-        missing["result"]["structuredContent"]["diagnostic"]["code"], "provider.config",
+        missing["result"]["structuredContent"]["diagnostic"]["code"], "model_required",
         "{missing}"
     );
 

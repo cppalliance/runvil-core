@@ -79,10 +79,12 @@ fn parse_loop_prompt() -> Prompt {
 /// effect is performed in process, and every round is answered by `chat`.
 /// A prompt the run's start checks refuse ends with the refusal.
 fn run_once(prompt: &Prompt, chat: &ScriptedChat, context: u32) -> Result<String, Error> {
-    let ctx = RunParams::new(SEED, Timestamp::UNIX_EPOCH).with_models(
-        bench_catalog(context),
-        runvil_types::ModelSelection::default(),
-    );
+    let catalog = bench_catalog(context);
+    let selection = runvil_types::ModelSelection {
+        selected_model: catalog.models().first().map(|m| m.id().clone()),
+        ..Default::default()
+    };
+    let ctx = RunParams::new(SEED, Timestamp::UNIX_EPOCH).with_models(catalog, selection);
     let run = Run::new(Arc::new(prompt.clone()), "{}", ctx);
     let (result, _) = drive(run, |_, effect| {
         perform_locally(effect, &mut |round| {

@@ -329,11 +329,13 @@ fn two_clerks_keep_actual_dispatch_across_a_role_switch() {
                 Effect::Chat { binding, .. } => {
                     assert_eq!(binding.id().name(), if turns == 0 { "old" } else { "new" });
                     if turns == 0 {
-                        run.set_models(
-                            ModelCatalog::new([test_model("new")]).unwrap(),
-                            ModelSelection::default(),
-                        )
-                        .unwrap();
+                        let next = test_model("new");
+                        let next_selection = ModelSelection {
+                            selected_model: Some(next.id().clone()),
+                            ..Default::default()
+                        };
+                        run.set_models(ModelCatalog::new([next]).unwrap(), next_selection)
+                            .unwrap();
                     }
                     let reply = if turns % 2 == 0 {
                         calls(&[("id", "echo", r#"{"value":"hi"}"#)])

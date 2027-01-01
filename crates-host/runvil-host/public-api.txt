@@ -425,6 +425,8 @@ pub fn runvil_host::client::BrokerConfig::local_models(&self) -> core::result::R
 pub fn runvil_host::client::BrokerConfig::new(endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>) -> Self
 pub fn runvil_host::client::BrokerConfig::resolve_model(&self, selector: &str) -> core::result::Result<(runvil_host::client::Endpoint, runvil_types::ModelId), runvil_types::Error>
 pub fn runvil_host::client::BrokerConfig::selector_parts(selector: &str) -> core::option::Option<(&str, &str)>
+pub fn runvil_host::client::BrokerConfig::with_catalog_model(self, choice: impl core::convert::Into<runvil_host::client::ModelChoice>) -> Self
+pub fn runvil_host::client::BrokerConfig::with_catalog_models<I, C>(self, choices: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = C>, C: core::convert::Into<runvil_host::client::ModelChoice>
 pub fn runvil_host::client::BrokerConfig::with_context_window(self, id: runvil_types::ModelId, window: core::num::nonzero::NonZeroU32) -> Self
 pub fn runvil_host::client::BrokerConfig::with_endpoints(self, endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>) -> Self
 pub fn runvil_host::client::BrokerConfig::with_max_output(self, id: runvil_types::ModelId, limit: core::num::nonzero::NonZeroU32) -> Self

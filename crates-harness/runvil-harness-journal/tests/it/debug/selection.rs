@@ -188,15 +188,15 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
 }
 
 #[tokio::test]
-async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_replay_offline() {
+async fn fresh_defaults_prefer_the_role_then_selection_and_leave_unset_unbound() {
     let journal = Journal::open(Path::new(":memory:")).unwrap();
     let mut broker = SharedBroker::new(PRO, FLASH);
     Arc::get_mut(&mut broker).unwrap().selection.selected_model = None;
     let alternate = ModelId::new("test", "alternate").unwrap();
     for (explicit, selected, expected) in [
-        (Some(alternate.clone()), Some(id(PRO)), alternate),
-        (None, Some(id(PRO)), id(PRO)),
-        (None, None, id(FLASH)),
+        (Some(alternate.clone()), Some(id(PRO)), Some(alternate)),
+        (None, Some(id(PRO)), Some(id(PRO))),
+        (None, None, None),
     ] {
         let mut setup = journal
             .start(launch())
@@ -206,17 +206,34 @@ async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_re
             setup = setup.role_model(ModelRole::Default, default);
         }
         let report = roles(setup).run().await.unwrap();
-        let text = format!("{}:{FLASH}", expected.name());
-        assert_eq!(report.result.unwrap(), text);
         let fork = journal
             .fork(report.run_id, ForkPoint::PauseOrEnd, None)
             .unwrap();
-        let setup = fork.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
-        assert_eq!(roles(setup).run().await.unwrap().result.unwrap(), text);
+        let replay_setup = fork.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
+        if let Some(expected_id) = expected {
+            let text = format!("{}:{FLASH}", expected_id.name());
+            assert_eq!(report.result.unwrap(), text);
+            assert_eq!(
+                roles(replay_setup).run().await.unwrap().result.unwrap(),
+                text
+            );
+        } else {
+            assert_eq!(report.result.unwrap_err().code, ErrorCode::ModelRequired);
+            assert_eq!(
+                roles(replay_setup)
+                    .run()
+                    .await
+                    .unwrap()
+                    .result
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ModelRequired
+            );
+        }
     }
 
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 3);
-    assert_eq!(broker.calls.lock().unwrap().len(), 6);
+    assert_eq!(broker.calls.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -472,6 +489,13 @@ impl ProfileBroker {
 }
 
 impl InferenceBroker for ProfileBroker {
+    fn model_selection(&self) -> ModelSelection {
+        ModelSelection {
+            selected_model: Some(self.info.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         ModelCatalog::new([self.info.clone()]).unwrap()

@@ -321,9 +321,13 @@ fn a_message_while_the_render_has_no_answer_withdraws_nothing_and_the_first_requ
     );
     let _ = run.deliver("mid-render".to_owned());
     let replacement = crate::test_support::scenario::test_model("after-steering");
+    let replacement_selection = runvil_types::ModelSelection {
+        selected_model: Some(replacement.id().clone()),
+        ..Default::default()
+    };
     run.set_models(
         runvil_types::ModelCatalog::new([replacement.clone()]).unwrap(),
-        runvil_types::ModelSelection::default(),
+        replacement_selection,
     )
     .unwrap();
     let waiting = run.step_past_renders();

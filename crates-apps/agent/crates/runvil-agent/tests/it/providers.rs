@@ -14,20 +14,26 @@ use tempfile::TempDir;
 use crate::common::{MockBraveServer, MockHttpServer, MockOpenAi, isolated_bin, read_http_request};
 
 #[test]
-fn live_runs_require_a_selection_and_remote_provider_key() {
+fn tools_only_runs_succeed_without_a_model_while_inference_and_missing_keys_fail_cleanly() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
-    let prompt = dir.join("p.md");
+    let tools_only = dir.join("p.md");
     fs::write(
-        &prompt,
+        &tools_only,
         "---\nname: p\ndescription: P\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn 'ok'\n```\n",
+    )
+    .unwrap();
+    let infer_prompt = dir.join("infer.md");
+    fs::write(
+        &infer_prompt,
+        "---\nname: infer\ndescription: Infer\nrunvil: 0\n---\n\n## Run\n\n```lua\nreturn models.infer('hello')\n```\n",
     )
     .unwrap();
 
     let dummy_key = "super-secret-cli-key-123456";
-    let run = |args: &[&str]| {
+    let run = |prompt: &Path, args: &[&str]| {
         isolated_bin(dir)
-            .arg(&prompt)
+            .arg(prompt)
             .args([
                 "--no-keyring",
                 "--no-default-plugins",
@@ -39,25 +45,32 @@ fn live_runs_require_a_selection_and_remote_provider_key() {
             .output()
             .unwrap()
     };
-    for (args, code) in [
-        (&[][..], "provider.config"),
-        (
-            &["--model", "openai/mock-model"][..],
-            "provider.auth_failed",
-        ),
-    ] {
-        let output = run(args);
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!stderr.contains(dummy_key), "{stderr}");
-        let diag: Value = serde_json::from_str(&stderr).unwrap();
-        assert_eq!(diag["code"], code, "{diag}");
-        assert!(!diag["prose"].as_str().unwrap().is_empty());
-        if code == "provider.auth_failed" {
-            assert_eq!(diag["facts"]["name"], "OPENAI_API_KEY");
-        }
-    }
-    let offline = run(&["--offline"]);
+
+    // Tools-only prompt succeeds live with zero bound roles (no `--offline` needed).
+    let no_model_ok = run(&tools_only, &[]);
+    assert!(no_model_ok.status.success(), "{no_model_ok:?}");
+    assert_eq!(no_model_ok.stdout, b"ok\n");
+
+    // Implicit `models.infer` with zero bound roles fails cleanly at the call site.
+    let missing_model = run(&infer_prompt, &[]);
+    assert_eq!(missing_model.status.code(), Some(1), "{missing_model:?}");
+    let stderr = String::from_utf8(missing_model.stderr).unwrap();
+    assert!(!stderr.contains(dummy_key), "{stderr}");
+    let diag: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(diag["code"], "model_required", "{diag}");
+    assert!(!diag["prose"].as_str().unwrap().is_empty());
+
+    // Explicit `--model` with missing remote key still fails upfront with `provider.auth_failed`.
+    let missing_key = run(&tools_only, &["--model", "openai/mock-model"]);
+    assert_eq!(missing_key.status.code(), Some(3), "{missing_key:?}");
+    let stderr = String::from_utf8(missing_key.stderr).unwrap();
+    assert!(!stderr.contains(dummy_key), "{stderr}");
+    let diag: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(diag["code"], "provider.auth_failed", "{diag}");
+    assert!(!diag["prose"].as_str().unwrap().is_empty());
+    assert_eq!(diag["facts"]["name"], "OPENAI_API_KEY");
+
+    let offline = run(&tools_only, &["--offline"]);
     assert!(offline.status.success(), "{offline:?}");
     assert_eq!(offline.stdout, b"ok\n");
 }
@@ -351,7 +364,7 @@ fn workspace_roles_cover_unexecuted_grandchildren_and_ignore_unlinked_prompts() 
     write("unlinked", "models:\n  strong:\n    min_context: 900000");
     fs::write(
         dir.path().join("runvil.toml"),
-        "[models]\ndefault = \"openai/gpt-5\"\nstrong = \"openai/gpt-5\"\n",
+        "[models]\ndefault = \"openai/gpt-5.2\"\nstrong = \"openai/gpt-5.2\"\n",
     )
     .unwrap();
     fs::write(dir.path().join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();

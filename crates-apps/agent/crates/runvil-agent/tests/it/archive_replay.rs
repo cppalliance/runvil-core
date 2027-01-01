@@ -354,13 +354,13 @@ runvil: 0
 ## Catalog
 
 ```lua
-var.count = #models.available('chat')
+store.write('count.txt', tostring(#models.available('chat')))
 ```
 
 ## Report
 
 ```lua
-return tostring(var.count) .. ':' .. tostring(#models.available('chat'))
+return store.read('count.txt') .. ':' .. tostring(#models.available('chat'))
 ```
 ",
     )

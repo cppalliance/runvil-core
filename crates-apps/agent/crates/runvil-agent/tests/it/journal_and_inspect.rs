@@ -140,21 +140,33 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
         cmd
     };
     // The archived prompt must reuse Step1 and run the remaining three steps live.
+    // A missing remote key produces a recorded unattributed live refusal (exit 3).
     let suffix = ["--until-before", "Step2"];
-    let missing = replay()
+    let refused_auth = replay()
         .args(suffix)
-        .args(["--error-format", "json"])
+        .args(["--model", "anthropic/mock-model", "--error-format", "json"])
         .output()
         .unwrap();
-    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
-    let error: Value = serde_json::from_slice(&missing.stderr).unwrap();
-    assert_eq!(error["code"], "provider.config", "{error}");
+    assert_eq!(refused_auth.status.code(), Some(3), "{refused_auth:?}");
+    let error: Value = serde_json::from_slice(&refused_auth.stderr).unwrap();
+    assert_eq!(error["code"], "provider.auth_failed", "{error}");
     let failed = inspect_rounds(temp.path(), "2", &["--usage"]);
     assert_eq!(failed["run"]["status"], "failed");
     assert_eq!(failed["usage"]["replayed_calls"], 1);
     let rounds = failed["rounds"]["records"].as_array().unwrap();
     assert_eq!(rounds.len(), 2);
     assert!(rounds[1].get("attribution").is_none());
+    assert_eq!((server.chat_count(), other.chat_count()), (4, 0));
+
+    // Forking with zero roles bound replays Step1 and fails cleanly at Step2 with `model_required`.
+    let unbound = replay()
+        .args(suffix)
+        .args(["--error-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(unbound.status.code(), Some(1), "{unbound:?}");
+    let unbound_err: Value = serde_json::from_slice(&unbound.stderr).unwrap();
+    assert_eq!(unbound_err["code"], "model_required", "{unbound_err}");
     assert_eq!((server.chat_count(), other.chat_count()), (4, 0));
 
     let child = replay()
@@ -167,7 +179,7 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
         child.stdout,
         b"llm-1:p1|llm-1:p2:llm-1:p1|llm-2:p3-old:llm-1:p2:llm-1:p1|llm-3:p4:llm-2:p3-old:llm-1:p2:llm-1:p1\n"
     );
-    let current = inspect_rounds(temp.path(), "3", &["--events", "--usage"]);
+    let current = inspect_rounds(temp.path(), "4", &["--events", "--usage"]);
     assert_eq!(current["run"]["model"], "openai/mock-model");
     assert_eq!(current["run"]["parent_run_id"], 1);
     let step2 = current["events"]

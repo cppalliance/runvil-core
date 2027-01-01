@@ -43,6 +43,13 @@ impl Timer for Clock {
 struct Refusal;
 
 impl InferenceBroker for Refusal {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(ModelId::new("test", "stub").unwrap()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", "stub").unwrap(),

@@ -293,7 +293,14 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
     let remote = endpoint("gemini", "https://invalid.test/private-route", None);
     let local = endpoint("unsloth", "http://localhost:9999/v1", None);
     let config = BrokerConfig::new(vec![remote, local]);
-    assert!(config.local_models().is_err());
+    let (empty_selection, empty_catalog) = config.local_models().unwrap();
+    assert!(empty_selection.selected_model.is_none());
+    assert!(empty_selection.role_models.is_empty());
+    assert!(empty_catalog.models().is_empty());
+    let empty_broker = Broker::new(config.clone()).unwrap();
+    assert!(empty_broker.catalog().models().is_empty());
+    assert!(empty_broker.model_selection().selected_model.is_none());
+    assert!(empty_broker.model_selection().role_models.is_empty());
     assert!(
         config
             .clone()
@@ -301,7 +308,6 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
             .local_models()
             .is_err()
     );
-    assert!(Broker::new(config.clone()).is_err());
     assert!(Broker::new(config.clone().with_model("unknown/other")).is_err());
     let error = Broker::new(config.clone().with_model("google/model")).unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "provider_auth");
@@ -392,7 +398,10 @@ async fn dispatch_uses_full_id_and_rotation_preserves_in_flight_configuration() 
         result = &mut outstanding => panic!("request ended before rotation: {result:?}"),
     };
     assert_eq!(first, ("a".into(), "Bearer old".into(), json!("team/m")));
-    assert!(old.reconfigured(BrokerConfig::new(Vec::new())).is_err());
+    assert!(
+        old.reconfigured(BrokerConfig::new(Vec::new()).with_model("missing/model"))
+            .is_err()
+    );
     let new = old.reconfigured(config("new")).unwrap();
     assert!(request(&new, "a", "unlisted").await.is_err());
     assert!(request(&new, "c", "team/m").await.is_err());
@@ -792,4 +801,69 @@ async fn refresh_and_duplicates_compare_underlying_limits_and_descriptions() {
         .unwrap();
     assert_eq!(equiv.routes().count(), 1);
     assert_eq!(equiv.routes().next().unwrap().0, "unsloth-desktop/team/m");
+}
+
+#[test]
+fn catalog_models_register_independently_of_roles_and_invalidate_pool_reuse() {
+    let pool = BrokerPool::default();
+    let local = endpoint("unsloth", "http://localhost:9999/v1", None);
+    let slugs: Vec<String> = (0..100).map(|i| format!("unsloth/model-{i:03}")).collect();
+
+    // 100 catalog models with zero bound roles.
+    let zero_roles = BrokerConfig::new(vec![local.clone()]).with_catalog_models(slugs.iter());
+    let (local_sel, local_cat) = zero_roles.local_models().unwrap();
+    assert!(local_sel.selected_model.is_none());
+    assert!(local_sel.role_models.is_empty());
+    assert_eq!(local_cat.models().len(), 100);
+    let broker_zero = pool.prepare(zero_roles.clone(), None).unwrap();
+    assert_eq!(broker_zero.catalog().models().len(), 100);
+    assert!(broker_zero.model_selection().selected_model.is_none());
+    assert!(broker_zero.model_selection().role_models.is_empty());
+    assert!(Arc::ptr_eq(
+        &broker_zero,
+        &pool
+            .prepare(zero_roles.clone(), Some(&broker_zero))
+            .unwrap()
+    ));
+
+    // Adding one catalog entry invalidates BrokerPool snapshot reuse.
+    let expanded = zero_roles.clone().with_catalog_model("unsloth/extra");
+    let broker_expanded = pool.prepare(expanded, Some(&broker_zero)).unwrap();
+    assert!(!Arc::ptr_eq(&broker_zero, &broker_expanded));
+    assert_eq!(broker_expanded.catalog().models().len(), 101);
+
+    // 100 catalog models with only `default` bound deduplicates cleanly and
+    // preserves the role selector spelling.
+    let default_only = BrokerConfig::new(vec![local.clone()])
+        .with_role(ModelRole::Default, "unsloth-desktop/model-000")
+        .with_catalog_models(slugs.iter());
+    let broker_default = pool.prepare(default_only, None).unwrap();
+    assert_eq!(broker_default.catalog().models().len(), 100);
+    assert_eq!(broker_default.model_selection().role_models.len(), 1);
+    assert_eq!(
+        broker_default.model_selection().role_models[&ModelRole::Default],
+        ModelId::new("unsloth", "model-000").unwrap()
+    );
+    let first_route = broker_default.routes().next().unwrap();
+    assert_eq!(first_route.0, "unsloth-desktop/model-000");
+
+    // Conflicting deployment settings between a role and a catalog entry fail.
+    let conflict = BrokerConfig::new(vec![endpoint(
+        "runpod",
+        "https://api.runpod.ai/v2",
+        Some("dummy"),
+    )])
+    .with_role(ModelRole::Fast, "runpod/a/team/m")
+    .with_catalog_model("runpod/b/team/m");
+    assert!(conflict.local_models().is_err());
+    assert!(Broker::new(conflict).is_err());
+}
+
+#[test]
+fn standalone_model_broker_exposes_itself_in_model_selection() {
+    let ep = endpoint("unsloth", "http://localhost:9999/v1", None);
+    let model = Model::from_endpoint(ep, "solo").unwrap();
+    let selection = model.model_selection();
+    assert_eq!(selection.selected_model, Some(model.model_id().clone()));
+    assert!(selection.role_models.is_empty());
 }

@@ -271,7 +271,7 @@ async fn fetch_provider_models(entry: ProviderEntry, endpoint: Endpoint) -> Prov
 
     match client.fetch_route_models().await {
         Ok(infos) => {
-            let mut models: Vec<DiscoveredModel> = infos.into_iter().map(to_discovered).collect();
+            let mut models: Vec<DiscoveredModel> = infos.iter().map(to_discovered).collect();
             // OpenAI and Anthropic already return models newest-first.
             // Gemini omits creation dates, so sort by version/date heuristic.
             if is_gemini {
@@ -378,9 +378,9 @@ fn extract_embedded_date(lower: &str) -> Option<(u32, u32, u32)> {
     None
 }
 
-fn to_discovered(info: ModelDescriptor) -> DiscoveredModel {
+fn to_discovered(info: &ModelDescriptor) -> DiscoveredModel {
     let slug = format!("{}/{}", info.id().server(), info.id().name());
-    DiscoveredModel::from_descriptor(slug, &info)
+    DiscoveredModel::from_descriptor(slug, info)
 }
 
 fn outcome_from_models_result(
@@ -1154,7 +1154,7 @@ mod tests {
         })
         .with_effort_levels(vec!["low".into(), "high".into(), "max".into()])
         .with_default_effort("high");
-        let model = super::to_discovered(info);
+        let model = super::to_discovered(&info);
         let json = serde_json::to_value(&model).unwrap();
         assert_eq!(json["display_name"], "DeepSeek Flash 1M");
         assert_eq!(json["context"], 1_048_576);

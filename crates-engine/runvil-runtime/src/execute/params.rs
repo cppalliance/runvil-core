@@ -259,12 +259,16 @@ impl RunParams {
     /// Supplies the ordered catalog and role choices. The first step reports
     /// unknown IDs and unmet requirements across the linked prompts.
     #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public RunParams::with_models API takes ModelSelection by value"
+    )]
     pub fn with_models(
         mut self,
         catalog: runvil_types::ModelCatalog,
         selection: runvil_types::ModelSelection,
     ) -> RunParams {
-        let roles = super::scheduler::models::resolve(&catalog, selection);
+        let roles = super::scheduler::models::resolve(&catalog, &selection);
         self.catalog = catalog;
         (self.models, self.selection_error) = match roles {
             Ok(models) => (models, None),

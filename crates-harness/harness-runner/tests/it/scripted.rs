@@ -100,6 +100,21 @@ impl ScriptedBroker {
 }
 
 impl InferenceBroker for ScriptedBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        let first = match self.listing {
+            Listing::Lists => catalog().models().first().map(|m| m.id().clone()),
+            Listing::ListsAfter(first) => catalog_after(first)
+                .models()
+                .first()
+                .map(|m| m.id().clone()),
+            Listing::PanicsSync => None,
+        };
+        runvil_types::ModelSelection {
+            selected_model: first,
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.listings.fetch_add(1, Ordering::SeqCst);
         match self.listing {

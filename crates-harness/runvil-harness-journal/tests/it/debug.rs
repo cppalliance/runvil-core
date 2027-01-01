@@ -65,6 +65,17 @@ fn two_models() -> Result<ModelCatalog, Error> {
 }
 
 impl runvil_context::InferenceBroker for CountingBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: two_models()
+                .unwrap()
+                .models()
+                .first()
+                .map(|m| m.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         two_models().unwrap()
@@ -281,8 +292,11 @@ fn a_launch_label_does_not_select_a_model_or_trigger_discovery() {
             })
             .setup(broker.clone(), Arc::new(FixedTimer))
     };
-    let direct = setup(Some(MODEL.into()));
-    assert!(direct.selected_model.is_none());
+    let direct = setup(Some("launch-label-only".into()));
+    assert_eq!(
+        direct.selected_model,
+        broker.model_selection().selected_model
+    );
     let id = ModelId::new("office", MODEL).unwrap();
     let direct = direct.selected_model(id.clone());
     assert_eq!(direct.selected_model, Some(id));
@@ -1476,6 +1490,13 @@ struct PendingLiveBroker {
 }
 
 impl InferenceBroker for PendingLiveBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(ModelId::new("test", MODEL).unwrap()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(
@@ -1873,6 +1894,13 @@ impl MetricsBroker {
 }
 
 impl InferenceBroker for MetricsBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(ModelId::new("test", MODEL).unwrap()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelDescriptor::new(

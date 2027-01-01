@@ -19,8 +19,11 @@ fn current_model(
     selected: Option<&ModelId>,
     broker: &dyn InferenceBroker,
 ) -> Result<Option<ModelDescriptor>, Error> {
-    let empty = BTreeMap::new();
-    let mut map = resolve_roles(selected, &empty, &broker.catalog())?;
+    let selection = ModelSelection {
+        selected_model: selected.cloned(),
+        role_models: BTreeMap::new(),
+    };
+    let mut map = resolve_model_selection(&broker.catalog(), &selection)?;
     Ok(map.remove(&ModelRole::Default))
 }
 
@@ -97,7 +100,7 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
 }
 
 #[test]
-fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model() {
+fn a_broker_without_a_selection_leaves_default_unbound() {
     let broker = ModelsBroker(
         ModelCatalog::new(["z", "a"].map(|name| {
             ModelDescriptor::new(ModelId::new("test", name).unwrap(), "test", None, None)
@@ -114,10 +117,11 @@ fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model() {
     let Ok(broker) = setup.broker else {
         panic!("new receives a ready broker")
     };
-    let selected = current_model(setup.selected_model.as_ref(), broker.as_ref())
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.id().name(), "z");
+    assert!(
+        current_model(setup.selected_model.as_ref(), broker.as_ref())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -183,8 +187,12 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
         runvil_types::ModelRole::Strong,
         ModelId::new("test", "absent-strong").expect("valid"),
     );
-    let role_err =
-        resolve_roles(None, &roles, &gw_broker.catalog()).expect_err("absent role model fails");
+    let role_selection = ModelSelection {
+        selected_model: None,
+        role_models: roles,
+    };
+    let role_err = resolve_model_selection(&gw_broker.catalog(), &role_selection)
+        .expect_err("absent role model fails");
     assert_eq!(role_err.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
         role_err.message,

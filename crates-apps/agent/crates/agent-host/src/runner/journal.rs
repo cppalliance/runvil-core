@@ -153,6 +153,7 @@ pub(super) fn load_replay_preflight(
     let agent = fork.metadata().cloned().unwrap_or_default();
     let playback = !replacement
         && spec.fork_point == ForkPoint::PauseOrEnd
+        && !fork.has_unanswered_effects()
         && matches!(
             parent_info.status,
             runvil_harness_journal::RunStatus::Completed

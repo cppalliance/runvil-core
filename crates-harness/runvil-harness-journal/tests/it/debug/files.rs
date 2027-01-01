@@ -343,6 +343,17 @@ const DRAFT: &str = "---\nname: draft\ndescription: Draft\nrunvil: 0\n---\n\n## 
 const SIGNATURE: &str = "c2lnbmVk";
 
 impl InferenceBroker for Broker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: two_models()
+                .unwrap()
+                .models()
+                .first()
+                .map(|m| m.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         two_models().unwrap()

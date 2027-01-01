@@ -43,6 +43,13 @@ struct ModelBroker {
 }
 
 impl InferenceBroker for ModelBroker {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(ModelId::new("test", self.model).expect("a valid model id")),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let info = ModelDescriptor::new(
             ModelId::new("test", self.model).expect("a valid model id"),

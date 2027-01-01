@@ -21,6 +21,7 @@ use super::broker::{
     MODEL_MAX_RESPONSE_BYTES, MODEL_RECEIVE_TIMEOUT, brave_base_url_error, canonical_server,
     non_empty_env, resolve_search_rps,
 };
+use super::precedence::{RoleLayers, resolve_role_bindings};
 use super::{CredentialPolicy, SharedRuntime};
 use crate::redact::Redactor;
 
@@ -310,21 +311,27 @@ fn build_selection_and_locals(
 ) -> (ModelSelection, Vec<ModelDescriptor>) {
     let base_config = BrokerConfig::new(resolved.endpoints.clone());
     let env_model = non_empty_env("RUNVIL_MODEL");
-    let mut role_slugs: BTreeMap<ModelRole, String> = BTreeMap::new();
-    if !no_keyring {
-        for (raw_role, slug) in &resolved.role_models {
-            let trimmed = slug.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(role) = ModelRole::ALL
-                .into_iter()
-                .find(|r| r.as_str().eq_ignore_ascii_case(raw_role.trim()))
-            {
-                role_slugs.insert(role, trimmed.to_owned());
-            }
-        }
-    }
+    let stored_roles: BTreeMap<String, String> = if no_keyring {
+        BTreeMap::new()
+    } else {
+        resolved
+            .role_models
+            .iter()
+            .filter(|(raw_role, slug)| {
+                !slug.trim().is_empty()
+                    && ModelRole::ALL
+                        .into_iter()
+                        .any(|r| r.as_str().eq_ignore_ascii_case(raw_role.trim()))
+            })
+            .map(|(role, slug)| (role.clone(), slug.trim().to_owned()))
+            .collect()
+    };
+    let bindings = resolve_role_bindings(&RoleLayers {
+        host_default_model: env_model.as_deref(),
+        stored_roles: Some(&stored_roles),
+        ..RoleLayers::default()
+    })
+    .unwrap_or_default();
 
     let mut selection = ModelSelection::default();
     let mut local_descriptors = Vec::new();
@@ -352,18 +359,18 @@ fn build_selection_and_locals(
         Some(local_id)
     };
 
-    if let Some(slug) = env_model.as_deref()
-        && let Some(id) = register_slug(slug)
+    if let Some(binding) = &bindings.selected_model
+        && let Some(id) = register_slug(&binding.slug)
     {
         selection.selected_model = Some(id);
     }
 
-    for (role, slug) in &role_slugs {
-        if let Some(id) = register_slug(slug) {
-            if *role == ModelRole::Default && selection.selected_model.is_none() {
+    for (&role, binding) in &bindings.role_models {
+        if let Some(id) = register_slug(&binding.slug) {
+            if role == ModelRole::Default && selection.selected_model.is_none() {
                 selection.selected_model = Some(id.clone());
             }
-            selection.role_models.insert(*role, id);
+            selection.role_models.insert(role, id);
         }
     }
 

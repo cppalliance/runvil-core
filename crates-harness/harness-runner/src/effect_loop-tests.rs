@@ -1418,12 +1418,14 @@ async fn equal_position_switches_are_consumed_once_before_a_recorded_answer() {
         at: StopCheck::Waiting,
     };
     let controls = ["first", "live"].map(|server| {
+        let info = descriptor(server);
+        let selection = ModelSelection {
+            selected_model: Some(info.id().clone()),
+            ..Default::default()
+        };
         (
             point,
-            Control::Catalog(
-                ModelCatalog::new([descriptor(server)]).unwrap(),
-                ModelSelection::default(),
-            ),
+            Control::Catalog(ModelCatalog::new([info]).unwrap(), selection),
         )
     });
     let report = inference(resolver.setup().controls(controls.into()))

@@ -321,10 +321,12 @@ async fn daemon_has_configured_models(run_dir: Option<&std::path::Path>) -> bool
     let Ok(list) = broker.fetch_models(None, Some(false)).await else {
         return false;
     };
-    let Ok((_, selection)) = list.into_parts() else {
+    let Ok((catalog, selection)) = list.into_parts() else {
         return false;
     };
-    selection.selected_model.is_some() || !selection.role_models.is_empty()
+    !catalog.models().is_empty()
+        || selection.selected_model.is_some()
+        || !selection.role_models.is_empty()
 }
 
 fn derive_stdio_slug(directory: &std::path::Path) -> String {

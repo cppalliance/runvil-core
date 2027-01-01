@@ -171,7 +171,7 @@ fn check_provider_key(expected: &str) {
 }
 
 #[test]
-fn fresh_runs_require_a_direct_selection_only_when_live() {
+fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
     let mut options = ModelOptions {
         endpoints: runvil_host::keys::KeyStore::in_memory()
             .resolver()
@@ -193,7 +193,13 @@ fn fresh_runs_require_a_direct_selection_only_when_live() {
             None,
         )
     };
-    for raw in [None, Some("bare-model"), Some("unknown/model")] {
+    let empty = resolve(&options, None).unwrap();
+    assert!(empty.broker.catalog().models().is_empty());
+    assert!(empty.broker.model_selection().selected_model.is_none());
+    assert!(empty.broker.model_selection().role_models.is_empty());
+    assert!(empty.model_origin.is_none());
+
+    for raw in [Some("bare-model"), Some("unknown/model")] {
         let error = resolve(&options, raw).err().unwrap();
         assert_eq!(
             error.facts[&ErrorFact::Reason],
@@ -597,4 +603,142 @@ fn resolve_credentials_with_preserves_brave_intent_precedence_and_single_snapsho
         .resolve_credentials_with(&store, false, |_| None)
         .unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "brave_auth");
+}
+
+async fn spawn_echo_model_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut length = 0usize;
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = stream.read_exact(&mut body).await;
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                let model = parsed["model"].as_str().unwrap_or("unknown");
+                let streaming = parsed["stream"].as_bool().unwrap_or(false);
+                let resp = if streaming {
+                    let chunk = serde_json::json!({
+                        "id": "chatcmpl-1",
+                        "object": "chat.completion.chunk",
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": format!("reply:{model}")},
+                            "finish_reason": "stop"
+                        }]
+                    })
+                    .to_string();
+                    let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                } else {
+                    let reply = serde_json::json!({
+                        "id": "chatcmpl-1",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": format!("reply:{model}")},
+                            "finish_reason": "stop"
+                        }]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, server)
+}
+
+#[tokio::test]
+async fn direct_run_exposes_100_catalog_models_with_default_only_or_zero_roles() {
+    let (addr, server) = spawn_echo_model_server().await;
+
+    let resolved = runvil_host::keys::KeyStore::in_memory()
+        .resolver()
+        .environment_only()
+        .with_environment(|key| match key {
+            "UNSLOTH_BASE_URL" => Some(format!("http://{addr}/v1")),
+            _ => None,
+        })
+        .resolve()
+        .unwrap();
+    let catalog_slugs: Vec<String> = (0..100).map(|i| format!("unsloth/model-{i:03}")).collect();
+
+    let dir = TempDir::new().unwrap();
+    let explicit_prompt = dir.path().join("explicit.md");
+    std::fs::write(
+        &explicit_prompt,
+        "---\nname: explicit\ndescription: Pick from 100\nrunvil: 0\n---\n\n## Run\n\n```lua\nlocal all = models.available()\nassert(#all == 100, 'expected 100, got ' .. #all)\nreturn models.infer(all[100], 'ping')\n```\n",
+    )
+    .unwrap();
+    let implicit_prompt = dir.path().join("implicit.md");
+    std::fs::write(
+        &implicit_prompt,
+        "---\nname: implicit\ndescription: Implicit default\nrunvil: 0\n---\n\n## Run\n\n```lua\nlocal all = models.available()\nassert(#all == 100)\nreturn models.infer('ping')\n```\n",
+    )
+    .unwrap();
+
+    // 1. 100 catalog models with only `default` bound.
+    let mut default_req = RunRequest::file(&implicit_prompt);
+    default_req.plugins.no_default = true;
+    default_req.model.endpoints = resolved.endpoints.clone();
+    default_req.model.model = Some("unsloth/model-000".into());
+    default_req.model.catalog_models = catalog_slugs.clone();
+    let RunOutcome::Completed { output, .. } = execute(default_req).await.unwrap() else {
+        panic!("expected completion with default + 100 catalog models");
+    };
+    assert_eq!(output.as_deref(), Some("reply:model-000"));
+
+    // 2. 100 catalog models with ZERO roles bound: explicit handle works.
+    let mut zero_explicit = RunRequest::file(&explicit_prompt);
+    zero_explicit.plugins.no_default = true;
+    zero_explicit.model.endpoints = resolved.endpoints.clone();
+    zero_explicit.model.catalog_models = catalog_slugs.clone();
+    let RunOutcome::Completed { output, .. } = execute(zero_explicit).await.unwrap() else {
+        panic!("expected completion with zero roles and explicit catalog handle");
+    };
+    assert_eq!(output.as_deref(), Some("reply:model-099"));
+
+    // 3. 100 catalog models with ZERO roles bound: implicit `models.infer` fails cleanly at call site.
+    let mut zero_implicit = RunRequest::file(&implicit_prompt);
+    zero_implicit.plugins.no_default = true;
+    zero_implicit.model.endpoints = resolved.endpoints;
+    zero_implicit.model.catalog_models = catalog_slugs;
+    let err = execute(zero_implicit).await.unwrap_err();
+    assert!(
+        matches!(err.kind(), HostError::Runtime { error, .. } if error.code == ErrorCode::ModelRequired),
+        "{err:?}"
+    );
+
+    server.abort();
 }

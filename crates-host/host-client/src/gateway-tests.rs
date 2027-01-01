@@ -1369,3 +1369,35 @@ async fn openai_responses_turn_2_upstream_request_is_byte_identical_between_dire
         "https://example.test/version"
     );
 }
+
+#[tokio::test]
+async fn gateway_broker_preserves_100_model_catalog_with_zero_or_default_selection() {
+    let descriptors: Vec<ModelDescriptor> = (0..100)
+        .map(|i| sample_descriptor("local", &format!("model-{i:03}"), "openai"))
+        .collect();
+    let catalog = ModelCatalog::new(descriptors).expect("100 unique descriptors");
+    let first_id = catalog.models()[0].id().clone();
+
+    for selection in [
+        ModelSelection::default(),
+        ModelSelection {
+            selected_model: Some(first_id.clone()),
+            role_models: BTreeMap::from([(ModelRole::Default, first_id.clone())]),
+        },
+    ] {
+        let payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
+        let app = Router::new().route(
+            ROUTE_MODELS,
+            get(move || {
+                let payload = payload.clone();
+                async move { axum::Json(payload) }
+            }),
+        );
+        let url = spawn_mock(app).await;
+        let broker = GatewayBroker::connect(GatewayConfig::from_url(&url).expect("url"))
+            .await
+            .expect("connect");
+        assert_eq!(broker.catalog().models().len(), 100);
+        assert_eq!(broker.model_selection(), selection);
+    }
+}

@@ -131,11 +131,13 @@ impl Application {
     }
 
     fn defaults(&self) -> BTreeMap<String, String> {
-        let mut roles = self.model.stored_role_models.clone();
-        if let Some(default) = &self.model.model {
-            roles.insert("default".into(), default.clone());
-        }
-        roles
+        super::precedence::resolve_role_bindings(&super::precedence::RoleLayers {
+            host_default_model: self.model.model.as_deref(),
+            stored_roles: Some(&self.model.stored_role_models),
+            ..super::precedence::RoleLayers::default()
+        })
+        .map(super::precedence::ResolvedRoleBindings::into_string_map)
+        .unwrap_or_default()
     }
 }
 
@@ -212,7 +214,9 @@ fn configured_servers(
         Some(dir) => runvil_host::keys::KeyStore::open_vault_only(dir.clone()),
         None => runvil_host::keys::KeyStore::open_default(),
     };
-    let resolved = store.resolve_mcp_servers()?;
+    let resolved = store
+        .resolve_mcp_servers()
+        .map_err(|err| with_fact(err, ErrorFact::Reason, "credential_store"))?;
     let mut resolved_servers = serde_json::Map::new();
     let mut secrets = Vec::new();
     for entry in resolved {
@@ -411,6 +415,8 @@ impl SharedRuntime {
             let mut snapshot = app.model.clone();
             snapshot.offline = false;
             snapshot.role_models = options.role_models;
+            snapshot.workspace_roles = options.workspace_roles;
+            snapshot.catalog_models = options.catalog_models;
             snapshot.model = options.model;
             if snapshot.model.is_some() || app.model.model.is_some() {
                 snapshot.stored_role_models.remove("default");
@@ -466,15 +472,20 @@ impl SharedRuntime {
     }
 
     pub(super) fn default_model(&self, request: &ModelOptions) -> Option<String> {
-        request.model.clone().or_else(|| {
-            if request.role_models.contains_key("default") {
-                None
-            } else if let Some(app) = &self.application {
-                app.model.model.clone()
-            } else {
-                broker::non_empty_env("RUNVIL_MODEL")
-            }
+        let host_default = if let Some(app) = &self.application {
+            app.model.model.clone()
+        } else {
+            broker::non_empty_env("RUNVIL_MODEL")
+        };
+        let resolved = super::precedence::resolve_role_bindings(&super::precedence::RoleLayers {
+            request_model: request.model.as_deref(),
+            request_roles: Some(&request.role_models),
+            workspace_roles: Some(&request.workspace_roles),
+            host_default_model: host_default.as_deref(),
+            ..super::precedence::RoleLayers::default()
         })
+        .ok()?;
+        resolved.selected_model.map(|binding| binding.slug)
     }
 
     /// Resolve credentials and install trusted Plugins once, before serving jobs.
@@ -1009,8 +1020,13 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
         .with_prompts(finder.clone())
         .with_resources(resources)
         .build_selected(&plugins)?;
-    let mut models = app.defaults();
-    models.extend(config.models.clone());
+    let models = super::precedence::resolve_role_bindings(&super::precedence::RoleLayers {
+        workspace_roles: Some(&config.models),
+        host_default_model: app.model.model.as_deref(),
+        stored_roles: Some(&app.model.stored_role_models),
+        ..super::precedence::RoleLayers::default()
+    })?
+    .into_string_map();
     let info = WorkspaceInfo {
         directory: dir.to_owned(),
         config: toml.map(|_| "runvil.toml".into()),
@@ -1091,15 +1107,7 @@ pub(super) async fn resolve(
                 warnings: vec![],
             });
         }
-        for (role, target) in &ws.0.roles {
-            if role != "default" || request.model.model.is_none() {
-                request
-                    .model
-                    .role_models
-                    .entry(role.clone())
-                    .or_insert_with(|| target.clone());
-            }
-        }
+        request.model.workspace_roles.clone_from(&ws.0.roles);
     }
     Ok(())
 }

@@ -74,7 +74,7 @@ If `fast` used A yesterday and uses B today, replay returns A's saved replies. U
 
 Run `runvil models --provider gemini` for live IDs. Bind `--model gemini/gemini-2.5-flash` directly or repeat `--role <ROLE=MODEL>`. Roles can mix providers and share pacing per host and key. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model.
 
-For a fresh live run, supply `--model`, set `RUNVIL_MODEL`, or bind at least one role on the command line or in the credential store. An explicit `--role default=...` takes precedence over `--model`. A key alone leaves the model unspecified and returns `provider.config` (exit 3). Use `--offline` for model-free prompts. `runvil` resolves model routing upfront before any section executes on a fresh run, even when the prompt declares `models:` or the taken path skips model calls, so pass `--offline` whenever a run should not call a model.
+For a fresh live run, supply `--model`, set `RUNVIL_MODEL`, or bind roles on the command line, in `runvil.toml`, or in the credential store. An explicit `--role default=...` takes precedence over `--model`, and `--model` takes precedence over workspace and Host defaults. Prompts that never call a model (or that pick handles from `models.available()`) can start with zero roles bound; an implicit model call with no selection fails at that call with `model_required` (exit 1). Pass `--offline` whenever a run must block all model calls, web search, and outbound MCP servers.
 
 For an OpenAI-compatible server, register the API root with `runvil auth add-endpoint local --url http://127.0.0.1:8080/v1 --dialect openai` and select `--model local/my-model`. Native Anthropic and Gemini endpoints use their own dialects.
 

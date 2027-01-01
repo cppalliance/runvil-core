@@ -1754,6 +1754,13 @@ fn parse_direct_models_body(
 }
 
 impl InferenceBroker for Model {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: Some(self.model_id().clone()),
+            role_models: std::collections::BTreeMap::new(),
+        }
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "catalog construction rejects only duplicate model IDs"

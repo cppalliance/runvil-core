@@ -30,6 +30,8 @@ impl SharedRuntime {
         let shared = !options.offline
             && options.model.is_none()
             && options.role_models.is_empty()
+            && options.workspace_roles.is_empty()
+            && options.catalog_models.is_empty()
             && !self
                 .credentials
                 .as_ref()

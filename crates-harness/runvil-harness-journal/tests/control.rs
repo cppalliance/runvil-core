@@ -56,6 +56,13 @@ impl RecordObserver for Gate {
 }
 
 impl InferenceBroker for Gate {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: self.catalog.models().first().map(|m| m.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
 

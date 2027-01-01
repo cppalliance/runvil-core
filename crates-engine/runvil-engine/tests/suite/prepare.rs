@@ -47,11 +47,25 @@ fn two_runs_writing_the_same_real_file_through_one_handle_both_write_and_the_lat
 }
 
 #[test]
-fn first_entry_fills_the_missing_default() -> TestResult {
+fn missing_default_stays_unbound_while_explicit_roles_resolve() -> TestResult {
     let strong = model("strong-model", 200_000, ThinkingSupport::Switchable)?;
-    let scenario = Scenario::default().roles([(ModelRole::Strong, strong)]);
-    let source = prompt("", &[("Only", "return models.current().model_id")]);
-    assert_eq!(scenario.run(&source)?.text()?, "strong-model");
+    let explicit = prompt("", &[("Only", "return models.get('strong').model_id")]);
+    assert_eq!(
+        Scenario::default()
+            .roles([(ModelRole::Strong, strong.clone())])
+            .run(&explicit)?
+            .text()?,
+        "strong-model"
+    );
+    let implicit = prompt("", &[("Only", "return models.current().model_id")]);
+    assert_eq!(
+        Scenario::default()
+            .roles([(ModelRole::Strong, strong)])
+            .run(&implicit)?
+            .error()?
+            .code,
+        runvil_types::ErrorCode::ModelRequired
+    );
     Ok(())
 }
 

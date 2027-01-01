@@ -1,8 +1,113 @@
 //! List configured models and ask one for a reply.
 
-use runvil_types::{BoxFuture, Error, ModelCatalog, ModelSelection, StreamEventSink};
+use std::collections::BTreeMap;
+
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    ModelSelection, StreamEventSink,
+};
 
 use crate::{InferenceRequest, InferenceResponse};
+
+/// Looks up `id` in `catalog` and reports a structured `RequirementsUnmet`
+/// error when absent.
+///
+/// # Errors
+/// Returns [`Error`] with [`ErrorCode::RequirementsUnmet`],
+/// [`ErrorFact::Name`] set to `<server>/<name>`, and [`ErrorFact::Reason`] set
+/// to `"model_absent"` when `id` is not present in `catalog`.
+///
+/// # Examples
+/// ```text
+/// let id = ModelId::new("local", "alpha")?;
+/// let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "Alpha", None, None)])?;
+/// let info = lookup_catalog_model(&catalog, &id, Some(ModelRole::Default))?;
+/// assert_eq!(info.id(), &id);
+/// ```
+pub fn lookup_catalog_model<'a>(
+    catalog: &'a ModelCatalog,
+    id: &ModelId,
+    role: Option<ModelRole>,
+) -> Result<&'a ModelDescriptor, Error> {
+    catalog.get(id).ok_or_else(|| {
+        let label = format!("{}/{}", id.server(), id.name());
+        let code = ErrorCode::RequirementsUnmet;
+        let msg = match role {
+            Some(r) => format!(
+                "the model `{label}` requested for role `{}` is absent from the fetched catalog",
+                r.as_str()
+            ),
+            None => format!("the selected model `{label}` is absent from the fetched catalog"),
+        };
+        let mut error = Error::new(code, msg, code.prose());
+        error.facts.insert(ErrorFact::Name, label.into());
+        error.facts.insert(ErrorFact::Reason, "model_absent".into());
+        error
+    })
+}
+
+/// Resolves every bound role in `selection` against `catalog`.
+///
+/// Copies each explicit binding from `selection.role_models`, then binds
+/// [`ModelRole::Default`] from `selection.selected_model` when `Default` is
+/// absent. Leaves [`ModelRole::Default`] unbound when neither is set; never
+/// falls back to the first catalog entry.
+///
+/// # Errors
+/// Returns [`Error`] with [`ErrorCode::RequirementsUnmet`] if any bound role
+/// or `selected_model` names a [`ModelId`] absent from `catalog`.
+///
+/// # Examples
+/// ```text
+/// let id = ModelId::new("local", "alpha")?;
+/// let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "Alpha", None, None)])?;
+/// let selection = ModelSelection {
+///     selected_model: Some(id.clone()),
+///     ..ModelSelection::default()
+/// };
+/// let resolved = resolve_model_selection(&catalog, &selection)?;
+/// assert_eq!(resolved[&ModelRole::Default].id(), &id);
+/// assert!(resolve_model_selection(&catalog, &ModelSelection::default())?.is_empty());
+/// ```
+pub fn resolve_model_selection(
+    catalog: &ModelCatalog,
+    selection: &ModelSelection,
+) -> Result<BTreeMap<ModelRole, ModelDescriptor>, Error> {
+    let mut resolved = BTreeMap::new();
+    for (&role, id) in &selection.role_models {
+        resolved.insert(role, lookup_catalog_model(catalog, id, Some(role))?.clone());
+    }
+    if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default)
+        && let Some(id) = selection.selected_model.as_ref()
+    {
+        slot.insert(lookup_catalog_model(catalog, id, None)?.clone());
+    }
+    Ok(resolved)
+}
+
+/// Returns the [`ModelId`] assigned to `role`, falling back to
+/// [`ModelRole::Default`] and then `selection.selected_model`.
+///
+/// Returns `None` when none of those bindings is present.
+///
+/// # Examples
+/// ```text
+/// let id = ModelId::new("local", "alpha")?;
+/// let selection = ModelSelection {
+///     selected_model: Some(id.clone()),
+///     ..ModelSelection::default()
+/// };
+/// assert_eq!(resolve_role_id(&selection, ModelRole::Fast), Some(&id));
+/// assert_eq!(resolve_role_id(&ModelSelection::default(), ModelRole::Default), None);
+/// ```
+#[must_use]
+pub fn resolve_role_id(selection: &ModelSelection, role: ModelRole) -> Option<&ModelId> {
+    selection
+        .role_models
+        .get(&role)
+        .or_else(|| selection.role_models.get(&ModelRole::Default))
+        .or(selection.selected_model.as_ref())
+}
 
 /// The interface the Harness or a standalone caller uses to list models and
 /// request one reply at a time.
@@ -113,5 +218,79 @@ mod tests {
     #[test]
     fn the_offline_broker_says_it_does_not_stream() {
         assert!(!OfflineBroker.supports_streaming());
+    }
+
+    #[test]
+    fn selection_resolution_leaves_unbound_catalog_entries_unselected() {
+        let first = ModelId::new("test", "first").expect("valid first id");
+        let second = ModelId::new("test", "second").expect("valid second id");
+        let catalog = ModelCatalog::new([
+            ModelDescriptor::new(first.clone(), "First", None, None),
+            ModelDescriptor::new(second.clone(), "Second", None, None),
+        ])
+        .expect("distinct model ids");
+
+        let empty = ModelSelection::default();
+        assert!(
+            resolve_model_selection(&catalog, &empty)
+                .expect("empty selection succeeds")
+                .is_empty()
+        );
+        assert_eq!(resolve_role_id(&empty, ModelRole::Default), None);
+        assert_eq!(resolve_role_id(&empty, ModelRole::Fast), None);
+
+        let selected_only = ModelSelection {
+            selected_model: Some(second.clone()),
+            role_models: BTreeMap::new(),
+        };
+        let resolved =
+            resolve_model_selection(&catalog, &selected_only).expect("selected model resolves");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[&ModelRole::Default].id(), &second);
+        assert_eq!(
+            resolve_role_id(&selected_only, ModelRole::Fast),
+            Some(&second)
+        );
+
+        let with_default = ModelSelection {
+            selected_model: Some(second.clone()),
+            role_models: BTreeMap::from([
+                (ModelRole::Default, first.clone()),
+                (ModelRole::Fast, second.clone()),
+            ]),
+        };
+        let resolved =
+            resolve_model_selection(&catalog, &with_default).expect("default role overrides");
+        assert_eq!(resolved[&ModelRole::Default].id(), &first);
+        assert_eq!(resolved[&ModelRole::Fast].id(), &second);
+        assert_eq!(
+            resolve_role_id(&with_default, ModelRole::Default),
+            Some(&first)
+        );
+        assert_eq!(
+            resolve_role_id(&with_default, ModelRole::Strong),
+            Some(&first)
+        );
+        assert_eq!(
+            resolve_role_id(&with_default, ModelRole::Fast),
+            Some(&second)
+        );
+
+        let missing = ModelId::new("test", "missing").expect("valid missing id");
+        let bad = ModelSelection {
+            selected_model: None,
+            role_models: BTreeMap::from([(ModelRole::Strong, missing)]),
+        };
+        let err = resolve_model_selection(&catalog, &bad).expect_err("absent role fails");
+        assert_eq!(err.code, ErrorCode::RequirementsUnmet);
+        assert_eq!(
+            err.facts.get(&ErrorFact::Name),
+            Some(&serde_json::json!("test/missing"))
+        );
+        assert_eq!(
+            err.facts.get(&ErrorFact::Reason),
+            Some(&serde_json::json!("model_absent"))
+        );
+        assert!(err.message.contains("strong"));
     }
 }

@@ -13,6 +13,13 @@ struct SmallBroker {
 }
 
 impl InferenceBroker for SmallBroker {
+    fn model_selection(&self) -> ModelSelection {
+        ModelSelection {
+            selected_model: Some(id(FLASH)),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let model = ModelDescriptor::new(
             id(FLASH),
@@ -245,6 +252,13 @@ async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_
 struct SingleCatalog(ModelDescriptor);
 
 impl InferenceBroker for SingleCatalog {
+    fn model_selection(&self) -> ModelSelection {
+        ModelSelection {
+            selected_model: Some(self.0.id().clone()),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         ModelCatalog::new([self.0.clone()]).unwrap()
     }
@@ -450,6 +464,13 @@ struct ReplacementBroker {
 }
 
 impl InferenceBroker for ReplacementBroker {
+    fn model_selection(&self) -> ModelSelection {
+        ModelSelection {
+            selected_model: Some(id(PRO)),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         let model =
             ModelDescriptor::new(id(PRO), "replacement", None, None).with_provider("provider-b");
@@ -992,7 +1013,7 @@ async fn unanswered_standalone_infer_skips_loop_context_precheck_on_replay() {
 }
 
 #[tokio::test]
-async fn clearing_inherited_selected_model_falls_back_to_first_catalog_entry() {
+async fn clearing_inherited_selected_model_leaves_default_unbound() {
     let source = "---\nname: roles\ndescription: Default fallback\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
         return models.infer('hello')\n```\n";
@@ -1006,15 +1027,21 @@ async fn clearing_inherited_selected_model_falls_back_to_first_catalog_entry() {
     );
     ordinary.selected_model = None;
     let ordinary_report = program("roles.md", source, ordinary).run().await.unwrap();
-    assert_eq!(ordinary_report.result.unwrap(), FLASH);
+    assert_eq!(
+        ordinary_report.result.unwrap_err().code,
+        ErrorCode::ModelRequired
+    );
 
     let mut recorded = journal
         .start(launch())
         .setup(broker.clone(), Arc::new(FixedTimer));
     recorded.selected_model = None;
     let recorded_report = program("roles.md", source, recorded).run().await.unwrap();
-    assert_eq!(recorded_report.result.unwrap(), FLASH);
-    assert_eq!(*broker.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
+    assert_eq!(
+        recorded_report.result.unwrap_err().code,
+        ErrorCode::ModelRequired
+    );
+    assert!(broker.calls.lock().unwrap().is_empty());
 
     let replay_broker = SharedBroker::new(PRO, FLASH);
     let fork = journal
@@ -1028,7 +1055,7 @@ async fn clearing_inherited_selected_model_falls_back_to_first_catalog_entry() {
     .run()
     .await
     .unwrap();
-    assert_eq!(replayed.result.unwrap(), FLASH);
+    assert_eq!(replayed.result.unwrap_err().code, ErrorCode::ModelRequired);
     assert!(replay_broker.calls.lock().unwrap().is_empty());
 }
 

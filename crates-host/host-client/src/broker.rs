@@ -84,6 +84,7 @@ impl From<Model> for ModelChoice {
 #[derive(Clone, Default)]
 pub struct BrokerConfig {
     endpoints: Vec<Endpoint>,
+    catalog: Vec<ModelChoice>,
     model: Option<ModelChoice>,
     roles: BTreeMap<ModelRole, ModelChoice>,
     limits: Option<(Duration, NonZeroU64)>,
@@ -95,6 +96,7 @@ impl fmt::Debug for BrokerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BrokerConfig")
             .field("endpoints", &self.endpoints.len())
+            .field("catalog", &self.catalog.len())
             .field("has_selection", &self.model.is_some())
             .field("roles", &self.roles.keys())
             .field("limits", &self.limits)
@@ -105,18 +107,58 @@ impl fmt::Debug for BrokerConfig {
 }
 
 impl BrokerConfig {
-    /// Start from resolved endpoints. Select at least one model or role
-    /// before calling [`Self::build`] or [`Broker::new`]. Unused endpoints are
-    /// ignored.
+    /// Starts from resolved endpoints. Unused endpoints are ignored.
+    ///
+    /// A configuration may register catalog deployments with
+    /// [`Self::with_catalog_model`] or [`Self::with_catalog_models`], bind
+    /// roles with [`Self::with_model`] and [`Self::with_role`], or leave both
+    /// empty for model-free runs.
     #[must_use]
     pub fn new(endpoints: Vec<Endpoint>) -> Self {
         Self::default().with_endpoints(endpoints)
     }
 
-    /// Supply or replace the endpoint list used to resolve string selectors.
+    /// Supplies or replaces the endpoint list used to resolve string selectors.
     #[must_use]
     pub fn with_endpoints(mut self, endpoints: Vec<Endpoint>) -> Self {
         self.endpoints = endpoints;
+        self
+    }
+
+    /// Registers one deployment into the broker's [`ModelCatalog`] without
+    /// binding any role or default selection.
+    ///
+    /// # Examples
+    /// ```text
+    /// let config = BrokerConfig::default().with_catalog_model("openai/gpt-5.4-mini");
+    /// let (selection, catalog) = config.local_models()?;
+    /// assert!(selection.selected_model.is_none());
+    /// assert_eq!(catalog.models().len(), 1);
+    /// ```
+    #[must_use]
+    pub fn with_catalog_model(mut self, choice: impl Into<ModelChoice>) -> Self {
+        self.catalog.push(choice.into());
+        self
+    }
+
+    /// Registers multiple deployments into the broker's [`ModelCatalog`]
+    /// without binding any role or default selection.
+    ///
+    /// # Examples
+    /// ```text
+    /// let config = BrokerConfig::default()
+    ///     .with_catalog_models(["openai/gpt-5.4-mini", "anthropic/claude-sonnet-4-6"]);
+    /// let (selection, catalog) = config.local_models()?;
+    /// assert!(selection.role_models.is_empty());
+    /// assert_eq!(catalog.models().len(), 2);
+    /// ```
+    #[must_use]
+    pub fn with_catalog_models<I, C>(mut self, choices: I) -> Self
+    where
+        I: IntoIterator<Item = C>,
+        C: Into<ModelChoice>,
+    {
+        self.catalog.extend(choices.into_iter().map(Into::into));
         self
     }
 
@@ -180,7 +222,7 @@ impl BrokerConfig {
         Broker::new(self)
     }
 
-    /// Return the configured choices and their effective descriptors without
+    /// Returns the configured choices and their effective descriptors without
     /// looking up credentials, building clients or contacting a provider.
     /// Explicit endpoints take precedence. For a missing endpoint, a selector
     /// may name a built-in provider from [`crate::ALL_PROVIDERS`] or its
@@ -188,8 +230,8 @@ impl BrokerConfig {
     /// endpoints and credentials for remote routes.
     ///
     /// # Errors
-    /// Rejects empty selections, unknown or ambiguous routes, malformed
-    /// selectors and conflicting deployment settings as in [`Self::build`].
+    /// Rejects unknown or ambiguous routes, malformed selectors and
+    /// conflicting deployment settings as in [`Self::build`].
     pub fn local_models(&self) -> Result<(ModelSelection, ModelCatalog), Error> {
         let resolved = Resolved::new(self, Resolution::Local)?;
         let catalog = resolved.catalog()?;
@@ -379,14 +421,15 @@ impl Broker {
         BrokerConfig::default()
     }
 
-    /// Validate all requested models and roles, then acquire shared HTTP and
-    /// pacing resources. The default role takes precedence over the selected
-    /// model, followed by the first catalog entry.
+    /// Validates all requested catalog deployments, models and roles, then
+    /// acquires shared HTTP and pacing resources. The default role takes
+    /// precedence over the selected model; when neither is set, `default`
+    /// stays unbound.
     ///
     /// # Errors
-    /// Returns a setup error on an empty selection, invalid endpoint, missing
-    /// remote key, incompatible template settings or two deployments that
-    /// would have the same model ID.
+    /// Returns a setup error on an invalid endpoint, missing remote key,
+    /// incompatible template settings or two deployments that would have the
+    /// same model ID.
     pub fn new(config: BrokerConfig) -> Result<Self, Error> {
         config.into_live()?.connect(&BrokerPool::default())
     }
@@ -528,11 +571,8 @@ impl Resolved {
             .iter()
             .map(|(&role, choice)| Ok((role, register(choice)?)))
             .collect::<Result<_, Error>>()?;
-        if targets.is_empty() {
-            return Err(Error::setup(
-                "provider_config",
-                "select a model or bind a role",
-            ));
+        for choice in &config.catalog {
+            let _ = register(choice)?;
         }
 
         Ok(Self {

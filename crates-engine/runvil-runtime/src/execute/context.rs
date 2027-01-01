@@ -726,9 +726,6 @@ impl Requirements {
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
         let default = params.models.get(&ModelRole::Default);
-        if default.is_none() {
-            return set;
-        }
         for role in ModelRole::ALL {
             let declared = prompt.frontmatter().role_requirements(role);
             let minimum = declared.and_then(RoleRequirements::min_context);

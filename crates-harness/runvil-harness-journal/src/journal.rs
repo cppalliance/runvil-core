@@ -114,6 +114,29 @@ impl PreparedFork {
         ))
     }
 
+    /// Returns whether the selected prefix contains an issued effect without a
+    /// matching recorded answer (for example, after an interrupted run was
+    /// abandoned mid-inference).
+    #[must_use]
+    pub fn has_unanswered_effects(&self) -> bool {
+        let mut open = std::collections::HashSet::new();
+        for stored in &self.selection.records {
+            let Some(id) = stored.record.effect_id else {
+                continue;
+            };
+            match stored.record.kind {
+                runvil_harness::harness::RecordKind::Effect => {
+                    open.insert(id);
+                }
+                runvil_harness::harness::RecordKind::Answer => {
+                    open.remove(&id);
+                }
+                runvil_harness::harness::RecordKind::Event => {}
+            }
+        }
+        !open.is_empty()
+    }
+
     /// Use this selection with the parent's launch or an edited launch.
     #[must_use]
     pub fn session(self, launch: Option<Launch>) -> Session {

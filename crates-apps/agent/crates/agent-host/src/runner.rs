@@ -8,6 +8,7 @@ mod live;
 mod metadata;
 mod output;
 mod plugin_sets;
+mod precedence;
 mod rag;
 mod worker;
 mod workspace;

@@ -9,15 +9,15 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use host_plugins::HostResources;
-use runvil_context::InferenceBroker;
+use runvil_context::{InferenceBroker, resolve_model_selection};
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelCatalog, ModelDescriptor, ModelId,
-    ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelCatalog, ModelId, ModelRole,
+    ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
 };
 use serde_json::Value;
 
@@ -99,7 +99,7 @@ pub struct RunSetup {
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
     /// The default when [`Self::role_models`] omits [`ModelRole::Default`].
-    /// If both are unset, the Harness uses the first catalog entry.
+    /// When both are unset, `default` stays unbound.
     pub selected_model: Option<ModelId>,
     role_models: BTreeMap<ModelRole, ModelId>,
     /// The run's arguments: the text of one JSON object, which the run's
@@ -137,8 +137,8 @@ impl RunSetup {
     /// A setup over `recorder`, `broker`, and `timer`. Takes `selected_model`
     /// and `role_models` once from [`InferenceBroker::model_selection`],
     /// without listing models. The Host can replace either field for this
-    /// run. The default role takes precedence over the selected model, then
-    /// the first catalog entry.
+    /// run. The default role takes precedence over the selected model; when
+    /// both are unset, `default` stays unbound.
     ///
     /// The remaining fields start at their defaults: an empty memory
     /// filesystem, `{}` as the arguments, `RunLimits::default()`, at most
@@ -633,11 +633,7 @@ impl Harness {
             } else {
                 let (catalog, selection) = match live.snapshot() {
                     Some((catalog, selection)) => {
-                        if let Err(error) = resolve_roles(
-                            selection.selected_model.as_ref(),
-                            &selection.role_models,
-                            &catalog,
-                        ) {
+                        if let Err(error) = resolve_model_selection(&catalog, &selection) {
                             return finish(error);
                         }
                         (catalog, selection)
@@ -688,51 +684,6 @@ impl Drop for EndOnDrop {
     fn drop(&mut self) {
         self.0.end();
     }
-}
-
-pub(crate) fn lookup_catalog_model<'a>(
-    catalog: &'a ModelCatalog,
-    id: &ModelId,
-    role: Option<ModelRole>,
-) -> Result<&'a ModelDescriptor, Error> {
-    catalog.get(id).ok_or_else(|| {
-        let label = format!("{}/{}", id.server(), id.name());
-        let code = ErrorCode::RequirementsUnmet;
-        let msg = match role {
-            Some(r) => format!(
-                "the model `{label}` requested for role `{}` is absent from the fetched catalog",
-                r.as_str()
-            ),
-            None => format!("the selected model `{label}` is absent from the fetched catalog"),
-        };
-        let mut error = Error::new(code, msg, code.prose());
-        error.facts.insert(ErrorFact::Name, label.into());
-        error.facts.insert(ErrorFact::Reason, "model_absent".into());
-        error
-    })
-}
-
-pub(crate) fn resolve_roles(
-    selected: Option<&ModelId>,
-    role_models: &BTreeMap<ModelRole, ModelId>,
-    catalog: &ModelCatalog,
-) -> Result<BTreeMap<ModelRole, ModelDescriptor>, Error> {
-    let mut resolved = BTreeMap::new();
-    for (&role, id) in role_models {
-        resolved.insert(role, lookup_catalog_model(catalog, id, Some(role))?.clone());
-    }
-
-    if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default) {
-        let default_info = match selected {
-            Some(sel) => Some(lookup_catalog_model(catalog, sel, None)?),
-            None => catalog.models().first(),
-        };
-        if let Some(info) = default_info {
-            slot.insert(info.clone());
-        }
-    }
-
-    Ok(resolved)
 }
 
 /// Makes the run's Packs from the Host's set and snapshots them once each

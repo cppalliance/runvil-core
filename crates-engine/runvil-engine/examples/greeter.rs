@@ -97,10 +97,13 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
         NonZeroU32::new(8_192).ok_or("a context window is never zero")?,
         ThinkingSupport::Never,
     );
-    let ctx = ctx.with_tools(catalog).with_models(
-        runvil_types::ModelCatalog::new([model])?,
-        runvil_types::ModelSelection::default(),
-    );
+    let selection = runvil_types::ModelSelection {
+        selected_model: Some(model.id().clone()),
+        ..Default::default()
+    };
+    let ctx = ctx
+        .with_tools(catalog)
+        .with_models(runvil_types::ModelCatalog::new([model])?, selection);
 
     // 4. Give the params a cancel flag, keep a clone for anything that may
     //    need to stop the run, and create the run.

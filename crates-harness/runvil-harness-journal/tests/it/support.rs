@@ -605,6 +605,16 @@ impl Script {
 }
 
 impl InferenceBroker for Script {
+    fn model_selection(&self) -> runvil_types::ModelSelection {
+        runvil_types::ModelSelection {
+            selected_model: self
+                .catalog
+                .as_ref()
+                .and_then(|c| c.models().first().map(|m| m.id().clone())),
+            ..Default::default()
+        }
+    }
+
     fn catalog(&self) -> ModelCatalog {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         self.catalog.clone().unwrap_or_default()
