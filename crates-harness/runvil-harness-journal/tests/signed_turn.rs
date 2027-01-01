@@ -18,7 +18,7 @@ use runvil_host::client::{Dialect, Model};
 use runvil_types::{Error, SecretString, StreamDelta};
 use serde_json::{Value, json};
 
-const MODEL: &str = "claude-sonnet-4-5";
+const MODEL: &str = "claude-haiku-4-5-20251001";
 const PROMPT: &str = "version.md";
 const SOURCE: &str = r"---
 name: version
