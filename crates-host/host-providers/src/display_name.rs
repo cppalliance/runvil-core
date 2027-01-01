@@ -62,7 +62,7 @@ fn ends_with_word(text: &str, word: &str) -> bool {
 }
 
 fn format_tokens_badge(tokens: NonZeroU32) -> String {
-    let n = tokens.get();
+    let n = u64::from(tokens.get());
     if n >= 1_000_000 {
         if n.is_multiple_of(1_048_576) {
             return format!("{}M", n / 1_048_576);
@@ -73,7 +73,11 @@ fn format_tokens_badge(tokens: NonZeroU32) -> String {
         if n.is_multiple_of(1_024) && (n / 1_024).is_power_of_two() {
             return format!("{}K", n / 1_024);
         }
-        return format!("{}K", (n + 500) / 1_000);
+        let k = (n + 500) / 1_000;
+        if k >= 1_000 {
+            return format!("{}M", k / 1_000);
+        }
+        return format!("{k}K");
     }
     n.to_string()
 }
@@ -408,5 +412,11 @@ mod tests {
 
         let small = desc("vllm", "small-32k", Some(32_768), Some("Small 32K"));
         assert_eq!(format_model_label(&small, None), "Small 32K");
+
+        let near_million = desc("vllm", "near-1m", Some(999_999), Some("Near"));
+        assert_eq!(format_model_label(&near_million, None), "Near 1M");
+
+        let huge = desc("vllm", "huge", Some(u32::MAX), Some("Huge"));
+        assert_eq!(format_model_label(&huge, None), "Huge 4295M");
     }
 }

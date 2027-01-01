@@ -457,10 +457,10 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
                         "display_name": "GPT Zero",
                         "kind": "chat",
                         "context_window": 0,
-                        "input": { "text": true, "image": true, "pdf": false },
-                        "output": { "text": true, "image": false },
+                        "input": { "text": true, "image": true, "pdf": false, "future_in": true },
+                        "output": { "text": true, "image": false, "future_out": true },
                         "tool_calling": true,
-                        "deprecation": { "status": "deprecated", "date": "2026-12-01", "replacement": "gpt-one" },
+                        "deprecation": { "status": "deprecated", "date": "2026-12-01", "replacement": "gpt-one", "future_dep": "ok" },
                         "future_model_field": 42,
                         "controls": { "tools": "unknown" }
                     },
@@ -470,6 +470,11 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
                         "kind": "embedding",
                         "context_window": 8192,
                         "output": { "embedding": true }
+                    },
+                    {
+                        "id": "future-kind-model",
+                        "kind": "rerank",
+                        "context_window": 4096
                     }
                 ]
             }
@@ -477,6 +482,7 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
     }"#;
     let sheet = ModelSheet::parse(additive).expect("additive v3 sheet parses");
     assert!(sheet.has_model("openai", "non-chat"));
+    assert!(!sheet.has_model("openai", "future-kind-model"));
     let mut info =
         ModelDescriptor::new(ModelId::new("openai", "gpt-zero").unwrap(), "", None, None);
     info.controls.verified_template_switch = true;

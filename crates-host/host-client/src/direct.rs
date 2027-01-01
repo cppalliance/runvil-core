@@ -1478,11 +1478,12 @@ impl AnthropicModelWire {
         if info.kind.is_none() {
             info.kind = Some(ModelWorkload::Chat);
         }
-        if let Some(name) = self
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if info.display_name.is_none()
+            && let Some(name) = self
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             info.display_name = Some(name.to_owned());
         }
@@ -1716,11 +1717,12 @@ fn parse_direct_models_body(
                     ModelWorkload::Chat
                 };
                 info.kind = Some(kind);
-                if let Some(name) = item
-                    .display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if info.display_name.is_none()
+                    && let Some(name) = item
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                 {
                     info.display_name = Some(name.to_owned());
                 }

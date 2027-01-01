@@ -122,15 +122,15 @@ struct RawEntry {
     #[serde(default)]
     display_name: Option<String>,
     #[serde(default)]
-    kind: Option<ModelWorkload>,
+    kind: Option<String>,
     #[serde(default)]
     context_window: Option<u32>,
     #[serde(default)]
     max_output: Option<u32>,
     #[serde(default)]
-    input: InputModalities,
+    input: RawInputModalities,
     #[serde(default)]
-    output: OutputModalities,
+    output: RawOutputModalities,
     #[serde(default)]
     tool_calling: Option<bool>,
     #[serde(default)]
@@ -152,7 +152,90 @@ struct RawEntry {
     #[serde(default)]
     dialects: BTreeMap<String, RawDialectOverride>,
     #[serde(default)]
-    deprecation: Option<ModelDeprecation>,
+    deprecation: Option<RawDeprecation>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawInputModalities {
+    #[serde(default)]
+    text: Option<bool>,
+    #[serde(default)]
+    image: Option<bool>,
+    #[serde(default)]
+    audio: Option<bool>,
+    #[serde(default)]
+    video: Option<bool>,
+    #[serde(default)]
+    pdf: Option<bool>,
+}
+
+impl RawInputModalities {
+    fn into_modalities(self) -> InputModalities {
+        InputModalities {
+            text: self.text,
+            image: self.image,
+            audio: self.audio,
+            video: self.video,
+            pdf: self.pdf,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RawOutputModalities {
+    #[serde(default)]
+    text: Option<bool>,
+    #[serde(default)]
+    image: Option<bool>,
+    #[serde(default)]
+    audio: Option<bool>,
+    #[serde(default)]
+    video: Option<bool>,
+    #[serde(default)]
+    embedding: Option<bool>,
+    #[serde(default)]
+    file: Option<bool>,
+}
+
+impl RawOutputModalities {
+    fn into_modalities(self) -> OutputModalities {
+        OutputModalities {
+            text: self.text,
+            image: self.image,
+            audio: self.audio,
+            video: self.video,
+            embedding: self.embedding,
+            file: self.file,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawDeprecation {
+    status: String,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    replacement: Option<String>,
+}
+
+impl RawDeprecation {
+    fn into_deprecation(self) -> ModelDeprecation {
+        ModelDeprecation {
+            status: self.status,
+            date: self.date,
+            replacement: self.replacement,
+        }
+    }
+}
+
+fn parse_workload(raw: Option<&str>) -> Option<ModelWorkload> {
+    match raw {
+        None => Some(ModelWorkload::Chat),
+        Some(name) => ModelWorkload::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == name),
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -259,7 +342,10 @@ impl ModelSheet {
         for (provider, slice) in raw.providers {
             let mut models = HashMap::new();
             for entry in slice.models {
-                let profile = convert_entry(&provider, entry)?;
+                let Some(kind) = parse_workload(entry.kind.as_deref()) else {
+                    continue;
+                };
+                let profile = convert_entry(&provider, kind, entry)?;
                 if profile.has_facts() {
                     models.insert(profile.id, profile.profile);
                 }
@@ -567,7 +653,11 @@ impl ControlsDelta {
     }
 }
 
-fn convert_entry(provider: &str, entry: RawEntry) -> Result<ConvertedEntry, Error> {
+fn convert_entry(
+    provider: &str,
+    kind: ModelWorkload,
+    entry: RawEntry,
+) -> Result<ConvertedEntry, Error> {
     let model = &entry.id;
     // Live upstream listings occasionally report 0 for unreported token limits
     // (for example Cohere image-embedding and transcription entries tagged chat).
@@ -593,12 +683,12 @@ fn convert_entry(provider: &str, entry: RawEntry) -> Result<ConvertedEntry, Erro
     Ok(ConvertedEntry {
         id: entry.id,
         profile: ModelProfile {
-            kind: entry.kind.unwrap_or(ModelWorkload::Chat),
+            kind,
             display_name,
             context,
             max_output,
-            input: entry.input,
-            output: entry.output,
+            input: entry.input.into_modalities(),
+            output: entry.output.into_modalities(),
             tool_calling: entry.tool_calling,
             parallel_tool_calls: entry.parallel_tool_calls,
             voices: entry.voices,
@@ -609,7 +699,7 @@ fn convert_entry(provider: &str, entry: RawEntry) -> Result<ConvertedEntry, Erro
             default_effort: entry.default_effort,
             controls,
             dialects,
-            deprecation: entry.deprecation,
+            deprecation: entry.deprecation.map(RawDeprecation::into_deprecation),
         },
     })
 }

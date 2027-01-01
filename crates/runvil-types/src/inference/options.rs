@@ -210,7 +210,8 @@ impl ModelId {
 
 impl ModelDescriptor {
     /// Whether the deployment and all capabilities used to resolve chat
-    /// settings match. Description and voice-list edits preserve the route.
+    /// settings match. Presentation and lifecycle edits (`description`,
+    /// `display_name`, `deprecation`, and `voices`) preserve the route.
     #[must_use]
     pub fn same_route(&self, other: &Self) -> bool {
         self.id == other.id
@@ -224,10 +225,8 @@ impl ModelDescriptor {
             && self.context == other.context
             && self.max_output == other.max_output
             && self.default_temperature == other.default_temperature
-            && self.display_name == other.display_name
             && self.input == other.input
             && self.output == other.output
-            && self.deprecation == other.deprecation
             && self.parallel_tool_calls == other.parallel_tool_calls
     }
 
