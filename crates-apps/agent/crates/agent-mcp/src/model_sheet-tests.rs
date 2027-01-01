@@ -104,11 +104,16 @@ async fn caches_exact_gzip_handles_304_failure_and_corrupt_cache() {
     assert!(!load_cached(Some(dir.path())));
     assert_eq!(usable_etag(dir.path()), None);
 
-    // 2. Fresh 200 persists exact bytes + metadata; 304 bumps fetched_at; 500 keeps cache intact.
+    // 2. Fresh 200 persists exact bytes + metadata; 304 bumps fetched_at; 500 keeps cache intact;
+    // an older fetched sheet must not downgrade a newer valid on-disk cache.
+    let even_older_gz = gzip_stored(
+        br#"{"schema_version":2,"generated_at":"2025-01-01T00:00:00Z","providers":{}}"#,
+    );
     let (url, seen, _hits, task) = spawn_mock_sheet_server(vec![
         (200, Some("\"etag-1\""), older_gz.clone()),
         (304, None, Vec::new()),
         (500, None, Vec::new()),
+        (200, Some("\"etag-downgrade\""), even_older_gz),
     ])
     .await;
 
@@ -132,10 +137,31 @@ async fn caches_exact_gzip_handles_304_failure_and_corrupt_cache() {
         older_gz
     );
 
+    let downgrade = refresh_once(Some(dir.path()), &url, 4_000).await.unwrap();
+    assert_eq!(downgrade, RefreshOutcome::Updated { installed: false });
+    assert_eq!(
+        fs::read(dir.path().join(CACHE_FILE_NAME)).unwrap(),
+        older_gz
+    );
+    assert_eq!(
+        read_meta(dir.path()).unwrap().etag.as_deref(),
+        Some("\"etag-1\"")
+    );
+
     let reqs = seen.lock().await;
     assert!(!reqs[0].to_ascii_lowercase().contains("if-none-match:"));
     assert!(reqs[1].contains("\"etag-1\""));
     task.abort();
+
+    // 3. Oversized cache file is rejected before decompression.
+    let big_dir = tempfile::tempdir().unwrap();
+    fs::write(
+        big_dir.path().join(CACHE_FILE_NAME),
+        vec![0_u8; usize::try_from(MAX_COMPRESSED_CACHE_BYTES).unwrap() + 1],
+    )
+    .unwrap();
+    assert!(!load_cached(Some(big_dir.path())));
+    assert!(!has_valid_cache(big_dir.path()));
 }
 
 #[tokio::test]

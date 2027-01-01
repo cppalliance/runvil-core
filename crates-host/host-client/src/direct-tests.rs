@@ -1103,12 +1103,12 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
 #[test]
 fn direct_client_catalog_returns_matching_model_id() {
     let client = Model::from_slug(
-        "anthropic/claude-sonnet-4-5",
+        "anthropic/claude-haiku-4-5-20251001",
         SecretString::new("sk-test").expect("key"),
     )
     .expect("client");
     let catalog = client.catalog();
-    let expected = ModelId::new("anthropic", "claude-sonnet-4-5").expect("id");
+    let expected = ModelId::new("anthropic", "claude-haiku-4-5-20251001").expect("id");
     let anthropic_info = catalog.get(&expected).expect("anthropic info");
     assert_eq!(anthropic_info.context(), NonZeroU32::new(200_000));
     assert_eq!(anthropic_info.max_output(), NonZeroU32::new(64_000));

@@ -6,7 +6,7 @@
 //! the `ETag`, fetch timestamp, and sheet `generated_at`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 const CACHE_FILE_NAME: &str = "cloud-provider-models.json.gz";
 const META_FILE_NAME: &str = "cloud-provider-models.meta.json";
+const MAX_COMPRESSED_CACHE_BYTES: u64 = 2 * 1024 * 1024;
 const REFRESH_INTERVAL: Duration = Duration::from_hours(24);
 const ERROR_RETRY_INTERVAL: Duration = Duration::from_hours(1);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -60,11 +61,7 @@ pub(crate) fn load_cached(cache_dir: Option<&Path>) -> bool {
     let Some(dir) = cache_dir else {
         return false;
     };
-    let path = dir.join(CACHE_FILE_NAME);
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let Ok(sheet) = ModelSheet::parse_gzip(&bytes) else {
+    let Some(sheet) = read_cached_sheet(dir) else {
         return false;
     };
     install_model_sheet(sheet)
@@ -132,8 +129,12 @@ pub(crate) async fn refresh_once(
             etag,
         } => {
             let generated_at = sheet.generated_at().to_owned();
+            // Do not downgrade an existing valid on-disk cache if a CDN serves an older copy.
+            let should_persist = cache_dir
+                .and_then(read_cached_sheet)
+                .is_none_or(|cached| !cached.is_newer_than(&sheet));
             let installed = install_model_sheet(sheet);
-            if let Some(dir) = cache_dir {
+            if should_persist && let Some(dir) = cache_dir {
                 let _ = write_atomic(dir, CACHE_FILE_NAME, &raw_gzip);
                 let meta = CacheMeta {
                     etag,
@@ -165,8 +166,23 @@ fn initial_wait(cache_dir: Option<&Path>, now_secs: u64) -> Duration {
     REFRESH_INTERVAL.saturating_sub(elapsed)
 }
 
+fn read_cached_sheet(dir: &Path) -> Option<ModelSheet> {
+    let bytes = read_bounded(dir.join(CACHE_FILE_NAME), MAX_COMPRESSED_CACHE_BYTES)?;
+    ModelSheet::parse_gzip(&bytes).ok()
+}
+
+fn read_bounded(path: PathBuf, max_bytes: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max_bytes {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max_bytes).then_some(bytes)
+}
+
 fn has_valid_cache(dir: &Path) -> bool {
-    fs::read(dir.join(CACHE_FILE_NAME)).is_ok_and(|bytes| ModelSheet::parse_gzip(&bytes).is_ok())
+    read_cached_sheet(dir).is_some()
 }
 
 fn usable_etag(dir: &Path) -> Option<String> {

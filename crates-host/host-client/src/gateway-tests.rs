@@ -1018,7 +1018,7 @@ async fn anthropic_turn_2_upstream_request_is_byte_identical_between_direct_and_
         "anthropic",
         Dialect::Anthropic,
         &mock_url,
-        "claude-sonnet-4-5",
+        "claude-haiku-4-5-20251001",
         SecretString::new("sk-ant-test").expect("key"),
     )
     .expect("model");

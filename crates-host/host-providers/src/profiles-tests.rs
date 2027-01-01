@@ -426,6 +426,9 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
     for bad in [
         r#"{"schema_version":1,"generated_at":"2027-01-01T00:00:00Z","providers":{}}"#,
         r#"{"schema_version":2,"generated_at":"not-a-date","providers":{}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-+1-01T00:00:00Z","providers":{}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00+-1:00","providers":{}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:60Z","providers":{}}"#,
         r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[0,100]}}]}}}"#,
         r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[200,100]}}]}}}"#,
         r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_input":0}}]}}}"#,

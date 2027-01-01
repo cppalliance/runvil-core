@@ -697,16 +697,16 @@ fn parse_rfc3339_utc(raw: &str) -> Option<TimestampKey> {
     if !matches!(bytes[10], b'T' | b't' | b' ') || bytes[13] != b':' || bytes[16] != b':' {
         return None;
     }
-    let year: i64 = raw.get(0..4)?.parse().ok()?;
-    let month: u32 = raw.get(5..7)?.parse().ok()?;
-    let day: u32 = raw.get(8..10)?.parse().ok()?;
+    let year = parse_ascii_u32(raw, 0, 4).map(i64::from)?;
+    let month = parse_ascii_u32(raw, 5, 7)?;
+    let day = parse_ascii_u32(raw, 8, 10)?;
     if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
         return None;
     }
-    let hour: u32 = raw.get(11..13)?.parse().ok()?;
-    let minute: u32 = raw.get(14..16)?.parse().ok()?;
-    let second: u32 = raw.get(17..19)?.parse().ok()?;
-    if hour > 23 || minute > 59 || second > 60 {
+    let hour = parse_ascii_u32(raw, 11, 13)?;
+    let minute = parse_ascii_u32(raw, 14, 16)?;
+    let second = parse_ascii_u32(raw, 17, 19)?;
+    if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
     let mut rest = raw.get(19..)?;
@@ -731,8 +731,8 @@ fn parse_rfc3339_utc(raw: &str) -> Option<TimestampKey> {
             b'-' => -1_i64,
             _ => return None,
         };
-        let off_h: i64 = rest.get(1..3)?.parse().ok()?;
-        let off_m: i64 = rest.get(4..6)?.parse().ok()?;
+        let off_h = i64::from(parse_ascii_u32(rest, 1, 3)?);
+        let off_m = i64::from(parse_ascii_u32(rest, 4, 6)?);
         if off_h > 23 || off_m > 59 {
             return None;
         }
@@ -743,11 +743,19 @@ fn parse_rfc3339_utc(raw: &str) -> Option<TimestampKey> {
     let days = days_from_civil(year, month, day);
     let local_secs = days
         .checked_mul(86_400)?
-        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second.min(59)))?;
+        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?;
     Some(TimestampKey {
         epoch_secs: local_secs.checked_sub(offset_secs)?,
         nanos,
     })
+}
+
+fn parse_ascii_u32(raw: &str, start: usize, end: usize) -> Option<u32> {
+    let slice = raw.get(start..end)?;
+    if !slice.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    slice.parse().ok()
 }
 
 fn is_leap_year(year: i64) -> bool {
