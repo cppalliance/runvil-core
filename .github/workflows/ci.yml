@@ -22,10 +22,10 @@ jobs:
       has_plugins: ${{ steps.detect.outputs.has_plugins }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
       - id: detect
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           shopt -s extglob
@@ -46,11 +46,13 @@ jobs:
             plugin_api=true
             all_plugins=true
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            files="$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
+            files="$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename')"
           else
             before="${{ github.event.before }}"
-            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
-              files="$(git diff --no-renames --name-only "${before}...${{ github.sha }}")"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+              && git fetch --no-tags --depth=1 origin "$before" 2>/dev/null \
+              && files="$(git diff --no-renames --name-only "${before}" "${{ github.sha }}" 2>/dev/null)"; then
+              :
             else
               files=""
               core=true
@@ -149,7 +151,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check preinstalled cargo-nextest
+        id: nextest-tool
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install cargo-nextest
+        if: steps.nextest-tool.outputs.installed != 'true'
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
 
       - name: Cache cargo
@@ -214,7 +227,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check preinstalled cargo-nextest
+        id: nextest-tool
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install cargo-nextest
+        if: steps.nextest-tool.outputs.installed != 'true'
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
 
       - name: Cache cargo
@@ -276,7 +300,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
+      - name: Check preinstalled supply-chain tools
+        id: supply-tools
+        shell: bash
+        run: |
+          if command -v cargo-deny >/dev/null 2>&1 && command -v cargo-audit >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.supply-tools.outputs.installed != 'true'
+        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
           tool: cargo-deny, cargo-audit
 
@@ -284,7 +319,22 @@ jobs:
         run: cargo deny check
 
       - name: cargo audit
-        run: cargo audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          db="${CARGO_HOME:-$HOME/.cargo}/advisory-db"
+          # Fetch with git (--depth=1) instead of cargo-audit's slow libgit2
+          # unshallow clone, and skip refetching if updated within the last hour.
+          if [ -d "$db/.git" ]; then
+            if [ -z "$(find "$db/.git/FETCH_HEAD" -mmin -60 2>/dev/null || true)" ]; then
+              git -C "$db" fetch --no-tags --depth=1 origin HEAD
+              git -C "$db" reset --hard FETCH_HEAD
+            fi
+          else
+            rm -rf "$db"
+            git clone --depth=1 https://github.com/RustSec/advisory-db.git "$db"
+          fi
+          cargo audit --no-fetch
 
       # A Host that links these crates gets exactly one rustls crypto
       # backend, aws-lc-rs. This fails when `ring` enters the workspace's
@@ -340,7 +390,18 @@ jobs:
       - name: Install the pinned nightly
         run: rustup toolchain install "${{ steps.pin.outputs.nightly }}" --profile minimal
 
+      - name: Check preinstalled cargo-nextest
+        id: nextest-tool
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install cargo-nextest
+        if: steps.nextest-tool.outputs.installed != 'true'
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
 
       - name: Cache cargo
@@ -391,6 +452,7 @@ jobs:
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Cache dylint tools, driver and lint library
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: |
@@ -467,7 +529,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check preinstalled cargo-nextest
+        id: nextest-tool
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install cargo-nextest
+        if: steps.nextest-tool.outputs.installed != 'true'
         uses: taiki-e/install-action@4dc1969decfa71b34f25aa7f3dd4656654d9ad1e # nextest
 
       - name: Cache cargo
