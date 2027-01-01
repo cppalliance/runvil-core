@@ -220,17 +220,20 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
     let platform = Platform::current();
     let layout = resolve_install_layout(options.install_dir.as_deref(), platform)?;
 
+    let target_dir = resolve_target_dir(root, env::var_os(CARGO_TARGET_DIR_ENV).as_deref());
+    let sandbox_target = sandbox_target_dir(&target_dir);
+
     // Build both binaries BEFORE stopping any running daemon or service so a
     // compile error leaves the active installation untouched.
-    build_binaries(root, options.profile)?;
+    build_binaries(root, options.profile, &sandbox_target)?;
 
-    let target_dir = resolve_target_dir(root, env::var_os(CARGO_TARGET_DIR_ENV).as_deref());
     let profile_dir = target_dir.join(options.profile.dir_name());
+    let sandbox_profile_dir = sandbox_target.join(options.profile.dir_name());
     let runvil_name = bin_name("runvil", platform);
     let sandbox_name = bin_name("terminal-sandbox", platform);
 
     let runvil_src = profile_dir.join(&runvil_name);
-    let sandbox_src = profile_dir.join(&sandbox_name);
+    let sandbox_src = sandbox_profile_dir.join(&sandbox_name);
     ensure_built_binary(&runvil_src)?;
     ensure_built_binary(&sandbox_src)?;
 
@@ -432,7 +435,15 @@ fn resolve_target_dir(root: &Path, cargo_target_dir: Option<&OsStr>) -> PathBuf 
     }
 }
 
-fn build_binaries(root: &Path, profile: BuildProfile) -> Result<(), InstallError> {
+fn sandbox_target_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("terminal-sandbox")
+}
+
+fn build_binaries(
+    root: &Path,
+    profile: BuildProfile,
+    sandbox_target: &Path,
+) -> Result<(), InstallError> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let agent_manifest = root.join("crates-apps").join("agent").join("Cargo.toml");
     let terminal_manifest = root
@@ -447,7 +458,11 @@ fn build_binaries(root: &Path, profile: BuildProfile) -> Result<(), InstallError
         "runvil-agent",
         "runvil",
         profile,
+        None,
     )?;
+    // Keep terminal-sandbox in its own subdirectory under target/ so its
+    // standalone workspace build cannot overwrite the unhashed
+    // libplugin_terminal.rlib linked by agent-host.
     run_cargo_build(
         &cargo,
         root,
@@ -455,6 +470,7 @@ fn build_binaries(root: &Path, profile: BuildProfile) -> Result<(), InstallError
         "plugin-terminal",
         "terminal-sandbox",
         profile,
+        Some(sandbox_target),
     )?;
     Ok(())
 }
@@ -466,6 +482,7 @@ fn run_cargo_build(
     package: &str,
     bin: &str,
     profile: BuildProfile,
+    target_dir_override: Option<&Path>,
 ) -> Result<(), InstallError> {
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root)
@@ -476,6 +493,9 @@ fn run_cargo_build(
         .arg(package)
         .arg("--bin")
         .arg(bin);
+    if let Some(target_dir) = target_dir_override {
+        cmd.arg("--target-dir").arg(target_dir);
+    }
     if profile.is_release() {
         cmd.arg("--release");
     }
