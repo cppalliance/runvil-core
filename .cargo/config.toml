@@ -11,6 +11,7 @@ target-dir = "target"
 
 [alias]
 xtask = "run --manifest-path crates-build/Cargo.toml -p build-xtask --"
+service = "run --manifest-path crates-build/Cargo.toml -p build-xtask -- install-service"
 # Outlines the workspace with the vibelight checkout next to this repo. Cargo
 # builds it in release mode on first use and rebuilds it when its source
 # changes. Run it from the repo root: the path is relative to the cwd.

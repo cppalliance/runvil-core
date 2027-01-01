@@ -34,7 +34,7 @@ pub(crate) fn plugin_isolation_violations(root: &Path) -> Vec<String> {
     let api_root = normalize_path(&root.join(PLUGIN_API_DIR));
     let mut violations = Vec::new();
     for plugin_dir in plugin_dirs {
-        let plugin_root = normalize_path(&plugin_dir);
+        let member_root = normalize_path(&plugin_dir);
         let agents_path = plugin_dir.join("AGENTS.md");
         let has_agents = fs::read_to_string(&agents_path).is_ok_and(|text| {
             text.lines().any(|line| {
@@ -73,7 +73,7 @@ pub(crate) fn plugin_isolation_violations(root: &Path) -> Vec<String> {
                     "workspace.dependencies",
                     ws_deps,
                     manifest_dir,
-                    &plugin_root,
+                    &member_root,
                     &api_root,
                     &mut violations,
                 );
@@ -85,7 +85,7 @@ pub(crate) fn plugin_isolation_violations(root: &Path) -> Vec<String> {
                     &table_name,
                     table,
                     manifest_dir,
-                    &plugin_root,
+                    &member_root,
                     &api_root,
                     &mut violations,
                 );

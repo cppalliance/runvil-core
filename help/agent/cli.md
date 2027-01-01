@@ -28,7 +28,7 @@ To check syntax, includes, Plugins and supplied input **without execution**, use
 
 ## Non-interactive coding turns (`runvil exec`)
 
-Use `runvil exec [OPTIONS] [PROMPT | -]` for freehand multi-step coding tasks and `runvil exec resume [--last | <THREAD_ID>] [PROMPT]` to continue a previous Runvil Assistant thread. `runvil exec` resolves `rv-assistant` (`RUNVIL_ASSISTANT_BIN`, then a sibling beside `runvil`, then `PATH`) and forwards all trailing arguments (including `-h`, `--help`, `-C`/`--cd`, `-m`/`--model`, `--json`, `-o`/`--output-last-message`, and `-` for stdin) along with `stdin`, `stdout`, `stderr`, Ctrl+C, and the exact exit code to `rv-assistant exec`.
+Use `runvil exec [OPTIONS] [PROMPT | -]` for freehand multi-step coding tasks and `runvil exec resume [--last | <THREAD_ID>] [PROMPT]` to continue a previous Runvil Assistant thread. `runvil exec` resolves `rv-assistant` (`RUNVIL_ASSISTANT_BIN`, then a direct sibling beside `runvil`, then the platform Suite install layout, then `PATH`) and forwards all trailing arguments (including `-h`, `--help`, `-C`/`--cd`, `-m`/`--model`, `--json`, `-o`/`--output-last-message`, and `-` for stdin) along with `stdin`, `stdout`, `stderr`, Ctrl+C, and the exact exit code to `rv-assistant exec`.
 
 In default mode, `stdout` receives only the final assistant message and `stderr` receives progress and diagnostics. With `--json`, `stdout` emits one JSONL event per line.
 

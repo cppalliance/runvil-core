@@ -163,7 +163,7 @@ fn pack_activation_violations(root: &Path) -> Vec<String> {
             continue;
         }
         for full in walk(&dir) {
-            if !full.extension().is_some_and(|ext| ext == "rs") {
+            if full.extension().is_none_or(|ext| ext != "rs") {
                 continue;
             }
             let file = crate::tidy::slash_path(root, &full);

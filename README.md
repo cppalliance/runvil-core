@@ -110,6 +110,26 @@ Run `cargo xtask verify` for Rust workspace tests, including the shared trace re
 
 Every change must pass the formatting, lint, and test checks that CI runs. [AGENTS.md](AGENTS.md) explains the project's terms and conventions and how to run those checks locally.
 
+## Installing a development service (contributors)
+
+This workflow is for developers and contributors working on `runvil-core` who want a local background `runvil serve` daemon built from source.
+
+Running the background service directly out of `target/` locks `runvil.exe` and `terminal-sandbox.exe` on Windows, causing subsequent `cargo build` or `cargo test` commands to fail with file-lock errors. Staging the service binaries into the standard install directory keeps `target/` unlocked for normal `cargo build` runs while keeping the background daemon up to date.
+
+Run `cargo service` (debug) or `cargo service --release` from either the repository root or `crates-apps/agent/`. It builds `runvil` and `terminal-sandbox` before touching any running daemon, coordinates a safe in-place upgrade via `runvil service prepare-upgrade` when an existing install is present, atomically replaces the binaries in the standard platform install directory, updates `PATH`, and restores or registers the user-level background service:
+
+- Windows: `%LOCALAPPDATA%\Programs\Runvil\bin`
+- macOS: `~/Applications/Runvil/bin`
+- Linux: `~/.local/share/runvil/bin`
+
+Supported flags:
+
+- `--release` builds with the release profile instead of debug.
+- `--force` passes `--force` to `runvil service prepare-upgrade` when active daemon jobs or open Runvil GUI apps are running in the install directory.
+- `--install-dir <DIR>` overrides the install directory (also configurable via `RUNVIL_INSTALL_DIR`). Binaries are placed in `<DIR>/bin`, and a trailing `bin` segment is normalized automatically.
+- `--no-path` skips updating the Windows user `PATH` (or printing the Unix `PATH` hint).
+- `--no-service` installs the binaries without running `prepare-upgrade` or registering the OS background service (useful on headless Linux hosts without `systemd --user`).
+
 ## License
 
 Distributed under the [Boost Software License 1.0](LICENSE).

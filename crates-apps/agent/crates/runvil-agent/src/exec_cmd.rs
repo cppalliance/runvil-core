@@ -18,6 +18,27 @@ const ASSISTANT_BINARY_NAME: &str = "rv-assistant.exe";
 #[cfg(not(windows))]
 const ASSISTANT_BINARY_NAME: &str = "rv-assistant";
 
+const MACOS_ASSISTANT_BUNDLE_NAME: &str = "Runvil Assistant.app";
+const MACOS_ASSISTANT_BINARY_NAME: &str = "rv-assistant";
+const LINUX_ASSISTANT_APPIMAGE_NAME: &str = "Runvil-Assistant.AppImage";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuiteLayout {
+    MacOs,
+    Linux,
+    Other,
+}
+
+impl SuiteLayout {
+    fn current() -> Self {
+        match env::consts::OS {
+            "macos" => Self::MacOs,
+            "linux" => Self::Linux,
+            _ => Self::Other,
+        }
+    }
+}
+
 pub(crate) fn execute(args: &[OsString]) -> ExitCode {
     let binary = match resolve_assistant_binary() {
         Ok(path) => path,
@@ -33,13 +54,19 @@ pub(crate) fn resolve_assistant_binary() -> Result<PathBuf, Diagnostic> {
     let env_bin = env::var_os(ASSISTANT_BIN_ENV);
     let current = env::current_exe().ok();
     let path_var = env::var_os("PATH");
-    resolve_assistant_binary_with(env_bin, current.as_deref(), path_var.as_deref())
+    resolve_assistant_binary_with(
+        env_bin,
+        current.as_deref(),
+        path_var.as_deref(),
+        SuiteLayout::current(),
+    )
 }
 
 fn resolve_assistant_binary_with(
     env_bin: Option<OsString>,
     current_exe: Option<&Path>,
     path_var: Option<&OsStr>,
+    layout: SuiteLayout,
 ) -> Result<PathBuf, Diagnostic> {
     if let Some(override_bin) = trimmed_env_path(env_bin) {
         return validate_explicit_binary(&override_bin);
@@ -49,6 +76,11 @@ fn resolve_assistant_binary_with(
         let sibling = parent.join(ASSISTANT_BINARY_NAME);
         if is_executable_file(&sibling) {
             return Ok(sibling);
+        }
+        if let Some(suite_candidate) = suite_assistant_candidate(parent, layout)
+            && is_executable_file(&suite_candidate)
+        {
+            return Ok(suite_candidate);
         }
     }
 
@@ -72,6 +104,32 @@ fn resolve_assistant_binary_with(
             "Install Runvil Assistant so `{ASSISTANT_BINARY_NAME}` sits beside `runvil` or on PATH, or set {ASSISTANT_BIN_ENV} to its full path."
         ),
     ))
+}
+
+fn suite_assistant_candidate(bin_dir: &Path, layout: SuiteLayout) -> Option<PathBuf> {
+    match layout {
+        SuiteLayout::MacOs => macos_bundle_assistant_candidate(bin_dir),
+        SuiteLayout::Linux => Some(linux_appimage_assistant_candidate(bin_dir)),
+        SuiteLayout::Other => None,
+    }
+}
+
+fn macos_bundle_assistant_candidate(bin_dir: &Path) -> Option<PathBuf> {
+    if bin_dir.file_name() != Some(OsStr::new("bin")) {
+        return None;
+    }
+    let install_root = bin_dir.parent()?;
+    Some(
+        install_root
+            .join(MACOS_ASSISTANT_BUNDLE_NAME)
+            .join("Contents")
+            .join("MacOS")
+            .join(MACOS_ASSISTANT_BINARY_NAME),
+    )
+}
+
+fn linux_appimage_assistant_candidate(bin_dir: &Path) -> PathBuf {
+    bin_dir.join(LINUX_ASSISTANT_APPIMAGE_NAME)
 }
 
 fn trimmed_env_path(raw: Option<OsString>) -> Option<PathBuf> {
@@ -285,6 +343,7 @@ mod tests {
             Some(padded),
             Some(&runvil_exe),
             Some(path_env.as_os_str()),
+            SuiteLayout::Other,
         )
         .expect("RUNVIL_ASSISTANT_BIN");
         assert_eq!(resolved, explicit_env);
@@ -294,28 +353,41 @@ mod tests {
             Some(OsString::from("   ")),
             Some(&runvil_exe),
             Some(path_env.as_os_str()),
+            SuiteLayout::Other,
         )
         .expect("sibling after blank RUNVIL_ASSISTANT_BIN");
         assert_eq!(resolved, sibling_assistant);
 
         // 2. Sibling beside current_exe() wins over PATH.
-        let resolved =
-            resolve_assistant_binary_with(None, Some(&runvil_exe), Some(path_env.as_os_str()))
-                .expect("sibling");
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_exe),
+            Some(path_env.as_os_str()),
+            SuiteLayout::Other,
+        )
+        .expect("sibling");
         assert_eq!(resolved, sibling_assistant);
 
         // 3. PATH lookup finds rv-assistant when no sibling exists.
         fs::remove_file(&sibling_assistant).expect("remove sibling");
-        let resolved =
-            resolve_assistant_binary_with(None, Some(&runvil_exe), Some(path_env.as_os_str()))
-                .expect("PATH lookup");
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_exe),
+            Some(path_env.as_os_str()),
+            SuiteLayout::Other,
+        )
+        .expect("PATH lookup");
         assert_eq!(resolved, path_assistant);
 
         // 4. Missing everywhere returns actionable exec.missing_binary diagnostic.
         let empty_path = env::join_paths([path_dir_a.as_path()]).expect("join empty PATH");
-        let err =
-            resolve_assistant_binary_with(None, Some(&runvil_exe), Some(empty_path.as_os_str()))
-                .expect_err("must fail when missing");
+        let err = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_exe),
+            Some(empty_path.as_os_str()),
+            SuiteLayout::Other,
+        )
+        .expect_err("must fail when missing");
         assert_eq!(err.code(), "exec.missing_binary");
         assert_eq!(err.exit_kind(), ExitKind::Runtime);
         assert!(
@@ -325,6 +397,150 @@ mod tests {
         );
         assert!(err.message().contains("PATH"), "{}", err.message());
         assert!(err.fix().contains(ASSISTANT_BIN_ENV), "{}", err.fix());
+    }
+
+    #[test]
+    fn suite_layout_candidate_helpers_match_macos_and_linux_conventions() {
+        let install_root = Path::new("Runvil");
+        let bin_dir = install_root.join("bin");
+        assert_eq!(
+            macos_bundle_assistant_candidate(&bin_dir),
+            Some(
+                install_root
+                    .join("Runvil Assistant.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("rv-assistant")
+            )
+        );
+        assert_eq!(
+            macos_bundle_assistant_candidate(&install_root.join("app")),
+            None
+        );
+        assert_eq!(
+            linux_appimage_assistant_candidate(&bin_dir),
+            bin_dir.join("Runvil-Assistant.AppImage")
+        );
+    }
+
+    #[test]
+    fn resolve_assistant_binary_checks_macos_and_linux_suite_layouts_before_path() {
+        let dir = TempDir::new().expect("tempdir");
+        let install_root = dir.path().join("Runvil");
+        let bin_dir = install_root.join("bin");
+        let non_bin_dir = install_root.join("other");
+        let macos_bin_dir = install_root
+            .join("Runvil Assistant.app")
+            .join("Contents")
+            .join("MacOS");
+        let path_dir = dir.path().join("path");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        fs::create_dir_all(&non_bin_dir).expect("non-bin dir");
+        fs::create_dir_all(&macos_bin_dir).expect("macos bundle dir");
+        fs::create_dir_all(&path_dir).expect("path dir");
+
+        let explicit_env = dir.path().join("override-assistant");
+        let runvil_in_bin = bin_dir.join(if cfg!(windows) {
+            "runvil.exe"
+        } else {
+            "runvil"
+        });
+        let runvil_not_in_bin = non_bin_dir.join(if cfg!(windows) {
+            "runvil.exe"
+        } else {
+            "runvil"
+        });
+        let sibling_assistant = bin_dir.join(ASSISTANT_BINARY_NAME);
+        let macos_bundle_assistant = macos_bin_dir.join(MACOS_ASSISTANT_BINARY_NAME);
+        let linux_appimage_assistant = bin_dir.join(LINUX_ASSISTANT_APPIMAGE_NAME);
+        let path_assistant = path_dir.join(ASSISTANT_BINARY_NAME);
+
+        create_fake_executable(&explicit_env);
+        create_fake_executable(&runvil_in_bin);
+        create_fake_executable(&runvil_not_in_bin);
+        create_fake_executable(&sibling_assistant);
+        create_fake_executable(&macos_bundle_assistant);
+        create_fake_executable(&linux_appimage_assistant);
+        create_fake_executable(&path_assistant);
+
+        let path_env = env::join_paths([path_dir.as_path()]).expect("join PATH");
+
+        // Priority 1 (RUNVIL_ASSISTANT_BIN) and Priority 2 (direct sibling) win
+        // before Suite layouts on both macOS and Linux.
+        for layout in [SuiteLayout::MacOs, SuiteLayout::Linux] {
+            let resolved = resolve_assistant_binary_with(
+                Some(explicit_env.as_os_str().to_owned()),
+                Some(&runvil_in_bin),
+                Some(path_env.as_os_str()),
+                layout,
+            )
+            .expect("explicit env");
+            assert_eq!(resolved, explicit_env);
+
+            let resolved = resolve_assistant_binary_with(
+                None,
+                Some(&runvil_in_bin),
+                Some(path_env.as_os_str()),
+                layout,
+            )
+            .expect("direct sibling");
+            assert_eq!(resolved, sibling_assistant);
+        }
+
+        // Remove direct sibling: Suite layout (priority 3) wins over PATH (priority 4).
+        fs::remove_file(&sibling_assistant).expect("remove sibling");
+
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_in_bin),
+            Some(path_env.as_os_str()),
+            SuiteLayout::MacOs,
+        )
+        .expect("macos bundle");
+        assert_eq!(resolved, macos_bundle_assistant);
+
+        // macOS bundle check requires `current_exe` under `.../bin/`; otherwise PATH wins.
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_not_in_bin),
+            Some(path_env.as_os_str()),
+            SuiteLayout::MacOs,
+        )
+        .expect("macos non-bin falls through to PATH");
+        assert_eq!(resolved, path_assistant);
+
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_in_bin),
+            Some(path_env.as_os_str()),
+            SuiteLayout::Linux,
+        )
+        .expect("linux appimage");
+        assert_eq!(resolved, linux_appimage_assistant);
+
+        // Other platforms (e.g. Windows) skip macOS/Linux Suite layouts and use PATH.
+        let resolved = resolve_assistant_binary_with(
+            None,
+            Some(&runvil_in_bin),
+            Some(path_env.as_os_str()),
+            SuiteLayout::Other,
+        )
+        .expect("other layout falls through to PATH");
+        assert_eq!(resolved, path_assistant);
+
+        // Removing Suite candidates falls through to PATH on both macOS and Linux.
+        fs::remove_file(&macos_bundle_assistant).expect("remove macos bundle");
+        fs::remove_file(&linux_appimage_assistant).expect("remove linux appimage");
+        for layout in [SuiteLayout::MacOs, SuiteLayout::Linux] {
+            let resolved = resolve_assistant_binary_with(
+                None,
+                Some(&runvil_in_bin),
+                Some(path_env.as_os_str()),
+                layout,
+            )
+            .expect("PATH fallback");
+            assert_eq!(resolved, path_assistant);
+        }
     }
 
     #[test]
@@ -348,6 +564,7 @@ mod tests {
             Some(missing.as_os_str().to_owned()),
             Some(&runvil_exe),
             None,
+            SuiteLayout::Other,
         )
         .expect_err("missing explicit path must fail fast");
         assert_eq!(err.code(), "exec.missing_binary");
@@ -363,6 +580,7 @@ mod tests {
             Some(app_dir.as_os_str().to_owned()),
             Some(&runvil_exe),
             None,
+            SuiteLayout::Other,
         )
         .expect_err("directory explicit path must fail fast");
         assert_eq!(err.code(), "exec.missing_binary");
@@ -384,6 +602,7 @@ mod tests {
                 Some(non_exec.as_os_str().to_owned()),
                 Some(&runvil_exe),
                 None,
+                SuiteLayout::Other,
             )
             .expect_err("non-executable explicit path must fail fast");
             assert_eq!(err.code(), "exec.missing_binary");
