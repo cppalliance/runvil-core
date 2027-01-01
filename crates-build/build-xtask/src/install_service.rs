@@ -237,7 +237,7 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
     let staged_runvil = layout.bin_dir.join(&runvil_name);
     let staged_sandbox = layout.bin_dir.join(&sandbox_name);
 
-    let upgrade_state =
+    let mut upgrade_state =
         if options.service_action == ServiceAction::Manage && staged_runvil.is_file() {
             Some(run_prepare_upgrade(
                 &staged_runvil,
@@ -265,8 +265,20 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
     })();
 
     if let Err(err) = stage_result {
-        if let Some(ref state) = upgrade_state {
-            best_effort_restore_service(&staged_runvil, state.state_file());
+        if let Some(ref mut state) = upgrade_state
+            && !best_effort_restore_service(&staged_runvil, state.state_file())
+            && state.state_file().is_file()
+        {
+            let preserved = state.preserve();
+            return Err(InstallError::with_code(
+                err.exit_code,
+                format!(
+                    "{err}\nupgrade state preserved at `{}`; restore the service with `{}` service finish-upgrade --state-file \"{}\"",
+                    preserved.display(),
+                    staged_runvil.display(),
+                    preserved.display()
+                ),
+            ));
         }
         return Err(err);
     }
@@ -282,10 +294,7 @@ fn execute(root: &Path, options: &Options) -> Result<(), InstallError> {
         return Ok(());
     }
 
-    finish_or_install_service(
-        &staged_runvil,
-        upgrade_state.as_ref().map(UpgradeStateTemp::state_file),
-    )?;
+    finish_or_install_service(&staged_runvil, upgrade_state.as_mut())?;
     if options.path_action == PathAction::Update {
         configure_path(&layout.bin_dir, platform)?;
     }
@@ -497,11 +506,13 @@ fn ensure_built_binary(path: &Path) -> Result<(), InstallError> {
 ///
 /// Created atomically with owner-only permissions (`0700`) on Unix so no
 /// pre-existing symlink or recycled-PID file in the shared temp directory can
-/// interfere, and removed automatically when dropped.
+/// interfere. Removed automatically when dropped unless [`Self::preserve`] is
+/// called so a failed `finish-upgrade` can be retried manually.
 #[derive(Debug)]
 struct UpgradeStateTemp {
     dir: PathBuf,
     state_file: PathBuf,
+    preserve_on_drop: bool,
 }
 
 impl UpgradeStateTemp {
@@ -521,7 +532,11 @@ impl UpgradeStateTemp {
             match create_private_dir(&dir) {
                 Ok(()) => {
                     let state_file = dir.join("upgrade-state.json");
-                    return Ok(Self { dir, state_file });
+                    return Ok(Self {
+                        dir,
+                        state_file,
+                        preserve_on_drop: false,
+                    });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => {
@@ -543,11 +558,18 @@ impl UpgradeStateTemp {
     fn state_file(&self) -> &Path {
         &self.state_file
     }
+
+    fn preserve(&mut self) -> &Path {
+        self.preserve_on_drop = true;
+        &self.state_file
+    }
 }
 
 impl Drop for UpgradeStateTemp {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.preserve_on_drop {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -565,21 +587,33 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-fn best_effort_restore_service(runvil_bin: &Path, state_file: &Path) {
-    if !state_file.is_file() || !runvil_bin.is_file() {
-        return;
+/// Attempts to restore a previously installed service after a staging failure.
+///
+/// Returns `true` when no restoration was required (`was_installed == false`)
+/// or when `finish-upgrade` succeeded; returns `false` when restoration failed
+/// and the caller should preserve the state file for manual recovery.
+fn best_effort_restore_service(runvil_bin: &Path, state_file: &Path) -> bool {
+    if !state_file.is_file() {
+        return true;
     }
-    let Ok(true) = read_was_installed(state_file) else {
-        return;
+    let Ok(was_installed) = read_was_installed(state_file) else {
+        return false;
     };
+    if !was_installed {
+        return true;
+    }
+    if !runvil_bin.is_file() {
+        return false;
+    }
     eprintln!(
         "install-service: staging failed; attempting best-effort service restoration via `{}`",
         runvil_bin.display()
     );
-    let _ = Command::new(runvil_bin)
+    Command::new(runvil_bin)
         .args(["service", "finish-upgrade", "--state-file"])
         .arg(state_file)
-        .output();
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 fn run_prepare_upgrade(
@@ -913,28 +947,37 @@ fn normalize_path_for_compare(path: &Path, platform: Platform) -> String {
 
 fn finish_or_install_service(
     staged_runvil: &Path,
-    upgrade_state_file: Option<&Path>,
+    upgrade_state: Option<&mut UpgradeStateTemp>,
 ) -> Result<(), InstallError> {
-    if let Some(state_file) = upgrade_state_file {
-        let was_installed = read_was_installed(state_file)?;
+    if let Some(state_temp) = upgrade_state {
+        let state_file = state_temp.state_file().to_path_buf();
+        let was_installed = read_was_installed(&state_file)?;
         if was_installed {
             let output = Command::new(staged_runvil)
                 .args(["service", "finish-upgrade", "--state-file"])
-                .arg(state_file)
+                .arg(&state_file)
                 .output()
                 .map_err(|err| {
+                    let preserved = state_temp.preserve();
                     InstallError::fail(format!(
-                        "spawn `{}` service finish-upgrade: {err}",
-                        staged_runvil.display()
+                        "spawn `{}` service finish-upgrade: {err}\nupgrade state preserved at `{}`; recover with `{}` service finish-upgrade --state-file \"{}\"",
+                        staged_runvil.display(),
+                        preserved.display(),
+                        staged_runvil.display(),
+                        preserved.display()
                     ))
                 })?;
             if !output.status.success() {
+                let preserved = state_temp.preserve();
                 let detail = combined_output(&output);
                 return Err(InstallError::fail(format_actionable_error(
                     &format!(
-                        "`{}` service finish-upgrade exited with {}; fix the service manager error or rerun with `--no-service` to install binaries only",
+                        "`{}` service finish-upgrade exited with {}; upgrade state preserved at `{}` (recover with `{}` service finish-upgrade --state-file \"{}\", or rerun with `--no-service` to install binaries only)",
                         staged_runvil.display(),
-                        output.status
+                        output.status,
+                        preserved.display(),
+                        staged_runvil.display(),
+                        preserved.display()
                     ),
                     &detail,
                 )));
@@ -942,12 +985,12 @@ fn finish_or_install_service(
             return Ok(());
         }
 
-        if let Err(err) = fs::remove_file(state_file)
+        if let Err(err) = fs::remove_file(&state_file)
             && err.kind() != io::ErrorKind::NotFound
         {
             return Err(InstallError::io(
                 "remove upgrade state file",
-                state_file,
+                &state_file,
                 &err,
             ));
         }
@@ -1339,6 +1382,17 @@ mod tests {
         assert!(
             !state_dir.exists(),
             "temporary upgrade state directory must be removed on drop"
+        );
+
+        let preserved_path;
+        {
+            let mut temp = UpgradeStateTemp::create_in(base.path()).expect("create preserved temp");
+            fs::write(temp.state_file(), b"{\"was_installed\":true}").expect("write preserved");
+            preserved_path = temp.preserve().to_path_buf();
+        }
+        assert!(
+            preserved_path.is_file(),
+            "preserved upgrade state file must remain on disk after drop"
         );
     }
 
