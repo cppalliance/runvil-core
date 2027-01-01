@@ -17,6 +17,7 @@ mod daemon;
 mod error;
 mod os;
 mod processes;
+mod upgrade;
 
 pub use crate::daemon::DEFAULT_IDLE_TIMEOUT_SECS;
 pub use crate::daemon::DEFAULT_PORT;
@@ -48,3 +49,10 @@ pub use crate::os::service_status;
 pub use crate::os::uninstall_service;
 pub use crate::processes::kill_local_processes;
 pub use crate::processes::wait_for_replacement;
+pub use crate::upgrade::FinishUpgradeReport;
+pub use crate::upgrade::PrepareUpgradeOptions;
+pub use crate::upgrade::PrepareUpgradeReport;
+pub use crate::upgrade::RunningApp;
+pub use crate::upgrade::UpgradeState;
+pub use crate::upgrade::finish_upgrade;
+pub use crate::upgrade::prepare_upgrade;

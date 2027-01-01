@@ -1,7 +1,7 @@
 //! Supervises the sandbox helper and drains output even between Host polls.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,14 +72,80 @@ fn drain(mut reader: impl Read, output: &Output, updates: &tokio::sync::mpsc::Se
 }
 
 fn helper() -> Result<PathBuf, String> {
-    let path = std::env::var_os("RUNVIL_TERMINAL_HELPER")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let exe = std::env::current_exe().ok()?;
-            Some(exe.with_file_name(format!("terminal-sandbox{}", std::env::consts::EXE_SUFFIX)))
-        });
-    path.filter(|p| p.is_absolute() && p.is_file())
-        .ok_or_else(|| "Set RUNVIL_TERMINAL_HELPER to the absolute path of the installed terminal-sandbox executable.".into())
+    let env_helper = std::env::var_os("RUNVIL_TERMINAL_HELPER");
+    let exe = std::env::current_exe().ok();
+    let appimage = std::env::var_os("APPIMAGE");
+    resolve_helper_with(env_helper.as_deref(), exe.as_deref(), appimage.as_deref())
+}
+
+fn resolve_helper_with(
+    env_helper: Option<&OsStr>,
+    current_exe: Option<&Path>,
+    appimage: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    let err = || {
+        String::from(
+            "Set RUNVIL_TERMINAL_HELPER to the absolute path of the installed terminal-sandbox executable.",
+        )
+    };
+    if let Some(raw) = env_helper.filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        return if candidate.is_absolute() && candidate.is_file() {
+            Ok(candidate)
+        } else {
+            Err(err())
+        };
+    }
+
+    let target = format!("terminal-sandbox{}", std::env::consts::EXE_SUFFIX);
+    if let Some(exe) = current_exe {
+        let sibling = exe.with_file_name(&target);
+        if sibling.is_absolute() && sibling.is_file() {
+            return Ok(sibling);
+        }
+        if let Some(bin_dir) = macos_app_sibling_bin_dir(exe) {
+            let candidate = bin_dir.join(&target);
+            if candidate.is_absolute() && candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if let Some(parent) = appimage_dir(appimage) {
+        for candidate in [parent.join(&target), parent.join("bin").join(&target)] {
+            if candidate.is_absolute() && candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(err())
+}
+
+fn macos_app_sibling_bin_dir(current_exe: &Path) -> Option<PathBuf> {
+    let macos_dir = current_exe.parent()?;
+    if macos_dir.file_name() != Some(OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(OsStr::new("Contents")) {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    let ext = app_bundle.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    Some(app_bundle.parent()?.join("bin"))
+}
+
+fn appimage_dir(appimage: Option<&OsStr>) -> Option<PathBuf> {
+    let raw = appimage.filter(|val| !val.is_empty())?;
+    let path = Path::new(raw);
+    if !path.is_file() {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
 }
 
 fn environment(workspace: &Workspace) -> Vec<(&'static str, OsString)> {
@@ -458,5 +524,80 @@ mod tests {
             format!("[{CAP} earlier bytes omitted]\ndone")
         );
         assert_eq!(capture.take(None)["output"], "");
+    }
+
+    #[test]
+    fn resolve_helper_checks_env_sibling_macos_app_and_appimage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = format!("terminal-sandbox{}", std::env::consts::EXE_SUFFIX);
+
+        let install_root = dir.path().join("Runvil");
+        let macos_dir = install_root
+            .join("Runvil Workshop.app")
+            .join("Contents")
+            .join("MacOS");
+        let sibling_bin_dir = install_root.join("bin");
+        let appimage_dir = dir.path().join("appimage");
+        std::fs::create_dir_all(&macos_dir).expect("macos dir");
+        std::fs::create_dir_all(&sibling_bin_dir).expect("bin dir");
+        std::fs::create_dir_all(&appimage_dir).expect("appimage dir");
+
+        let explicit = dir.path().join("explicit-helper");
+        let app_exe = macos_dir.join("rv-workshop");
+        let direct_sibling = macos_dir.join(&target);
+        let bundle_sibling = sibling_bin_dir.join(&target);
+        let appimage_file = appimage_dir.join("rv-workshop.AppImage");
+        let appimage_helper = appimage_dir.join(&target);
+
+        for file in [
+            &explicit,
+            &app_exe,
+            &direct_sibling,
+            &bundle_sibling,
+            &appimage_file,
+            &appimage_helper,
+        ] {
+            std::fs::write(file, b"fixture").expect("write fixture");
+        }
+
+        // 1. Explicit env override wins.
+        assert_eq!(
+            resolve_helper_with(
+                Some(explicit.as_os_str()),
+                Some(&app_exe),
+                Some(appimage_file.as_os_str()),
+            )
+            .expect("explicit"),
+            explicit
+        );
+
+        // 2. Direct sibling next to current_exe wins over .app/../bin/ and APPIMAGE.
+        assert_eq!(
+            resolve_helper_with(None, Some(&app_exe), Some(appimage_file.as_os_str()))
+                .expect("direct sibling"),
+            direct_sibling
+        );
+
+        // 3. macOS .app/Contents/MacOS/<bin> -> <App>.app/../bin/<target> wins over APPIMAGE.
+        std::fs::remove_file(&direct_sibling).expect("remove direct sibling");
+        assert_eq!(
+            resolve_helper_with(None, Some(&app_exe), Some(appimage_file.as_os_str()))
+                .expect("macos app sibling"),
+            bundle_sibling
+        );
+
+        // 4. Existing APPIMAGE parent dir resolves when no sibling exists.
+        std::fs::remove_file(&bundle_sibling).expect("remove bundle sibling");
+        assert_eq!(
+            resolve_helper_with(None, Some(&app_exe), Some(appimage_file.as_os_str()))
+                .expect("appimage sibling"),
+            appimage_helper
+        );
+
+        // 5. Missing APPIMAGE file path is ignored.
+        let missing_appimage = appimage_dir.join("absent.AppImage");
+        assert!(
+            resolve_helper_with(None, Some(&app_exe), Some(missing_appimage.as_os_str())).is_err()
+        );
     }
 }

@@ -4,6 +4,15 @@ use std::io;
 
 use host_daemon::DaemonError;
 
+use crate::upgrade::RunningApp;
+
+fn format_running_apps(apps: &[RunningApp]) -> String {
+    apps.iter()
+        .map(|app| format!("{} (pid {})", app.name, app.pid))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Failures returned by daemon discovery, loopback probing, auto-start, and OS
 /// service lifecycle operations.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +49,23 @@ pub enum ServiceError {
     /// OS service registration is not supported on the current target platform.
     #[error("service management is not supported on platform `{0}`")]
     UnsupportedPlatform(String),
+
+    /// Daemon currently has active jobs and `--force` was not supplied.
+    #[error("daemon has {active_jobs} active job(s); wait for completion or pass --force")]
+    DaemonBusy {
+        /// Number of active jobs reported by `/health`.
+        active_jobs: u64,
+    },
+
+    /// One or more GUI applications under the installation directory are open.
+    #[error(
+        "GUI application(s) still running under install directory ({}); close them or pass --force",
+        format_running_apps(.apps)
+    )]
+    AppsRunning {
+        /// Running GUI applications detected inside the install directory.
+        apps: Vec<RunningApp>,
+    },
 }
 
 impl From<DaemonError> for ServiceError {

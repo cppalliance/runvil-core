@@ -241,7 +241,7 @@ pub(crate) struct ServiceArgs {
     pub(crate) error_format: ErrorFormat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub(crate) enum ServiceAction {
     #[command(about = "Register and start `runvil serve` as an OS user logon service")]
     Install,
@@ -257,6 +257,50 @@ pub(crate) enum ServiceAction {
         about = "Force-stop all local servers and discovered bridges using this executable, interrupting jobs"
     )]
     Kill,
+    #[command(
+        name = "prepare-upgrade",
+        about = "Record service state, stop the daemon and helpers, and verify the install directory is ready to upgrade"
+    )]
+    PrepareUpgrade(PrepareUpgradeArgs),
+    #[command(
+        name = "finish-upgrade",
+        about = "Restore the OS background service from saved upgrade state"
+    )]
+    FinishUpgrade(FinishUpgradeArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub(crate) struct PrepareUpgradeArgs {
+    #[arg(
+        long = "install-dir",
+        value_name = "DIR",
+        value_parser = parse_non_empty_path,
+        help = "Installation root directory whose binaries are being upgraded"
+    )]
+    pub(crate) install_dir: PathBuf,
+    #[arg(
+        long = "state-file",
+        value_name = "PATH",
+        value_parser = parse_non_empty_path,
+        help = "Path to write pre-upgrade service state JSON atomically"
+    )]
+    pub(crate) state_file: PathBuf,
+    #[arg(
+        long,
+        help = "Proceed even when daemon jobs or GUI applications are running"
+    )]
+    pub(crate) force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub(crate) struct FinishUpgradeArgs {
+    #[arg(
+        long = "state-file",
+        value_name = "PATH",
+        value_parser = parse_non_empty_path,
+        help = "Path to the pre-upgrade service state JSON written by `prepare-upgrade`"
+    )]
+    pub(crate) state_file: PathBuf,
 }
 
 #[derive(Debug, PartialEq, Eq, Args)]
@@ -2641,6 +2685,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parses_service_upgrade_subcommands() {
+        let prep = parse([
+            "service",
+            "prepare-upgrade",
+            "--install-dir",
+            "/opt/runvil",
+            "--state-file",
+            "/tmp/state.json",
+            "--force",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(
+            prep,
+            ParseOutcome::Service(Box::new(ServiceArgs {
+                action: ServiceAction::PrepareUpgrade(PrepareUpgradeArgs {
+                    install_dir: PathBuf::from("/opt/runvil"),
+                    state_file: PathBuf::from("/tmp/state.json"),
+                    force: true,
+                }),
+                port: None,
+                search_rps: None,
+                max_concurrency: None,
+                no_keyring: false,
+                json: true,
+                error_format: ErrorFormat::Text,
+            }))
+        );
+
+        let finish = parse([
+            "service",
+            "finish-upgrade",
+            "--state-file",
+            "/tmp/state.json",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(
+            finish,
+            ParseOutcome::Service(Box::new(ServiceArgs {
+                action: ServiceAction::FinishUpgrade(FinishUpgradeArgs {
+                    state_file: PathBuf::from("/tmp/state.json"),
+                }),
+                port: None,
+                search_rps: None,
+                max_concurrency: None,
+                no_keyring: false,
+                json: true,
+                error_format: ErrorFormat::Text,
+            }))
+        );
+
+        assert!(parse(["service", "prepare-upgrade"]).is_err());
+        assert!(parse(["service", "finish-upgrade"]).is_err());
     }
 
     #[test]

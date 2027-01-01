@@ -708,6 +708,31 @@ fn linux_unit_path() -> Result<std::path::PathBuf, ServiceError> {
         .join(LINUX_UNIT_NAME))
 }
 
+/// Best-effort pause of OS auto-restart so the service manager does not
+/// respawn `runvil serve` while binaries are being replaced during an upgrade.
+pub(crate) async fn pause_os_auto_restart() {
+    #[cfg(target_os = "windows")]
+    {
+        let exists = run_raw_command("schtasks", &["/Query", "/TN", WINDOWS_TASK_NAME])
+            .await
+            .is_ok_and(|out| out.status.success());
+        if exists {
+            let _ = run_raw_command("schtasks", &["/End", "/TN", WINDOWS_TASK_NAME]).await;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(uid) = current_unix_uid().await {
+            let target = format!("gui/{uid}/{MACOS_SERVICE_LABEL}");
+            let _ = run_raw_command("launchctl", &["bootout", &target]).await;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = run_raw_command("systemctl", &["--user", "stop", LINUX_UNIT_NAME]).await;
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 async fn run_raw_command(
     program: &str,

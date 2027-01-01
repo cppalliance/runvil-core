@@ -79,7 +79,7 @@ runvil serve \
 
 `runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Live CLI runs (`run`, `replay`, `continue`, `step`) and `runvil models` also auto-start and route through `runvil serve` by default; pass `--no-daemon` or set `RUNVIL_NO_DAEMON=1` to run directly in-process instead (`--check`, `--offline`, `--no-keyring`, and unchanged replay playback always stay local). Both `runvil serve` and `runvil mcp` accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
 
-`runvil service install` accepts `--port`, `--search-rps`, `--max-concurrency` and `--no-keyring`. Use `runvil service status`, `start`, `stop` or `uninstall`. Service commands accept `--json`. Before restarting to pick up changed MCP run credentials, outbound servers or Plugins, finish outstanding jobs and save any results you need. A restart invalidates daemon handles.
+`runvil service install` accepts `--port`, `--search-rps`, `--max-concurrency` and `--no-keyring`. Use `runvil service status`, `start`, `stop` or `uninstall`. Installers use `runvil service prepare-upgrade --install-dir DIR --state-file PATH [--force]` and `runvil service finish-upgrade --state-file PATH` to quiesce and restore the service around binary upgrades (`prepare-upgrade` exits 3 when jobs are active and 4 when GUI apps under `DIR` are still open unless `--force` is set). Service commands accept `--json`. Before restarting to pick up changed MCP run credentials, outbound servers or Plugins, finish outstanding jobs and save any results you need. A restart invalidates daemon handles.
 
 ### Shutting down during development
 

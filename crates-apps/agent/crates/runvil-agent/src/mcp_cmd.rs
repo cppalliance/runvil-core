@@ -15,13 +15,31 @@ use agent_mcp::{
     openapi_document, openapi_document_with_catalogs, run_stdio_bridge, run_stdio_catalog, serve,
 };
 use agent_service::{
-    ServiceConfig, ServiceError, cursor_http_mcp_snippet, default_port, ensure_running,
-    install_service, run_dir, service_status, stop_daemon, uninstall_service,
+    PrepareUpgradeOptions, ServiceConfig, ServiceError, cursor_http_mcp_snippet, default_port,
+    ensure_running, finish_upgrade, install_service, prepare_upgrade, run_dir, service_status,
+    stop_daemon, uninstall_service,
 };
 use runvil_types::{ErrorCode, SecretString};
 
-use crate::cli::{McpArgs, SchemaArgs, ServeArgs, ServiceAction, ServiceArgs, no_daemon_from_env};
+use crate::cli::{
+    FinishUpgradeArgs, McpArgs, PrepareUpgradeArgs, SchemaArgs, ServeArgs, ServiceAction,
+    ServiceArgs, no_daemon_from_env,
+};
 use crate::diagnostics::{Diagnostic, ExitKind};
+
+pub(crate) struct ServiceOutput {
+    pub(crate) stdout: Option<String>,
+    pub(crate) failure: Option<Diagnostic>,
+}
+
+impl ServiceOutput {
+    fn ok(text: String) -> Self {
+        Self {
+            stdout: Some(text),
+            failure: None,
+        }
+    }
+}
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -319,7 +337,7 @@ fn invalid_catalog_token_env_diagnostic(var_name: &str) -> Diagnostic {
     )
 }
 
-pub(crate) async fn execute_service(args: ServiceArgs) -> Result<String, Diagnostic> {
+pub(crate) async fn execute_service(args: ServiceArgs) -> Result<ServiceOutput, Diagnostic> {
     let port = args.port.unwrap_or_else(default_port);
     let cfg = ServiceConfig {
         port,
@@ -332,21 +350,139 @@ pub(crate) async fn execute_service(args: ServiceArgs) -> Result<String, Diagnos
     };
 
     match args.action {
-        ServiceAction::Install => run_service_install(&cfg, args.json).await,
-        ServiceAction::Uninstall => run_service_uninstall(args.json).await,
-        ServiceAction::Status => run_service_status(&cfg, args.json).await,
-        ServiceAction::Start => run_service_start(&cfg, args.json).await,
-        ServiceAction::Stop => run_service_stop(args.json).await,
+        ServiceAction::Install => run_service_install(&cfg, args.json)
+            .await
+            .map(ServiceOutput::ok),
+        ServiceAction::Uninstall => run_service_uninstall(args.json)
+            .await
+            .map(ServiceOutput::ok),
+        ServiceAction::Status => run_service_status(&cfg, args.json)
+            .await
+            .map(ServiceOutput::ok),
+        ServiceAction::Start => run_service_start(&cfg, args.json)
+            .await
+            .map(ServiceOutput::ok),
+        ServiceAction::Stop => run_service_stop(args.json).await.map(ServiceOutput::ok),
         ServiceAction::Kill => {
             let killed = agent_service::kill_local_processes()
                 .await
                 .map_err(|err| map_service_error(&ServiceError::Io(err)))?;
-            if args.json {
-                Ok(format_json_line(&serde_json::json!({ "killed": killed })))
+            let text = if args.json {
+                format_json_line(&serde_json::json!({ "killed": killed }))
             } else {
-                Ok(format!("Stopped {killed} local Runvil process(es).\n"))
+                format!("Stopped {killed} local Runvil process(es).\n")
+            };
+            Ok(ServiceOutput::ok(text))
+        }
+        ServiceAction::PrepareUpgrade(upgrade_args) => {
+            run_service_prepare_upgrade(upgrade_args, args.json).await
+        }
+        ServiceAction::FinishUpgrade(finish_args) => {
+            run_service_finish_upgrade(finish_args, args.json)
+                .await
+                .map(ServiceOutput::ok)
+        }
+    }
+}
+
+async fn run_service_prepare_upgrade(
+    args: PrepareUpgradeArgs,
+    as_json: bool,
+) -> Result<ServiceOutput, Diagnostic> {
+    let options = PrepareUpgradeOptions {
+        install_dir: args.install_dir,
+        state_file: args.state_file,
+        force: args.force,
+        run_dir: None,
+    };
+    match prepare_upgrade(&options).await {
+        Ok(report) => {
+            if as_json {
+                return Ok(ServiceOutput::ok(format_json_line(&report)));
+            }
+            Ok(ServiceOutput::ok(format!(
+                "Ready for upgrade (stopped {} helper process(es), {} GUI app(s), removed {} stale .old file(s)).\n",
+                report.stopped_processes, report.stopped_apps, report.swept_old_files
+            )))
+        }
+        Err(err) => map_prepare_upgrade_error(err, as_json),
+    }
+}
+
+fn map_prepare_upgrade_error(
+    err: ServiceError,
+    as_json: bool,
+) -> Result<ServiceOutput, Diagnostic> {
+    match err {
+        ServiceError::DaemonBusy { active_jobs } => {
+            // Exit code 3 signals a busy daemon to installers.
+            let diag = Diagnostic::new(
+                ExitKind::Provider,
+                "service.daemon_busy",
+                format!(
+                    "daemon has {active_jobs} active job(s); wait for completion or pass --force"
+                ),
+                "The local Runvil daemon has active jobs in flight.",
+                "Wait for active jobs to finish or rerun `runvil service prepare-upgrade` with `--force`.",
+            )
+            .with_fact("active_jobs", serde_json::Value::from(active_jobs));
+            if as_json {
+                Ok(ServiceOutput {
+                    stdout: Some(format_json_line(&serde_json::json!({
+                        "status": "busy",
+                        "active_jobs": active_jobs,
+                    }))),
+                    failure: Some(diag),
+                })
+            } else {
+                Err(diag)
             }
         }
+        ServiceError::AppsRunning { apps } => {
+            let err_msg = ServiceError::AppsRunning { apps: apps.clone() }.to_string();
+            // Exit code 4 signals open GUI applications inside `--install-dir`.
+            let diag = Diagnostic::new(
+                ExitKind::Canceled,
+                "service.apps_running",
+                err_msg,
+                "One or more Runvil GUI applications are still open inside the installation directory.",
+                "Close the listed applications or rerun `runvil service prepare-upgrade` with `--force`.",
+            );
+            if as_json {
+                Ok(ServiceOutput {
+                    stdout: Some(format_json_line(&serde_json::json!({
+                        "status": "apps_running",
+                        "apps": apps,
+                    }))),
+                    failure: Some(diag),
+                })
+            } else {
+                Err(diag)
+            }
+        }
+        other => Err(map_service_error(&other)),
+    }
+}
+
+async fn run_service_finish_upgrade(
+    args: FinishUpgradeArgs,
+    as_json: bool,
+) -> Result<String, Diagnostic> {
+    let report = finish_upgrade(&args.state_file)
+        .await
+        .map_err(|err| map_service_error(&err))?;
+    if as_json {
+        return Ok(format_json_line(&report));
+    }
+    if report.reinstalled {
+        Ok(format!(
+            "Restored Runvil background service on port {}.\n",
+            report.state.port
+        ))
+    } else {
+        Ok(String::from(
+            "Upgrade finalized (Runvil background service was not installed).\n",
+        ))
     }
 }
 
@@ -587,5 +723,84 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, None);
+    }
+
+    #[test]
+    fn prepare_upgrade_maps_busy_and_apps_running_exit_codes_and_json() {
+        // Busy daemon -> exit code 3 + JSON payload when --json is set.
+        let busy_json =
+            map_prepare_upgrade_error(ServiceError::DaemonBusy { active_jobs: 3 }, true)
+                .expect("json output accompanies failure");
+        let parsed: serde_json::Value =
+            serde_json::from_str(busy_json.stdout.as_deref().expect("stdout json")).expect("json");
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "status": "busy", "active_jobs": 3 })
+        );
+        let diag = busy_json.failure.expect("busy diagnostic");
+        assert_eq!(diag.exit_kind().code(), 3);
+        assert_eq!(diag.code(), "service.daemon_busy");
+
+        let busy_text =
+            map_prepare_upgrade_error(ServiceError::DaemonBusy { active_jobs: 1 }, false)
+                .err()
+                .expect("text error");
+        assert_eq!(busy_text.exit_kind().code(), 3);
+
+        // Open GUI apps -> exit code 4 + JSON payload when --json is set.
+        let apps = vec![agent_service::RunningApp {
+            name: String::from("rv-workshop"),
+            pid: 4242,
+        }];
+        let apps_json =
+            map_prepare_upgrade_error(ServiceError::AppsRunning { apps: apps.clone() }, true)
+                .expect("json output accompanies failure");
+        let parsed: serde_json::Value =
+            serde_json::from_str(apps_json.stdout.as_deref().expect("stdout json")).expect("json");
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "status": "apps_running",
+                "apps": [{ "name": "rv-workshop", "pid": 4242 }],
+            })
+        );
+        let diag = apps_json.failure.expect("apps diagnostic");
+        assert_eq!(diag.exit_kind().code(), 4);
+        assert_eq!(diag.code(), "service.apps_running");
+
+        let apps_text = map_prepare_upgrade_error(ServiceError::AppsRunning { apps }, false)
+            .err()
+            .expect("text error");
+        assert_eq!(apps_text.exit_kind().code(), 4);
+    }
+
+    #[tokio::test]
+    async fn finish_upgrade_cli_handler_deletes_state_and_emits_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_file = dir.path().join("state.json");
+        let state = agent_service::UpgradeState {
+            was_installed: false,
+            was_running: false,
+            port: 8190,
+        };
+        fs::write(
+            &state_file,
+            serde_json::to_string(&state).expect("serialize"),
+        )
+        .expect("write");
+
+        let out = run_service_finish_upgrade(
+            FinishUpgradeArgs {
+                state_file: state_file.clone(),
+            },
+            true,
+        )
+        .await
+        .expect("finish upgrade");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(parsed["status"], "ok");
+        assert_eq!(parsed["reinstalled"], false);
+        assert_eq!(parsed["state"]["port"], 8190);
+        assert!(!state_file.exists());
     }
 }

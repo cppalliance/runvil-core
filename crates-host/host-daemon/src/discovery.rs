@@ -132,9 +132,12 @@ impl DaemonConfig {
 /// Checks in order:
 /// 1. `RUNVIL_BIN` environment variable when set and non-empty.
 /// 2. `std::env::current_exe()` when its filename is `runvil` (or `runvil.exe`
-///    on Windows).
-/// 3. A sibling `runvil` (`runvil.exe` on Windows) next to `current_exe()`.
-/// 4. `PATH` lookup for `runvil` (`runvil.exe` on Windows).
+///    on Windows), then a direct sibling in `current_exe().parent()`.
+/// 3. macOS `.app` bundle sibling `bin/` (`<App>.app/../bin/runvil`) when
+///    `current_exe()` is inside `<App>.app/Contents/MacOS/`.
+/// 4. Linux AppImage sibling (`<APPIMAGE_DIR>/runvil` or
+///    `<APPIMAGE_DIR>/bin/runvil`) when `APPIMAGE` points to an existing file.
+/// 5. `PATH` lookup for `runvil` (`runvil.exe` on Windows).
 ///
 /// # Errors
 ///
@@ -143,13 +146,20 @@ impl DaemonConfig {
 pub fn resolve_runvil_binary() -> Result<PathBuf, DaemonError> {
     let env_bin = env::var_os(RUNVIL_BIN_ENV);
     let current = env::current_exe().ok();
+    let appimage = env::var_os("APPIMAGE");
     let path_var = env::var_os("PATH");
-    resolve_runvil_binary_with(env_bin, current.as_deref(), path_var.as_deref())
+    resolve_runvil_binary_with(
+        env_bin,
+        current.as_deref(),
+        appimage.as_deref(),
+        path_var.as_deref(),
+    )
 }
 
 fn resolve_runvil_binary_with(
     env_bin: Option<OsString>,
     current_exe: Option<&Path>,
+    appimage: Option<&OsStr>,
     path_var: Option<&OsStr>,
 ) -> Result<PathBuf, DaemonError> {
     if let Some(override_bin) = env_bin
@@ -169,6 +179,23 @@ fn resolve_runvil_binary_with(
                 return Ok(sibling);
             }
         }
+        if let Some(bin_dir) = macos_app_sibling_bin_dir(current) {
+            let candidate = bin_dir.join(RUNVIL_BINARY_NAME);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if let Some(parent) = appimage_dir(appimage) {
+        for candidate in [
+            parent.join(RUNVIL_BINARY_NAME),
+            parent.join("bin").join(RUNVIL_BINARY_NAME),
+        ] {
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
     }
 
     if let Some(paths) = path_var {
@@ -186,6 +213,32 @@ fn resolve_runvil_binary_with(
     Err(DaemonError::LaunchFailed(format!(
         "could not locate `{RUNVIL_BINARY_NAME}` via {RUNVIL_BIN_ENV}, next to the current executable, or on PATH; set {RUNVIL_BIN_ENV} or install `runvil` on PATH"
     )))
+}
+
+fn macos_app_sibling_bin_dir(current_exe: &Path) -> Option<PathBuf> {
+    let macos_dir = current_exe.parent()?;
+    if macos_dir.file_name() != Some(OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(OsStr::new("Contents")) {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    let ext = app_bundle.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    Some(app_bundle.parent()?.join("bin"))
+}
+
+fn appimage_dir(appimage: Option<&OsStr>) -> Option<PathBuf> {
+    let raw = appimage.filter(|val| !val.is_empty())?;
+    let path = Path::new(raw);
+    if !path.is_file() {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
 }
 
 fn is_runvil_exe_name(path: &Path) -> bool {
@@ -783,6 +836,7 @@ mod tests {
         let resolved = resolve_runvil_binary_with(
             Some(explicit_env.as_os_str().to_owned()),
             Some(&self_runvil),
+            None,
             Some(path_env.as_os_str()),
         )
         .expect("RUNVIL_BIN");
@@ -792,6 +846,7 @@ mod tests {
         let resolved = resolve_runvil_binary_with(
             Some(OsString::from("   ")),
             Some(&self_runvil),
+            None,
             Some(path_env.as_os_str()),
         )
         .expect("current_exe after blank RUNVIL_BIN");
@@ -799,30 +854,94 @@ mod tests {
 
         // 3. current_exe named `runvil` (or `runvil.exe`) wins over PATH.
         let resolved =
-            resolve_runvil_binary_with(None, Some(&self_runvil), Some(path_env.as_os_str()))
+            resolve_runvil_binary_with(None, Some(&self_runvil), None, Some(path_env.as_os_str()))
                 .expect("current_exe");
         assert_eq!(resolved, self_runvil);
 
         // 4. Sibling `runvil` beside another binary (e.g. rv-assistant) wins over PATH.
         let resolved =
-            resolve_runvil_binary_with(None, Some(&other_app), Some(path_env.as_os_str()))
+            resolve_runvil_binary_with(None, Some(&other_app), None, Some(path_env.as_os_str()))
                 .expect("sibling");
         assert_eq!(resolved, self_runvil);
 
         // 5. PATH lookup finds `runvil` when no sibling exists.
         fs::remove_file(&self_runvil).expect("remove sibling");
         let resolved =
-            resolve_runvil_binary_with(None, Some(&other_app), Some(path_env.as_os_str()))
+            resolve_runvil_binary_with(None, Some(&other_app), None, Some(path_env.as_os_str()))
                 .expect("PATH lookup");
         assert_eq!(resolved, path_runvil_b);
 
         // 6. Missing everywhere returns LaunchFailed naming RUNVIL_BIN and PATH.
         let empty_path = env::join_paths([path_dir_a.as_path()]).expect("join empty PATH");
-        let err = resolve_runvil_binary_with(None, Some(&other_app), Some(empty_path.as_os_str()))
-            .expect_err("must fail when missing");
+        let err =
+            resolve_runvil_binary_with(None, Some(&other_app), None, Some(empty_path.as_os_str()))
+                .expect_err("must fail when missing");
         assert!(
             matches!(err, DaemonError::LaunchFailed(ref msg) if msg.contains(RUNVIL_BIN_ENV) && msg.contains("PATH")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn resolve_runvil_binary_checks_macos_app_sibling_bin_and_appimage_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let install_root = dir.path().join("Runvil");
+        let macos_bin_dir = install_root
+            .join("Runvil Workshop.app")
+            .join("Contents")
+            .join("MacOS");
+        let sibling_bin_dir = install_root.join("bin");
+        let appimage_dir = dir.path().join("appimage-dir");
+        let path_dir = dir.path().join("path-dir");
+        fs::create_dir_all(&macos_bin_dir).expect("macos dir");
+        fs::create_dir_all(&sibling_bin_dir).expect("bin dir");
+        fs::create_dir_all(&appimage_dir).expect("appimage dir");
+        fs::create_dir_all(&path_dir).expect("path dir");
+
+        let app_exe = macos_bin_dir.join("rv-workshop");
+        let bundle_sibling_runvil = sibling_bin_dir.join(RUNVIL_BINARY_NAME);
+        let appimage_file = appimage_dir.join("rv-workshop.AppImage");
+        let appimage_runvil = appimage_dir.join(RUNVIL_BINARY_NAME);
+        let path_runvil = path_dir.join(RUNVIL_BINARY_NAME);
+
+        create_fake_executable(&app_exe);
+        create_fake_executable(&bundle_sibling_runvil);
+        create_fake_executable(&appimage_file);
+        create_fake_executable(&appimage_runvil);
+        create_fake_executable(&path_runvil);
+
+        let path_env = env::join_paths([path_dir.as_path()]).expect("join PATH");
+
+        // macOS .app/Contents/MacOS/<bin> -> <App>.app/../bin/<runvil> wins over APPIMAGE and PATH.
+        let resolved = resolve_runvil_binary_with(
+            None,
+            Some(&app_exe),
+            Some(appimage_file.as_os_str()),
+            Some(path_env.as_os_str()),
+        )
+        .expect("macos app sibling bin");
+        assert_eq!(resolved, bundle_sibling_runvil);
+
+        // When no .app sibling exists, APPIMAGE parent dir wins over PATH.
+        fs::remove_file(&bundle_sibling_runvil).expect("remove bundle sibling");
+        let resolved = resolve_runvil_binary_with(
+            None,
+            Some(&app_exe),
+            Some(appimage_file.as_os_str()),
+            Some(path_env.as_os_str()),
+        )
+        .expect("appimage parent dir");
+        assert_eq!(resolved, appimage_runvil);
+
+        // Non-existent APPIMAGE file path is ignored and falls through to PATH.
+        let missing_appimage = appimage_dir.join("missing.AppImage");
+        let resolved = resolve_runvil_binary_with(
+            None,
+            Some(&app_exe),
+            Some(missing_appimage.as_os_str()),
+            Some(path_env.as_os_str()),
+        )
+        .expect("fallback to PATH when APPIMAGE file is absent");
+        assert_eq!(resolved, path_runvil);
     }
 }

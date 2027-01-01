@@ -105,10 +105,21 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
         ParseOutcome::Serve(args) => {
             finish_server(args.error_format, mcp_cmd::execute_serve(*args).await)
         }
-        ParseOutcome::Service(args) => finish_command(
-            args.error_format,
-            mcp_cmd::execute_service(*args).await.map(Some),
-        ),
+        ParseOutcome::Service(args) => {
+            let format = args.error_format;
+            match mcp_cmd::execute_service(*args).await {
+                Ok(output) => {
+                    let status = finish_command(format, Ok(output.stdout));
+                    if status == ExitCode::SUCCESS
+                        && let Some(diag) = output.failure
+                    {
+                        return render_error(&diag, format, &Redactor::from_env(None));
+                    }
+                    status
+                }
+                Err(diag) => render_error(&diag, format, &Redactor::from_env(None)),
+            }
+        }
         ParseOutcome::HelpModel => help_model().await,
         ParseOutcome::Doc(args) => {
             let plugins = args.plugin_options();
