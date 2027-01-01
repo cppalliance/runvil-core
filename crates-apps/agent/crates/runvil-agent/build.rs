@@ -7,7 +7,7 @@ fn main() {
     use std::process::Command;
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/runvil.ico");
+    println!("cargo:rerun-if-changed=../../../../icons/runvil.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -18,7 +18,13 @@ fn main() {
     let manifest_dir = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| panic!("CARGO_MANIFEST_DIR unset")),
     );
-    let icon_path = manifest_dir.join("assets").join("runvil.ico");
+    let icon_path = manifest_dir
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("icons")
+        .join("runvil.ico");
     assert!(
         icon_path.is_file(),
         "missing Windows icon asset at {}",

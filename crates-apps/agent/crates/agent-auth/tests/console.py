@@ -128,9 +128,9 @@ class ConsoleTest(unittest.TestCase):
         elif url == "http://console.test/registry.js":
             route.fulfill(content_type="text/javascript", path=Path(__file__).parents[1] / "src/registry.js")
         elif url == "http://console.test/icon.png":
-            route.fulfill(content_type="image/png", path=Path(__file__).parents[1] / "assets/icon-64.png")
+            route.fulfill(content_type="image/png", path=Path(__file__).parents[5] / "icons/icon-64.png")
         elif url == "http://console.test/favicon.ico":
-            route.fulfill(content_type="image/x-icon", path=Path(__file__).parents[1] / "assets/favicon.ico")
+            route.fulfill(content_type="image/x-icon", path=Path(__file__).parents[5] / "icons/favicon.ico")
         else:
             route.abort()
 

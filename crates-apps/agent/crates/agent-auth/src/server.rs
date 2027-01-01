@@ -32,8 +32,8 @@ use crate::{
 const UI_HTML: &str = include_str!("ui.html");
 const MCP_JS: &str = include_str!("mcp.js");
 const REGISTRY_JS: &str = include_str!("registry.js");
-const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon-64.png");
+const FAVICON_ICO: &[u8] = include_bytes!("../../../../../icons/favicon.ico");
+const ICON_PNG: &[u8] = include_bytes!("../../../../../icons/icon-64.png");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 32 * 1024;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(20);
