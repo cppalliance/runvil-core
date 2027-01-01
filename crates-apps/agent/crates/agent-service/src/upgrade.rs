@@ -2,19 +2,24 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
+use std::future::Future;
 use std::io::{ErrorKind, Write as _};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use host_daemon::{process_running, stop_daemon};
+use host_daemon::{default_port, process_running, stop_daemon};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::time::Instant;
 
 use crate::daemon::ServiceConfig;
 use crate::error::ServiceError;
-use crate::os::{ServiceStatus, install_service, pause_os_auto_restart, service_status};
+use crate::os::{
+    InstalledServiceOptions, ServiceStatus, install_service, pause_os_auto_restart,
+    read_installed_service_options, service_status,
+};
 
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -23,14 +28,23 @@ static STATE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Pre-upgrade snapshot persisted to `--state-file` by [`prepare_upgrade`] and
 /// consumed by [`finish_upgrade`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpgradeState {
     /// Whether the user-level OS service registration was installed before the upgrade.
     pub was_installed: bool,
     /// Whether a live daemon was running before the upgrade.
     pub was_running: bool,
-    /// Loopback TCP port of the live daemon or configured default.
+    /// Loopback TCP port of the live daemon, installed service definition, or configured default.
     pub port: u16,
+    /// Optional positive finite search rate limit preserved from the installed service (`--search-rps`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_rps: Option<f64>,
+    /// Optional per-run task concurrency ceiling preserved from the installed service (`--max-concurrency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<NonZeroUsize>,
+    /// Whether the installed service was configured with `--no-keyring`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_keyring: bool,
 }
 
 /// An open GUI application process detected inside `--install-dir`.
@@ -43,7 +57,7 @@ pub struct RunningApp {
 }
 
 /// Options for [`prepare_upgrade`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PrepareUpgradeOptions {
     /// Installation root directory whose binaries are about to be replaced.
     pub install_dir: PathBuf,
@@ -51,12 +65,24 @@ pub struct PrepareUpgradeOptions {
     pub state_file: PathBuf,
     /// When `true`, proceed even if active daemon jobs or GUI applications are running.
     pub force: bool,
+    /// Optional loopback TCP port override. When `None`, uses the live daemon
+    /// port, the installed service definition's `--port`, or the default port.
+    pub port: Option<u16>,
+    /// Optional positive finite search rate limit override (`--search-rps`).
+    /// When `None`, preserves the value from the installed service definition.
+    pub search_rps: Option<f64>,
+    /// Optional per-run task concurrency ceiling override (`--max-concurrency`).
+    /// When `None`, preserves the value from the installed service definition.
+    pub max_concurrency: Option<NonZeroUsize>,
+    /// When `true`, configures `--no-keyring` on restore (in addition to
+    /// preserving `--no-keyring` from the installed service definition).
+    pub no_keyring: bool,
     /// Optional daemon runtime directory override (defaults to [`crate::run_dir`]).
     pub run_dir: Option<PathBuf>,
 }
 
 /// Summary returned when [`prepare_upgrade`] succeeds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PrepareUpgradeReport {
     /// Machine-readable status marker (`"ready"`).
     pub status: &'static str,
@@ -71,7 +97,7 @@ pub struct PrepareUpgradeReport {
 }
 
 /// Summary returned when [`finish_upgrade`] succeeds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FinishUpgradeReport {
     /// Machine-readable status marker (`"ok"`).
     pub status: &'static str,
@@ -109,17 +135,36 @@ pub async fn prepare_upgrade(
     options: &PrepareUpgradeOptions,
 ) -> Result<PrepareUpgradeReport, ServiceError> {
     let cfg = ServiceConfig {
+        port: options.port.unwrap_or_else(default_port),
+        idle_timeout_secs: None,
+        search_rps: options.search_rps,
+        max_concurrency: options.max_concurrency,
+        no_keyring: options.no_keyring,
         run_dir: options.run_dir.clone(),
-        ..ServiceConfig::default()
+        exe_path: None,
     };
+    cfg.validate()?;
+
     let status = service_status(&cfg).await?;
+    let installed_opts = if status.installed {
+        read_installed_service_options(status.definition_path.as_deref(), options.run_dir.is_none())
+            .await
+    } else {
+        InstalledServiceOptions::default()
+    };
+    let port = options
+        .port
+        .filter(|&p| p != 0)
+        .or_else(|| status.daemon.as_ref().map(|info| info.port))
+        .or(installed_opts.port)
+        .unwrap_or_else(|| cfg.effective_port());
     let state = UpgradeState {
         was_installed: status.installed,
         was_running: status.daemon.is_some(),
-        port: status
-            .daemon
-            .as_ref()
-            .map_or_else(|| cfg.effective_port(), |info| info.port),
+        port,
+        search_rps: options.search_rps.or(installed_opts.search_rps),
+        max_concurrency: options.max_concurrency.or(installed_opts.max_concurrency),
+        no_keyring: options.no_keyring || installed_opts.no_keyring,
     };
     write_upgrade_state(&options.state_file, &state)?;
 
@@ -154,8 +199,12 @@ pub async fn prepare_upgrade(
     })
 }
 
-/// Completes an upgrade by reading and deleting `state_file`, and reinstalling
-/// the OS user service when `was_installed` was `true`.
+/// Completes an upgrade by reading `state_file`, reinstalling the OS user
+/// service when `was_installed` was `true`, and deleting `state_file` once
+/// restoration succeeds.
+///
+/// If reinstalling fails, `state_file` is preserved on disk so `finish-upgrade`
+/// can be retried after resolving the failure.
 ///
 /// # Errors
 ///
@@ -163,15 +212,22 @@ pub async fn prepare_upgrade(
 /// missing, unreadable, malformed, or cannot be removed, or propagates errors
 /// from [`crate::install_service`].
 pub async fn finish_upgrade(state_file: &Path) -> Result<FinishUpgradeReport, ServiceError> {
+    finish_upgrade_with(state_file, |cfg| async move { install_service(&cfg).await }).await
+}
+
+async fn finish_upgrade_with<F, Fut>(
+    state_file: &Path,
+    installer: F,
+) -> Result<FinishUpgradeReport, ServiceError>
+where
+    F: FnOnce(ServiceConfig) -> Fut,
+    Fut: Future<Output = Result<ServiceStatus, ServiceError>>,
+{
     let raw = fs::read_to_string(state_file)?;
     let state: UpgradeState = serde_json::from_str(&raw)?;
-    match fs::remove_file(state_file) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(ServiceError::Io(err)),
-    }
 
     if !state.was_installed {
+        remove_state_file(state_file)?;
         return Ok(FinishUpgradeReport {
             status: "ok",
             state,
@@ -184,16 +240,28 @@ pub async fn finish_upgrade(state_file: &Path) -> Result<FinishUpgradeReport, Se
     let cfg = ServiceConfig {
         port: state.port,
         idle_timeout_secs: None,
+        search_rps: state.search_rps,
+        max_concurrency: state.max_concurrency,
+        no_keyring: state.no_keyring,
         exe_path: Some(exe),
         ..ServiceConfig::default()
     };
-    let service = install_service(&cfg).await?;
+    let service = installer(cfg).await?;
+    remove_state_file(state_file)?;
     Ok(FinishUpgradeReport {
         status: "ok",
         state,
         reinstalled: true,
         service: Some(service),
     })
+}
+
+fn remove_state_file(state_file: &Path) -> Result<(), ServiceError> {
+    match fs::remove_file(state_file) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ServiceError::Io(err)),
+    }
 }
 
 async fn stop_install_dir_processes(
@@ -442,19 +510,38 @@ mod tests {
 
     #[test]
     fn upgrade_state_json_round_trip() {
-        let state = UpgradeState {
+        let minimal = UpgradeState {
             was_installed: true,
             was_running: false,
             port: 8210,
+            search_rps: None,
+            max_concurrency: None,
+            no_keyring: false,
         };
-        let encoded = serde_json::to_string_pretty(&state).expect("serialize");
+        let encoded = serde_json::to_string_pretty(&minimal).expect("serialize");
         let decoded: UpgradeState = serde_json::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, state);
+        assert_eq!(decoded, minimal);
 
         let value: serde_json::Value = serde_json::from_str(&encoded).expect("json value");
         assert_eq!(value["was_installed"], true);
         assert_eq!(value["was_running"], false);
         assert_eq!(value["port"], 8210);
+        assert!(value.get("search_rps").is_none());
+        assert!(value.get("max_concurrency").is_none());
+        assert!(value.get("no_keyring").is_none());
+
+        let full = UpgradeState {
+            was_installed: true,
+            was_running: true,
+            port: 8300,
+            search_rps: Some(2.5),
+            max_concurrency: NonZeroUsize::new(16),
+            no_keyring: true,
+        };
+        let full_encoded = serde_json::to_string_pretty(&full).expect("serialize full");
+        let full_decoded: UpgradeState =
+            serde_json::from_str(&full_encoded).expect("deserialize full");
+        assert_eq!(full_decoded, full);
     }
 
     #[test]
@@ -650,6 +737,10 @@ mod tests {
             install_dir,
             state_file: state_file.clone(),
             force: false,
+            port: None,
+            search_rps: None,
+            max_concurrency: None,
+            no_keyring: false,
             run_dir: Some(run_dir),
         })
         .await
@@ -683,6 +774,10 @@ mod tests {
             install_dir,
             state_file: state_file.clone(),
             force: false,
+            port: Some(8310),
+            search_rps: Some(3.5),
+            max_concurrency: NonZeroUsize::new(12),
+            no_keyring: true,
             run_dir: Some(run_dir),
         })
         .await
@@ -690,6 +785,10 @@ mod tests {
 
         assert_eq!(report.status, "ready");
         assert!(!report.state.was_running);
+        assert_eq!(report.state.port, 8310);
+        assert_eq!(report.state.search_rps, Some(3.5));
+        assert_eq!(report.state.max_concurrency, NonZeroUsize::new(12));
+        assert!(report.state.no_keyring);
         assert_eq!(report.swept_old_files, 1);
         assert!(!bin_dir.join("runvil.exe.old").exists());
         assert!(state_file.exists());
@@ -703,6 +802,9 @@ mod tests {
             was_installed: false,
             was_running: true,
             port: 8199,
+            search_rps: None,
+            max_concurrency: None,
+            no_keyring: false,
         };
         fs::write(
             &state_file,
@@ -722,5 +824,72 @@ mod tests {
             finish_upgrade(&state_file).await,
             Err(ServiceError::Io(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn finish_upgrade_preserves_state_on_install_failure_and_forwards_options_on_retry() {
+        let dir = TempDir::new().expect("tempdir");
+        let state_file = dir.path().join("upgrade-state.json");
+        let state = UpgradeState {
+            was_installed: true,
+            was_running: true,
+            port: 8300,
+            search_rps: Some(2.5),
+            max_concurrency: NonZeroUsize::new(16),
+            no_keyring: true,
+        };
+        fs::write(
+            &state_file,
+            serde_json::to_string_pretty(&state).expect("json"),
+        )
+        .expect("write state");
+
+        // First attempt fails: state file must stay on disk so retry works.
+        let err = finish_upgrade_with(&state_file, |_| async {
+            Err(ServiceError::ServiceCommandFailed(String::from(
+                "transient service manager error",
+            )))
+        })
+        .await
+        .expect_err("expected install failure");
+        assert!(matches!(err, ServiceError::ServiceCommandFailed(_)));
+        assert!(
+            state_file.exists(),
+            "state file must be preserved when install_service fails"
+        );
+
+        // Retry succeeds: all saved options are forwarded and state file is removed.
+        let mut seen_cfg: Option<ServiceConfig> = None;
+        let report = finish_upgrade_with(&state_file, |cfg| {
+            let captured = cfg.clone();
+            seen_cfg = Some(captured);
+            async move {
+                Ok(ServiceStatus {
+                    installed: true,
+                    platform: String::from("test"),
+                    service_name: String::from("runvil-test"),
+                    definition_path: None,
+                    daemon: None,
+                    health: None,
+                    mcp_url: format!("http://127.0.0.1:{}/mcp", cfg.port),
+                })
+            }
+        })
+        .await
+        .expect("retry finish_upgrade");
+
+        let cfg = seen_cfg.expect("installer invoked");
+        assert_eq!(cfg.port, 8300);
+        assert_eq!(cfg.idle_timeout_secs, None);
+        assert_eq!(cfg.search_rps, Some(2.5));
+        assert_eq!(cfg.max_concurrency, NonZeroUsize::new(16));
+        assert!(cfg.no_keyring);
+        assert!(cfg.exe_path.is_some());
+        assert!(report.reinstalled);
+        assert_eq!(report.state, state);
+        assert!(
+            !state_file.exists(),
+            "state file must be deleted after successful install"
+        );
     }
 }

@@ -2,6 +2,7 @@
 //! rendering, and Cursor MCP configuration snippets.
 
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use host_daemon::{
@@ -708,6 +709,276 @@ fn linux_unit_path() -> Result<std::path::PathBuf, ServiceError> {
         .join(LINUX_UNIT_NAME))
 }
 
+/// Launch options recovered from an installed OS service manifest.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct InstalledServiceOptions {
+    pub(crate) port: Option<u16>,
+    pub(crate) search_rps: Option<f64>,
+    pub(crate) max_concurrency: Option<NonZeroUsize>,
+    pub(crate) no_keyring: bool,
+}
+
+/// Best-effort recovery of `runvil serve` launch flags from an installed OS
+/// service definition file (or Windows Task Scheduler XML when no custom
+/// runtime directory is in use).
+pub(crate) async fn read_installed_service_options(
+    definition_path: Option<&str>,
+    allow_os_query: bool,
+) -> InstalledServiceOptions {
+    let Some(platform) = ServicePlatform::from_os(std::env::consts::OS) else {
+        return InstalledServiceOptions::default();
+    };
+    if let Some(path) = definition_path
+        && let Ok(bytes) = tokio::fs::read(path).await
+        && let Some(opts) = parse_manifest_options(platform, &bytes)
+    {
+        return opts;
+    }
+    #[cfg(target_os = "windows")]
+    if allow_os_query
+        && let Ok(out) =
+            run_raw_command("schtasks", &["/Query", "/TN", WINDOWS_TASK_NAME, "/XML"]).await
+        && out.status.success()
+        && let Some(opts) = parse_manifest_options(ServicePlatform::Windows, &out.stdout)
+    {
+        return opts;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = allow_os_query;
+    InstalledServiceOptions::default()
+}
+
+fn parse_manifest_options(
+    platform: ServicePlatform,
+    bytes: &[u8],
+) -> Option<InstalledServiceOptions> {
+    let args = match platform {
+        ServicePlatform::Windows => parse_windows_task_xml_args(bytes)?,
+        ServicePlatform::MacOs => parse_macos_plist_args(&String::from_utf8_lossy(bytes))?,
+        ServicePlatform::Linux => parse_linux_systemd_unit_args(&String::from_utf8_lossy(bytes))?,
+    };
+    Some(parse_installed_serve_args(&args))
+}
+
+fn decode_xml_bytes(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (pairs, _) = rest.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (pairs, _) = rest.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_be_bytes(pair)).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn xml_unescape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        rest = &rest[amp_idx..];
+        if let Some(after) = rest.strip_prefix("&amp;") {
+            out.push('&');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("&lt;") {
+            out.push('<');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("&gt;") {
+            out.push('>');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("&quot;") {
+            out.push('"');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = after;
+        } else {
+            out.push('&');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn parse_windows_task_xml_args(bytes: &[u8]) -> Option<Vec<String>> {
+    let text = decode_xml_bytes(bytes);
+    let start = text.find("<Arguments>")? + "<Arguments>".len();
+    let rest = text.get(start..)?;
+    let end = rest.find("</Arguments>")?;
+    let raw_args = xml_unescape(rest.get(..end)?);
+    Some(split_windows_args(&raw_args))
+}
+
+fn split_windows_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut chars = input.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut token = String::new();
+        let mut in_quotes = false;
+        while let Some(&ch) = chars.peek() {
+            if !in_quotes && (ch == ' ' || ch == '\t') {
+                break;
+            }
+            if ch == '\\' {
+                let mut count = 0_usize;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    count += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    for _ in 0..count / 2 {
+                        token.push('\\');
+                    }
+                    chars.next();
+                    if count % 2 == 1 {
+                        token.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                } else {
+                    for _ in 0..count {
+                        token.push('\\');
+                    }
+                }
+            } else if ch == '"' {
+                chars.next();
+                in_quotes = !in_quotes;
+            } else {
+                chars.next();
+                token.push(ch);
+            }
+        }
+        args.push(token);
+    }
+    args
+}
+
+fn parse_macos_plist_args(text: &str) -> Option<Vec<String>> {
+    let key_pos = text.find("<key>ProgramArguments</key>")?;
+    let after_key = text.get(key_pos..)?;
+    let arr_start = after_key.find("<array>")? + "<array>".len();
+    let arr_rest = after_key.get(arr_start..)?;
+    let arr_end = arr_rest.find("</array>")?;
+    let mut slice = arr_rest.get(..arr_end)?;
+
+    let mut args = Vec::new();
+    while let Some(open) = slice.find("<string>") {
+        let after_open = slice.get(open + "<string>".len()..)?;
+        let close = after_open.find("</string>")?;
+        args.push(xml_unescape(after_open.get(..close)?));
+        slice = after_open.get(close + "</string>".len()..)?;
+    }
+    Some(args)
+}
+
+fn parse_linux_systemd_unit_args(text: &str) -> Option<Vec<String>> {
+    let line = text
+        .lines()
+        .map(str::trim_start)
+        .find_map(|l| l.strip_prefix("ExecStart="))?;
+    Some(split_systemd_args(line))
+}
+
+fn split_systemd_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut chars = input.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(char::is_ascii_whitespace) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut token = String::new();
+        let mut quote: Option<char> = None;
+        while let Some(ch) = chars.next() {
+            match quote {
+                None if ch.is_ascii_whitespace() => break,
+                None if ch == '"' || ch == '\'' => quote = Some(ch),
+                Some(q) if ch == q => quote = None,
+                Some('"') if ch == '\\' => {
+                    if let Some(escaped) = chars.next() {
+                        token.push(escaped);
+                    }
+                }
+                _ if ch == '%' => {
+                    if chars.peek() == Some(&'%') {
+                        chars.next();
+                    }
+                    token.push('%');
+                }
+                _ => token.push(ch),
+            }
+        }
+        args.push(token);
+    }
+    args
+}
+
+fn parse_installed_serve_args(args: &[String]) -> InstalledServiceOptions {
+    let Some(serve_idx) = args.iter().position(|arg| arg == "serve") else {
+        return InstalledServiceOptions::default();
+    };
+    let mut opts = InstalledServiceOptions::default();
+    let mut iter = args[serve_idx + 1..].iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--port" => {
+                if let Some(port) = iter.next().and_then(|s| parse_nonzero_port(s)) {
+                    opts.port = Some(port);
+                }
+            }
+            "--search-rps" => {
+                if let Some(rate) = iter.next().and_then(|s| parse_valid_search_rps(s)) {
+                    opts.search_rps = Some(rate);
+                }
+            }
+            "--max-concurrency" => {
+                if let Some(max) = iter.next().and_then(|s| s.parse().ok()) {
+                    opts.max_concurrency = Some(max);
+                }
+            }
+            "--no-keyring" => opts.no_keyring = true,
+            other => {
+                if let Some(val) = other.strip_prefix("--port=")
+                    && let Some(port) = parse_nonzero_port(val)
+                {
+                    opts.port = Some(port);
+                } else if let Some(val) = other.strip_prefix("--search-rps=")
+                    && let Some(rate) = parse_valid_search_rps(val)
+                {
+                    opts.search_rps = Some(rate);
+                } else if let Some(val) = other.strip_prefix("--max-concurrency=")
+                    && let Some(max) = val.parse().ok()
+                {
+                    opts.max_concurrency = Some(max);
+                }
+            }
+        }
+    }
+    opts
+}
+
+fn parse_nonzero_port(raw: &str) -> Option<u16> {
+    raw.parse::<u16>().ok().filter(|&port| port != 0)
+}
+
+fn parse_valid_search_rps(raw: &str) -> Option<f64> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+}
+
 /// Best-effort pause of OS auto-restart so the service manager does not
 /// respawn `runvil serve` while binaries are being replaced during an upgrade.
 pub(crate) async fn pause_os_auto_restart() {
@@ -998,6 +1269,57 @@ mod tests {
             "{unit}"
         );
         assert!(unit.contains("WantedBy=default.target"), "{unit}");
+    }
+
+    #[test]
+    fn parses_installed_service_options_from_all_platform_manifests() {
+        let args = vec![
+            String::from("serve"),
+            String::from("--port"),
+            String::from("8300"),
+            String::from("--search-rps"),
+            String::from("2.5"),
+            String::from("--max-concurrency"),
+            String::from("16"),
+            String::from("--no-keyring"),
+        ];
+        let expected = InstalledServiceOptions {
+            port: Some(8300),
+            search_rps: Some(2.5),
+            max_concurrency: NonZeroUsize::new(16),
+            no_keyring: true,
+        };
+
+        let win_xml = render_windows_task_xml(
+            Path::new(r"C:\Program Files\Runvil & Co\runvil.exe"),
+            &args,
+            Some(r"DOMAIN\alice"),
+        );
+        let win_utf16 = encode_utf16le_bom(&win_xml);
+        assert_eq!(
+            parse_manifest_options(ServicePlatform::Windows, &win_utf16),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            parse_manifest_options(ServicePlatform::Windows, win_xml.as_bytes()),
+            Some(expected.clone())
+        );
+
+        let plist = render_macos_plist(
+            Path::new("/Applications/Runvil & Co/bin/runvil"),
+            &args,
+            None,
+        );
+        assert_eq!(
+            parse_manifest_options(ServicePlatform::MacOs, plist.as_bytes()),
+            Some(expected.clone())
+        );
+
+        let unit = render_linux_systemd_unit(Path::new("/opt/runvil 100%/bin/runvil"), &args, None);
+        assert_eq!(
+            parse_manifest_options(ServicePlatform::Linux, unit.as_bytes()),
+            Some(expected)
+        );
     }
 
     #[test]

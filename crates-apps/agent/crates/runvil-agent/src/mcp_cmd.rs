@@ -375,7 +375,15 @@ pub(crate) async fn execute_service(args: ServiceArgs) -> Result<ServiceOutput, 
             Ok(ServiceOutput::ok(text))
         }
         ServiceAction::PrepareUpgrade(upgrade_args) => {
-            run_service_prepare_upgrade(upgrade_args, args.json).await
+            run_service_prepare_upgrade(
+                upgrade_args,
+                args.port,
+                args.search_rps,
+                args.max_concurrency,
+                args.no_keyring,
+                args.json,
+            )
+            .await
         }
         ServiceAction::FinishUpgrade(finish_args) => {
             run_service_finish_upgrade(finish_args, args.json)
@@ -387,12 +395,20 @@ pub(crate) async fn execute_service(args: ServiceArgs) -> Result<ServiceOutput, 
 
 async fn run_service_prepare_upgrade(
     args: PrepareUpgradeArgs,
+    port: Option<u16>,
+    search_rps: Option<f64>,
+    max_concurrency: Option<std::num::NonZeroUsize>,
+    no_keyring: bool,
     as_json: bool,
 ) -> Result<ServiceOutput, Diagnostic> {
     let options = PrepareUpgradeOptions {
         install_dir: args.install_dir,
         state_file: args.state_file,
         force: args.force,
+        port,
+        search_rps,
+        max_concurrency,
+        no_keyring,
         run_dir: None,
     };
     match prepare_upgrade(&options).await {
@@ -782,6 +798,9 @@ mod tests {
             was_installed: false,
             was_running: false,
             port: 8190,
+            search_rps: None,
+            max_concurrency: None,
+            no_keyring: false,
         };
         fs::write(
             &state_file,
