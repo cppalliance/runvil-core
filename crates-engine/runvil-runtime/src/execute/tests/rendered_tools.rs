@@ -8,11 +8,12 @@
 use std::sync::Arc;
 
 use runvil_prompt::test_support::{one_section, prompt};
-use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ToolDescriptor};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ModelTarget, ToolDescriptor};
 
 use super::fixtures::{echo_tool, scoped_tool};
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
+use crate::test_support::scenario::role;
 
 /// The tail of every offer function's refusal after the render.
 const FIXED: &str = "the section's tool list is fixed at its first models.loop round; make \
@@ -23,7 +24,7 @@ const FIXED: &str = "the section's tool list is fixed at its first models.loop r
 fn wide_models() -> ModelBindings {
     let mut models = loop_models();
     models.push(ModelBinding::new(
-        "creative",
+        ModelTarget::role(role("creative")),
         "A model with a wide window",
         ModelId::new("test", "wide-model").expect("the test model id is valid"),
         ModelBindingOptions::new(),
@@ -40,8 +41,11 @@ fn tool_bytes(bodies: &[ScriptedCall]) -> Vec<String> {
 #[test]
 fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
     let scripted = ScriptedChat::new(vec![text("done")]);
-    let source = one_section(
-        "tools.offer('tools/echo')
+    let source = prompt(
+        "models: { creative: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')
          context:user(string.rep('x', 20000))
          local ok, err = pcall(models.loop)
          assert(not ok and err.reason == 'precheck', 'the narrow window refuses the round')
@@ -52,6 +56,7 @@ fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
          models.use('creative')
          models.loop()
          return refusal.kind .. ':' .. tostring(refusal)",
+        )],
     );
     let trace = loop_scenario(source)
         .models(wide_models())
@@ -60,7 +65,7 @@ fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
         .run();
     assert_eq!(
         trace.text(),
-        format!("lua:{}", refused(14, &format!("tools.offer: {FIXED}")))
+        format!("lua:{}", refused(15, &format!("tools.offer: {FIXED}")))
     );
     let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1, "only the round on the wide model left");
@@ -79,8 +84,11 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
         calls(&[("call_2", "grab", r#"{"value":"two"}"#)]),
         text("second"),
     ]);
-    let source = one_section(
-        "tools.offer('tools/echo')
+    let source = prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab', parameters = { value = 'string' } }, function(args)
            return 'grabbed ' .. args.value
          end))
@@ -88,6 +96,7 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
          models.loop()
          context:user('two')
          return models.loop(models.get('strong'))",
+        )],
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())

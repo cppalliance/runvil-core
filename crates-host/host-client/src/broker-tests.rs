@@ -13,6 +13,10 @@ use super::*;
 use crate::transport::tests::spawn_mock;
 use crate::{Client, provider_by_name};
 
+fn role(name: &str) -> ModelRole {
+    ModelRole::new(name).unwrap()
+}
+
 fn endpoint(id: &str, url: &str, key: Option<&str>) -> Endpoint {
     let mut provider = (*provider_by_name("openai").unwrap()).clone();
     provider.name = id.into();
@@ -37,13 +41,13 @@ fn request(
 #[test]
 fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
     let config = Broker::builder()
-        .with_role(ModelRole::Default, "google/gemini-2.5-pro")
-        .with_role(ModelRole::Fast, "GEMINI/gemini-2.5-pro");
+        .with_role(ModelRole::default_role(), "google/gemini-2.5-pro")
+        .with_role(role("fast"), "GEMINI/gemini-2.5-pro");
     let (selection, catalog) = config.local_models().unwrap();
     let id = ModelId::new("gemini", "gemini-2.5-pro").unwrap();
     assert!(selection.selected_model.is_none());
-    assert_eq!(selection.role_models[&ModelRole::Default], id);
-    assert_eq!(selection.role_models[&ModelRole::Fast], id);
+    assert_eq!(selection.role_models[&ModelRole::default_role()], id);
+    assert_eq!(selection.role_models[&role("fast")], id);
     assert_eq!(catalog.models().len(), 1);
     assert_eq!(catalog.get(&id).unwrap().provider(), Some("gemini"));
 
@@ -71,10 +75,10 @@ fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
 fn local_defaults_distinguish_openai_routes_without_registering_live_endpoints() {
     let config = Broker::builder()
         .with_model("openai-responses/gpt-5.4-mini")
-        .with_role(ModelRole::Fast, "openai/gpt-5.4-mini");
+        .with_role(role("fast"), "openai/gpt-5.4-mini");
     let (selection, catalog) = config.local_models().unwrap();
     let responses = selection.selected_model.unwrap();
-    let chat = &selection.role_models[&ModelRole::Fast];
+    let chat = &selection.role_models[&role("fast")];
     assert_eq!(responses.server(), "openai-responses");
     assert_eq!(chat.server(), "openai");
     assert_ne!(
@@ -90,7 +94,7 @@ fn reuse_only_matching_snapshots_in_the_same_pool() {
     let config = |key| {
         BrokerConfig::new(vec![endpoint("a", "https://example.org", key)])
             .with_model("a/pro")
-            .with_role(ModelRole::Fast, "a/flash")
+            .with_role(role("fast"), "a/flash")
     };
     let original = config(Some("old"));
     let active = pool.prepare(original.clone(), None).unwrap();
@@ -99,7 +103,7 @@ fn reuse_only_matching_snapshots_in_the_same_pool() {
     assert!(pool.prepare(config(None), Some(&active)).is_err());
     for changed in [
         config(Some("rotated")),
-        original.clone().with_role(ModelRole::Fast, "a/pro"),
+        original.clone().with_role(role("fast"), "a/pro"),
         original.clone().with_model("a/flash"),
         original
             .clone()
@@ -124,7 +128,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
     .await;
     let config = BrokerConfig::new(vec![endpoint("unsloth", &root, None)])
         .with_model("unsloth-desktop/team/model")
-        .with_role(ModelRole::Fast, "unsloth/team/other");
+        .with_role(role("fast"), "unsloth/team/other");
     let id = config.resolve_model("unsloth/team/model").unwrap().1;
     let info = ModelDescriptor::new(
         id.clone(),
@@ -261,7 +265,7 @@ async fn template_verification_follows_the_selected_model_across_local_aliases()
     )).await;
     let config = BrokerConfig::new(vec![endpoint("unsloth", &root, None)])
         .with_model("unsloth-desktop/team/model")
-        .with_role(ModelRole::Fast, "unsloth/team/other");
+        .with_role(role("fast"), "unsloth/team/other");
     let id = config.resolve_model("unsloth-studio/team/model").unwrap().1;
     let mut info = ModelDescriptor::new(id.clone(), "", None, ThinkingSupport::Switchable);
     let pool = BrokerPool::default();
@@ -313,12 +317,11 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
     assert_eq!(error.facts[&ErrorFact::Reason], "provider_auth");
     assert_eq!(error.facts[&ErrorFact::Path], "google/model");
     assert!(!format!("{config:?} {error:?}").contains("private-route"));
-    let broker =
-        Broker::new(config.with_role(ModelRole::Fast, "unsloth-desktop/team/model")).unwrap();
+    let broker = Broker::new(config.with_role(role("fast"), "unsloth-desktop/team/model")).unwrap();
     let selection = broker.model_selection();
     assert!(selection.selected_model.is_none());
-    assert_eq!(selection.role_models[&ModelRole::Fast].server(), "unsloth");
-    assert_eq!(selection.role_models[&ModelRole::Fast].name(), "team/model");
+    assert_eq!(selection.role_models[&role("fast")].server(), "unsloth");
+    assert_eq!(selection.role_models[&role("fast")].name(), "team/model");
 }
 
 #[test]
@@ -336,13 +339,13 @@ fn reject_ambiguous_aliases_and_runpod_deployments_before_dispatch() {
         Some("dummy"),
     )])
     .with_model("runpod/a/team/m");
-    let same = Broker::new(config.clone().with_role(ModelRole::Fast, "RUNPOD/a/team/m")).unwrap();
+    let same = Broker::new(config.clone().with_role(role("fast"), "RUNPOD/a/team/m")).unwrap();
     assert_eq!(same.routes().count(), 1);
     let (selector, id, ep) = same.routes().next().unwrap();
     assert_eq!(selector, "runpod/a/team/m");
     assert_eq!(id.name(), "team/m");
     assert_eq!(ep.base_url().url(), "https://api.runpod.ai/v2/a/openai/v1");
-    let conflict = config.clone().with_role(ModelRole::Fast, "runpod/b/team/m");
+    let conflict = config.clone().with_role(role("fast"), "runpod/b/team/m");
     assert!(conflict.local_models().is_err());
     let error = Broker::new(conflict).unwrap_err();
     assert!(error.message.contains("multiple deployments"));
@@ -388,8 +391,8 @@ async fn dispatch_uses_full_id_and_rotation_preserves_in_flight_configuration() 
             endpoint("b", &format!("{root}/b"), Some("other")),
         ])
         .with_model("a/team/m")
-        .with_role(ModelRole::Fast, "b/team/m")
-        .with_role(ModelRole::Strong, fixed.clone())
+        .with_role(role("fast"), "b/team/m")
+        .with_role(role("strong"), fixed.clone())
     };
     let old = Broker::new(config("old")).unwrap();
     let mut outstanding = request(&old, "a", "team/m");
@@ -502,7 +505,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
             Broker::builder()
                 .with_endpoints(vec![ep_b.clone()])
                 .with_model(pro.clone())
-                .with_role(ModelRole::Fast, "b/flash")
+                .with_role(role("fast"), "b/flash")
                 .with_request_limits(Duration::from_secs(45), NonZeroU64::new(8192).unwrap())
                 .with_context_window(pro.model_id().clone(), NonZeroU32::new(16_384).unwrap())
                 .with_max_output(fast_id.clone(), NonZeroU32::new(1024).unwrap()),
@@ -541,7 +544,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     // Identical configured Model may share a route across model and role.
     let shared = Broker::builder()
         .with_model(pro.clone())
-        .with_role(ModelRole::Strong, pro.clone())
+        .with_role(role("strong"), pro.clone())
         .build()
         .unwrap();
     assert_eq!(shared.routes().count(), 1);
@@ -553,7 +556,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     assert!(
         Broker::builder()
             .with_model(pro.clone())
-            .with_role(ModelRole::Strong, conflicting)
+            .with_role(role("strong"), conflicting)
             .build()
             .is_err()
     );
@@ -608,7 +611,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     let picked = Broker::builder()
         .with_endpoints(vec![ep_b.clone()])
         .with_model("b/flash")
-        .with_role(ModelRole::Default, "b/flash")
+        .with_role(ModelRole::default_role(), "b/flash")
         .with_model_info(profile)
         .build()
         .unwrap();
@@ -622,12 +625,12 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     let model_first = Broker::builder()
         .with_endpoints(vec![ep_a.clone()])
         .with_model(pro.clone())
-        .with_role(ModelRole::Strong, "a/pro")
+        .with_role(role("strong"), "a/pro")
         .build();
     let selector_first = Broker::builder()
         .with_endpoints(vec![ep_a.clone()])
         .with_model("a/pro")
-        .with_role(ModelRole::Strong, pro.clone())
+        .with_role(role("strong"), pro.clone())
         .build();
     assert!(model_first.is_err());
     assert!(selector_first.is_err());
@@ -779,14 +782,14 @@ async fn refresh_and_duplicates_compare_underlying_limits_and_descriptions() {
     assert!(
         Broker::builder()
             .with_model(model_a.clone())
-            .with_role(ModelRole::Fast, model_b.clone())
+            .with_role(role("fast"), model_b.clone())
             .build()
             .is_err()
     );
     assert!(
         Broker::builder()
             .with_model(model_b)
-            .with_role(ModelRole::Fast, model_a)
+            .with_role(role("fast"), model_a)
             .build()
             .is_err()
     );
@@ -796,7 +799,7 @@ async fn refresh_and_duplicates_compare_underlying_limits_and_descriptions() {
     let equiv = Broker::builder()
         .with_endpoints(vec![alias_ep])
         .with_model("unsloth-desktop/team/m")
-        .with_role(ModelRole::Fast, "unsloth/team/m")
+        .with_role(role("fast"), "unsloth/team/m")
         .build()
         .unwrap();
     assert_eq!(equiv.routes().count(), 1);
@@ -835,13 +838,13 @@ fn catalog_models_register_independently_of_roles_and_invalidate_pool_reuse() {
     // 100 catalog models with only `default` bound deduplicates cleanly and
     // preserves the role selector spelling.
     let default_only = BrokerConfig::new(vec![local.clone()])
-        .with_role(ModelRole::Default, "unsloth-desktop/model-000")
+        .with_role(ModelRole::default_role(), "unsloth-desktop/model-000")
         .with_catalog_models(slugs.iter());
     let broker_default = pool.prepare(default_only, None).unwrap();
     assert_eq!(broker_default.catalog().models().len(), 100);
     assert_eq!(broker_default.model_selection().role_models.len(), 1);
     assert_eq!(
-        broker_default.model_selection().role_models[&ModelRole::Default],
+        broker_default.model_selection().role_models[&ModelRole::default_role()],
         ModelId::new("unsloth", "model-000").unwrap()
     );
     let first_route = broker_default.routes().next().unwrap();
@@ -853,7 +856,7 @@ fn catalog_models_register_independently_of_roles_and_invalidate_pool_reuse() {
         "https://api.runpod.ai/v2",
         Some("dummy"),
     )])
-    .with_role(ModelRole::Fast, "runpod/a/team/m")
+    .with_role(role("fast"), "runpod/a/team/m")
     .with_catalog_model("runpod/b/team/m");
     assert!(conflict.local_models().is_err());
     assert!(Broker::new(conflict).is_err());
@@ -866,4 +869,28 @@ fn standalone_model_broker_exposes_itself_in_model_selection() {
     let selection = model.model_selection();
     assert_eq!(selection.selected_model, Some(model.model_id().clone()));
     assert!(selection.role_models.is_empty());
+}
+
+#[test]
+fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
+    let local = endpoint("unsloth", "http://localhost:9999/v1", None);
+    let config = BrokerConfig::new(vec![local])
+        .with_role(role("writer"), "unsloth/writer-7b")
+        .with_role(role("judge"), "unsloth/judge-32b")
+        .with_role(ModelRole::default_role(), "unsloth/default-14b");
+    let (local_sel, local_cat) = config.local_models().unwrap();
+    assert_eq!(local_cat.models().len(), 3);
+    let keys: Vec<&str> = local_sel
+        .role_models
+        .keys()
+        .map(ModelRole::as_str)
+        .collect();
+    assert_eq!(keys, ["default", "judge", "writer"]);
+    assert_eq!(local_sel.role_models["writer"].name(), "writer-7b");
+    assert_eq!(local_sel.role_models["judge"].name(), "judge-32b");
+    assert_eq!(local_sel.role_models["default"].name(), "default-14b");
+
+    let broker = Broker::new(config).unwrap();
+    assert_eq!(broker.model_selection(), local_sel);
+    assert_eq!(broker.catalog(), local_cat);
 }

@@ -123,7 +123,8 @@ fn rejects_malformed_execution_controls_before_admission() {
             json!({"unknown":1}),
             json!({"roles":{"fast":false}}),
             json!({"roles":{"strong":" "}}),
-            json!({"roles":{"bad":"provider/model"}}),
+            json!({"roles":{"1bad":"provider/model"}}),
+            json!({"roles":{"bad/role":"provider/model"}}),
         ] {
             args["prompt"] = json!("x.md");
             args["journal"] = json!("j.db");
@@ -169,13 +170,17 @@ fn prompt_selection_and_input_are_shared() {
 
 #[test]
 fn role_normalization_rejects_ambiguous_bindings() {
-    let roles = json!({" FAST ":" p/M "});
-    assert_eq!(
-        normalize_roles(roles.as_object().unwrap()).unwrap()["fast"],
-        "p/M"
-    );
+    let roles = json!({" FAST ":" p/M ", " Writer_1 ": " p/W "});
+    let normalized = normalize_roles(roles.as_object().unwrap()).unwrap();
+    assert_eq!(normalized["fast"], "p/M");
+    assert_eq!(normalized["writer_1"], "p/W");
     let duplicate = json!({"fast":"p/m","Fast":"p/n"});
     assert!(normalize_roles(duplicate.as_object().unwrap()).is_err());
+    for bad in ["", "1writer", "_writer", "bad/role", "bad role"] {
+        let mut map = serde_json::Map::new();
+        map.insert(bad.to_owned(), json!("p/m"));
+        assert!(normalize_roles(&map).is_err(), "expected {bad:?} to fail");
+    }
 }
 
 #[test]

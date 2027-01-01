@@ -105,13 +105,11 @@ fn the_full_contract_declaration_parses_and_round_trips() {
     );
 
     let strong = fm
-        .role_requirements(ModelRole::Strong)
+        .role_requirements("strong")
         .expect("the role is declared");
     assert_eq!(strong.min_context(), NonZeroU32::new(200_000));
     assert_eq!(strong.thinking(), Some(true));
-    let fast = fm
-        .role_requirements(ModelRole::Fast)
-        .expect("the role is declared");
+    let fast = fm.role_requirements("fast").expect("the role is declared");
     assert_eq!(fast.min_context(), None);
     assert_eq!(fast.thinking(), Some(false));
 
@@ -155,7 +153,9 @@ fn a_prompt_without_contract_keys_behaves_exactly_as_today() {
     let prompt = parse_ok(&prompt("", &[]));
     let fm = prompt.frontmatter();
     assert!(fm.uses().is_empty());
-    for role in ModelRole::ALL {
+    assert!(fm.models().is_empty());
+    assert!(prompt.model_requirements().is_empty());
+    for role in ["default", "writer", "judge", "editor"] {
         assert!(
             fm.role_requirements(role).is_none(),
             "a prompt with no models key declares nothing for {role:?}"
@@ -169,7 +169,7 @@ fn an_unknown_key_inside_a_contract_entry_is_rejected() {
     // error, never a key the parse ignores.
     for front in [
         "args: { type: object, properties: { flag: { tipe: boolean } } }",
-        "models: { strong: { tier: 1 } }",
+        "models: { writer: { tier: 1 } }",
     ] {
         let error = parse_err(&prompt(front, &[]));
         assert_eq!(error.code, ErrorCode::FrontmatterInvalid, "{error}");
@@ -177,55 +177,67 @@ fn an_unknown_key_inside_a_contract_entry_is_rejected() {
 }
 
 #[test]
-fn each_role_declared_with_both_requirements_reads_them_back() {
-    for role in ModelRole::ALL {
-        let front = format!(
-            "models: {{ {}: {{ min_context: 4096, thinking: true }} }}",
-            role.as_str()
-        );
-        let prompt = parse_ok(&prompt(&front, &[]));
-        let declared = prompt
-            .frontmatter()
-            .role_requirements(role)
-            .expect("the role is declared");
-        assert_eq!(declared.min_context(), NonZeroU32::new(4096), "{role:?}");
-        assert_eq!(declared.thinking(), Some(true), "{role:?}");
-    }
+fn arbitrary_lowercase_roles_with_requirements_and_fallback_read_back() {
+    let front = "models: { writer: { min_context: 4096, thinking: true }, judge: { fallback: writer }, editor: { fallback: default } }";
+    let prompt = parse_ok(&prompt(front, &[]));
+    let writer = prompt
+        .frontmatter()
+        .role_requirements("writer")
+        .expect("writer is declared");
+    assert_eq!(writer.min_context(), NonZeroU32::new(4096));
+    assert_eq!(writer.thinking(), Some(true));
+    assert_eq!(writer.fallback(), None);
+
+    let judge = prompt
+        .frontmatter()
+        .role_requirements("judge")
+        .expect("judge is declared");
+    assert_eq!(judge.fallback().map(ModelRole::as_str), Some("writer"));
+
+    let editor = prompt
+        .frontmatter()
+        .role_requirements("editor")
+        .expect("editor is declared");
+    assert_eq!(editor.fallback().map(ModelRole::as_str), Some("default"));
+    assert_eq!(
+        prompt.model_requirements().valid_role_names(),
+        vec!["default", "editor", "judge", "writer"]
+    );
 }
 
 #[test]
 fn an_empty_role_declares_neither_requirement() {
-    let prompt = parse_ok(&prompt("models: { fast: {} }", &[]));
-    let fast = prompt
+    let prompt = parse_ok(&prompt("models: { drafter: {} }", &[]));
+    let drafter = prompt
         .frontmatter()
-        .role_requirements(ModelRole::Fast)
+        .role_requirements("drafter")
         .expect("an empty entry still declares the role");
-    assert_eq!(fast.min_context(), None);
-    assert_eq!(fast.thinking(), None);
+    assert_eq!(drafter.min_context(), None);
+    assert_eq!(drafter.thinking(), None);
+    assert_eq!(drafter.fallback(), None);
     assert!(
-        prompt
-            .frontmatter()
-            .role_requirements(ModelRole::Strong)
-            .is_none(),
+        prompt.frontmatter().role_requirements("reviewer").is_none(),
         "a role the prompt does not name has no entry"
     );
 }
 
 #[test]
-fn an_unknown_role_name_is_a_parse_error_that_lists_the_five_roles() {
-    assert_parse_error(
-        &prompt("models: { reviewer: {} }", &[]),
-        ErrorCode::FrontmatterInvalid,
-        "expected one of `default`, `strong`, `small`, `fast`, `creative`",
-    );
+fn an_invalid_role_name_is_a_parse_error() {
+    for bad in ["Reviewer", "1writer", "_writer", "-writer"] {
+        assert_parse_error(
+            &prompt(&format!("models: {{ {bad}: {{}} }}"), &[]),
+            ErrorCode::FrontmatterInvalid,
+            "invalid model role",
+        );
+    }
 }
 
 #[test]
-fn an_unknown_field_in_a_role_is_a_parse_error_that_names_the_two_fields() {
+fn an_unknown_field_in_a_role_is_a_parse_error_that_names_the_fields() {
     assert_parse_error(
-        &prompt("models: { strong: { tier: 1 } }", &[]),
+        &prompt("models: { writer: { tier: 1 } }", &[]),
         ErrorCode::FrontmatterInvalid,
-        "unknown field `tier`, expected `min_context` or `thinking`",
+        "unknown field `tier`, expected one of `min_context`, `thinking`, `fallback`",
     );
 }
 

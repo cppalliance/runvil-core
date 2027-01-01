@@ -81,7 +81,7 @@ Use `tasks.spawn` when a worker needs more than one exchange. Join before readin
 
 ## Set effort for the job
 
-Keep routine work on the current model. For one careful review, pass `models.get("strong", { effort = "highest" })` to `models.infer` or `models.loop`. Use a literal level only when the exact choice matters. See `reference/models` for a fallback that catches just the unavailable setting.
+Keep routine work on the current model. For one careful review, declare a `reviewer` role under `models:` (with `fallback: default` if default substitution is acceptable) and pass `models.get("reviewer", { effort = "highest" })` to `models.infer` or `models.loop`. Use a literal level only when the exact choice matters. See `reference/models` for a fallback that catches just the unavailable setting.
 
 Try the prompt against the smallest deployment you expect. A local model loaded with a 32768-token shared window needs room for both the input and the reply, including any counted reasoning. Set `min_context` on the role for a hard minimum. Size `max_tokens` for one round, including the answer you want to read.
 

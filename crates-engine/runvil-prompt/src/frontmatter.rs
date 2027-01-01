@@ -68,22 +68,27 @@ struct RawAnnotations {
 /// Model requirements a prompt declares for one [`ModelRole`] under the
 /// `models:` frontmatter key.
 ///
-/// Obtain a value through [`Frontmatter::role_requirements`] after parsing a
-/// prompt or deserializing [`Frontmatter`]; there is no public constructor.
+/// Obtain a value through [`Frontmatter::role_requirements`] or
+/// [`Frontmatter::models`] after parsing a prompt or deserializing
+/// [`Frontmatter`]; there is no public constructor.
 ///
 /// In YAML, each role entry maps to a table with optional `min_context` (a
-/// positive integer token count) and optional `thinking` (a boolean). An empty
-/// table such as `fast: {}` still produces a `RoleRequirements` with both
-/// accessors returning `None`; omitting the role leaves
+/// positive integer token count), optional `thinking` (a boolean), and
+/// optional `fallback` (a scalar role name or `"default"`). An empty table
+/// such as `writer: {}` still produces a `RoleRequirements` with all accessors
+/// returning `None`; omitting the role leaves
 /// [`Frontmatter::role_requirements`] returning `None`.
 ///
 /// # Validation
 ///
-/// Deserialization rejects unknown fields (anything other than `min_context`
-/// or `thinking`) and rejects `0`, negative numbers, or out-of-range values
-/// for `min_context`. Parsing does not check available models against these
-/// requirements; the caller enforces them when binding models for a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Deserialization rejects unknown fields (anything other than `min_context`,
+/// `thinking`, or `fallback`), rejects invalid role names outside
+/// `[a-z][a-z0-9_-]{0,63}`, and rejects `0`, negative numbers, or out-of-range
+/// values for `min_context`. Parsing rejects `default: { fallback: ... }` and
+/// self-cycles locally, and validates cross-prompt fallback targets, agreement,
+/// and cycles when [`Prompt::parse`](crate::Prompt::parse) builds
+/// [`Prompt::model_requirements`](crate::Prompt::model_requirements).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleRequirements {
     /// The minimum context window in tokens.
@@ -92,6 +97,9 @@ pub struct RoleRequirements {
     /// The thinking requirement.
     #[serde(default)]
     thinking: Option<bool>,
+    /// Optional fallback role used when this role has no direct assignment.
+    #[serde(default)]
+    fallback: Option<ModelRole>,
 }
 
 impl RoleRequirements {
@@ -116,6 +124,13 @@ impl RoleRequirements {
     #[must_use]
     pub fn thinking(&self) -> Option<bool> {
         self.thinking
+    }
+
+    /// Returns the declared fallback role used when this role has no direct
+    /// assignment, or `None` when no fallback is declared.
+    #[must_use]
+    pub fn fallback(&self) -> Option<&ModelRole> {
+        self.fallback.as_ref()
     }
 }
 
@@ -270,20 +285,29 @@ impl<'de> Deserialize<'de> for Frontmatter {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        Self::checked(RawFrontmatter::deserialize(deserializer)?, |_| None)
-            .map_err(serde::de::Error::custom)
+        Self::checked(
+            RawFrontmatter::deserialize(deserializer)?,
+            |_| None,
+            |_| None,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 
 impl Frontmatter {
     /// File parsing supplies the key lines and keeps the structured refusal
     /// before serde converts it to a diagnostic string.
-    fn checked(raw: RawFrontmatter, line: impl Fn(&str) -> Option<NonZeroU32>) -> Result<Self> {
+    fn checked(
+        raw: RawFrontmatter,
+        line: impl Fn(&str) -> Option<NonZeroU32>,
+        role_line: impl Fn(&ModelRole) -> Option<NonZeroU32>,
+    ) -> Result<Self> {
         check_distinct_packs(&raw.uses)
             .and_then(|()| check_no_reserved_pack(&raw.uses))
             .map_err(|refusal| error::on_line(refusal, line("uses")))?;
         check_listed_prompts(&raw.prompts)
             .map_err(|refusal| error::on_line(refusal, line(PROMPTS_KEY)))?;
+        check_local_model_fallbacks(&raw.models, &role_line, &line)?;
 
         let mut tool = ToolDescriptor::new(raw.name, raw.description, raw.args.to_json())
             .with_read_only_hint(raw.annotations.read_only)
@@ -515,18 +539,24 @@ impl Frontmatter {
         &self.uses
     }
 
+    /// Returns every role declared under `models:` in this prompt file,
+    /// ordered lexicographically by role name.
+    #[must_use]
+    pub fn models(&self) -> &BTreeMap<ModelRole, RoleRequirements> {
+        &self.models
+    }
+
     /// Returns the [`RoleRequirements`] declared under `models:` for `role`,
     /// or `None` when the prompt does not list that role.
     ///
-    /// An empty role entry such as `fast: {}` still returns `Some` with both
-    /// [`RoleRequirements::min_context`] and [`RoleRequirements::thinking`]
-    /// returning `None`. Parsing accepts only the five [`ModelRole`] names
-    /// (`default`, `strong`, `small`, `fast`, `creative`) and rejects
-    /// duplicates and unknown fields. The caller checks these constraints when
-    /// binding models for a run.
+    /// An empty role entry such as `writer: {}` still returns `Some` with all
+    /// constraint accessors returning `None`. Parsing accepts lowercase
+    /// `[a-z][a-z0-9_-]{0,63}` role names and rejects duplicates and unknown
+    /// fields. For merged graph-wide requirements across linked prompts, use
+    /// [`Prompt::model_requirements`](crate::Prompt::model_requirements).
     #[must_use]
-    pub fn role_requirements(&self, role: ModelRole) -> Option<&RoleRequirements> {
-        self.models.get(&role)
+    pub fn role_requirements(&self, role: &str) -> Option<&RoleRequirements> {
+        self.models.get(role)
     }
 
     /// Returns the prompt names listed under `prompts:`, in declaration order,
@@ -668,7 +698,11 @@ pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource
     if !raw.models.is_empty() {
         split.model_key_lines = scan_model_key_lines(&yaml, split.key_lines.get("models").copied());
     }
-    let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
+    let frontmatter = Frontmatter::checked(
+        raw,
+        |key| split.key_lines.get(key).copied(),
+        |role| split.model_key_lines.get(role).copied(),
+    )?;
     Ok((frontmatter, split))
 }
 
@@ -988,8 +1022,45 @@ fn top_level_duplicate_field(cause: &serde_yaml_ng::Error) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
+/// Rejects local single-file fallback invariants (`default` declaring any
+/// fallback, or a role declaring itself as its own fallback). Cross-file
+/// fallback targets and multi-hop cycles are validated once the prompt graph is
+/// assembled in [`Prompt::parse`](crate::Prompt::parse).
+fn check_local_model_fallbacks(
+    models: &BTreeMap<ModelRole, RoleRequirements>,
+    role_line: &impl Fn(&ModelRole) -> Option<NonZeroU32>,
+    key_line: &impl Fn(&str) -> Option<NonZeroU32>,
+) -> Result<()> {
+    for (role, req) in models {
+        let Some(target) = req.fallback() else {
+            continue;
+        };
+        if role.is_default() {
+            return Err(error::on_line(
+                runvil_types::make_failure_error(
+                    ErrorCode::FrontmatterInvalid,
+                    format!(
+                        "invalid frontmatter: role `default` cannot declare fallback `{target}`"
+                    ),
+                ),
+                role_line(role).or_else(|| key_line("models")),
+            ));
+        }
+        if target == role {
+            return Err(error::on_line(
+                runvil_types::make_failure_error(
+                    ErrorCode::FrontmatterInvalid,
+                    format!("invalid frontmatter: role `{role}` cannot declare itself as fallback"),
+                ),
+                role_line(role).or_else(|| key_line("models")),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn parse_role_name(key: &str) -> Option<ModelRole> {
-    ModelRole::ALL.into_iter().find(|role| role.as_str() == key)
+    ModelRole::new(key).ok()
 }
 
 /// Extracts the key and remainder after `:` from a single YAML mapping entry

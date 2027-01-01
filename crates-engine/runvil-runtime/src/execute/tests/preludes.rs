@@ -299,12 +299,11 @@ fn a_prelude_global_named_like_an_offered_tools_wire_name_installs() {
 
 #[test]
 fn a_prelude_global_named_like_a_model_role_label_installs() {
-    let md = declaring(
-        &["strong"],
-        "## Only\n\n\
-         ```lua\nreturn strong .. '|' .. models.get('strong').name\n```\n",
-    );
-    let trace = prelude_run(&md, vec![prelude("strong", "strong = 'mine'")]);
+    let md = "---\nname: t\ndescription: d\nrunvil: 0\nuses: [strong]\n\
+              models: { strong: { fallback: default } }\n---\n\n\
+              ## Only\n\n\
+              ```lua\nreturn strong .. '|' .. models.get('strong').name\n```\n";
+    let trace = prelude_run(md, vec![prelude("strong", "strong = 'mine'")]);
     assert_eq!(
         trace.text(),
         "mine|strong",

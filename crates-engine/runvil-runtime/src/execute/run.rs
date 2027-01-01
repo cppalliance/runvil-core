@@ -55,8 +55,8 @@ use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
 use runvil_prompt::Prompt;
 use runvil_types::{
-    Error, InferenceRound, InferenceRoundId, ModelBinding, ModelDescriptor, ModelId, ModelRole,
-    PackId, SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutput,
+    Error, InferenceRound, InferenceRoundId, ModelBinding, ModelDescriptor, PackId,
+    SamplingTemperature, ToolCall, ToolCallOrigin, ToolDescriptor, ToolId, ToolOutput,
 };
 use runvil_vfs::{Access, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
@@ -655,13 +655,6 @@ pub enum Effect {
         /// How long to wait before answering with [`EffectAnswer::Timer`].
         duration: Duration,
     },
-}
-
-pub(super) enum ModelTarget {
-    /// A named prompt role (`default`, `strong`, `small`, `fast`, or `creative`).
-    Role(ModelRole),
-    /// An exact catalog model identifier.
-    Id(ModelId),
 }
 
 /// One value's serde wire form. Every type recorded here serializes

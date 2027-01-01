@@ -100,7 +100,7 @@ pub(super) fn validate_setup(
 }
 
 pub(crate) fn valid_prepared_setup(saved: &Value) -> bool {
-    saved["version"] == 2
+    saved["version"] == 3
         && saved["models"].is_i64()
         && valid_config(&saved["config"])
         && saved.get("agent").is_some()

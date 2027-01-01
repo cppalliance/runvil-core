@@ -10,7 +10,7 @@ use runvil_harness::harness::{RecordKind, make_recorder_error};
 use runvil_harness::vfs::{VfsError, VfsOutcome};
 use runvil_types::{
     Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ModelDescriptor,
-    ModelId, ToolCallOrigin, ToolDescriptor, ToolId,
+    ModelId, ModelTarget, ToolCallOrigin, ToolDescriptor, ToolId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +30,7 @@ pub(crate) type Answers = HashMap<usize, EffectAnswer>;
 #[derive(Serialize)]
 struct Binding<'a> {
     id: Option<&'a ModelId>,
+    target: &'a ModelTarget,
     alias: &'a str,
     description: &'a str,
     context: Option<NonZeroU32>,
@@ -48,6 +49,7 @@ impl<'a> Binding<'a> {
         let deployment = binding.deployment();
         Self {
             id: deployment,
+            target: binding.target(),
             alias: binding.alias(),
             description: binding.description(),
             context: binding.context(),

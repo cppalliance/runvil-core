@@ -33,7 +33,7 @@ struct Final {
 }
 
 fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>, JournalError> {
-    let invalid = || JournalError::Corrupt("invalid version 2 archive manifest".into());
+    let invalid = || JournalError::Corrupt("invalid version 3 archive manifest".into());
     let entry = fields
         .get("entry")
         .and_then(Value::as_str)
@@ -42,7 +42,7 @@ fn validate_manifest(fields: &Map<String, Value>) -> Result<&Map<String, Value>,
         .get("sources")
         .and_then(Value::as_object)
         .ok_or_else(invalid)?;
-    if fields.get("version").and_then(Value::as_u64) != Some(2)
+    if fields.get("version").and_then(Value::as_u64) != Some(3)
         || (fields.get("ready") == Some(&Value::Bool(true))
             && fields.get("models").and_then(Value::as_i64).is_none())
         || !fields.get("ready").is_some_and(Value::is_boolean)

@@ -173,8 +173,11 @@ fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools()
 
 #[test]
 fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_record() {
-    let source = one_section(
-        "tools.offer('tools/echo')
+    let source = runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')
          tools.offer(tools.adhoc({ name = 'local_echo', description = 'Local echo' }, function() return '' end))
          tools.offer_dynamic('tools/lookup')
          context:user('one')
@@ -182,6 +185,7 @@ fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_
          context:user('two')
          models.loop(models.get('strong'))
          return sys.id",
+        )],
     );
     let run = loop_scenario(source)
         .offer("echo", echo_tool().structured().changes_files())
@@ -363,10 +367,14 @@ fn each_render_names_the_entry_its_sections_tool_calls_name() {
 #[test]
 fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
     let scripted = ScriptedChat::new(vec![text("done")]);
-    let source = one_section(
-        "tools.offer('tools/echo')
+    let source = runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')
          context:user('go')
          return models.loop(models.get('strong'))",
+        )],
     );
     let rig = Rig::run(
         loop_scenario(source)

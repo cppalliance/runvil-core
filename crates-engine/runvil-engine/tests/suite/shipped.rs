@@ -39,7 +39,7 @@ fn rounds(trace: &Trace) -> Vec<(&Value, &Value)> {
 
 /// Checks that the run made exactly one model round, under `role`, whose
 /// only message was `prose`, and that the run returned `reply`.
-fn assert_one_round(trace: &Trace, role: ModelRole, prose: &str, reply: &str) -> TestResult {
+fn assert_one_round(trace: &Trace, role: &ModelRole, prose: &str, reply: &str) -> TestResult {
     let alias = json!(role.as_str());
     let messages = json!([{ "role": "user", "blocks": [{ "type": "text", "text": prose }] }]);
     assert_eq!(rounds(trace), [(&alias, &messages)]);
@@ -86,7 +86,7 @@ fn the_shipped_greet_prompt_sends_the_model_the_greeting_its_lua_computed() -> T
         .run(&shipped("greet.md")?)?;
     assert_one_round(
         &trace,
-        ModelRole::Default,
+        &ModelRole::default_role(),
         "Repeat exactly, with no extra words: Hello, Ada!",
         "the model's reply",
     )
@@ -97,22 +97,23 @@ fn the_shipped_hello_prompt_sends_its_prose_and_returns_the_reply() -> TestResul
     let trace = Scenario::replies([text("the model's reply")]).run(&shipped("hello.md")?)?;
     assert_one_round(
         &trace,
-        ModelRole::Default,
+        &ModelRole::default_role(),
         "Say \"Hello, world!\"",
         "the model's reply",
     )
 }
 
 #[test]
-fn the_shipped_analyst_prompt_runs_its_round_on_the_strong_role() -> TestResult {
+fn the_shipped_analyst_prompt_runs_its_round_on_the_analyst_role() -> TestResult {
+    let analyst = ModelRole::new("analyst")?;
     let trace = Scenario::replies([text("a short summary")])
         .roles([
             (
-                ModelRole::Default,
+                ModelRole::default_role(),
                 model("everyday", 8_192, ThinkingSupport::Never)?,
             ),
             (
-                ModelRole::Strong,
+                analyst.clone(),
                 model("careful", 40_000, ThinkingSupport::Never)?,
             ),
         ])
@@ -120,21 +121,21 @@ fn the_shipped_analyst_prompt_runs_its_round_on_the_strong_role() -> TestResult 
         .run(&shipped("analyst-example.md")?)?;
     assert_one_round(
         &trace,
-        ModelRole::Strong,
+        &analyst,
         "Analyze the following input carefully and return a short factual summary with no preamble:\n\nthe input",
         "a short summary",
     )
 }
 
 #[test]
-fn the_shipped_analyst_prompt_is_refused_when_its_strong_model_is_one_token_short() -> TestResult {
+fn the_shipped_analyst_prompt_is_refused_when_its_analyst_model_is_one_token_short() -> TestResult {
     let scenario = Scenario::replies([])
         .model(model("nearly", 39_999, ThinkingSupport::Never)?)
         .args(r#"{"text":"the input"}"#);
     let message = refusal(scenario, &shipped("analyst-example.md")?)?;
     assert!(
         message.contains(
-            "role 'strong': requires a context of at least 40000 tokens; the model filling it provides 39999"
+            "role 'analyst': requires a context of at least 40000 tokens; the model filling it provides 39999"
         ),
         "{message}"
     );
@@ -157,15 +158,16 @@ fn chats(trace: &Trace) -> Vec<&Value> {
 #[test]
 fn the_shipped_effort_review_selects_the_highest_active_level_on_each_model() -> TestResult {
     let source = shipped("review-effort.md")?;
+    let reviewer = ModelRole::new("reviewer")?;
     for (name, last) in [("carbon", "high"), ("neon", "xhigh")] {
         let trace = Scenario::replies([text("Name the rollback owner.")])
             .roles([
                 (
-                    ModelRole::Default,
+                    ModelRole::default_role(),
                     model("everyday", 8192, ThinkingSupport::Never)?,
                 ),
                 (
-                    ModelRole::Strong,
+                    reviewer.clone(),
                     review_model(name, 65536, &["low", "medium", last])?,
                 ),
             ])
@@ -173,7 +175,7 @@ fn the_shipped_effort_review_selects_the_highest_active_level_on_each_model() ->
             .run(&source)?;
         assert_one_round(
             &trace,
-            ModelRole::Strong,
+            &reviewer,
             "Review the following draft for one important omission. Answer in one sentence.\nShip today.",
             "Name the rollback owner.",
         )?;
@@ -188,6 +190,7 @@ fn the_shipped_effort_review_selects_the_highest_active_level_on_each_model() ->
 #[test]
 fn the_shipped_portable_review_uses_the_literal_fallback_only_when_needed() -> TestResult {
     let source = shipped("review-portable.md")?;
+    let reviewer = ModelRole::new("reviewer")?;
     for (levels, expected) in [
         (vec!["low", "high", "xhigh"], "xhigh"),
         (vec!["low", "high", "max"], "high"),
@@ -197,7 +200,7 @@ fn the_shipped_portable_review_uses_the_literal_fallback_only_when_needed() -> T
             .run(&source)?;
         assert_one_round(
             &trace,
-            ModelRole::Strong,
+            &reviewer,
             "Give one practical way to verify the following claim. Answer in one sentence.\nThe patch makes startup faster.",
             "Measure startup.",
         )?;
@@ -274,7 +277,7 @@ fn the_shipped_budgeted_draft_resets_reasoning_but_keeps_the_edit_output_cap() -
     let calls = chats(&trace);
     assert_eq!(calls.len(), 2);
     for chat in &calls {
-        assert_eq!(chat["alias"], "fast");
+        assert_eq!(chat["alias"], "drafter");
         assert_eq!(chat["effective"]["max_tokens"], 12288);
     }
     assert_eq!(calls[0]["effective"]["thinking_budget"], 4096);

@@ -116,16 +116,13 @@ fn openai_discovery_lists_both_routes_and_custom_responses_survives_reload() {
 #[test]
 fn dispatch_keeps_output_and_diagnostic_formats_separate() {
     let dir = TempDir::new().unwrap();
-    let roles = isolated_bin(dir.path())
-        .args(["models", "--json", "role"])
+    let default_out = isolated_bin(dir.path())
+        .args(["models", "--json", "default"])
         .output()
         .unwrap();
-    assert!(roles.status.success());
-    assert!(
-        serde_json::from_slice::<Value>(&roles.stdout)
-            .unwrap()
-            .is_object()
-    );
+    assert!(default_out.status.success());
+    let parsed: Value = serde_json::from_slice(&default_out.stdout).unwrap();
+    assert!(parsed.is_object() && parsed.get("default").is_some());
 
     for (args, code) in [
         (
@@ -133,7 +130,13 @@ fn dispatch_keeps_output_and_diagnostic_formats_separate() {
             "auth.unknown_provider",
         ),
         (
-            ["models", "--error-format", "json", "role", "unknown"],
+            [
+                "models",
+                "--error-format",
+                "json",
+                "default",
+                "openai/\ngpt-5",
+            ],
             "auth.invalid_input",
         ),
     ] {
@@ -169,7 +172,7 @@ fn shared_store_errors_preserve_cli_diagnostics_and_redaction() {
         "auth.unknown_provider",
     );
     diagnose(
-        &["models", "role", "other", "openai/test"],
+        &["models", "default", "private-marker\nbad"],
         2,
         "auth.invalid_input",
     );
@@ -738,21 +741,15 @@ fn multi_provider_roles_and_models_available_run_in_one_prompt() {
         "sk-fast-222",
     );
 
-    // Also bind `creative` to a provider whose key is unconfigured ("openai/gpt-5")
-    // and verify that an unused stored role does not break the run!
-    for (role, slug) in [
-        ("default", "ep-fast/flash-1"),
-        ("strong", "ep-strong/opus-strong"),
-        ("fast", "ep-fast/flash-1"),
-        ("creative", "openai/gpt-5"),
-    ] {
-        let set_role = bin()
-            .args(["models", "role", role, slug])
-            .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
-            .output()
-            .unwrap();
-        assert_eq!(set_role.status.code(), Some(0));
-    }
+    // Save the persistent default model, then bind workspace roles including an
+    // unused role (`creative`) pointing at an unconfigured provider
+    // ("openai/gpt-5") to verify unrelated workspace entries do not break the run.
+    let set_default = bin()
+        .args(["models", "default", "ep-fast/flash-1"])
+        .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
+        .output()
+        .unwrap();
+    assert_eq!(set_default.status.code(), Some(0));
 
     let list_models = bin()
         .args(["models", "--provider", "ep-strong", "--json"])
@@ -767,10 +764,17 @@ fn multi_provider_roles_and_models_available_run_in_one_prompt() {
         json!("ep-strong/opus-strong")
     );
 
-    let prompt = dir.join("multi_role.md");
+    let ws_dir = dir.join("ws");
+    fs::create_dir(&ws_dir).unwrap();
     fs::write(
-        &prompt,
-        "---\nname: mr\ndescription: Multi-role\nrunvil: 0\n---\n\n\
+        ws_dir.join("runvil.toml"),
+        "[models]\nstrong = 'ep-strong/opus-strong'\nfast = 'ep-fast/flash-1'\ncreative = 'openai/gpt-5'\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_dir.join("multi_role.md"),
+        "---\nname: mr\ndescription: Multi-role\nrunvil: 0\n\
+         models:\n  strong: {}\n  fast: {}\n---\n\n\
          ## Step\n\n```lua\n\
          local avail = models.available('chat')\n\
          assert(#avail == 2, 'expected 2 available models, got ' .. tostring(#avail))\n\
@@ -782,7 +786,9 @@ fn multi_provider_roles_and_models_available_run_in_one_prompt() {
     .unwrap();
 
     let run_out = bin()
-        .arg(&prompt)
+        .args(["--workspace"])
+        .arg(&ws_dir)
+        .arg("multi_role.md")
         .arg("--no-user-plugins")
         .arg("--no-system-plugins")
         .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
@@ -802,6 +808,44 @@ fn multi_provider_roles_and_models_available_run_in_one_prompt() {
 
     strong_srv.stop();
     fast_srv.stop();
+}
+
+#[test]
+fn models_default_set_inspect_and_clear_round_trip() {
+    let temp = TempDir::new().unwrap();
+    let creds_dir = temp.path().join("creds");
+
+    let set = bin()
+        .args(["models", "default", "openai/gpt-5"])
+        .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
+        .output()
+        .unwrap();
+    assert_eq!(set.status.code(), Some(0));
+
+    let show = bin()
+        .args(["models", "default", "--json"])
+        .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    let shown: Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(shown["default"], json!("openai/gpt-5"));
+
+    let clear = bin()
+        .args(["models", "default", "--clear"])
+        .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
+        .output()
+        .unwrap();
+    assert_eq!(clear.status.code(), Some(0));
+
+    let after = bin()
+        .args(["models", "default", "--json"])
+        .env("RUNVIL_CREDENTIALS_DIR", &creds_dir)
+        .output()
+        .unwrap();
+    assert_eq!(after.status.code(), Some(0));
+    let cleared: Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert!(cleared["default"].is_null(), "{cleared}");
 }
 
 fn store_stdin_key(creds_dir: &std::path::Path, provider: &str, secret: &str) {

@@ -4,10 +4,8 @@
 //! caller gave no model fails `models.infer`, and a handle's `provider` reads
 //! the catalog's.
 
-use runvil_types::ModelRole;
-
 use super::*;
-use crate::test_support::scenario::test_model;
+use crate::test_support::scenario::{role, test_model};
 
 /// A run of `source` whose caller maps the `default` role to `main-model` and
 /// the `strong` role to `strong-model`: the two-model shape a one-model
@@ -16,13 +14,13 @@ use crate::test_support::scenario::test_model;
 fn two_models(source: &PromptSource) -> Scenario {
     Scenario::new(source.build())
         .current_model(test_model("main-model"))
-        .role_model(ModelRole::Strong, test_model("strong-model"))
+        .role_model(role("strong"), test_model("strong-model"))
 }
 
 #[test]
 fn models_get_returns_a_handle_without_changing_the_section_model() {
     let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
-    let source = PromptSource::new().prose(
+    let source = PromptSource::new().front("models: { strong: {} }").prose(
         "Only",
         "
             ```lua
@@ -92,8 +90,9 @@ fn models_infer_uses_the_section_model_without_touching_reply() {
 #[test]
 fn handle_infer_uses_that_model_regardless_of_the_section_model() {
     let scripted = ScriptedChat::new(vec![text("pong")]);
-    let source =
-        PromptSource::new().section("Only", "return models.infer(models.get('strong'), 'ping')");
+    let source = PromptSource::new()
+        .front("models: { strong: {} }")
+        .section("Only", "return models.infer(models.get('strong'), 'ping')");
     let trace = two_models(&source).chat(&scripted).run();
     assert_eq!(trace.text(), "pong");
     let body = scripted
@@ -109,7 +108,7 @@ fn handle_infer_uses_that_model_regardless_of_the_section_model() {
 #[test]
 fn models_use_reselection_steers_the_next_round() {
     let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
-    let source = PromptSource::new().section(
+    let source = PromptSource::new().front("models: { strong: {} }").section(
         "Only",
         "
         models.use('default')
@@ -151,14 +150,16 @@ fn models_infer_without_a_caller_model_errors() {
 
 #[test]
 fn a_handles_provider_is_the_catalog_provider_or_nil() {
-    let source = PromptSource::new().section(
-        "Only",
-        "return tostring(models.get('default').provider) .. ':' .. tostring(models.get('strong').provider)",
-    );
+    let source = PromptSource::new()
+        .front("models: { strong: {} }")
+        .section(
+            "Only",
+            "return tostring(models.get('default').provider) .. ':' .. tostring(models.get('strong').provider)",
+        );
     let main = test_model("main-model").with_provider("xai");
     let trace = Scenario::new(source.build())
         .current_model(main)
-        .role_model(ModelRole::Strong, test_model("strong-model"))
+        .role_model(role("strong"), test_model("strong-model"))
         .run();
     assert_eq!(trace.text(), "xai:nil");
 }

@@ -1157,7 +1157,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     let entry = "\u{feff}---\r\nname: parent\r\ndescription: Linked draft\r\nrunvil: 0\r\nprompts: [draft.md, unused.md]\r\n---\r\n\
                  \n## Draft\n\n```lua\nvar.draft = execute('draft.md', {})\n```\n\
                  \n## Publish\n\n```lua\nreturn models.infer('publish:' .. var.draft)\n```\n";
-    let draft = "---\nname: draft\ndescription: First draft\nrunvil: 0\n---\n\n## Make\n\n\
+    let draft = "---\nname: draft\ndescription: First draft\nrunvil: 0\nmodels: { strong: {} }\n---\n\n## Make\n\n\
                  ```lua\nlocal text = models.infer(models.get('strong'), 'draft')\nreturn 'A:' .. text\n```\n";
     let unused =
         "---\nname: unused\ndescription: Unused\nrunvil: 0\n---\n\n## Only\n\nUnused.  \r\n";
@@ -1178,7 +1178,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     let setup = session
         .setup(broker, Arc::new(FixedTimer))
         .role_models(BTreeMap::from([(
-            ModelRole::Strong,
+            ModelRole::new("strong").unwrap(),
             ModelId::new("test", OTHER_MODEL).unwrap(),
         )]));
     let original = host(draft);

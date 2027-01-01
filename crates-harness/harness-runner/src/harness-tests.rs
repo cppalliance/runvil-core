@@ -24,7 +24,7 @@ fn current_model(
         role_models: BTreeMap::new(),
     };
     let mut map = resolve_model_selection(&broker.catalog(), &selection)?;
-    Ok(map.remove(&ModelRole::Default))
+    Ok(map.remove(ModelRole::DEFAULT))
 }
 
 const INSTANT: Timestamp = Timestamp::from_unix_millis(1_700_000_000_000);
@@ -184,7 +184,7 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
     // 4b. Absent role_models binding names the role in the error message
     let mut roles = std::collections::BTreeMap::new();
     roles.insert(
-        runvil_types::ModelRole::Strong,
+        ModelRole::new("strong").expect("valid"),
         ModelId::new("test", "absent-strong").expect("valid"),
     );
     let role_selection = ModelSelection {

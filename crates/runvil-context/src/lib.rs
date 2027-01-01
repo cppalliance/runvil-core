@@ -88,7 +88,8 @@ mod projection;
 mod record;
 
 pub use crate::broker::{
-    InferenceBroker, OfflineBroker, lookup_catalog_model, resolve_model_selection, resolve_role_id,
+    InferenceBroker, OfflineBroker, lookup_catalog_model, resolve_model_selection,
+    resolve_role_descriptor, resolve_role_id,
 };
 pub use crate::budget::{
     TokenBudget, TokenTotals, cached_percent, estimate_wire_tokens, input_limit, output_reserve,

@@ -11,7 +11,7 @@ Use `fanout` to collect one result per item. Use `spawn` for individual tasks or
 `tasks.fanout([handle,] worker, collection)` runs a worker per item in a nonempty table. Each worker gets `item` and a 1-based `sys.index`. Pass a model handle first to configure just the workers. See `reference/models` for options.
 
 ```lua
-local worker = models.get("fast", { max_tokens = 2048 })
+local worker = models.get("summarizer", { max_tokens = 2048 })
 local results = tasks.fanout(worker, "Worker", args.urls)
 for _, r in ipairs(results) do
   if r.ok then log(r.text) end

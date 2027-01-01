@@ -115,16 +115,16 @@ fn uuid_shape(key: &str) -> bool {
 /// Canonicalize role names and trim model identifiers for a run or replay.
 ///
 /// # Errors
-/// Rejects unknown or duplicate normalized roles and missing or malformed targets.
+/// Rejects malformed or duplicate normalized roles and missing or blank targets.
 pub fn normalize_roles(roles: &Map<String, Value>) -> Result<BTreeMap<String, String>, String> {
     let mut result = BTreeMap::new();
     for (name, value) in roles {
-        let Some(role) = ModelRole::ALL
-            .into_iter()
-            .find(|r| r.as_str().eq_ignore_ascii_case(name.trim()))
-        else {
-            return Err("Use default, strong, small, fast or creative as keys in roles.".into());
-        };
+        let canonical = name.trim().to_ascii_lowercase();
+        let role = ModelRole::new(canonical).map_err(|_| {
+            format!(
+                "Invalid role `{name}` in roles: use 1 to 64 lowercase ASCII characters matching [a-z][a-z0-9_-]{{0,63}} (or default)."
+            )
+        })?;
         let Some(target) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return Err("Each value in roles must be a nonblank model string.".into());
         };

@@ -49,18 +49,25 @@ fn two_runs_writing_the_same_real_file_through_one_handle_both_write_and_the_lat
 #[test]
 fn missing_default_stays_unbound_while_explicit_roles_resolve() -> TestResult {
     let strong = model("strong-model", 200_000, ThinkingSupport::Switchable)?;
-    let explicit = prompt("", &[("Only", "return models.get('strong').model_id")]);
+    let strong_role = ModelRole::new("strong")?;
+    let explicit = prompt(
+        "models: { strong: {} }",
+        &[("Only", "return models.get('strong').model_id")],
+    );
     assert_eq!(
         Scenario::default()
-            .roles([(ModelRole::Strong, strong.clone())])
+            .roles([(strong_role.clone(), strong.clone())])
             .run(&explicit)?
             .text()?,
         "strong-model"
     );
-    let implicit = prompt("", &[("Only", "return models.current().model_id")]);
+    let implicit = prompt(
+        "models: { strong: {} }",
+        &[("Only", "return models.current().model_id")],
+    );
     assert_eq!(
         Scenario::default()
-            .roles([(ModelRole::Strong, strong)])
+            .roles([(strong_role, strong)])
             .run(&implicit)?
             .error()?
             .code,

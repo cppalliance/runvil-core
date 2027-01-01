@@ -1,6 +1,6 @@
 # host-keys
 
-`host-keys` (re-exported under `runvil_host::keys`) stores API keys, endpoint settings and model role assignments for Runvil applications.
+`host-keys` (re-exported under `runvil_host::keys`) stores API keys, endpoint settings and the global default model for Runvil applications.
 
 The Host chooses which sources to use. The crate reads environment variables, the OS keyring and an encrypted fallback vault. The Host decides where to send requests.
 
@@ -15,7 +15,7 @@ let provider = store.provider(query)?;
 let (settings_storage, key_storage) = provider.set_key_and_base_url(key, url)?;
 ```
 
-Settings and keys can land in different backends. `upsert_custom_endpoint` returns both locations in `SavedEndpoint` when given a key. A blank URL follows `set_base_url`: it clears a built-in override and keeps a custom URL. The settings location is `None` when clearing removes the last setting. The same rule applies to `set_role`, `update_roles`, and `replace_roles`.
+Settings and keys can land in different backends. `upsert_custom_endpoint` returns both locations in `SavedEndpoint` when given a key. A blank URL follows `set_base_url`: it clears a built-in override and keeps a custom URL. The settings location is `None` when clearing removes the last setting. The same rule applies to `set_default_model`.
 
 Use a single writer per credential store. Share one `KeyStore` and its clones to serialize edits from lookup through validation, saving and fallback cleanup. The vault rewrites one file for all accounts. The Host coordinates independently opened stores and separate processes, and keeps reads that need a consistent key and URL outside an edit.
 
@@ -41,18 +41,18 @@ Use `KeyStore::resolve()` for the default environment-first policy, or `KeyStore
 
 Listing never probes a server. Saving a catalog default URL with `set_base_url` explicitly configures that local route. A blank URL or `None` clears a built-in override and leaves a custom endpoint unchanged.
 
-## Roles and resets
+## Default model and resets
 
-Use `KeyStore::role`, `set_role`, and `update_roles` with `runvil_types::ModelRole` for programmatic reads and partial edits. Omitted roles stay unchanged and `None` clears a role. Use `replace_roles` only for intentional bulk replacement from text names; it rejects unknown roles and duplicate canonical spellings before writing. `parse_role` normalizes a single role name and `validate_http_base` returns a validated `BaseUrl`. Custom endpoints use `host_providers::Dialect` directly.
+Use `KeyStore::default_model` and `KeyStore::set_default_model` to read or update the global default model slug (`None` or a blank slug clears it). Saving drops any legacy non-default role entries from the compressed `config` account while keeping v1.0 blobs readable. `validate_http_base` returns a validated `BaseUrl`. Custom endpoints use `host_providers::Dialect` directly.
 
-If the settings blob is damaged, `KeyStore::reset_settings()` deletes just the `config` account without decoding it. Reapply URL overrides, custom endpoint definitions and roles. All keys remain stored, including custom keys. Get explicit approval before sending a retained key to a different destination, including a restored catalog default or a recreated endpoint.
+If the settings blob is damaged, `KeyStore::reset_settings()` deletes just the `config` account without decoding it. Reapply URL overrides, custom endpoint definitions and the default model. All keys remain stored, including custom keys. Get explicit approval before sending a retained key to a different destination, including a restored catalog default or a recreated endpoint.
 
 ## Prefer the current API
 
 - Prefer `store.provider(query)?` and its handle methods (`clear_key` vs `remove_custom_endpoint`) over `lookup_provider` plus `status_for` / `remove(&entry.id)`.
 - Use `store.resolve()` or `store.resolver().environment_only().with_environment(reader)` for resolution.
 - Read Brave settings from `settings.brave()`.
-- Pass `ModelRole` to `set_role`, and use `update_roles` instead of whole-form `replace_roles` for partial edits.
+- Read and write the global default model with `default_model` and `set_default_model` (bind prompt-specific roles in `runvil.toml` or per-run inputs).
 - Use `host_providers::Dialect` and expect `BaseUrl` from `validate_http_base`.
 - Handle `SavedEndpoint` from `upsert_custom_endpoint`.
 

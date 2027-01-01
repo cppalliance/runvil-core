@@ -3,9 +3,8 @@
 //! `models.get` and `models.infer(handle, ...)` cases in `handles`.
 
 use runvil_prompt::test_support::{PromptSource, parse_ok};
-use runvil_types::ModelRole;
 
-use crate::test_support::scenario::{Trace, test_model};
+use crate::test_support::scenario::{Trace, role, test_model};
 
 use super::*;
 
@@ -54,7 +53,7 @@ fn models_use_forwards_binding_inference_options_to_the_model() {
         );
     let trace = Scenario::new(source.build())
         .current_model(test_model("main-model"))
-        .role_model(ModelRole::Small, test_model("small-model"))
+        .role_model(role("small"), test_model("small-model"))
         .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "hello again");

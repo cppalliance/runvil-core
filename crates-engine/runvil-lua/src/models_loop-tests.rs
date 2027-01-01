@@ -45,7 +45,7 @@ pub(super) fn round() -> ChatResult {
 /// A model handle's userdata over a stub binding.
 fn handle(lua: &Lua) -> Value {
     let binding = ModelBinding::new(
-        "fast",
+        runvil_types::ModelTarget::role(runvil_types::ModelRole::new("fast").expect("valid role")),
         "a test model",
         ModelId::new("test", "m1").expect("a static model id is valid"),
         ModelBindingOptions::new(),

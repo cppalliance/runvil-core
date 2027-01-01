@@ -202,7 +202,8 @@ fn a_script_tools_call_before_infer_keeps_the_model_install_and_sets_sys_model()
         "test-model",
     ));
     models.push(test_binding("strong", "A second model", "other-model"));
-    let trace = Scenario::one(
+    let trace = Scenario::declaring(
+        "models: { strong: {} }",
         "models.use('strong')\n\
          tools.call('tools/echo', { value = 'y' })\n\
          return sys.model",

@@ -7,7 +7,8 @@ use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{SectionVm, ToolSet};
 use runvil_types::{
-    ModelBinding, ModelBindingOptions, ModelBindings, ModelDescriptor, ModelId, ThinkingSupport,
+    ModelBinding, ModelBindingOptions, ModelBindings, ModelDescriptor, ModelId, ModelRole,
+    ModelTarget, ThinkingSupport,
 };
 use serde_json::json;
 
@@ -42,7 +43,7 @@ fn bound_role(
     thinking: Option<bool>,
 ) -> ModelBinding {
     ModelBinding::new(
-        label,
+        ModelTarget::role(ModelRole::new(label).expect("valid test role")),
         description,
         test_id(model),
         ModelBindingOptions::new().with_thinking(thinking),
@@ -103,11 +104,10 @@ fn run_model_chunk(vm: &SectionVm, models: &ModelBindings, source: &str) -> Resu
                 set_current,
             }) => (|| {
                 let base = match target {
-                    runvil_lua::ModelSelectTarget::Role(role) => {
-                        models.binding(role.as_str()).cloned().ok_or_else(|| {
+                    runvil_lua::ModelSelectTarget::Name(name) => {
+                        models.binding(&name).cloned().ok_or_else(|| {
                             crate::error::make_lua_runtime_error(format!(
-                                "the caller supplied no model for the {} role",
-                                role.as_str()
+                                "the caller supplied no model for the {name} role"
                             ))
                         })?
                     }

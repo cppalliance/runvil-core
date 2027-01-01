@@ -59,14 +59,20 @@ fn script_call(section: &str, entry: &str) -> ToolCallOrigin {
 /// A section that offers `echo` and an adhoc `grab` whose handler runs
 /// `handler`, then loops once and returns the final record's text.
 fn grab_then_loop(handler: &str) -> String {
-    one_section(&format!(
-        "tools.offer('tools/echo')\n\
-         tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value', parameters = {{ value = 'string' }} }}, function()\n\
-           {handler}\n\
-         end))\n\
-         context:user('Use the tools.')\n\
-         return models.loop()"
-    ))
+    prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            &format!(
+                "tools.offer('tools/echo')\n\
+                 tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value', parameters = {{ value = 'string' }} }}, function()\n\
+                   {handler}\n\
+                 end))\n\
+                 context:user('Use the tools.')\n\
+                 return models.loop()"
+            ),
+        )],
+    )
 }
 
 /// The batch a [`grab_then_loop`] section's first round requests: `grab`,
@@ -119,13 +125,17 @@ fn a_model_calls_origin_names_its_rounds_model_and_a_script_calls_names_none() {
 
 #[test]
 fn a_section_that_switches_models_between_rounds_reports_each_rounds_model() {
-    let source = one_section(
-        "tools.offer('tools/echo')\n\
-         context:user('first')\n\
-         models.loop()\n\
-         models.use('strong')\n\
-         context:user('second')\n\
-         return models.loop()",
+    let source = prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')\n\
+             context:user('first')\n\
+             models.loop()\n\
+             models.use('strong')\n\
+             context:user('second')\n\
+             return models.loop()",
+        )],
     );
     let (rig, _) = run_echo(
         &source,
@@ -240,14 +250,18 @@ fn two_fanout_arms_of_one_section_name_different_entries() {
 
 #[test]
 fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carries_none() {
-    let source = one_section(
-        "tools.offer('tools/echo')\n\
-         context:user('first')\n\
-         models.loop()\n\
-         models.use('strong')\n\
-         context:user('second')\n\
-         models.loop()\n\
-         return tools.call('tools/echo', { value = 'script' })",
+    let source = prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "tools.offer('tools/echo')\n\
+             context:user('first')\n\
+             models.loop()\n\
+             models.use('strong')\n\
+             context:user('second')\n\
+             models.loop()\n\
+             return tools.call('tools/echo', { value = 'script' })",
+        )],
     );
     let run = loop_scenario(source).offer("echo", echo_tool()).into_run();
     let mut replies = vec![
@@ -295,7 +309,7 @@ fn two_clerks_keep_actual_dispatch_across_a_role_switch() {
     use crate::test_support::scenario::test_model;
     use runvil_types::{ModelCatalog, ModelSelection};
     let source = prompt(
-        "",
+        "models: { fast: { fallback: default } }",
         &[
             (
                 "Main",

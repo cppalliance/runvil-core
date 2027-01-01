@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use host_providers::{BaseUrl, Dialect, Endpoint};
-use runvil_types::{Error, ErrorFact, ModelRole, SecretString, with_fact};
+use runvil_types::{Error, ErrorFact, SecretString, with_fact};
 use serde::Serialize;
 
 use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
 use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
 use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
-use crate::endpoints::{StoredConfig, build_custom_endpoint, parse_base_url, parse_role};
+use crate::endpoints::{StoredConfig, build_custom_endpoint, parse_base_url};
 use crate::mcp::{
     ConfigUsage, MCP_SECRET_PREFIX, McpEnv, McpKeyValue, McpServerInput, McpServerSpec,
     McpServerStatus, McpTarget, McpTargetInput, ResolvedDest, ResolvedMcpHttp, ResolvedMcpServer,
@@ -201,8 +201,8 @@ pub struct ResolvedSecrets {
     /// Per-provider discovery states (one entry per listing owner, so OpenAI
     /// appears once even though both Chat and Responses share its root).
     model_sources: Vec<ModelSource>,
-    /// Saved role names and model slugs.
-    pub role_models: BTreeMap<String, String>,
+    /// Saved global default model slug, when configured.
+    pub default_model: Option<String>,
     /// Resolved Brave Search endpoint, including its address when no key is set.
     /// Absent when the configured URL failed validation.
     brave: Option<ServiceEndpoint>,
@@ -253,7 +253,7 @@ impl fmt::Debug for ResolvedSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedSecrets")
             .field("endpoint_count", &self.endpoints.len())
-            .field("role_count", &self.role_models.len())
+            .field("has_default_model", &self.default_model.is_some())
             .field(
                 "has_brave_key",
                 &self.brave.as_ref().is_some_and(|b| b.key.is_some()),
@@ -294,7 +294,7 @@ impl<'a> Resolver<'a> {
         self
     }
 
-    /// Resolves all direct model routes, search, Hub assets, and saved roles.
+    /// Resolves all direct model routes, search, Hub assets, and saved default model.
     ///
     /// Shared settings read failures return `Err`. An invalid URL for one
     /// provider keeps the error with that provider and leaves the others usable.
@@ -735,8 +735,9 @@ impl KeyStore {
         })
     }
 
-    /// Removes saved URL overrides, custom definitions, MCP definitions and roles
-    /// without decoding them. Returns whether a settings account existed.
+    /// Removes saved URL overrides, custom definitions, MCP definitions and
+    /// the saved default model without decoding them. Returns whether a
+    /// settings account existed.
     ///
     /// All keys and MCP secret accounts remain stored. Before using them again,
     /// the Host must confirm any change of destination, including a restored default.
@@ -1177,90 +1178,40 @@ impl KeyStore {
         })
     }
 
-    /// Returns the saved role names and model slugs.
+    /// Returns the saved global default model slug, or `None` when unset.
     ///
     /// # Errors
-    /// Returns an error if the settings cannot be read or decoded.
-    pub fn roles(&self) -> Result<BTreeMap<String, String>, Error> {
-        Ok(self.load_config()?.roles)
+    /// Returns an error if the stored settings cannot be read or decoded.
+    pub fn default_model(&self) -> Result<Option<String>, Error> {
+        Ok(self.load_config()?.roles.get("default").cloned())
     }
 
-    /// Returns the saved model slug for one role, or `None` when unset.
+    /// Sets or clears the saved global default model slug under the store's
+    /// write lock.
     ///
-    /// # Errors
-    /// Returns an error if the settings cannot be read or decoded.
-    pub fn role(&self, role: ModelRole) -> Result<Option<String>, Error> {
-        Ok(self.load_config()?.roles.get(role.as_str()).cloned())
-    }
-
-    /// Sets a single role. `None` or a blank slug clears the assignment.
+    /// Passing `None` or a blank slug clears the default model. Saving also
+    /// removes any legacy non-default role entries from stored settings.
     /// Returns the storage that accepted the updated settings, or `None` when
     /// clearing removed the last saved setting.
     ///
     /// # Errors
-    /// Returns an error for an invalid slug or storage failure.
-    pub fn set_role(
+    /// Returns an error if `model_slug` contains control characters, the
+    /// settings edit exceeds the size limit, or the storage backend rejects
+    /// the write.
+    pub fn set_default_model(
         &self,
-        role: ModelRole,
         model_slug: Option<&str>,
     ) -> Result<Option<StorageKind>, Error> {
-        self.update_roles([(role, model_slug)])
-    }
-
-    /// Updates only the supplied roles under the store's write lock. Omitted
-    /// roles stay unchanged; `None` or a blank slug clears a role.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid slug or storage failure.
-    pub fn update_roles<'a>(
-        &self,
-        updates: impl IntoIterator<Item = (ModelRole, Option<&'a str>)>,
-    ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
-        let mut cfg = self.load_config()?;
-        for (role, model_slug) in updates {
-            let key = role.as_str();
-            if let Some(slug) = model_slug.map(model_name).transpose()?.flatten() {
-                cfg.roles.insert(key.to_owned(), slug.to_owned());
-            } else {
-                cfg.roles.remove(key);
-            }
-        }
-        self.save_config(&cfg)
-    }
-
-    /// Replaces all role assignments from text names, omitting entries with
-    /// blank slugs. Rejects unknown roles and duplicate canonical spellings
-    /// (for example `" Fast "` and `"fast"`) before writing.
-    /// Returns the storage that accepted the updated settings, or `None` when
-    /// the resulting settings record is empty and was deleted.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid role, duplicate canonical role, invalid
-    /// slug, or storage failure.
-    pub fn replace_roles(
-        &self,
-        updates: &BTreeMap<String, String>,
-    ) -> Result<Option<StorageKind>, Error> {
-        let mut next = BTreeMap::new();
-        for (raw_role, name) in updates {
-            let role = parse_role(raw_role)?;
-            let key = role.as_str().to_owned();
-            if next.contains_key(&key) {
-                return Err(Error::setup(
-                    "invalid_role",
-                    format!("duplicate model role `{key}`; supply each role only once"),
-                ));
-            }
-            next.insert(key, model_name(name)?.map(str::to_owned));
-        }
-        let _guard = self.lock_writes();
+        let slug = model_slug
+            .map(model_name)
+            .transpose()?
+            .flatten()
+            .map(str::to_owned);
         let mut cfg = self.load_config()?;
         cfg.roles.clear();
-        for (role, slug) in next {
-            if let Some(slug) = slug {
-                cfg.roles.insert(role, slug);
-            }
+        if let Some(slug) = slug {
+            cfg.roles.insert("default".to_owned(), slug);
         }
         self.save_config(&cfg)
     }
@@ -1505,8 +1456,8 @@ impl KeyStore {
         self.resolver().model_sources()
     }
 
-    /// Resolves all direct model routes, Brave Search, Hub assets, and saved
-    /// roles using the environment first, then persistent storage.
+    /// Resolves all direct model routes, Brave Search, Hub assets, and the saved
+    /// default model using the environment first, then persistent storage.
     ///
     /// # Errors
     /// Returns an error for unreadable settings or keys. Per-provider URL
@@ -1728,7 +1679,7 @@ impl KeyStore {
             }
             visit(&custom.to_provider_entry(), true)?;
         }
-        out.role_models = cfg.roles;
+        out.default_model = cfg.roles.get("default").cloned();
         Ok(out)
     }
 
@@ -2485,16 +2436,16 @@ fn default_runvil_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::sync::Arc;
+
+    use host_providers::Dialect;
+    use runvil_types::Error;
 
     use super::{CONFIG_ACCOUNT, KeyStore, Memory, WINCRED_BLOB_CAP, secret_hint, validate_secret};
     use crate::endpoints::{CustomEndpoint, StoredConfig};
     use crate::vault::Vault;
     use crate::{CredentialSource, KeyBackend, ProviderEntry, StorageKind, find_provider};
-    use host_providers::Dialect;
-    use runvil_types::{Error, ModelRole};
 
     #[test]
     fn hints_and_validation_do_not_reveal_the_secret() {
@@ -2575,22 +2526,18 @@ mod tests {
     #[test]
     fn rejected_edits_keep_the_previous_settings() -> Result<(), Error> {
         let store = KeyStore::in_memory();
-        store.set_role(ModelRole::Default, Some("nested/model/name"))?;
-        let before = store.roles()?;
+        store.set_default_model(Some("nested/model/name"))?;
+        let before = store.default_model()?;
         let err = store
-            .set_role(ModelRole::Default, Some(&"x".repeat(256 * 1024)))
+            .set_default_model(Some(&"x".repeat(256 * 1024)))
             .unwrap_err();
         assert_eq!(
             err.facts[&runvil_types::ErrorFact::Reason],
             "edit_too_large"
         );
         assert!(err.message.contains("reduce the edit"));
-        assert!(
-            store
-                .replace_roles(&BTreeMap::from([("bad".into(), "other".into())]))
-                .is_err()
-        );
-        assert_eq!(store.roles()?, before);
+        assert!(store.set_default_model(Some("bad\nmodel")).is_err());
+        assert_eq!(store.default_model()?, before);
         let old = store
             .upsert_custom_endpoint(
                 "lab",
@@ -2635,7 +2582,7 @@ mod tests {
         assert_eq!(status.effective_base_url, "https://new.test");
         assert!(status.is_custom);
         assert!(store.remove("lab")?);
-        store.replace_roles(&BTreeMap::new())?;
+        store.set_default_model(None)?;
         assert!(store.primary.get_bytes(CONFIG_ACCOUNT)?.is_none());
         Ok(())
     }

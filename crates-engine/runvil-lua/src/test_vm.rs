@@ -147,16 +147,13 @@ pub(crate) fn drive_block_with_catalog(
                 set_current,
             }) => (|| -> Result<Answer> {
                 let base = match target {
-                    ModelSelectTarget::Role(role) => vm
-                        .bound_models
-                        .binding(role.as_str())
-                        .cloned()
-                        .ok_or_else(|| {
+                    ModelSelectTarget::Name(name) => {
+                        vm.bound_models.binding(&name).cloned().ok_or_else(|| {
                             make_lua_runtime_error(format!(
-                                "the caller supplied no model for the {} role",
-                                role.as_str()
+                                "the caller supplied no model for the {name} role"
                             ))
-                        })?,
+                        })?
+                    }
                     ModelSelectTarget::Handle(binding) => *binding,
                 };
                 let selected = base.configure(changes, reset_thinking)?;

@@ -167,12 +167,9 @@ fn answer_model_request(
             set_current,
         } => Some((|| {
             let base = match target {
-                runvil_lua::ModelSelectTarget::Role(role) => {
-                    models.binding(role.as_str()).cloned().ok_or_else(|| {
-                        crate::error::make_lua_runtime_error(format!(
-                            "the caller supplied no model for the {} role",
-                            role.as_str()
-                        ))
+                runvil_lua::ModelSelectTarget::Name(name) => {
+                    models.binding(&name).cloned().ok_or_else(|| {
+                        crate::error::make_lua_runtime_error(format!("unknown model role `{name}`"))
                     })?
                 }
                 runvil_lua::ModelSelectTarget::Handle(binding) => *binding,

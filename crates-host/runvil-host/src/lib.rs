@@ -150,7 +150,7 @@ pub mod providers {
 }
 
 pub mod keys {
-    //! Keyring and encrypted-vault storage for provider keys, roles, and MCP servers.
+    //! Keyring and encrypted-vault storage for provider keys, default model, and MCP servers.
 
     pub use host_keys::AssetEndpoint;
     pub use host_keys::CREDENTIALS_DIR_ENV;
@@ -185,11 +185,9 @@ pub mod keys {
     pub use host_keys::SavedMcpServer;
     pub use host_keys::ServiceEndpoint;
     pub use host_keys::StorageKind;
-    pub use host_keys::VALID_ROLES;
     pub use host_keys::catalog;
     pub use host_keys::check_mcp_target;
     pub use host_keys::find_provider;
-    pub use host_keys::parse_role;
     pub use host_keys::secret_hint;
     pub use host_keys::validate_http_base;
     pub use host_keys::validate_secret;

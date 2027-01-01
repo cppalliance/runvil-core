@@ -27,7 +27,7 @@ impl mlua::UserData for OtherUserData {}
 
 fn test_binding() -> ModelBinding {
     ModelBinding::new(
-        "fast",
+        runvil_types::ModelTarget::role(runvil_types::ModelRole::new("fast").expect("valid role")),
         "a fast model",
         ModelId::new("test", "test-model").expect("a static model id is valid"),
         ModelBindingOptions::new(),

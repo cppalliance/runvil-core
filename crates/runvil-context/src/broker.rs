@@ -19,15 +19,19 @@ use crate::{InferenceRequest, InferenceResponse};
 ///
 /// # Examples
 /// ```text
+/// use runvil_context::lookup_catalog_model;
+/// use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelRole};
+///
 /// let id = ModelId::new("local", "alpha")?;
 /// let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "Alpha", None, None)])?;
-/// let info = lookup_catalog_model(&catalog, &id, Some(ModelRole::Default))?;
+/// let role = ModelRole::default_role();
+/// let info = lookup_catalog_model(&catalog, &id, Some(&role))?;
 /// assert_eq!(info.id(), &id);
 /// ```
 pub fn lookup_catalog_model<'a>(
     catalog: &'a ModelCatalog,
     id: &ModelId,
-    role: Option<ModelRole>,
+    role: Option<&ModelRole>,
 ) -> Result<&'a ModelDescriptor, Error> {
     catalog.get(id).ok_or_else(|| {
         let label = format!("{}/{}", id.server(), id.name());
@@ -49,9 +53,9 @@ pub fn lookup_catalog_model<'a>(
 /// Resolves every bound role in `selection` against `catalog`.
 ///
 /// Copies each explicit binding from `selection.role_models`, then binds
-/// [`ModelRole::Default`] from `selection.selected_model` when `Default` is
-/// absent. Leaves [`ModelRole::Default`] unbound when neither is set; never
-/// falls back to the first catalog entry.
+/// `"default"` from `selection.selected_model` when `"default"` is absent.
+/// Leaves `"default"` unbound when neither is set; never falls back to the
+/// first catalog entry.
 ///
 /// # Errors
 /// Returns [`Error`] with [`ErrorCode::RequirementsUnmet`] if any bound role
@@ -59,6 +63,9 @@ pub fn lookup_catalog_model<'a>(
 ///
 /// # Examples
 /// ```text
+/// use runvil_context::resolve_model_selection;
+/// use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection};
+///
 /// let id = ModelId::new("local", "alpha")?;
 /// let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "Alpha", None, None)])?;
 /// let selection = ModelSelection {
@@ -66,7 +73,7 @@ pub fn lookup_catalog_model<'a>(
 ///     ..ModelSelection::default()
 /// };
 /// let resolved = resolve_model_selection(&catalog, &selection)?;
-/// assert_eq!(resolved[&ModelRole::Default].id(), &id);
+/// assert_eq!(resolved[&ModelRole::default_role()].id(), &id);
 /// assert!(resolve_model_selection(&catalog, &ModelSelection::default())?.is_empty());
 /// ```
 pub fn resolve_model_selection(
@@ -74,10 +81,14 @@ pub fn resolve_model_selection(
     selection: &ModelSelection,
 ) -> Result<BTreeMap<ModelRole, ModelDescriptor>, Error> {
     let mut resolved = BTreeMap::new();
-    for (&role, id) in &selection.role_models {
-        resolved.insert(role, lookup_catalog_model(catalog, id, Some(role))?.clone());
+    for (role, id) in &selection.role_models {
+        resolved.insert(
+            role.clone(),
+            lookup_catalog_model(catalog, id, Some(role))?.clone(),
+        );
     }
-    if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default)
+    if let std::collections::btree_map::Entry::Vacant(slot) =
+        resolved.entry(ModelRole::default_role())
         && let Some(id) = selection.selected_model.as_ref()
     {
         slot.insert(lookup_catalog_model(catalog, id, None)?.clone());
@@ -85,28 +96,110 @@ pub fn resolve_model_selection(
     Ok(resolved)
 }
 
-/// Returns the [`ModelId`] assigned to `role`, falling back to
-/// [`ModelRole::Default`] and then `selection.selected_model`.
+/// Walks `start` and its declared fallback chain with cycle protection,
+/// returning the first value yielded by `lookup`.
+fn resolve_with_fallback<'a, 'b, T>(
+    start: &ModelRole,
+    lookup: impl Fn(&ModelRole) -> Option<&'a T>,
+    fallback_of: impl Fn(&ModelRole) -> Option<&'b ModelRole>,
+) -> Option<&'a T> {
+    if let Some(found) = lookup(start) {
+        return Some(found);
+    }
+    let mut visited = vec![start.as_str()];
+    let mut current = fallback_of(start)?;
+    loop {
+        if let Some(found) = lookup(current) {
+            return Some(found);
+        }
+        if visited.contains(&current.as_str()) {
+            return None;
+        }
+        visited.push(current.as_str());
+        current = fallback_of(current)?;
+    }
+}
+
+/// Returns the [`ModelId`] assigned to `role` or its declared fallback chain.
 ///
-/// Returns `None` when none of those bindings is present.
+/// Checks `selection.role_models` for each role in the chain, consulting
+/// `selection.selected_model` only when visiting `"default"`. Declared
+/// non-default roles never fall back implicitly to `"default"`.
 ///
 /// # Examples
 /// ```text
+/// use std::collections::BTreeMap;
+///
+/// use runvil_context::resolve_role_id;
+/// use runvil_types::{ModelId, ModelRole, ModelSelection};
+///
 /// let id = ModelId::new("local", "alpha")?;
+/// let writer = ModelRole::new("writer")?;
+/// let judge = ModelRole::new("judge")?;
 /// let selection = ModelSelection {
-///     selected_model: Some(id.clone()),
-///     ..ModelSelection::default()
+///     selected_model: None,
+///     role_models: BTreeMap::from([(writer.clone(), id.clone())]),
 /// };
-/// assert_eq!(resolve_role_id(&selection, ModelRole::Fast), Some(&id));
-/// assert_eq!(resolve_role_id(&ModelSelection::default(), ModelRole::Default), None);
+/// let fallbacks = BTreeMap::from([(judge.clone(), writer.clone())]);
+/// assert_eq!(
+///     resolve_role_id(&selection, &judge, |r| fallbacks.get(r)),
+///     Some(&id)
+/// );
+/// assert_eq!(
+///     resolve_role_id(&selection, &judge, |_| None),
+///     None
+/// );
 /// ```
 #[must_use]
-pub fn resolve_role_id(selection: &ModelSelection, role: ModelRole) -> Option<&ModelId> {
-    selection
-        .role_models
-        .get(&role)
-        .or_else(|| selection.role_models.get(&ModelRole::Default))
-        .or(selection.selected_model.as_ref())
+pub fn resolve_role_id<'a, 'b>(
+    selection: &'a ModelSelection,
+    role: &ModelRole,
+    fallback_of: impl Fn(&ModelRole) -> Option<&'b ModelRole>,
+) -> Option<&'a ModelId> {
+    resolve_with_fallback(
+        role,
+        |current| {
+            selection.role_models.get(current).or_else(|| {
+                current
+                    .is_default()
+                    .then_some(selection.selected_model.as_ref())
+                    .flatten()
+            })
+        },
+        fallback_of,
+    )
+}
+
+/// Returns the resolved [`ModelDescriptor`] assigned to `role` or its declared
+/// fallback chain.
+///
+/// Declared non-default roles never fall back implicitly to `"default"`.
+///
+/// # Examples
+/// ```text
+/// use std::collections::BTreeMap;
+///
+/// use runvil_context::resolve_role_descriptor;
+/// use runvil_types::{ModelDescriptor, ModelId, ModelRole};
+///
+/// let id = ModelId::new("local", "alpha")?;
+/// let desc = ModelDescriptor::new(id, "Alpha", None, None);
+/// let writer = ModelRole::new("writer")?;
+/// let judge = ModelRole::new("judge")?;
+/// let roles = BTreeMap::from([(writer.clone(), desc.clone())]);
+/// let fallbacks = BTreeMap::from([(judge.clone(), writer.clone())]);
+/// assert_eq!(
+///     resolve_role_descriptor(&roles, &judge, |r| fallbacks.get(r)),
+///     Some(&desc)
+/// );
+/// ```
+#[must_use]
+pub fn resolve_role_descriptor<'a, 'b>(
+    roles: &'a BTreeMap<ModelRole, ModelDescriptor>,
+    role: &ModelRole,
+    fallback_of: impl Fn(&ModelRole) -> Option<&'b ModelRole>,
+) -> Option<&'a ModelDescriptor> {
+    resolve_with_fallback(role, |current| roles.get(current), fallback_of)
 }
 
 /// The interface the Harness or a standalone caller uses to list models and
@@ -183,8 +276,13 @@ impl InferenceBroker for OfflineBroker {
 mod tests {
     use std::task::{Context, Poll, Waker};
 
-    use super::*;
     use runvil_types::{ErrorCode, ModelId, phrase};
+
+    use super::*;
+
+    fn role(name: &str) -> ModelRole {
+        ModelRole::new(name).expect("valid static role")
+    }
 
     fn poll_ready<T>(mut future: BoxFuture<'static, T>) -> T {
         let waker = Waker::noop();
@@ -221,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_resolution_leaves_unbound_catalog_entries_unselected() {
+    fn selection_resolution_leaves_unbound_roles_unselected_without_declared_fallback() {
         let first = ModelId::new("test", "first").expect("valid first id");
         let second = ModelId::new("test", "second").expect("valid second id");
         let catalog = ModelCatalog::new([
@@ -230,14 +328,19 @@ mod tests {
         ])
         .expect("distinct model ids");
 
+        let default = ModelRole::default_role();
+        let writer = role("writer");
+        let judge = role("judge");
+        let editor = role("editor");
+
         let empty = ModelSelection::default();
         assert!(
             resolve_model_selection(&catalog, &empty)
                 .expect("empty selection succeeds")
                 .is_empty()
         );
-        assert_eq!(resolve_role_id(&empty, ModelRole::Default), None);
-        assert_eq!(resolve_role_id(&empty, ModelRole::Fast), None);
+        assert_eq!(resolve_role_id(&empty, &default, |_| None), None);
+        assert_eq!(resolve_role_id(&empty, &writer, |_| None), None);
 
         let selected_only = ModelSelection {
             selected_model: Some(second.clone()),
@@ -246,40 +349,58 @@ mod tests {
         let resolved =
             resolve_model_selection(&catalog, &selected_only).expect("selected model resolves");
         assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[&ModelRole::Default].id(), &second);
+        assert_eq!(resolved[&default].id(), &second);
+        // Without explicit fallback, non-default roles do not inherit default.
+        assert_eq!(resolve_role_id(&selected_only, &writer, |_| None), None);
+        // With explicit fallback to default, selected_model resolves cleanly.
+        let fallbacks = BTreeMap::from([
+            (editor.clone(), judge.clone()),
+            (judge.clone(), writer.clone()),
+            (writer.clone(), default.clone()),
+        ]);
         assert_eq!(
-            resolve_role_id(&selected_only, ModelRole::Fast),
+            resolve_role_id(&selected_only, &editor, |r| fallbacks.get(r)),
+            Some(&second)
+        );
+        assert_eq!(
+            resolve_role_descriptor(&resolved, &editor, |r| fallbacks.get(r))
+                .map(ModelDescriptor::id),
             Some(&second)
         );
 
-        let with_default = ModelSelection {
+        let with_writer = ModelSelection {
             selected_model: Some(second.clone()),
-            role_models: BTreeMap::from([
-                (ModelRole::Default, first.clone()),
-                (ModelRole::Fast, second.clone()),
-            ]),
+            role_models: BTreeMap::from([(writer.clone(), first.clone())]),
         };
         let resolved =
-            resolve_model_selection(&catalog, &with_default).expect("default role overrides");
-        assert_eq!(resolved[&ModelRole::Default].id(), &first);
-        assert_eq!(resolved[&ModelRole::Fast].id(), &second);
+            resolve_model_selection(&catalog, &with_writer).expect("writer and default resolve");
+        assert_eq!(resolved[&default].id(), &second);
+        assert_eq!(resolved[&writer].id(), &first);
         assert_eq!(
-            resolve_role_id(&with_default, ModelRole::Default),
+            resolve_role_id(&with_writer, &editor, |r| fallbacks.get(r)),
             Some(&first)
         );
         assert_eq!(
-            resolve_role_id(&with_default, ModelRole::Strong),
+            resolve_role_descriptor(&resolved, &judge, |r| fallbacks.get(r))
+                .map(ModelDescriptor::id),
             Some(&first)
         );
+
+        // Cycle guard terminates cleanly on defensive cyclic fallback graphs.
+        let cycle = BTreeMap::from([
+            (writer.clone(), judge.clone()),
+            (judge.clone(), writer.clone()),
+        ]);
+        assert_eq!(resolve_role_id(&empty, &writer, |r| cycle.get(r)), None);
         assert_eq!(
-            resolve_role_id(&with_default, ModelRole::Fast),
-            Some(&second)
+            resolve_role_descriptor(&BTreeMap::new(), &writer, |r| cycle.get(r)),
+            None
         );
 
         let missing = ModelId::new("test", "missing").expect("valid missing id");
         let bad = ModelSelection {
             selected_model: None,
-            role_models: BTreeMap::from([(ModelRole::Strong, missing)]),
+            role_models: BTreeMap::from([(judge, missing)]),
         };
         let err = resolve_model_selection(&catalog, &bad).expect_err("absent role fails");
         assert_eq!(err.code, ErrorCode::RequirementsUnmet);
@@ -291,6 +412,6 @@ mod tests {
             err.facts.get(&ErrorFact::Reason),
             Some(&serde_json::json!("model_absent"))
         );
-        assert!(err.message.contains("strong"));
+        assert!(err.message.contains("judge"));
     }
 }

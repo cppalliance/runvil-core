@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use serde_json::json;
 
 use super::*;
-use crate::{ModelBinding, ModelControls};
+use crate::{ModelBinding, ModelControls, ModelRole, ModelTarget};
 
 fn n(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("positive fixture")
@@ -32,7 +32,7 @@ fn profile() -> ModelDescriptor {
 
 fn role(info: &ModelDescriptor, required: Option<bool>) -> ModelBinding {
     ModelBinding::new(
-        "strong",
+        ModelTarget::role(ModelRole::new("reviewer").expect("valid role")),
         info.description(),
         info.id().clone(),
         ModelBindingOptions::new().with_thinking(required),

@@ -45,6 +45,9 @@ auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, Un
 auto runvil_engine::packs::Prelude: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::RosterEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::prompt::ModelDeclarationSite: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::prompt::ModelRequirement: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::prompt::ModelRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::vfs::AcquireContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -97,7 +100,10 @@ derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::packs::Prelude: Clone, Debug, Eq, PartialEq
 derives runvil_engine::packs::RosterEntry: Clone, Debug, Eq, PartialEq
 derives runvil_engine::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
-derives runvil_engine::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
+derives runvil_engine::prompt::ModelDeclarationSite: Clone, Debug, Eq, PartialEq
+derives runvil_engine::prompt::ModelRequirement: Clone, Debug, Eq, PartialEq
+derives runvil_engine::prompt::ModelRequirements: Clone, Debug, Default, Eq, PartialEq
+derives runvil_engine::prompt::RoleRequirements: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::vfs::Access: Debug
 derives runvil_engine::vfs::AcquireContext: Clone, Debug
 derives runvil_engine::vfs::AllowAll: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
@@ -146,6 +152,9 @@ impl runvil_engine::vfs::Policy for runvil_engine::vfs::ModePolicy
 impl runvil_engine::vfs::Vfs for runvil_engine::vfs::MemoryBackend
 impl runvil_engine::vfs::Vfs for runvil_engine::vfs::RealBackend
 impl runvil_engine::vfs::Vfs for runvil_engine::vfs::VfsRef
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_engine::prompt::ModelRequirements
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_engine::prompt::ModelRequirements { type IntoIter = alloc::collections::btree::map::Iter<'a, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement> }
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_engine::prompt::ModelRequirements { type Item = (&'a runvil_types::ModelRole, &'a runvil_engine::prompt::ModelRequirement) }
 impl<'a> runvil_engine::vfs::OpEvent<'a>
 impl<'de, T> serde_core::de::Deserialize<'de> for runvil_engine::effect::PackToolSets<T> where T: serde_core::de::Deserialize<'de>
 impl<Func> runvil_engine::PromptFinder for Func where Func: core::ops::function::Fn(&str) -> core::result::Result<alloc::string::String, runvil_types::Error> + core::marker::Send + core::marker::Sync
@@ -179,6 +188,7 @@ pub fn runvil_engine::Prompt::check_version(&self) -> core::result::Result<(), r
 pub fn runvil_engine::Prompt::file(&self) -> &str
 pub fn runvil_engine::Prompt::frontmatter(&self) -> &runvil_engine::prompt::Frontmatter
 pub fn runvil_engine::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil_engine::Prompt>>
+pub fn runvil_engine::Prompt::model_requirements(&self) -> &runvil_engine::prompt::ModelRequirements
 pub fn runvil_engine::Prompt::parse(finder: &dyn runvil_engine::PromptFinder, name: &str) -> core::result::Result<runvil_engine::Prompt, runvil_types::Error>
 pub fn runvil_engine::Prompt::source(&self) -> &str
 pub fn runvil_engine::Prompt::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
@@ -236,13 +246,31 @@ pub fn runvil_engine::packs::Prelude::source(&self) -> &str
 pub fn runvil_engine::packs::Prelude::with_native(self, native: runvil_engine::packs::NativePrelude) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil_engine::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_engine::prompt::Frontmatter::models(&self) -> &alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_engine::prompt::RoleRequirements>
 pub fn runvil_engine::prompt::Frontmatter::name(&self) -> &str
 pub fn runvil_engine::prompt::Frontmatter::prompts(&self) -> &[alloc::string::String]
-pub fn runvil_engine::prompt::Frontmatter::role_requirements(&self, role: runvil_types::ModelRole) -> core::option::Option<&runvil_engine::prompt::RoleRequirements>
+pub fn runvil_engine::prompt::Frontmatter::role_requirements(&self, role: &str) -> core::option::Option<&runvil_engine::prompt::RoleRequirements>
 pub fn runvil_engine::prompt::Frontmatter::runvil(&self) -> core::option::Option<u32>
 pub fn runvil_engine::prompt::Frontmatter::title(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
 pub fn runvil_engine::prompt::Frontmatter::uses(&self) -> &[runvil_engine::packs::PackRef]
+pub fn runvil_engine::prompt::ModelDeclarationSite::file(&self) -> &str
+pub fn runvil_engine::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_engine::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
+pub fn runvil_engine::prompt::ModelRequirement::locations(&self) -> &[runvil_engine::prompt::ModelDeclarationSite]
+pub fn runvil_engine::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_engine::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
+pub fn runvil_engine::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
+pub fn runvil_engine::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
+pub fn runvil_engine::prompt::ModelRequirements::contains(&self, role: &str) -> bool
+pub fn runvil_engine::prompt::ModelRequirements::fallback_of(&self, role: &runvil_types::ModelRole) -> core::option::Option<&runvil_types::ModelRole>
+pub fn runvil_engine::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_engine::prompt::ModelRequirement>
+pub fn runvil_engine::prompt::ModelRequirements::is_empty(&self) -> bool
+pub fn runvil_engine::prompt::ModelRequirements::iter(&self) -> alloc::collections::btree::map::Iter<'_, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement>
+pub fn runvil_engine::prompt::ModelRequirements::len(&self) -> usize
+pub fn runvil_engine::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement>
+pub fn runvil_engine::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
+pub fn runvil_engine::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_engine::prompt::RoleRequirements::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::RoleRequirements::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_engine::vfs::Access::append(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_engine::vfs::VfsError>
@@ -791,6 +819,9 @@ pub struct runvil_engine::packs::NativePrelude(/* private fields */)
 pub struct runvil_engine::packs::PackRef { /* private fields */ }
 pub struct runvil_engine::packs::Prelude { /* private fields */ }
 pub struct runvil_engine::prompt::Frontmatter { /* private fields */ }
+pub struct runvil_engine::prompt::ModelDeclarationSite { /* private fields */ }
+pub struct runvil_engine::prompt::ModelRequirement { /* private fields */ }
+pub struct runvil_engine::prompt::ModelRequirements { /* private fields */ }
 pub struct runvil_engine::prompt::RoleRequirements { /* private fields */ }
 pub struct runvil_engine::vfs::Access { /* private fields */ }
 pub struct runvil_engine::vfs::AcquireContext { /* private fields */ }

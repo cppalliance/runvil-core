@@ -298,6 +298,9 @@ pub mod prompt {
     //! entries and preludes.
 
     pub use runvil_prompt::Frontmatter;
+    pub use runvil_prompt::ModelDeclarationSite;
+    pub use runvil_prompt::ModelRequirement;
+    pub use runvil_prompt::ModelRequirements;
     pub use runvil_prompt::RoleRequirements;
 }
 

@@ -4,7 +4,6 @@ use std::process::Command;
 
 use runvil_context::InferenceBroker as _;
 use runvil_harness_journal::ForkPoint;
-use runvil_types::ModelRole;
 use tempfile::TempDir;
 
 use super::*;
@@ -212,7 +211,7 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
         .insert("fast".into(), "unsloth/quick".into());
     let role_only = resolve(&options, None).unwrap();
     let selection = role_only.broker.model_selection();
-    let fast = &selection.role_models[&ModelRole::Fast];
+    let fast = &selection.role_models["fast"];
     assert_eq!((fast.server(), fast.name()), ("unsloth", "quick"));
     let (roles, _) = broker::local_models(&options, None, &options.role_models).unwrap();
     assert_eq!(roles.role_models, selection.role_models);
@@ -283,14 +282,11 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
     std::fs::write(dir.path().join("main.md"), "entry").unwrap();
     std::fs::write(
         dir.path().join("runvil.toml"),
-        "[models]\ndefault = 'unsloth/workspace'\nfast = 'unsloth/workspace-fast'\n",
+        "[models]\ndefault = 'unsloth/workspace'\nwriter = 'unsloth/workspace-writer'\njudge = 'unsloth/workspace-judge'\n",
     )
     .unwrap();
     let mut options = ModelOptions {
-        stored_role_models: BTreeMap::from([
-            ("strong".into(), "unsloth/stored".into()),
-            ("fast".into(), "unsloth/stored-fast".into()),
-        ]),
+        stored_default_model: Some("unsloth/stored-default".into()),
         ..Default::default()
     };
     options
@@ -320,7 +316,7 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
             request
                 .model
                 .role_models
-                .insert("fast".into(), "unsloth/request-fast".into());
+                .insert("writer".into(), "unsloth/request-writer".into());
             workspace::resolve(&runtime, &mut request, &mut None)
                 .await
                 .unwrap();
@@ -346,14 +342,14 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
             assert_eq!(
                 roles
                     .role_models
-                    .get(&ModelRole::Default)
+                    .get("default")
                     .or(roles.selected_model.as_ref())
                     .unwrap()
                     .name(),
                 expected
             );
-            assert_eq!(roles.role_models[&ModelRole::Fast].name(), "request-fast");
-            assert_eq!(roles.role_models[&ModelRole::Strong].name(), "stored");
+            assert_eq!(roles.role_models["writer"].name(), "request-writer");
+            assert_eq!(roles.role_models["judge"].name(), "workspace-judge");
         }
     }
 }

@@ -770,7 +770,7 @@ impl InferenceBroker for RoundBroker {
         self.selections.fetch_add(1, Ordering::SeqCst);
         ModelSelection {
             selected_model: Some(model("live")),
-            role_models: [(ModelRole::Fast, model("first"))].into(),
+            role_models: [(ModelRole::new("fast").unwrap(), model("first"))].into(),
         }
     }
 
@@ -1151,7 +1151,7 @@ async fn parallel_roles_share_one_lookup_and_catalog_handles_keep_their_identity
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let report = with_lua(
         resolver.setup(),
-        "",
+        "models: { strong: { fallback: default }, fast: { fallback: default } }\n",
         "local replies = tasks.fanout('Worker', {'strong', 'fast'})\n\
          assert(replies[1].text == 'live reply' and replies[2].text == 'live reply')\n\
          return models.infer(models.available()[1], 'direct')\n```\n\n\
@@ -1184,7 +1184,7 @@ async fn an_unavailable_handle_or_incompatible_live_binding_fails_before_dispatc
             "models.use('default', {max_tokens=256})\nreturn models.infer('cap')",
         ),
         (
-            "models: { strong: { min_context: 8192 } }\n",
+            "models: { strong: { min_context: 8192, fallback: default } }\n",
             "return models.infer(models.get('strong'), 'minimum')",
         ),
         ("", "context:user(string.rep('x', 5000))\nmodels.loop()"),
@@ -1355,7 +1355,7 @@ async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
     for (role, server, supports_tools) in [("default", "live", true), ("fast", "first", false)] {
         let resolver = Resolver::new(Replay::Live, Lookup::Return);
         let source = format!(
-            "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+            "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\nmodels: {{ fast: {{ fallback: default }} }}\n---\n\n\
             ## Only\n\n```lua\ntools.offer('probe/read')\ncontext:user('hello')\n\
             models.loop(models.get('{role}'))\nreturn 'done'\n```\n"
         );

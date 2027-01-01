@@ -52,6 +52,21 @@ pub(super) fn chain_scenario(md: &str) -> Scenario {
     Scenario::new(md).models(three_models())
 }
 
+/// Like [`sections`], declaring `strong` and `fast` in frontmatter so
+/// `chain_model` and `fanout_model` tests can resolve them.
+pub(super) fn model_sections(sections: &[(&str, &str)]) -> String {
+    let mut source =
+        runvil_prompt::test_support::PromptSource::new().front("models: { strong: {}, fast: {} }");
+    for &(heading, lua) in sections {
+        if heading.is_empty() {
+            source = source.preamble(lua);
+        } else {
+            source = source.section(heading, lua);
+        }
+    }
+    source.build()
+}
+
 /// The run's concurrency ceiling narrowed to `n` admitted tasks.
 #[track_caller]
 pub(super) fn ceiling(n: usize) -> RunLimits {

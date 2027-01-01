@@ -3,7 +3,7 @@
 //! the shipped chat agent's turn loop.
 
 use runvil_prompt::test_support::{PromptSource, one_section};
-use runvil_types::{ModelBinding, ModelBindingOptions, ModelId};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ModelRole, ModelTarget};
 
 use super::*;
 
@@ -190,7 +190,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
     ));
     let mut wide = ModelBindings::default();
     wide.push(ModelBinding::new(
-        "default",
+        ModelTarget::role(ModelRole::default_role()),
         "A general model for tests",
         ModelId::new("test", "test-model").expect("the test model id is valid"),
         ModelBindingOptions::new(),

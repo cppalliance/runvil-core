@@ -346,7 +346,6 @@ pub const runvil_host::daemon::DEFAULT_IDLE_TIMEOUT_SECS: u64
 pub const runvil_host::daemon::DEFAULT_PORT: u16
 pub const runvil_host::daemon::ROUTE_SHUTDOWN: &str
 pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
-pub const runvil_host::keys::VALID_ROLES: [&str; 5]
 pub enum runvil_host::client::Dialect
 pub enum runvil_host::client::InferInput<'a>
 pub enum runvil_host::client::InferWireEvent
@@ -544,6 +543,7 @@ pub fn runvil_host::keys::KeyBackend::set_bytes(&self, account: &str, value: &[u
 pub fn runvil_host::keys::KeyStore::add_mcp_server(&self, name: &str, input: &runvil_host::keys::McpServerInput) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::add_mcp_server_with(&self, name: &str, input: &runvil_host::keys::McpServerInput, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::config_usage(&self) -> core::result::Result<runvil_host::keys::ConfigUsage, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::default_model(&self) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::effective_base_url(&self, entry: &runvil_host::keys::ProviderEntry) -> core::result::Result<alloc::string::String, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::endpoints(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::client::Endpoint>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::in_memory() -> Self
@@ -558,7 +558,6 @@ pub fn runvil_host::keys::KeyStore::open_vault_only(dir: std::path::PathBuf) -> 
 pub fn runvil_host::keys::KeyStore::provider(&self, query: &str) -> core::result::Result<runvil_host::keys::Provider, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::providers(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::Provider>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::remove(&self, provider_or_env: &str) -> core::result::Result<bool, runvil_types::Error>
-pub fn runvil_host::keys::KeyStore::replace_roles(&self, updates: &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::reset_settings(&self) -> core::result::Result<bool, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::resolve(&self) -> core::result::Result<runvil_host::keys::ResolvedSecrets, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::resolve_entry(&self, entry: &runvil_host::keys::ProviderEntry) -> core::result::Result<core::option::Option<(alloc::string::String, runvil_host::keys::CredentialSource)>, runvil_types::Error>
@@ -567,13 +566,10 @@ pub fn runvil_host::keys::KeyStore::resolve_mcp_http_draft_with(&self, name: cor
 pub fn runvil_host::keys::KeyStore::resolve_mcp_servers(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::resolve_mcp_servers_with(&self, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::resolver(&self) -> runvil_host::keys::Resolver<'_>
-pub fn runvil_host::keys::KeyStore::role(&self, role: runvil_types::ModelRole) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
-pub fn runvil_host::keys::KeyStore::roles(&self) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::set(&self, provider_or_env: &str, raw_secret: &str) -> core::result::Result<runvil_host::keys::StorageKind, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::set_base_url(&self, provider_or_env: &str, raw_url: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
-pub fn runvil_host::keys::KeyStore::set_role(&self, role: runvil_types::ModelRole, model_slug: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::set_default_model(&self, model_slug: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::status_for(&self, entry: &runvil_host::keys::ProviderEntry, is_custom: bool) -> core::result::Result<runvil_host::keys::CredentialStatus, runvil_types::Error>
-pub fn runvil_host::keys::KeyStore::update_roles<'a>(&self, updates: impl core::iter::traits::collect::IntoIterator<Item = (runvil_types::ModelRole, core::option::Option<&'a str>)>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::upsert_custom_endpoint(&self, id: &str, display_name: &str, base_url: &str, dialect: runvil_host::client::Dialect, api_key: core::option::Option<&str>) -> core::result::Result<runvil_host::keys::SavedEndpoint, runvil_types::Error>
 pub fn runvil_host::keys::KeyStore::with_backend(backend: alloc::sync::Arc<dyn runvil_host::keys::KeyBackend>) -> Self
 pub fn runvil_host::keys::McpEnv::empty() -> Self
@@ -617,7 +613,6 @@ pub fn runvil_host::keys::Resolver::with_environment(self, read_env: impl core::
 pub fn runvil_host::keys::catalog() -> &'static [runvil_host::keys::ProviderEntry]
 pub fn runvil_host::keys::check_mcp_target(input: &runvil_host::keys::McpTargetInput, env: &runvil_host::keys::McpEnv<'_>) -> runvil_host::keys::McpTargetCheck
 pub fn runvil_host::keys::find_provider(query: &str) -> core::result::Result<&'static runvil_host::keys::ProviderEntry, runvil_types::Error>
-pub fn runvil_host::keys::parse_role(raw: &str) -> core::result::Result<runvil_types::ModelRole, runvil_types::Error>
 pub fn runvil_host::keys::secret_hint(value: core::option::Option<&str>) -> core::option::Option<alloc::string::String>
 pub fn runvil_host::keys::validate_http_base(raw: &str) -> core::result::Result<runvil_host::client::BaseUrl, runvil_types::Error>
 pub fn runvil_host::keys::validate_secret(raw: &str) -> core::result::Result<&str, runvil_types::Error>
@@ -994,10 +989,10 @@ pub runvil_host::keys::ResolvedMcpTarget::Local::env: alloc::collections::btree:
 pub runvil_host::keys::ResolvedMcpTarget::Remote { .. }
 pub runvil_host::keys::ResolvedMcpTarget::Remote::headers: alloc::collections::btree::map::BTreeMap<alloc::string::String, runvil_types::SecretString>
 pub runvil_host::keys::ResolvedMcpTarget::Remote::url: alloc::string::String
+pub runvil_host::keys::ResolvedSecrets::default_model: core::option::Option<alloc::string::String>
 pub runvil_host::keys::ResolvedSecrets::endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>
 pub runvil_host::keys::ResolvedSecrets::huggingface: core::option::Option<runvil_host::keys::AssetEndpoint>
 pub runvil_host::keys::ResolvedSecrets::invalid_endpoint_urls: alloc::vec::Vec<alloc::string::String>
-pub runvil_host::keys::ResolvedSecrets::role_models: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub runvil_host::keys::SavedEndpoint::entry: runvil_host::keys::ProviderEntry
 pub runvil_host::keys::SavedEndpoint::key_storage: core::option::Option<runvil_host::keys::StorageKind>
 pub runvil_host::keys::SavedEndpoint::settings_storage: runvil_host::keys::StorageKind

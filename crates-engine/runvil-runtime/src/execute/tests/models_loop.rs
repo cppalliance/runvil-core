@@ -203,12 +203,16 @@ fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty
 #[test]
 fn a_handles_loop_runs_on_its_frozen_binding() {
     let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
-    let source = one_section(
-        "local other = models.get('strong')
+    let source = runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "local other = models.get('strong')
          context:user('one')
          local first = models.loop(other)
          context:user('two')
          return first .. '|' .. models.loop(other)",
+        )],
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "first|second");

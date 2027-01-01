@@ -95,8 +95,8 @@ pub(super) fn catalog() -> Vec<Operation> {
         ),
         entry(
             "models",
-            "List models and roles",
-            "Read current role bindings. Set discover to false to skip live provider queries.",
+            "List models and default",
+            "Read the default model binding and available models. Set discover to false to skip live provider queries.",
             Effects::Discover,
             vec![
                 text("provider", "Limit discovery to this provider."),
@@ -319,7 +319,7 @@ const EXECUTION: &[OperationOption] = &[
     text("model", "Default endpoint/model for new calls."),
     arg(
         "roles",
-        "Map default, strong, small, fast or creative to endpoint/model.",
+        "Map declared model roles (or default) to endpoint/model.",
         OptionKind::Roles,
     ),
     number(

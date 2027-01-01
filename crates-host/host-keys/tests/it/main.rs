@@ -5,11 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use host_keys::{
-    CredentialSource, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog, parse_role,
-};
+use host_keys::{CredentialSource, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog};
 use host_providers::{ALL_PROVIDERS, Dialect, Endpoint};
-use runvil_types::{Error, ErrorFact, ModelRole, SecretString};
+use runvil_types::{Error, ErrorFact, SecretString};
 use serde_json::json;
 
 fn endpoint<'a>(settings: &'a ResolvedSecrets, id: &str) -> &'a Endpoint {
@@ -28,9 +26,9 @@ fn key(item: &Endpoint) -> Option<&str> {
 fn in_memory_example() -> Result<(), Error> {
     let store = KeyStore::in_memory();
     store.set("google", "example-only")?;
-    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
+    store.set_default_model(Some("gemini/example"))?;
     let settings = store.resolver().with_environment(|_| None).resolve()?;
-    assert_eq!(settings.role_models["fast"], "gemini/example");
+    assert_eq!(settings.default_model.as_deref(), Some("gemini/example"));
     let gemini = endpoint(&settings, "gemini");
     assert_eq!(gemini.provider().key_env, "GEMINI_API_KEY");
     assert_eq!(key(gemini), Some("example-only"));
@@ -75,16 +73,9 @@ fn reads_agent_config_and_separate_custom_key() -> Result<(), Error> {
     let store = KeyStore::with_backend(backend);
     assert_eq!(store.storage_kind(), StorageKind::Custom);
     let resolved = store.resolver().with_environment(|_| None).resolve()?;
-    assert_eq!(
-        resolved.role_models,
-        BTreeMap::from([
-            ("small".into(), "lab-box/local".into()),
-            (
-                "strong".into(),
-                "openrouter/anthropic/claude-sonnet-4-6".into()
-            ),
-        ])
-    );
+    // Legacy v1.0 fixture only had `small` and `strong` roles, no `default`.
+    assert_eq!(resolved.default_model, None);
+    assert_eq!(store.default_model()?, None);
     assert_eq!(
         endpoint(&resolved, "gemini").base_url().url(),
         "https://models.example.test/v1beta"
@@ -189,7 +180,7 @@ fn disabling_storage_keeps_environment_credentials_and_all_model_routes() -> Res
         endpoint(&resolved, "runpod").base_url().url(),
         "https://worker.test/v1"
     );
-    assert!(resolved.role_models.is_empty());
+    assert!(resolved.default_model.is_none());
     Ok(())
 }
 
@@ -417,53 +408,150 @@ fn model_conversion_requires_model_kind_and_a_direct_probe() -> Result<(), Error
     Ok(())
 }
 
-#[test]
-fn settings_fold_each_canonical_model_role() -> Result<(), Error> {
-    assert_eq!(
-        host_keys::VALID_ROLES,
-        ModelRole::ALL.map(ModelRole::as_str)
-    );
-    let store = KeyStore::in_memory();
-    for name in host_keys::VALID_ROLES {
-        let role = parse_role(&format!(" {} ", name.to_ascii_uppercase()))?;
-        store.set_role(role, Some("lab/m"))?;
-        assert_eq!(store.role(role)?.as_deref(), Some("lab/m"));
-        assert_eq!(store.roles()?[name], "lab/m");
+const V1_0_DICT: &[u8] = br#"{"urls":{},"custom":[{"id":"","display_name":"","base_url":"https://","dialect":"openai"},{"dialect":"anthropic"},{"dialect":"gemini"}],"roles":{"default":"","strong":"","small":"","fast":"","creative":""}}"http://127.0.0.1:8888/v1""http://127.0.0.1:8189/v1""https://api.runpod.ai/v2/""/openai/v1""https://api.anthropic.com/v1""https://api.openai.com/v1""https://generativelanguage.googleapis.com/v1beta""https://openrouter.ai/api/v1""https://api.x.ai/v1""https://api.deepseek.com/v1""https://api.groq.com/openai/v1""https://api.mistral.ai/v1""https://dashscope-intl.aliyuncs.com/compatible-mode/v1""https://api.moonshot.ai/v1""anthropic/claude-opus-4-6""anthropic/claude-sonnet-4-6""anthropic/claude-haiku-4-5""openai/gpt-5""openai/o3""gemini/gemini-2.5-pro""gemini/gemini-2.5-flash""openrouter/anthropic/""openrouter/google/""openrouter/deepseek/""unsloth/""runpod/""groq/""deepseek/deepseek-""xai/grok-""qwen/qwen""moonshot/kimi-""#;
+
+fn encode_v1_0_json(json: &[u8]) -> Result<Vec<u8>, Error> {
+    use flate2::{Compress, Compression, FlushCompress, Status};
+
+    let err = |msg: &'static str| Error::setup("test_codec", msg);
+    let mut compressor = Compress::new(Compression::best(), false);
+    compressor
+        .set_dictionary(V1_0_DICT)
+        .map_err(|_| err("dictionary failed"))?;
+    let mut blob = vec![1_u8, 0];
+    let mut input = json;
+    loop {
+        blob.reserve(1024);
+        let before_in = compressor.total_in();
+        let flush = if input.is_empty() {
+            FlushCompress::Finish
+        } else {
+            FlushCompress::None
+        };
+        let status = compressor
+            .compress_vec(input, &mut blob, flush)
+            .map_err(|_| err("compress failed"))?;
+        if status == Status::StreamEnd {
+            return Ok(blob);
+        }
+        let read = usize::try_from(compressor.total_in() - before_in)
+            .map_err(|_| err("input length overflow"))?;
+        input = &input[read..];
     }
-    // Partial batch updates leave omitted roles unchanged and clear None entries.
-    // Simulates two forms editing different roles and submitting only their changes.
-    store.update_roles([(ModelRole::Strong, Some("lab/strong"))])?;
-    store.update_roles([(ModelRole::Fast, None)])?;
+}
+
+fn decode_v1_0_json(blob: &[u8]) -> Result<serde_json::Value, Error> {
+    use flate2::{Decompress, FlushDecompress, Status};
+
+    let err = |msg: &'static str| Error::setup("test_codec", msg);
+    let mut input = blob
+        .strip_prefix(&[1, 0])
+        .ok_or_else(|| err("missing v1.0 header"))?;
+    let mut decoder = Decompress::new(false);
+    decoder
+        .set_dictionary(V1_0_DICT)
+        .map_err(|_| err("dictionary failed"))?;
+    let mut out = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let before_in = decoder.total_in();
+        let before_out = decoder.total_out();
+        let flush = if input.is_empty() {
+            FlushDecompress::Finish
+        } else {
+            FlushDecompress::None
+        };
+        let status = decoder
+            .decompress(input, &mut chunk, flush)
+            .map_err(|_| err("decompress failed"))?;
+        let read =
+            usize::try_from(decoder.total_in() - before_in).map_err(|_| err("read overflow"))?;
+        let written =
+            usize::try_from(decoder.total_out() - before_out).map_err(|_| err("write overflow"))?;
+        input = &input[read..];
+        out.extend_from_slice(&chunk[..written]);
+        if status == Status::StreamEnd {
+            break;
+        }
+    }
+    serde_json::from_slice(&out).map_err(|_| err("invalid json"))
+}
+
+#[test]
+fn default_model_validates_clears_and_migrates_legacy_v1_0_roles() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let legacy = json!({
+        "urls": { "gemini": "https://proxy.example.test/v1beta" },
+        "custom": [],
+        "roles": {
+            "default": "anthropic/claude-sonnet-4-6",
+            "strong": "anthropic/claude-opus-4-6",
+            "fast": "gemini/gemini-2.5-flash"
+        }
+    });
+    backend.set_bytes(
+        "config",
+        &encode_v1_0_json(&serde_json::to_vec(&legacy).unwrap())?,
+    )?;
+    let store = KeyStore::with_backend(backend.clone());
+
+    // Decoding a legacy v1.0 blob reads `default` cleanly without touching storage.
     assert_eq!(
-        store.role(ModelRole::Strong)?.as_deref(),
-        Some("lab/strong")
+        store.default_model()?.as_deref(),
+        Some("anthropic/claude-sonnet-4-6")
     );
-    assert_eq!(store.role(ModelRole::Fast)?, None);
-    assert_eq!(store.role(ModelRole::Small)?.as_deref(), Some("lab/m"));
-
-    // Duplicate canonical spellings in replace_roles fail without altering stored roles.
-    let before = store.roles()?;
-    let dup = BTreeMap::from([
-        (" Fast ".into(), "lab/a".into()),
-        ("fast".into(), "lab/b".into()),
-    ]);
-    let err = store.replace_roles(&dup).unwrap_err();
-    assert_eq!(err.facts[&ErrorFact::Reason], "invalid_role");
-    assert_eq!(store.roles()?, before);
-
-    // Invalid batch edit leaves stored roles intact.
-    let err = store
-        .update_roles([(ModelRole::Fast, Some("bad\nmodel"))])
-        .unwrap_err();
-    assert_eq!(err.facts[&ErrorFact::Reason], "invalid_role");
-    assert_eq!(store.roles()?, before);
-
-    // Deliberate replacement replaces the entire map.
-    store.replace_roles(&BTreeMap::from([("creative".into(), "lab/c".into())]))?;
+    let resolved = store.resolver().with_environment(|_| None).resolve()?;
     assert_eq!(
-        store.roles()?,
-        BTreeMap::from([("creative".into(), "lab/c".into())])
+        resolved.default_model.as_deref(),
+        Some("anthropic/claude-sonnet-4-6")
     );
+    assert_eq!(
+        endpoint(&resolved, "gemini").base_url().url(),
+        "https://proxy.example.test/v1beta"
+    );
+
+    // Invalid control-character edits fail without altering stored settings.
+    let err = store.set_default_model(Some("bad\nmodel")).unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "invalid_role");
+    assert_eq!(
+        store.default_model()?.as_deref(),
+        Some("anthropic/claude-sonnet-4-6")
+    );
+
+    // Saving a new default trims whitespace, preserves URL overrides, and drops
+    // legacy non-default role keys (`strong`, `fast`).
+    assert_eq!(
+        store.set_default_model(Some("  openai/gpt-5  "))?,
+        Some(StorageKind::Custom)
+    );
+    assert_eq!(store.default_model()?.as_deref(), Some("openai/gpt-5"));
+    let updated_json = decode_v1_0_json(&backend.get_bytes("config")?.unwrap())?;
+    assert_eq!(updated_json["roles"], json!({ "default": "openai/gpt-5" }));
+    assert_eq!(
+        updated_json["urls"]["gemini"],
+        "https://proxy.example.test/v1beta"
+    );
+
+    // Clearing the default model with a blank slug or `None` leaves `roles` empty;
+    // removing the last setting deletes the `config` account.
+    store.set_default_model(Some("   "))?;
+    assert_eq!(store.default_model()?, None);
+    store.set_base_url("gemini", None)?;
+    assert!(backend.get_bytes("config")?.is_none());
+
+    // Clearing a legacy blob containing only non-default keys also deletes `config`.
+    let only_legacy = json!({
+        "urls": {},
+        "custom": [],
+        "roles": { "strong": "anthropic/claude-opus-4-6", "fast": "gemini/gemini-2.5-flash" }
+    });
+    backend.set_bytes(
+        "config",
+        &encode_v1_0_json(&serde_json::to_vec(&only_legacy).unwrap())?,
+    )?;
+    assert_eq!(store.default_model()?, None);
+    assert_eq!(store.set_default_model(None)?, None);
+    assert!(backend.get_bytes("config")?.is_none());
     Ok(())
 }
 
@@ -482,16 +570,14 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
         )?
         .entry;
     backend.set_bytes("config", &[1, 0, 7])?;
-    let err = store
-        .set_role(ModelRole::Strong, Some("lab/m"))
-        .unwrap_err();
+    let err = store.set_default_model(Some("lab/m")).unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "config_decode");
     let reads = backend.reads.load(Ordering::Relaxed);
     assert!(store.reset_settings()?);
     assert!(!store.reset_settings()?);
     assert_eq!(backend.reads.load(Ordering::Relaxed), reads);
     let reopened = KeyStore::with_backend(backend.clone());
-    assert!(reopened.roles()?.is_empty());
+    assert!(reopened.default_model()?.is_none());
     assert!(reopened.lookup_provider("lab").is_err());
     assert!(
         backend
@@ -503,8 +589,8 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
             .get_bytes(&lab.key_env)?
             .is_some_and(|key| key == b"synthetic-custom")
     );
-    reopened.set_role(ModelRole::Strong, Some("gemini/m"))?;
-    assert_eq!(reopened.roles()?["strong"], "gemini/m");
+    reopened.set_default_model(Some("gemini/m"))?;
+    assert_eq!(reopened.default_model()?.as_deref(), Some("gemini/m"));
     Ok(())
 }
 
@@ -512,7 +598,7 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
 fn removing_custom_definition_can_retry_after_key_deletion() -> Result<(), Error> {
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
-    store.set_role(ModelRole::Strong, Some("gemini/m"))?;
+    store.set_default_model(Some("gemini/m"))?;
     let lab = store
         .upsert_custom_endpoint(
             "lab",
@@ -873,7 +959,7 @@ fn changed_destination_requires_removal_before_publishing_settings() -> Result<(
 }
 
 #[test]
-fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
+fn vault_reopens_with_default_model_and_independent_credentials() -> Result<(), Error> {
     let dir = tempfile::Builder::new()
         .prefix(&format!("vault_reopens-{}-0", std::process::id()))
         .rand_bytes(0)
@@ -889,8 +975,7 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
         Dialect::Anthropic,
         Some("custom-test-only"),
     )?;
-    store.set_role(ModelRole::Strong, Some("lab/example"))?;
-    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
+    store.set_default_model(Some("lab/example"))?;
     drop(store);
 
     let store = KeyStore::open_vault_only(dir.path().to_owned());
@@ -902,7 +987,7 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     );
     assert_eq!(brave.source, CredentialSource::Vault);
     assert_eq!(brave.base_url.url(), "https://api.search.brave.com/res/v1");
-    assert_eq!(stored.role_models["strong"], "lab/example");
+    assert_eq!(stored.default_model.as_deref(), Some("lab/example"));
     assert_eq!(key(endpoint(&stored, "gemini")), Some("stored-test-only"));
     assert_eq!(key(endpoint(&stored, "lab")), Some("custom-test-only"));
     assert!(!format!("{store:?} {stored:?}").contains("test-only"));
@@ -934,13 +1019,10 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     assert_eq!(lab.base_url().url(), "https://override.test");
     assert!(!format!("{overridden:?}").contains("test-only"));
 
-    store.set_role(ModelRole::Strong, None)?;
+    store.set_default_model(None)?;
     assert!(store.remove("lab")?);
     assert!(store.lookup_provider("lab").is_err());
-    assert_eq!(
-        store.roles()?,
-        BTreeMap::from([("fast".into(), "gemini/example".into())])
-    );
+    assert_eq!(store.default_model()?, None);
     assert!(!dir.path().join("endpoints.toml").exists());
     Ok(())
 }
@@ -1017,25 +1099,31 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
         Ok(store)
     };
 
-    // Two concurrent role edits both survive.
-    let roles_store = run_pair(
-        |s| s.set_role(ModelRole::Fast, Some("gemini/flash")),
-        |s| s.set_role(ModelRole::Strong, Some("gemini/pro")),
+    // Two concurrent URL overrides both survive.
+    let urls_store = run_pair(
+        |s| s.set_base_url("gemini", Some("https://gemini-proxy.test/v1beta")),
+        |s| s.set_base_url("openai", Some("https://openai-proxy.test/v1")),
     )?;
+    let (gemini, _) = urls_store.lookup_provider("gemini")?;
+    let (openai, _) = urls_store.lookup_provider("openai")?;
     assert_eq!(
-        roles_store.roles()?,
-        BTreeMap::from([
-            ("fast".into(), "gemini/flash".into()),
-            ("strong".into(), "gemini/pro".into()),
-        ])
+        urls_store.effective_base_url(&gemini)?,
+        "https://gemini-proxy.test/v1beta"
+    );
+    assert_eq!(
+        urls_store.effective_base_url(&openai)?,
+        "https://openai-proxy.test/v1"
     );
 
-    // Concurrent URL override and role edit both survive.
+    // Concurrent URL override and default model edit both survive.
     let mixed_store = run_pair(
         |s| s.set_base_url("gemini", Some("https://proxy.test/v1beta")),
-        |s| s.set_role(ModelRole::Fast, Some("gemini/flash")),
+        |s| s.set_default_model(Some("gemini/flash")),
     )?;
-    assert_eq!(mixed_store.roles()?["fast"], "gemini/flash");
+    assert_eq!(
+        mixed_store.default_model()?.as_deref(),
+        Some("gemini/flash")
+    );
     let (gemini, _) = mixed_store.lookup_provider("gemini")?;
     assert_eq!(
         mixed_store.effective_base_url(&gemini)?,
@@ -1043,21 +1131,17 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
     );
 
     // Clearing the last setting takes the lock only once (no deadlock).
-    mixed_store.set_role(ModelRole::Fast, None)?;
+    mixed_store.set_default_model(None)?;
     mixed_store.set_base_url("gemini", None)?;
-    assert!(mixed_store.roles()?.is_empty());
+    assert!(mixed_store.default_model()?.is_none());
 
     // A failed write releases the lock so a subsequent edit proceeds.
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
     backend.fail_next_write.store(true, Ordering::Relaxed);
-    assert!(
-        store
-            .set_role(ModelRole::Fast, Some("gemini/flash"))
-            .is_err()
-    );
-    store.set_role(ModelRole::Strong, Some("gemini/pro"))?;
-    assert_eq!(store.roles()?["strong"], "gemini/pro");
+    assert!(store.set_default_model(Some("gemini/flash")).is_err());
+    store.set_default_model(Some("gemini/pro"))?;
+    assert_eq!(store.default_model()?.as_deref(), Some("gemini/pro"));
     Ok(())
 }
 
@@ -1077,7 +1161,7 @@ fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(),
             .set_key_and_base_url("gem-key", "https://gem.test/v1")
     });
     let t2 = std::thread::spawn(move || s2.set("openai", "oai-key"));
-    let t3 = std::thread::spawn(move || s3.set_role(ModelRole::Fast, Some("gemini/flash")));
+    let t3 = std::thread::spawn(move || s3.set_default_model(Some("gemini/flash")));
     t1.join().expect("t1")?;
     t2.join().expect("t2")?;
     t3.join().expect("t3")?;
@@ -1091,7 +1175,7 @@ fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(),
         "https://gem.test/v1"
     );
     assert_eq!(key(endpoint(&resolved, "openai")), Some("oai-key"));
-    assert_eq!(resolved.role_models["fast"], "gemini/flash");
+    assert_eq!(resolved.default_model.as_deref(), Some("gemini/flash"));
     Ok(())
 }
 
@@ -1341,7 +1425,7 @@ fn mcp_limits_survive_vault_reopen_and_older_clients_until_cleared() -> Result<(
     let open = || KeyStore::open_vault_only(dir.path().to_owned());
     let env = McpEnv::empty();
     let store = open();
-    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
+    store.set_default_model(Some("gemini/example"))?;
     let mut draft = json!({
         "transport": "remote", "url": "https://example.test/mcp/",
         "headers": [{"key":"Authorization","value":"Bearer private-test-token"}]
@@ -1404,10 +1488,7 @@ fn mcp_limits_survive_vault_reopen_and_older_clients_until_cleared() -> Result<(
             "url": "https://example.test/mcp/", "headers": {"Authorization":"Bearer private-test-token"}
         })
     );
-    assert_eq!(
-        reopened.role(ModelRole::Fast)?.as_deref(),
-        Some("gemini/example")
-    );
+    assert_eq!(reopened.default_model()?.as_deref(), Some("gemini/example"));
     Ok(())
 }
 

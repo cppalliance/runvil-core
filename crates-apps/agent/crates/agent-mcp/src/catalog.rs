@@ -793,12 +793,7 @@ mod tests {
         assert!(!daemon_has_configured_models(Some(&run_dir)).await);
 
         let store = agent_auth::CredentialStore::open_vault_only(creds_dir.clone());
-        store
-            .set_role(
-                agent_auth::parse_role("default").unwrap(),
-                Some("openai/gpt-5"),
-            )
-            .unwrap();
+        store.set_default_model(Some("openai/gpt-5")).unwrap();
 
         let handle = crate::start_server(crate::ServeOptions {
             port: 0,

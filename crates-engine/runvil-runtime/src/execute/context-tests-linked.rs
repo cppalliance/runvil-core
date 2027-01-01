@@ -27,13 +27,13 @@ fn linking(front: &str, linked: &[(&str, &str)]) -> Prompt {
 /// and `thinking`.
 fn small(thinking: ThinkingSupport) -> BTreeMap<ModelRole, runvil_types::ModelDescriptor> {
     BTreeMap::from([(
-        ModelRole::Default,
+        ModelRole::default_role(),
         test_model_with("small", 32_000, thinking),
     )])
 }
 
-/// Frontmatter that requires a `strong` role of 200000 tokens.
-const NEEDS_CONTEXT: &str = "models: { strong: { min_context: 200000 } }\n";
+/// Frontmatter that requires a `strong` role of 200000 tokens (falling back to `default`).
+const NEEDS_CONTEXT: &str = "models: { strong: { min_context: 200000, fallback: default } }\n";
 
 #[test]
 fn a_linked_prompts_missing_and_unavailable_packs_refuse_the_run_naming_the_prompt() {
@@ -55,7 +55,7 @@ fn a_linked_prompts_missing_and_unavailable_packs_refuse_the_run_naming_the_prom
 
 #[test]
 fn a_linked_prompts_unmet_model_role_refuses_the_run_naming_the_prompt() {
-    let review = "models: { strong: { min_context: 200000, thinking: true } }\n";
+    let review = "models: { strong: { min_context: 200000, thinking: true, fallback: default } }\n";
     let prompt = linking("", &[("review.md", review)]);
     assert_eq!(
         refusal(prompt, params().with_roles(small(ThinkingSupport::Never))),
@@ -79,7 +79,7 @@ fn a_run_whose_params_meet_every_prompt_it_links_starts() {
         "uses: [web]\n",
         &[(
             "review.md",
-            "uses: [kit]\nmodels: { small: { min_context: 32000, thinking: false } }\n",
+            "uses: [kit]\nmodels: { small: { min_context: 32000, thinking: false, fallback: default } }\n",
         )],
     );
     assert_eq!(refusal(prompt, ctx), None);
@@ -97,13 +97,14 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
     // `a.md` is listed last and its gaps come before those of `b.md`.
     // `shared` and `kit` are each declared twice and listed once, for the
     // first prompt that declares them.
+    // Model requirements iterate in role name order (`small` before `strong`).
     let prompt = linking(
         &format!("uses: [web, shared]\n{NEEDS_CONTEXT}"),
         &[
             ("b.md", "uses: [gone, shared, kit]\n"),
             (
                 "a.md",
-                "uses: [kit, other]\nmodels: { small: { thinking: false } }\n",
+                "uses: [kit, other]\nmodels: { small: { thinking: false, fallback: default } }\n",
             ),
         ],
     );
@@ -116,10 +117,10 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
         "- shared is unavailable: shared is off",
         "- a.md: kit is unavailable: the kit server is down",
         &reserved,
-        "- role 'strong': requires a context of at least 200000 tokens; \
-         the model filling it provides 32000",
         "- a.md: role 'small': requires 'thinking: false'; \
-         the thinking capability of the model filling it is Always (at prompt:5)",
+         the thinking capability of the model filling it is Always",
+        "- role 'strong': requires a context of at least 200000 tokens; \
+         the model filling it provides 32000 (at prompt:5)",
     ];
     assert_eq!(refusal(prompt, ctx), Some(expected.join("\n")));
 }
@@ -183,20 +184,45 @@ fn the_refusal_is_placed_in_the_first_prompt_that_caused_a_gap() {
 }
 
 #[test]
-fn implicit_default_still_checks_each_prompt() {
+fn duplicate_role_declarations_produce_one_merged_refusal_at_the_imposing_site() {
     let no_default = BTreeMap::from([(
-        ModelRole::Strong,
+        role("strong"),
         test_model_with("big", 100_000, ThinkingSupport::Switchable),
     )]);
     let prompt = linking(NEEDS_CONTEXT, &[("review.md", NEEDS_CONTEXT)]);
-    let message = refusal(prompt, params().with_roles(no_default)).unwrap();
+    let message = refusal(prompt, params().with_roles(no_default.clone())).unwrap();
     assert_eq!(
         message
             .matches("requires a context of at least 200000")
             .count(),
-        2
+        1,
+        "merged requirements validate each declared role once: {message}"
     );
-    assert!(message.contains("review.md"));
+    assert!(message.ends_with(" (at prompt:5)"), "{message}");
+
+    // When a linked child raises `min_context` above the root's minimum,
+    // `min_context_site` points the refusal span to the child.
+    let child_raises = linking(
+        "models: { strong: { min_context: 64000, fallback: default } }\n",
+        &[(
+            "review.md",
+            "models:\n  strong:\n    min_context: 200000\n    fallback: default\n",
+        )],
+    );
+    let message = refusal(child_raises, params().with_roles(no_default)).unwrap();
+    assert_eq!(
+        message
+            .matches("requires a context of at least 200000")
+            .count(),
+        1,
+        "{message}"
+    );
+    assert!(message.contains("review.md: role 'strong'"), "{message}");
+    assert_eq!(
+        message.find(" (at ").map(|at| &message[at..]),
+        Some(" (at review.md:6)"),
+        "expected refusal span on child's strong declaration line 6, got {message}"
+    );
 }
 
 #[test]

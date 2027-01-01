@@ -1,7 +1,7 @@
 //! Live-reloading gateway model discovery, lossless inference, and
 //! rate-limited web search backed by [`SharedRuntime`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use runvil_host::client::{
 };
 use runvil_host::keys::{KeyStore, ModelSourceState, ProviderKind, ResolvedSecrets};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelSelection,
     StreamEventSink, with_fact,
 };
 
@@ -311,24 +311,18 @@ fn build_selection_and_locals(
 ) -> (ModelSelection, Vec<ModelDescriptor>) {
     let base_config = BrokerConfig::new(resolved.endpoints.clone());
     let env_model = non_empty_env("RUNVIL_MODEL");
-    let stored_roles: BTreeMap<String, String> = if no_keyring {
-        BTreeMap::new()
+    let stored_default = if no_keyring {
+        None
     } else {
         resolved
-            .role_models
-            .iter()
-            .filter(|(raw_role, slug)| {
-                !slug.trim().is_empty()
-                    && ModelRole::ALL
-                        .into_iter()
-                        .any(|r| r.as_str().eq_ignore_ascii_case(raw_role.trim()))
-            })
-            .map(|(role, slug)| (role.clone(), slug.trim().to_owned()))
-            .collect()
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty())
     };
     let bindings = resolve_role_bindings(&RoleLayers {
         host_default_model: env_model.as_deref(),
-        stored_roles: Some(&stored_roles),
+        stored_default_model: stored_default,
         ..RoleLayers::default()
     })
     .unwrap_or_default();
@@ -365,12 +359,12 @@ fn build_selection_and_locals(
         selection.selected_model = Some(id);
     }
 
-    for (&role, binding) in &bindings.role_models {
+    for (role, binding) in &bindings.role_models {
         if let Some(id) = register_slug(&binding.slug) {
-            if role == ModelRole::Default && selection.selected_model.is_none() {
+            if role.is_default() && selection.selected_model.is_none() {
                 selection.selected_model = Some(id.clone());
             }
-            selection.role_models.insert(role, id);
+            selection.role_models.insert(role.clone(), id);
         }
     }
 

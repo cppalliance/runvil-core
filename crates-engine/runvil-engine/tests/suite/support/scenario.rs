@@ -165,8 +165,8 @@ impl Scenario {
         let prompt = Prompt::parse(&finder, "prompt")?;
         let roles = match (&self.roles, &self.model) {
             (Some(roles), _) => roles.clone(),
-            (None, Some(model)) => BTreeMap::from([(ModelRole::Default, model.clone())]),
-            (None, None) => BTreeMap::from([(ModelRole::Default, canned()?)]),
+            (None, Some(model)) => BTreeMap::from([(ModelRole::default_role(), model.clone())]),
+            (None, None) => BTreeMap::from([(ModelRole::default_role(), canned()?)]),
         };
         let mut entries = Vec::new();
         let mut selection = runvil_types::ModelSelection::default();

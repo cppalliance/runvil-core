@@ -1,7 +1,7 @@
 //! Reading what a prompt declares before it runs.
 
 use runvil_engine::Prompt;
-use runvil_types::{Error, ErrorCode, ModelRole};
+use runvil_types::{Error, ErrorCode};
 use serde_json::json;
 
 use super::support::{TestResult, prompt};
@@ -29,15 +29,12 @@ fn the_frontmatter_lists_every_declaration_and_gives_its_arguments_as_json_schem
         .map(|entry| (entry.vendor(), entry.id().to_string()))
         .collect();
     assert_eq!(packs, [("runvil", "text".to_owned())]);
-    let roles: Vec<_> = ModelRole::ALL
-        .into_iter()
-        .filter_map(|role| {
-            frontmatter
-                .role_requirements(role)
-                .map(|declared| (role, declared.min_context()))
-        })
+    let roles: Vec<_> = frontmatter
+        .models()
+        .iter()
+        .map(|(role, declared)| (role.as_str(), declared.min_context()))
         .collect();
-    assert_eq!(roles, [(ModelRole::Fast, None)]);
+    assert_eq!(roles, [("fast", None)]);
 
     assert_eq!(
         frontmatter.tool_info().input_schema(),

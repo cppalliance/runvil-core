@@ -6,8 +6,11 @@ use runvil_types::{ErrorCode, ModelCatalog, ModelSelection, ThinkingSupport, Too
 
 #[test]
 fn replacement_preserves_handles_and_rejects_removed_ids() {
-    let source = one_section(
-        r#"
+    let source = PromptSource::new()
+        .front("models: { fast: { fallback: default } }")
+        .section(
+            "Only",
+            r#"
 local held=models.available()[1]
 local role=models.use("fast",{temperature=0.25})
 models.infer("pause")
@@ -15,7 +18,8 @@ assert(not pcall(function() models.use(held) end))
 assert(models.current().temperature==0.25)
 return held.model_id..":"..role.model_id..":"..models.current().model_id..":"..models.available()[1].model_id
 "#,
-    );
+        )
+        .build();
     let mut run = Scenario::new(source)
         .current_model(test_model("old"))
         .into_rig();

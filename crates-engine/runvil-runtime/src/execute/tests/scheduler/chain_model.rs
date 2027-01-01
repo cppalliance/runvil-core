@@ -10,7 +10,7 @@ use crate::execute::tests::fixtures::echo_tool;
 #[test]
 fn a_switch_in_one_section_is_still_in_effect_in_the_next() {
     let scripted = ScriptedChat::new(vec![text("r")]);
-    let md = sections(&[
+    let md = model_sections(&[
         ("## One", "models.use('strong')"),
         (
             "## Two",
@@ -24,7 +24,7 @@ fn a_switch_in_one_section_is_still_in_effect_in_the_next() {
 
 #[test]
 fn a_prompt_that_never_switches_reads_default_in_every_section() {
-    let md = sections(&[
+    let md = model_sections(&[
         ("## One", "var.first = models.current().label"),
         (
             "## Two",
@@ -37,7 +37,7 @@ fn a_prompt_that_never_switches_reads_default_in_every_section() {
 
 #[test]
 fn sys_model_at_the_first_tool_call_of_a_later_section_reflects_the_earlier_switch() {
-    let md = sections(&[
+    let md = model_sections(&[
         ("## One", "models.use('strong')"),
         (
             "## Two",
@@ -57,6 +57,7 @@ description: sys live update test
 runvil: 0
 uses:
   - tools
+models: { strong: {} }
 ---
 
 ## Only
@@ -87,7 +88,7 @@ return prose
 
 #[test]
 fn a_call_child_and_a_spawned_task_inherit_the_parents_switch() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\
@@ -105,7 +106,7 @@ fn a_call_child_and_a_spawned_task_inherit_the_parents_switch() {
 
 #[test]
 fn a_childs_switch_never_reaches_its_parent_or_a_sibling() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\
@@ -132,7 +133,7 @@ fn a_childs_switch_never_reaches_its_parent_or_a_sibling() {
 fn a_switch_in_the_preamble_is_still_in_effect_in_the_next_section() {
     // The preamble and the section after it are entries of one chain, so
     // the model the preamble chose is the next section's current model.
-    let md = sections(&[
+    let md = model_sections(&[
         ("", "models.use('strong')"),
         ("## Main", "return models.current().label"),
     ]);
@@ -144,7 +145,7 @@ fn a_switch_in_the_preamble_is_still_in_effect_in_the_next_section() {
 fn a_switch_in_the_preamble_is_still_in_effect_in_the_section_it_jumps_to() {
     // A jump moves the same chain, so the switch crosses it as it crosses
     // a fall-through.
-    let md = sections(&[
+    let md = model_sections(&[
         ("", "models.use('strong')\njump('../Target')"),
         ("## Skipped", "error('the jump must skip this section')"),
         ("## Target", "return models.current().label"),
@@ -159,7 +160,7 @@ fn a_queued_task_keeps_the_model_its_parent_had_when_it_spawned_it() {
     // round, so the second stays queued while the parent switches to `fast`.
     // The second child reads the model the parent had at the spawn.
     let scripted = ScriptedChat::new(vec![text("r1"), text("r2")]);
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "tasks.concurrency(1)\n\
@@ -184,7 +185,7 @@ fn a_queued_task_keeps_the_model_its_parent_had_when_it_spawned_it() {
 
 #[test]
 fn all_arms_of_one_fanout_start_on_the_same_model() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "tasks.concurrency(1)\n\

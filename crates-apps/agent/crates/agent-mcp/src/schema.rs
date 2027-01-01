@@ -1200,4 +1200,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn model_selection_role_models_schema_uses_lowercase_role_pattern() {
+        let doc = openapi_document();
+        let schemas = &doc["components"]["schemas"];
+        let role_models = &schemas["ModelSelection"]["properties"]["role_models"];
+        assert_eq!(role_models["type"], "object", "{role_models}");
+        assert_eq!(role_models["additionalProperties"], false, "{role_models}");
+        assert_eq!(
+            role_models["patternProperties"]["^[a-z][a-z0-9_-]{0,63}$"]["$ref"],
+            "#/components/schemas/ModelId",
+            "{role_models}"
+        );
+        assert!(
+            role_models.get("properties").is_none(),
+            "role_models must not hardcode fixed role properties: {role_models}"
+        );
+    }
 }

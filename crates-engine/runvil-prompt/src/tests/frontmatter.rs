@@ -873,13 +873,13 @@ fn model_key_line_tracks_block_flow_quoted_and_tail_role_declarations() {
         "---\n",                           // 12
     );
     let prompt = parse_ok(block_src);
-    let role_line = |role| crate::detail::model_key_line(&prompt, role).map(NonZeroU32::get);
-    assert_eq!(role_line(runvil_types::ModelRole::Default), Some(7));
-    assert_eq!(role_line(runvil_types::ModelRole::Strong), Some(9));
-    assert_eq!(role_line(runvil_types::ModelRole::Fast), Some(11));
-    assert_eq!(role_line(runvil_types::ModelRole::Creative), None);
+    let role_line = |role: &str| crate::detail::model_key_line(&prompt, role).map(NonZeroU32::get);
+    assert_eq!(role_line("default"), Some(7));
+    assert_eq!(role_line("strong"), Some(9));
+    assert_eq!(role_line("fast"), Some(11));
+    assert_eq!(role_line("creative"), None);
 
-    // Multiline flow mapping inside a trailing yaml fence.
+    // Multiline flow mapping inside a trailing yaml fence with custom job names.
     let flow_src = concat!(
         "---\n",                                   // 1
         "name: x\n",                               // 2
@@ -891,14 +891,220 @@ fn model_key_line_tracks_block_flow_quoted_and_tail_role_declarations() {
         "```yaml\n",                               // 8
         "runvil: 0\n",                             // 9
         "models: {\n",                             // 10
-        "  \"strong\": { min_context: 16384 },\n", // 11
-        "  small: { thinking: false }\n",          // 12
+        "  \"writer\": { min_context: 16384 },\n", // 11
+        "  judge: { thinking: false }\n",          // 12
         "}\n",                                     // 13
         "```\n",                                   // 14
     );
     let flow = parse_ok(flow_src);
-    let flow_line = |role| crate::detail::model_key_line(&flow, role).map(NonZeroU32::get);
-    assert_eq!(flow_line(runvil_types::ModelRole::Strong), Some(11));
-    assert_eq!(flow_line(runvil_types::ModelRole::Small), Some(12));
-    assert_eq!(flow_line(runvil_types::ModelRole::Default), None);
+    let flow_line = |role: &str| crate::detail::model_key_line(&flow, role).map(NonZeroU32::get);
+    assert_eq!(flow_line("writer"), Some(11));
+    assert_eq!(flow_line("judge"), Some(12));
+    assert_eq!(flow_line("default"), None);
+}
+
+#[test]
+fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
+    let parse_graph = |files: &[(&str, &str)], entry: &str| {
+        let map: std::collections::BTreeMap<String, String> = files
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Prompt::parse(
+            &move |name: &str| {
+                map.get(name)
+                    .cloned()
+                    .ok_or_else(|| runvil_types::Error::from_text(ErrorCode::NotFound, name))
+            },
+            entry,
+        )
+    };
+
+    // Parent declares writer (16K), child raises writer to 64K and declares judge fallback -> writer.
+    let root_src = concat!(
+        "---\n",                              // 1
+        "name: root\n",                       // 2
+        "description: root\n",                // 3
+        "runvil: 0\n",                        // 4
+        "prompts: [child.md]\n",              // 5
+        "models:\n",                          // 6
+        "  writer: { min_context: 16384 }\n", // 7
+        "---\n",                              // 8
+    );
+    let child_src = concat!(
+        "---\n",                                              // 1
+        "name: child\n",                                      // 2
+        "description: child\n",                               // 3
+        "runvil: 0\n",                                        // 4
+        "models:\n",                                          // 5
+        "  writer: { min_context: 65536, thinking: true }\n", // 6
+        "  judge: { fallback: writer }\n",                    // 7
+        "---\n",                                              // 8
+    );
+    let graph = parse_graph(&[("root.md", root_src), ("child.md", child_src)], "root.md")
+        .expect("parent + child graph parses cleanly");
+    let writer = graph
+        .model_requirements()
+        .get("writer")
+        .expect("writer merged");
+    assert_eq!(writer.min_context(), NonZeroU32::new(65536));
+    assert_eq!(
+        writer
+            .min_context_site()
+            .map(crate::ModelDeclarationSite::file),
+        Some("child.md")
+    );
+    assert_eq!(
+        writer
+            .min_context_site()
+            .and_then(crate::ModelDeclarationSite::line)
+            .map(NonZeroU32::get),
+        Some(6)
+    );
+    assert_eq!(writer.thinking(), Some(true));
+    assert_eq!(
+        writer
+            .thinking_site()
+            .map(crate::ModelDeclarationSite::file),
+        Some("child.md")
+    );
+    assert_eq!(writer.locations().len(), 2);
+    assert_eq!(
+        graph
+            .model_requirements()
+            .get("judge")
+            .and_then(|r| r.fallback())
+            .map(runvil_types::ModelRole::as_str),
+        Some("writer")
+    );
+
+    // A child declaring fallback -> writer (declared only by its parent) parses in the parent graph
+    // but fails when parsed standalone.
+    let orphan_child = concat!(
+        "---\n",
+        "name: orphan\n",
+        "description: orphan\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  judge: { fallback: writer }\n",
+        "---\n",
+    );
+    let parent_with_orphan = concat!(
+        "---\n",
+        "name: parent\n",
+        "description: parent\n",
+        "runvil: 0\n",
+        "prompts: [orphan.md]\n",
+        "models:\n",
+        "  writer: {}\n",
+        "---\n",
+    );
+    assert!(
+        parse_graph(
+            &[
+                ("parent.md", parent_with_orphan),
+                ("orphan.md", orphan_child)
+            ],
+            "parent.md",
+        )
+        .is_ok()
+    );
+    let child_alone = parse_graph(&[("orphan.md", orphan_child)], "orphan.md")
+        .expect_err("standalone child lacks writer declaration");
+    assert_eq!(child_alone.code, ErrorCode::FrontmatterInvalid);
+    assert!(child_alone.message.contains("writer"), "{child_alone}");
+
+    // Default cannot declare a fallback.
+    let bad_default = concat!(
+        "---\n",
+        "name: bad\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  writer: {}\n",
+        "  default: { fallback: writer }\n",
+        "---\n",
+    );
+    let err = parse_graph(&[("bad.md", bad_default)], "bad.md")
+        .expect_err("default cannot declare fallback");
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert!(err.message.contains("default"), "{err}");
+
+    // Contradictory thinking across root and child names both files and lines.
+    let conflict_child = concat!(
+        "---\n",
+        "name: c\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  writer: { thinking: false }\n",
+        "---\n",
+    );
+    let conflict_root = concat!(
+        "---\n",
+        "name: r\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "prompts: [c.md]\n",
+        "models:\n",
+        "  writer: { thinking: true }\n",
+        "---\n",
+    );
+    let err = parse_graph(&[("r.md", conflict_root), ("c.md", conflict_child)], "r.md")
+        .expect_err("conflicting thinking must fail");
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert!(err.message.contains("r.md:7"), "{err}");
+    assert!(err.message.contains("c.md:6"), "{err}");
+
+    // Disagreeing fallback across root and child names both files.
+    let fb_root = concat!(
+        "---\n",
+        "name: r\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "prompts: [c.md]\n",
+        "models:\n",
+        "  writer: {}\n",
+        "  judge: { fallback: writer }\n",
+        "---\n",
+    );
+    let fb_child = concat!(
+        "---\n",
+        "name: c\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  judge: {}\n",
+        "---\n",
+    );
+    let err = parse_graph(&[("r.md", fb_root), ("c.md", fb_child)], "r.md")
+        .expect_err("disagreeing fallback must fail");
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert!(err.message.contains("r.md:8"), "{err}");
+    assert!(err.message.contains("c.md:6"), "{err}");
+
+    // Two-hop cycle across root and child fails at parse time.
+    let cyc_root = concat!(
+        "---\n",
+        "name: r\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "prompts: [c.md]\n",
+        "models:\n",
+        "  a: { fallback: b }\n",
+        "---\n",
+    );
+    let cyc_child = concat!(
+        "---\n",
+        "name: c\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  b: { fallback: a }\n",
+        "---\n",
+    );
+    let err = parse_graph(&[("r.md", cyc_root), ("c.md", cyc_child)], "r.md")
+        .expect_err("fallback cycle must fail");
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert!(err.message.contains("a -> b -> a"), "{err}");
 }

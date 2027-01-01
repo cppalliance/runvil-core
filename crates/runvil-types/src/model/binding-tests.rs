@@ -11,9 +11,13 @@ fn test_id(name: &str) -> ModelId {
     ModelId::new("test", name).expect("test model alias is valid")
 }
 
+fn role_target(name: &str) -> ModelTarget {
+    ModelTarget::role(ModelRole::new(name).expect("test role name is valid"))
+}
+
 fn binding(alias: &str) -> ModelBinding {
     ModelBinding::new(
-        alias,
+        role_target(alias),
         "a model",
         test_id(alias),
         ModelBindingOptions::new(),
@@ -77,7 +81,7 @@ fn render_info_returns_the_catalog_info_a_binding_holds_through_with_invocation(
     )
     .with_provider("acme");
     let binding = ModelBinding::new(
-        "writer",
+        role_target("writer"),
         "The role's description",
         info.id().clone(),
         ModelBindingOptions::new(),
@@ -97,7 +101,7 @@ fn render_info_returns_the_catalog_info_a_binding_holds_through_with_invocation(
 fn a_binding_built_with_new_leaves_thinking_unknown() {
     let id = ModelId::new("test", "raw-model").expect("a fixture model id");
     let bare = ModelBinding::new(
-        "raw-model",
+        role_target("raw-model"),
         "raw-model",
         id.clone(),
         ModelBindingOptions::new(),
@@ -122,7 +126,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
     )
     .with_provider("acme");
     let from_catalog = ModelBinding::new(
-        "writer",
+        role_target("writer"),
         "The role's description",
         info.id().clone(),
         ModelBindingOptions::new(),
@@ -135,7 +139,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
         "a held catalog's provider answers even when with_provider was never called"
     );
     let from_field = ModelBinding::new(
-        "writer",
+        role_target("writer"),
         "The role's description",
         ModelId::new("test", "field-model").expect("a fixture model id"),
         ModelBindingOptions::new(),
@@ -148,7 +152,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
         "a catalog-less binding still reports the provider its setter stored"
     );
     let both = ModelBinding::new(
-        "writer",
+        role_target("writer"),
         "The role's description",
         ModelId::new("test", "both-model").expect("a fixture model id"),
         ModelBindingOptions::new(),
@@ -167,7 +171,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
 fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context() {
     let id = test_id("analyst");
     let a = ModelBinding::new(
-        "cool",
+        role_target("cool"),
         "careful analysis",
         id.clone(),
         ModelBindingOptions::new()
@@ -176,7 +180,7 @@ fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context()
         ctx(131_072),
     );
     let b = ModelBinding::new(
-        "warm",
+        role_target("warm"),
         "careful analysis",
         id,
         ModelBindingOptions::new()
@@ -188,7 +192,7 @@ fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context()
     assert_ne!(a.invocation(), b.invocation());
 
     let remote = ModelBinding::new(
-        "remote",
+        role_target("remote"),
         "a remote model",
         test_id("remote"),
         ModelBindingOptions::new(),
@@ -250,4 +254,43 @@ fn model_binding_forwards_max_output_and_prefers_held_catalog() {
         "held catalog max_output takes precedence over standalone field"
     );
     assert_eq!(with_catalog.render_info(), catalog_info);
+}
+
+#[test]
+fn model_binding_tracks_role_and_catalog_targets_across_rebind() {
+    let first = ModelDescriptor::new(
+        ModelId::new("openai", "alpha").expect("valid id"),
+        "Alpha",
+        window(16_384),
+        ThinkingSupport::Switchable,
+    );
+    let second = ModelDescriptor::new(
+        ModelId::new("anthropic", "beta").expect("valid id"),
+        "Beta",
+        window(32_768),
+        ThinkingSupport::Switchable,
+    );
+
+    let role = ModelRole::new("writer").expect("valid role");
+    let anon = ModelBinding::anonymous(role.clone(), Some(true));
+    assert_eq!(anon.target(), &ModelTarget::role(role.clone()));
+    assert_eq!(anon.alias(), "writer");
+    assert!(anon.deployment().is_none());
+
+    let bound = anon.rebind(first.clone()).expect("role rebinds to first");
+    assert_eq!(bound.target(), &ModelTarget::role(role.clone()));
+    assert_eq!(bound.alias(), "writer");
+    assert_eq!(bound.deployment(), Some(first.id()));
+
+    let rebound = bound
+        .rebind(second.clone())
+        .expect("role rebinds to second");
+    assert_eq!(rebound.target(), &ModelTarget::role(role));
+    assert_eq!(rebound.alias(), "writer");
+    assert_eq!(rebound.deployment(), Some(second.id()));
+
+    let catalog = ModelBinding::catalog(first.clone());
+    assert_eq!(catalog.target(), &ModelTarget::catalog(first.id().clone()));
+    assert_eq!(catalog.alias(), "openai/alpha");
+    assert_eq!(catalog.deployment(), Some(first.id()));
 }

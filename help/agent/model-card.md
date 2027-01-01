@@ -35,7 +35,7 @@ Expect **Hello, Ada!** Choose one:
 
 To validate only, use `runvil hello.md --check`, `runvil --check --source "<markdown>"` or `runvil_check({"prompt":"hello.md"})`. Live CLI runs and `runvil models` route through `runvil serve` by default (pass `--no-daemon` or set `RUNVIL_NO_DAEMON=1` for an in-process direct broker). `--check` and `--offline` stay local without starting a daemon, and offline runs still execute Lua and file writes.
 
-List model bindings with `runvil models --json role`. Clear one with `runvil models role fast --clear`. For `auth`, `models` and `service`, `--error-format json` works before or after the subcommand.
+Inspect the stored global default model with `runvil models --json default`. Clear it with `runvil models default --clear`. For `auth`, `models` and `service`, `--error-format json` works before or after the subcommand.
 
 `runvil auth test --json` keeps probe results on stdout even when verification fails. A failed probe adds a diagnostic on stderr and exits with code 3.
 

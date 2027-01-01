@@ -349,6 +349,8 @@ fn replay_switches_catalog_only_with_live_credentials() {
 name: catalog
 description: Count locally available chat models
 runvil: 0
+models:
+  fast: {}
 ---
 
 ## Catalog
@@ -419,6 +421,8 @@ const DIRECT_PROMPT: &str = "\
 name: direct
 description: Chain three direct model answers
 runvil: 0
+models:
+  fast: {}
 ---
 
 ## First

@@ -195,6 +195,9 @@ pub mod prompt {
     //! `execute`.
 
     pub use runvil_engine::prompt::Frontmatter;
+    pub use runvil_engine::prompt::ModelDeclarationSite;
+    pub use runvil_engine::prompt::ModelRequirement;
+    pub use runvil_engine::prompt::ModelRequirements;
     pub use runvil_engine::prompt::RoleRequirements;
 }
 

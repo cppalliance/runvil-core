@@ -76,7 +76,7 @@ fn begin(db: &Db, origin: Origin) -> DbWriter {
         model: None,
     };
     let mut manifest = json!({
-        "version": 2, "entry": "entry.md", "ready": true,"models":1,
+        "version": 3, "entry": "entry.md", "ready": true,"models":1,
         "sources": {"entry.md": "## Save"}
     });
     if let Origin::Fork(prefix) = &origin {
@@ -153,7 +153,7 @@ fn equal_position_controls_keep_their_order_and_owner_across_nested_cuts() {
     .unwrap();
     let selection = ModelSelection {
         selected_model: Some(ids[1].clone()),
-        role_models: [(ModelRole::Fast, ids[0].clone())].into(),
+        role_models: [(ModelRole::new("fast").unwrap(), ids[0].clone())].into(),
     };
     root.switch(point, &catalog, &selection).unwrap();
     root.stop(stop(1, 1, 0)).unwrap();

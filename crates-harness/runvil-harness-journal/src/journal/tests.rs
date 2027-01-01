@@ -34,7 +34,7 @@ fn launch() -> Launch {
 
 fn setup() -> Value {
     json!({
-        "version": 2, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
+        "version": 3, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
         "ready": true,"models":1, "agent": null,
         "config": {
             "journal_version": "test", "has_user": false,
@@ -329,9 +329,11 @@ fn a_nonempty_prefix_requires_complete_configuration_and_packs() {
     let mut saved = setup();
     replay::validate_setup(1, Some(&saved), true).unwrap();
     assert!(replay::validate_setup(1, None, true).is_err());
-    let mut legacy = saved.clone();
-    legacy["version"] = json!(1);
-    assert!(replay::validate_setup(1, Some(&legacy), true).is_err());
+    for old_version in [1, 2] {
+        let mut legacy = saved.clone();
+        legacy["version"] = json!(old_version);
+        assert!(replay::validate_setup(1, Some(&legacy), true).is_err());
+    }
     for key in ["config", "agent", "packs", "models"] {
         let mut broken = saved.clone();
         broken.as_object_mut().unwrap().remove(key);

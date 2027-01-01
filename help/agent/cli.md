@@ -68,13 +68,13 @@ Use `run`, `replay` or `continue` for `--stop-before`, `--stop-after`, `--step`,
 
 Replay requires a complete setup and prefix. Resupply trusted Plugins for setup and preludes. Recorded replies restore memory filesystem writes. Replay uses saved tool answers without executing the tools again. Only tools marked `observe-replay` notify their Pack of the saved outcome. After the cutoff, any Pack can handle new calls and renders under the current permissions.
 
-If `fast` used A yesterday and uses B today, replay returns A's saved replies. Unchanged playback of a finished run uses saved answers alone; `--offline` skips model routing, uses saved model answers, and still runs local tools and writes after the cutoff. Live continuations resolve current model routing up front before replay starts; if model routing fails, replay can still publish its verified prefix and run local tools or writes before failing at the first live render or model request. New calls can send earlier messages and tool results to B. See `agent/replay` for safe cutoffs after a refusal, `reference/models` for local catalog queries and `manual/errors` for error handling.
+If `reviewer` used A yesterday and uses B today, replay returns A's saved replies. Unchanged playback of a finished run uses saved answers alone; `--offline` skips model routing, uses saved model answers, and still runs local tools and writes after the cutoff. Live continuations resolve current model routing up front before replay starts; if model routing fails, replay can still publish its verified prefix and run local tools or writes before failing at the first live render or model request. New calls can send earlier messages and tool results to B. See `agent/replay` for safe cutoffs after a refusal, `reference/models` for local catalog queries and `manual/errors` for error handling.
 
 ## Model Routing, Role Bindings, and `runvil models`
 
-Run `runvil models --provider gemini` for live IDs. Bind `--model gemini/gemini-2.5-flash` directly or repeat `--role <ROLE=MODEL>`. Roles can mix providers and share pacing per host and key. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model.
+Run `runvil models --provider gemini` for live IDs. Bind `--model gemini/gemini-2.5-flash` directly or repeat `--role <ROLE=MODEL>` for roles declared under the prompt's `models:` map (or `default`). Request `--role` names outside the prompt graph fail before execution starts. Roles can mix providers and share pacing per host and key. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model.
 
-For a fresh live run, supply `--model`, set `RUNVIL_MODEL`, or bind roles on the command line, in `runvil.toml`, or in the credential store. An explicit `--role default=...` takes precedence over `--model`, and `--model` takes precedence over workspace and Host defaults. Prompts that never call a model (or that pick handles from `models.available()`) can start with zero roles bound; an implicit model call with no selection fails at that call with `model_required` (exit 1). Pass `--offline` whenever a run must block all model calls, web search, and outbound MCP servers.
+For a fresh live run, supply `--model`, set `RUNVIL_MODEL`, or bind roles on the command line or in `runvil.toml` (`[models]`); machine-wide credential storage holds only the global `default` model. An explicit `--role default=...` takes precedence over `--model`, and `--model` takes precedence over workspace and Host defaults. Prompts that never call a model (or that pick handles from `models.available()`) can start with zero roles bound; an implicit model call with no selection fails at that call with `model_required` (exit 1). Pass `--offline` whenever a run must block all model calls, web search, and outbound MCP servers.
 
 For an OpenAI-compatible server, register the API root with `runvil auth add-endpoint local --url http://127.0.0.1:8080/v1 --dialect openai` and select `--model local/my-model`. Native Anthropic and Gemini endpoints use their own dialects.
 
@@ -107,14 +107,14 @@ Built-in direct provider prefixes (from `providers.toml` in Core's `host-keys`):
 | `runpod/<endpoint_id>/<model>` (or `runpod/<model>` with saved Base URL) | `RUNPOD_API_KEY` |
 | `<custom-id>/<model>` | `RUNVIL_CUSTOM_<ID>_API_KEY` |
 
-`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models role --json` and `runvil models --json role` both list stored bindings. Use `runvil models role fast gemini/gemini-2.5-flash` to save one. Use `runvil models role fast --clear` to inherit `default`. Clearing requires a role name.
+`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models default --json` and `runvil models --json default` both inspect the stored global `default` model. Use `runvil models default gemini/gemini-2.5-flash` to save it, or `runvil models default --clear` to remove it. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run `--role` flags.
 
 ### Reasoning and token limits
 
-Check `runvil doc reference/models` for your binary. `models.use("strong", {max_tokens = 8192})` switches models and caps generation. Support for `effort` and `thinking_budget` depends on the selected deployment's profile.
+Check `runvil doc reference/models` for your binary. With a declared `reviewer` role, `models.use("reviewer", {max_tokens = 8192})` switches models and caps generation. Support for `effort` and `thinking_budget` depends on the selected deployment's profile.
 
 ```lua
-local review = models.get("strong", {effort = "highest", max_tokens = 8192})
+local review = models.get("reviewer", {effort = "highest", max_tokens = 8192})
 return models.infer(review, prose)
 ```
 
@@ -126,7 +126,7 @@ For numeric routes, replace `effort` with a positive `thinking_budget` within `b
 
 ## Credentials & OS Keyring (`login`, `auth`)
 
-Keys, roles and endpoints use the OS keyring or encrypted fallback `~/.runvil/credentials.vault.toml`.
+Keys, custom endpoints, and the global `default` model use the OS keyring or encrypted fallback `~/.runvil/credentials.vault.toml`.
 
 Edit settings in one Agent process at a time. Prompts can run concurrently using their startup settings. In the console, click Save, then Done. Done waits for pending saves before returning to the terminal or retrying setup. If a save fails, correct it and retry. The next CLI launch and gateway HTTP routes (`/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`) on `runvil serve` read the saved settings immediately; restart a running daemon to pick up changes for `/mcp` prompt runs, installed Plugins, and outbound MCP servers.
 

@@ -10,9 +10,10 @@ use runvil_harness::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcom
 use runvil_types::{
     ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceMetrics,
     InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ModelBindingOptions,
-    ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId,
-    RawProviderExchange, SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport,
-    TokenUsage, ToolCallOrigin, ToolCaller, ToolDescriptor, ToolId, ToolOutput, ToolReply,
+    ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelTarget,
+    ModelWorkload, PackId, RawProviderExchange, SamplingTemperature, SourceSpan,
+    ThinkingActivation, ThinkingSupport, TokenUsage, ToolCallOrigin, ToolCaller, ToolDescriptor,
+    ToolId, ToolOutput, ToolReply,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,7 +74,7 @@ fn model() -> ModelDescriptor {
 
 fn binding() -> ModelBinding {
     ModelBinding::new(
-        "alias",
+        ModelTarget::role(ModelRole::new("alias").unwrap()),
         "local",
         model().id,
         ModelBindingOptions::new()
@@ -95,7 +96,7 @@ fn tool() -> ToolDescriptor {
 
 #[test]
 fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
-    let logical = ModelBinding::anonymous(ModelRole::Fast, Some(true))
+    let logical = ModelBinding::anonymous(ModelRole::new("writer").unwrap(), Some(true))
         .with_minimum_context(NonZeroU32::new(4096))
         .with_invocation(ModelBindingOptions::new().with_effort("highest"));
     let deployed = logical.rebind(model()).unwrap();
@@ -130,6 +131,10 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
         let saved = encode_request(&old).unwrap();
         let current = encode_request(&replay).unwrap();
         assert_eq!(saved[name]["binding"]["options"]["effort"], "high");
+        assert_eq!(
+            saved[name]["binding"]["target"],
+            json!({"kind": "role", "role": "writer"})
+        );
         for key in ["id", "render_info", "options"] {
             assert_eq!(current[name]["binding"].get(key), Some(&Value::Null));
         }
@@ -139,8 +144,13 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
             ("required_thinking", json!(false)),
             ("min_context", json!(2048)),
             ("requested_options", json!({"effort":"high"})),
-            ("alias", json!("strong")),
+            ("alias", json!("judge")),
             ("alias", json!("server/name")),
+            ("target", json!({"kind": "role", "role": "judge"})),
+            (
+                "target",
+                json!({"kind": "catalog", "id": {"server": "second", "name": "shared"}}),
+            ),
             ("unknown", Value::Null),
         ] {
             let mut changed = saved.clone();
@@ -152,14 +162,19 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
         }
         let mut compact = old.record();
         assert!(matches_payload(kind, &replay.record(), &compact));
-        compact[name]["alias"] = json!("strong");
+        compact[name]["alias"] = json!("judge");
         assert!(!matches_payload(kind, &replay.record(), &compact));
 
         let mut direct = current.clone();
         let mut prior = saved.clone();
+        direct[name]["binding"]["target"] =
+            json!({"kind": "catalog", "id": {"server": "new", "name": "b"}});
         direct[name]["binding"]["alias"] = json!("new/b");
+        prior[name]["binding"]["target"] =
+            json!({"kind": "catalog", "id": {"server": "old", "name": "a"}});
         prior[name]["binding"]["alias"] = json!("old/a");
         assert!(!matches_detail(kind, Some(&direct), Some(&prior)));
+        prior[name]["binding"]["target"] = direct[name]["binding"]["target"].clone();
         prior[name]["binding"]["alias"] = json!("new/b");
         assert!(!matches_detail(kind, Some(&direct), Some(&prior)));
         let mut other = replay.record();
@@ -174,7 +189,7 @@ fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
 fn request_keeps_relative_effort_separate_from_the_live_route() {
     let info = model();
     let role = ModelBinding::new(
-        "strong",
+        ModelTarget::role(ModelRole::new("strong").unwrap()),
         "review",
         info.id().clone(),
         ModelBindingOptions::new().with_thinking(Some(true)),
@@ -289,7 +304,7 @@ fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
         ErrorCode::RecorderFailed
     );
     let deferred = Effect::Chat {
-        binding: ModelBinding::anonymous(ModelRole::Fast, None),
+        binding: ModelBinding::anonymous(ModelRole::new("fast").unwrap(), None),
         messages: vec![SharedItem::user("hello")].into(),
         after: None,
         tools: vec![],

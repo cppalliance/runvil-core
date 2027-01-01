@@ -449,7 +449,7 @@ mod tests {
                 round: InferenceRoundId::new(0),
                 debug_request: None,
                 binding: Box::new(runvil_types::ModelBinding::anonymous(
-                    runvil_types::ModelRole::Default,
+                    runvil_types::ModelRole::default_role(),
                     None,
                 )),
             },

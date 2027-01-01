@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::inference::options::{resolve, setting_error};
 use crate::{
     Error, ErrorCode, ErrorFact, InferenceOptions, ModelDescriptor, ModelId, ModelRole,
-    SamplingTemperature, ThinkingEffort, is_active_effort_name,
+    ModelTarget, SamplingTemperature, ThinkingEffort, is_active_effort_name,
 };
 
 #[cfg(test)]
@@ -105,15 +105,17 @@ impl ModelBindingOptions {
     }
 }
 
-/// A name in a prompt that selects one model and its request settings.
+/// A prompt handle that selects one model target and its request settings.
 ///
-/// For example, `strong` can refer to a particular model with reasoning
-/// required. [`Self::configure`] returns a new binding with checked settings.
-/// It preserves the original model and any reasoning requirement set at
+/// For example, a declared `reviewer` role can refer to a deployment with
+/// reasoning required, while a catalog target stays pinned to one [`ModelId`].
+/// [`Self::configure`] returns a new binding with checked settings. It
+/// preserves the original [`ModelTarget`] and any reasoning requirement set at
 /// construction. Use [`Self::effective_options`] to see what the next call will
 /// send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelBinding {
+    target: ModelTarget,
     alias: String,
     description: String,
     id: ModelId,
@@ -133,20 +135,24 @@ pub struct ModelBinding {
 }
 
 impl ModelBinding {
-    /// Builds a binding from its alias, description, identity, invocation
-    /// settings, and context window. A thinking switch in the initial invocation
-    /// is the role's binding requirement. Use [`Self::configure`] for a
-    /// replaceable choice after construction.
+    /// Builds a binding from its structured [`ModelTarget`], description,
+    /// identity, invocation settings, and context window.
+    ///
+    /// A thinking switch in the initial invocation is the role's binding
+    /// requirement. Use [`Self::configure`] for a replaceable choice after
+    /// construction.
     #[must_use]
     pub fn new(
-        alias: impl Into<String>,
+        target: ModelTarget,
         description: impl Into<String>,
         id: ModelId,
         invocation: ModelBindingOptions,
         context: impl Into<Option<NonZeroU32>>,
     ) -> Self {
+        let alias = target.to_alias();
         Self {
-            alias: alias.into(),
+            target,
+            alias,
             description: description.into(),
             id,
             anonymous: false,
@@ -160,20 +166,38 @@ impl ModelBinding {
         }
     }
 
-    /// A logical role awaiting a deployment. Its identity is local to the
-    /// role and cannot be used for inference. Call [`Self::rebind`] first.
+    /// Builds a catalog-pinned binding directly from a [`ModelDescriptor`].
+    #[must_use]
+    pub fn catalog(info: ModelDescriptor) -> Self {
+        let id = info.id().clone();
+        let description = info.description().to_owned();
+        let context = info.context();
+        Self::new(
+            ModelTarget::catalog(id.clone()),
+            description,
+            id,
+            ModelBindingOptions::new(),
+            context,
+        )
+        .with_catalog_info(info)
+    }
+
+    /// Builds a logical role awaiting a deployment.
+    ///
+    /// Its identity is local to the role and cannot be used for inference.
+    /// Call [`Self::rebind`] first.
     ///
     /// # Panics
-    /// Only if a built-in role name violates the [`ModelId`] grammar.
+    /// Only if a validated role name violates the [`ModelId`] grammar.
     #[must_use]
     pub fn anonymous(role: ModelRole, thinking: Option<bool>) -> Self {
         #[expect(
             clippy::expect_used,
-            reason = "all five role names are valid identifiers"
+            reason = "every validated ModelRole satisfies the ModelId name grammar"
         )]
         let id = ModelId::new("role", role.as_str()).expect("valid model role");
         let mut binding = Self::new(
-            role.as_str(),
+            ModelTarget::role(role),
             "",
             id,
             ModelBindingOptions::new().with_thinking(thinking),
@@ -181,6 +205,12 @@ impl ModelBinding {
         );
         binding.anonymous = true;
         binding
+    }
+
+    /// Returns the structured selection identity for this binding.
+    #[must_use]
+    pub fn target(&self) -> &ModelTarget {
+        &self.target
     }
 
     /// The configured model's identity, when the role has been resolved.
@@ -211,7 +241,7 @@ impl ModelBinding {
     /// requirements and settings the current deployment cannot honor.
     pub fn rebind(&self, info: ModelDescriptor) -> Result<Self, Error> {
         let binding = Self::new(
-            self.alias(),
+            self.target.clone(),
             info.description(),
             info.id().clone(),
             ModelBindingOptions::new().with_thinking(self.required_thinking),

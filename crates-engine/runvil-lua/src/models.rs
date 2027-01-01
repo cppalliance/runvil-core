@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use runvil_types::{
-    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelDescriptor, ModelRole,
-    ModelWorkload, SamplingTemperature, ThinkingRequest, ThinkingSupport,
+    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelDescriptor, ModelWorkload,
+    SamplingTemperature, ThinkingRequest, ThinkingSupport,
 };
 
 use crate::error::{self, Result, make_lua_runtime_error};
@@ -219,9 +219,6 @@ pub(crate) fn lua_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// The five role names as a sentence tail.
-const ROLE_LIST: &str = "default, strong, small, fast or creative";
-
 fn invalid_value_error(message: String) -> Error {
     Error::setup("invalid_value", message)
 }
@@ -324,16 +321,7 @@ pub(crate) fn parse_select_args(
             let label = text.to_str().map_err(|_| {
                 invalid_value_error(format!("{function} label must be a valid UTF-8 string"))
             })?;
-            let Some(role) = ModelRole::ALL
-                .into_iter()
-                .find(|role| role.as_str() == &*label)
-            else {
-                return Err(make_lua_runtime_error(format!(
-                    "{function} label {:?} is not a model role: expected {ROLE_LIST}",
-                    &*label
-                )));
-            };
-            ModelSelectTarget::Role(role)
+            ModelSelectTarget::Name(label.to_owned())
         }
         Value::UserData(data) if data.is::<LuaModelHandle>() => {
             let binding = data
@@ -390,15 +378,7 @@ pub(crate) fn parse_select_args(
 
 /// Builds a catalog model handle binding from one [`ModelDescriptor`] entry.
 pub(crate) fn catalog_binding(info: &ModelDescriptor) -> ModelBinding {
-    let alias = format!("{}/{}", info.id().server(), info.id().name());
-    ModelBinding::new(
-        alias,
-        info.description(),
-        info.id().clone(),
-        ModelBindingOptions::new(),
-        info.context(),
-    )
-    .with_catalog_info(info.clone())
+    ModelBinding::catalog(info.clone())
 }
 
 /// Validates Lua `models.available([kind])` arguments at the yield boundary.

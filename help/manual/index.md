@@ -3,7 +3,7 @@ summary: Understand how a prompt declares its inputs, executes sections and hand
 ---
 # Runvil Prompt Language Reference
 
-Each prompt declares the siblings it may execute in `prompts:`. The Host supplies their names and sources. The entry prompt and all linked prompts share model roles. The largest `min_context` declared for each role applies across the whole graph.
+Each prompt declares the siblings it may execute in `prompts:`. The Host supplies their names and sources. The entry prompt and all linked prompts share one merged `models:` map: shared role names take the largest `min_context`, must agree on `thinking` and `fallback`, and are checked before execution starts.
 
 A Runvil prompt is a single Markdown file with YAML frontmatter (an opening `---` ... `---` header, a trailing `yaml` fence, or both) and sections of prose and `lua` fenced blocks.
 

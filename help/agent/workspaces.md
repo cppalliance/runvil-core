@@ -87,7 +87,7 @@ servers = ["github", "linear"]
 
 [models]
 default = "local/general"
-strong = "local/reasoning"
+reviewer = "local/reasoning"
 
 [files]
 read = ["src", "docs"]
@@ -96,7 +96,7 @@ write = ["reports"]
 
 - `max_concurrency` is a positive integer at the top of `runvil.toml`, before any table. It limits simultaneous tasks per run. If the application also sets a limit, the smaller value wins. With only one limit, that value applies. With neither, the default is 8. Submit the whole collection to `tasks.fanout` and let the Engine queue workers. Read `tasks.concurrency()` for the effective limit.
 - `publish` is an optional list of indexed `.md` prompt names exposed as callable MCP tools when mounting this workspace as a prompt catalog (`runvil serve --catalog <slug>=<dir>` or `runvil mcp --workspace <dir>`), preserving declared order. When `publish` is omitted, default publication includes top-level `.md` prompts (no `/` in the relative name) whose filename does not start with `_`, keeping `_`-prefixed helpers and subdirectory prompts private while entry tools can still call them via `execute`. Explicit `publish` rejects empty names, duplicates, and unknown prompt names. Published prompts in one catalog must declare distinct MCP tool `name` values.
-- `models` maps roles to `endpoint/model`. A request can override these defaults. The entry and every child share those bindings. For each role, the largest `min_context` anywhere in the linked prompts applies before the first section runs. If a grandchild requires 131072 tokens on `strong`, the caller must have a `strong` model with at least that window, even for a branch that never runs.
+- `models` maps declared lowercase role names (and optional `default`) to `endpoint/model`. A request can override these defaults, while entries for roles outside the entry prompt's linked graph are ignored. The entry and every child share the active bindings. For each declared role, the largest `min_context` anywhere in the linked prompts applies before the first section runs. If a grandchild requires 131072 tokens on `reviewer`, the bound `reviewer` model must provide at least that window, even for a branch that never runs.
 - `plugins.enable` selects installed Plugins by name. Omit to inherit the installed set. An empty list leaves the built-ins. Opening a workspace never loads a library beside the prompts.
 - `mcp.servers` narrows the outbound MCP client to named servers. Omit it to inherit configured servers. An empty list selects none. Only the application sets connection details.
 - `files` lists directory prefixes relative to the virtual root. A write grant includes reading. With this table, omitted lists grant nothing. With `workdir` the granted directories must exist inside that project. Without it files are in memory. These permissions govern Runvil file operations. Remote services enforce their own permissions.

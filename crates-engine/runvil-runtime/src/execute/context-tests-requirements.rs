@@ -13,7 +13,7 @@ use runvil_types::{ErrorCode, ModelRole, PackId, ThinkingSupport, Timestamp, Too
 use serde_json::json;
 
 use crate::execute::{Run, RunParams, Step};
-use crate::test_support::scenario::{TEST_SEED, test_model_with};
+use crate::test_support::scenario::{TEST_SEED, role, test_model_with};
 use runvil_lua::RosterEntry;
 use runvil_prompt::Prompt;
 
@@ -230,7 +230,7 @@ fn the_notice_lists_missing_then_unavailable_packs_then_reserved_ids_then_model_
         .with_tools(catalog(&["adhoc/grab"]))
         .with_packs([unavailable("kit", "the kit server is down")])
         .with_roles(BTreeMap::from([(
-            ModelRole::Default,
+            ModelRole::default_role(),
             test_model_with("small", 32_000, ThinkingSupport::Switchable),
         )]));
     let reserved = reserved_line("adhoc");
@@ -242,20 +242,21 @@ fn the_notice_lists_missing_then_unavailable_packs_then_reserved_ids_then_model_
         "- role 'strong': requires a context of at least 200000 tokens; \
          the model filling it provides 32000 (at prompt:5)",
     ];
-    let source = "uses: [kit, web]\nmodels: { strong: { min_context: 200000 } }\n";
+    let source =
+        "uses: [kit, web]\nmodels: { strong: { min_context: 200000, fallback: default } }\n";
     assert_eq!(refusal(prompt(source), ctx), Some(expected.join("\n")));
 }
 
 #[test]
 fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
     // `models:` is file line 5 and `uses:` file line 6.
-    let source = "models: { strong: { min_context: 200000 } }\nuses: [web]\n";
+    let source = "models: { strong: { min_context: 200000, fallback: default } }\nuses: [web]\n";
     let small = BTreeMap::from([(
-        ModelRole::Default,
+        ModelRole::default_role(),
         test_model_with("small", 32_000, ThinkingSupport::Switchable),
     )]);
     let no_default = BTreeMap::from([(
-        ModelRole::Strong,
+        role("strong"),
         test_model_with("big", 200_000, ThinkingSupport::Switchable),
     )]);
     for (ctx, suffix, why) in [
@@ -290,11 +291,10 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
     // Block-style `models:` places a role refusal on that exact role's line.
     // Line 5: `models:`
     // Line 6: `  default: { min_context: 4096 }`
-    // Line 7: `  strong: { min_context: 200000 }`
-    let block_source =
-        "models:\n  default: { min_context: 4096 }\n  strong: { min_context: 200000 }\n";
+    // Line 7: `  strong: { min_context: 200000, fallback: default }`
+    let block_source = "models:\n  default: { min_context: 4096 }\n  strong: { min_context: 200000, fallback: default }\n";
     let small = BTreeMap::from([(
-        ModelRole::Default,
+        ModelRole::default_role(),
         test_model_with("small", 32_000, ThinkingSupport::Switchable),
     )]);
     let message = refusal(prompt(block_source), params().with_roles(small))
@@ -310,7 +310,7 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
 fn bound_non_default_role_requirements_are_checked_even_when_default_is_absent() {
     let source = "models:\n  fast: { min_context: 200000 }\n";
     let fast_only = BTreeMap::from([(
-        ModelRole::Fast,
+        role("fast"),
         test_model_with("small-fast", 32_000, ThinkingSupport::Switchable),
     )]);
     let message = refusal(prompt(source), params().with_roles(fast_only))

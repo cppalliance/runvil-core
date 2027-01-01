@@ -10,12 +10,13 @@
 use runvil_prompt::test_support::{one_section, prompt};
 use runvil_types::{
     ContextWindowLayout, InferenceMetrics, ModelBinding, ModelBindingOptions, ModelControlSupport,
-    ModelControls, ModelDescriptor, ModelId, ThinkingEffort, ThinkingRequest, ThinkingSupport,
-    TokenUsage,
+    ModelControls, ModelDescriptor, ModelId, ModelRole, ModelTarget, ThinkingEffort,
+    ThinkingRequest, ThinkingSupport, TokenUsage,
 };
 
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
+use crate::test_support::scenario::role;
 
 #[path = "precheck_anchor-resend.rs"]
 mod resend;
@@ -50,8 +51,18 @@ fn run_over(
     lua: &str,
     replies: Vec<ScriptedReply>,
 ) -> (String, ScriptedChat) {
+    run_over_front("", models, lua, replies)
+}
+
+#[track_caller]
+fn run_over_front(
+    front: &str,
+    models: ModelBindings,
+    lua: &str,
+    replies: Vec<ScriptedReply>,
+) -> (String, ScriptedChat) {
     let scripted = ScriptedChat::new(replies);
-    let trace = loop_scenario(one_section(lua))
+    let trace = loop_scenario(prompt(front, &[("Only", lua)]))
         .models(models)
         .chat(&scripted)
         .run();
@@ -178,14 +189,14 @@ fn run_rounds_with_small(lua: &str, replies: Vec<ScriptedReply>) -> (String, Scr
     let mut set = loop_models();
     let default = set.bindings()[0].clone();
     let small = ModelBinding::new(
-        "small",
+        ModelTarget::role(role("small")),
         "The default model with other settings",
         default.id().clone(),
         ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(512)),
         default.context(),
     );
     set.push(small);
-    run_over(set, lua, replies)
+    run_over_front("models: { small: {} }", set, lua, replies)
 }
 
 #[test]
@@ -201,7 +212,9 @@ fn a_model_switch_leaves_the_second_round_on_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, scripted) = run_rounds(
+    let (out, scripted) = run_over_front(
+        "models: { strong: {} }",
+        loop_models(),
         section,
         vec![reply_with_usage("ok", 3400, 100, None), text("done")],
     );
@@ -243,7 +256,9 @@ fn a_return_to_the_first_model_uses_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, scripted) = run_rounds(
+    let (out, scripted) = run_over_front(
+        "models: { strong: {} }",
+        loop_models(),
         section,
         vec![
             reply_with_usage("ok", 3400, 100, None),
@@ -512,7 +527,7 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
 fn a_binding_with_no_context_window_skips_the_client_side_precheck() {
     let mut set = ModelBindings::default();
     set.push(ModelBinding::new(
-        "default",
+        ModelTarget::role(ModelRole::default_role()),
         "An unannotated model",
         runvil_types::ModelId::new("test", "test-model").expect("valid model id"),
         ModelBindingOptions::new(),

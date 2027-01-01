@@ -64,7 +64,7 @@ impl From<Model> for ModelChoice {
 /// let config = BrokerConfig::new(vec![original])
 ///     .with_context_window(pro.model_id().clone(), window)
 ///     .with_model(pro)
-///     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash")
+///     .with_role(ModelRole::new("fast")?, "gemini/gemini-2.5-flash")
 ///     .with_request_limits(receive_timeout, max_bytes);
 /// let current = pool.prepare(config.clone(), None)?;
 /// let next = pool.prepare(config.with_endpoints(vec![rotated]), Some(&current))?;
@@ -569,7 +569,7 @@ impl Resolved {
         let role_models = config
             .roles
             .iter()
-            .map(|(&role, choice)| Ok((role, register(choice)?)))
+            .map(|(role, choice)| Ok((role.clone(), register(choice)?)))
             .collect::<Result<_, Error>>()?;
         for choice in &config.catalog {
             let _ = register(choice)?;

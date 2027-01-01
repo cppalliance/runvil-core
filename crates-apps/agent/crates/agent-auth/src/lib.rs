@@ -1,9 +1,9 @@
 //! Live model discovery, OpenRouter OAuth PKCE and the local Runvil
-//! Credentials & Roles Console, using [`runvil_host::keys`] for persistence.
+//! Credentials Console, using [`runvil_host::keys`] for persistence.
 //!
 //! ## Invariants
 //!
-//! - Secrets and role/endpoint settings are never written as plaintext files in
+//! - Secrets and endpoint/default-model settings are never written as plaintext files in
 //!   `$HOME`; persistent storage uses the OS native keyring (`CredWriteW`,
 //!   macOS Keychain, or Linux Secret Service) or an owner-only `AES-256-GCM`
 //!   fallback vault (`credentials.vault.toml` + `credentials.key`).
@@ -22,8 +22,8 @@ pub use runvil_host::keys::{
     ConfigUsage, CredentialSource, CredentialStatus, KeyStore as CredentialStore, McpEnv,
     McpKeyValue, McpServer, McpServerInput, McpServerSpec, McpServerStatus, McpTarget,
     McpTargetCheck, McpTargetInput, Provider, ProviderEntry, ProviderKind, ResolvedMcpHttp,
-    ResolvedMcpServer, ResolvedMcpTarget, SavedEndpoint, SavedMcpServer, StorageKind, VALID_ROLES,
-    catalog, check_mcp_target, find_provider, parse_role,
+    ResolvedMcpServer, ResolvedMcpTarget, SavedEndpoint, SavedMcpServer, StorageKind, catalog,
+    check_mcp_target, find_provider,
 };
 
 pub use crate::browser::read_secret_line;

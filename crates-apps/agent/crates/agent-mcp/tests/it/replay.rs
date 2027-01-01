@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use agent_auth::{CredentialStore, Dialect, parse_role};
+use agent_auth::{CredentialStore, Dialect};
 use agent_mcp::{ServeOptions, ServerHandle, start_server};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -189,10 +189,11 @@ async fn only_the_unanswered_parallel_call_uses_the_current_role() {
     add_provider(&store, &mock, "old-ep");
     add_provider(&store, &mock, "new-ep");
     store
-        .set_role(parse_role("fast").expect("role"), Some("new-ep/current"))
-        .expect("default fast");
+        .set_default_model(Some("new-ep/current"))
+        .expect("default model");
     let mut server = Daemon::start(&dir, &vault, 5.0).await;
-    let source = "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\n\
+        models:\n  fast:\n    fallback: default\n---\n\n\
         ## Draft\n\n```lua\n\
         local r = tasks.fanout('../Worker', {'left', 'right'})\n\
         return r[1].text .. ':' .. r[2].text\n```\n\n\
@@ -316,7 +317,7 @@ async fn search_continuation_uses_the_new_daemon_and_preserves_workspace_grants(
     let marker = root.join("out/marker.txt");
     fs::create_dir(root.join("out")).expect("output");
     fs::write(root.join("runvil.toml"), "[files]\nwrite = ['out']\n").expect("policy");
-    let source = "---\nname: flow\ndescription: Replay services\nrunvil: 0\nuses: [std, web]\n---\n\n\
+    let source = "---\nname: flow\ndescription: Replay services\nrunvil: 0\nuses: [std, web]\nmodels:\n  fast: {}\n---\n\n\
         ## Saved\n\n```lua\n\
         tools.call('std/write', {path='/out/marker.txt', contents='initial'})\n\
         var.first = json.decode(tools.call('web/search', {query='first'})).query\n\
@@ -407,7 +408,8 @@ async fn step_and_continue_apply_request_overrides_only_to_new_calls() {
     add_provider(&store, &mock, "old-ep");
     add_provider(&store, &mock, "new-ep");
     let mut server = Daemon::start(&dir, &vault, 5.0).await;
-    let source = "---\nname: steps\ndescription: Three replies\nrunvil: 0\n---\n\n\
+    let source = "---\nname: steps\ndescription: Three replies\nrunvil: 0\n\
+        models:\n  fast:\n    fallback: default\n---\n\n\
         ## Saved\n\n```lua\nvar.a = models.infer('one')\n```\n\n\
         ## Middle\n\n```lua\nvar.b = models.infer('two')\n```\n\n\
         ## Finish\n\n```lua\n\

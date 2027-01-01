@@ -93,9 +93,11 @@ fn bound_request(current: &Value, saved: &Value) -> bool {
     ];
     fields(current, saved, &[], |key, a, b| match key {
         "binding" => {
-            let role = runvil_types::ModelRole::ALL
-                .into_iter()
-                .any(|role| a.get("alias").and_then(Value::as_str) == Some(role.as_str()));
+            let role = a
+                .get("target")
+                .and_then(|target| target.get("kind"))
+                .and_then(Value::as_str)
+                == Some("role");
             (role || a.get("id") == b.get("id")) && fields(a, b, DEPLOYMENT, |_, x, y| x == y)
         }
         _ => a == b,

@@ -40,7 +40,8 @@ fn launch() -> Launch {
     }
 }
 
-const ROLES: &str = "---\nname: roles\ndescription: Select two models\nrunvil: 0\n---\n\n\
+const ROLES: &str = "---\nname: roles\ndescription: Select two models\nrunvil: 0\n\
+         models:\n  fast: { fallback: default }\n---\n\n\
          ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
          ## Check\n\n```lua\nreturn var.draft .. ':' .. models.infer(models.get('fast'), 'check')\n```\n";
 
@@ -63,7 +64,7 @@ impl SharedBroker {
 
             selection: ModelSelection {
                 selected_model: Some(id(selected)),
-                role_models: BTreeMap::from([(ModelRole::Fast, id(fast))]),
+                role_models: BTreeMap::from([(ModelRole::new("fast").unwrap(), id(fast))]),
             },
             selections: AtomicUsize::new(0),
             catalogs: AtomicUsize::new(0),
@@ -163,8 +164,8 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
         )
     };
     let swapped = ordinary().role_models(BTreeMap::from([
-        (ModelRole::Default, id(FLASH)),
-        (ModelRole::Fast, id(PRO)),
+        (ModelRole::default_role(), id(FLASH)),
+        (ModelRole::new("fast").unwrap(), id(PRO)),
     ]));
     let report = roles(swapped).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
@@ -173,13 +174,13 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
         .await
         .unwrap();
     assert_eq!(report.result.unwrap(), format!("{FLASH}:{FLASH}"));
-    let edited = ordinary().role_model(ModelRole::Strong, id(PRO));
+    let edited = ordinary().role_model(ModelRole::new("strong").unwrap(), id(PRO));
     assert_eq!(
         roles(edited).run().await.unwrap().result.unwrap(),
         format!("{PRO}:{FLASH}")
     );
     let cleared = ordinary()
-        .role_model(ModelRole::Fast, id(FLASH))
+        .role_model(ModelRole::new("fast").unwrap(), id(FLASH))
         .role_models(BTreeMap::new());
     assert_eq!(
         roles(cleared).run().await.unwrap().result.unwrap(),
@@ -203,7 +204,7 @@ async fn fresh_defaults_prefer_the_role_then_selection_and_leave_unset_unbound()
             .setup(broker.clone(), Arc::new(FixedTimer));
         setup.selected_model = selected;
         if let Some(default) = explicit {
-            setup = setup.role_model(ModelRole::Default, default);
+            setup = setup.role_model(ModelRole::default_role(), default);
         }
         let report = roles(setup).run().await.unwrap();
         let fork = journal
@@ -296,7 +297,12 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     );
     for edited in [
         ROLES.replace("'draft'", "'changed'"),
-        ROLES.replace("infer('draft')", "infer(models.get('strong'), 'draft')"),
+        ROLES
+            .replace(
+                "  fast: { fallback: default }\n",
+                "  fast: { fallback: default }\n  strong: { fallback: default }\n",
+            )
+            .replace("infer('draft')", "infer(models.get('strong'), 'draft')"),
     ] {
         let divergent = fork().unwrap();
         let error = program("roles.md", &edited, setup(&divergent))
@@ -370,8 +376,8 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
     let child = fork().unwrap();
     let explicit = setup(&child).role_models(BTreeMap::from([
-        (ModelRole::Fast, alternate.clone()),
-        (ModelRole::Strong, id(PRO)),
+        (ModelRole::new("fast").unwrap(), alternate.clone()),
+        (ModelRole::new("strong").unwrap(), id(PRO)),
     ]));
     let continued = roles(explicit).run().await.unwrap();
     assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
@@ -384,7 +390,7 @@ async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
 
     for (replace, expected) in [(false, PRO), (true, FLASH)] {
         let child = fork().unwrap();
-        let mut options = setup(&child).role_model(ModelRole::Strong, id(PRO));
+        let mut options = setup(&child).role_model(ModelRole::new("strong").unwrap(), id(PRO));
         if replace {
             options = options.role_models(BTreeMap::new());
         }

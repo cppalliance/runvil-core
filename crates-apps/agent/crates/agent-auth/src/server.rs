@@ -608,7 +608,7 @@ async fn handle_status(state: &ServerState) -> HttpResponse {
     let store = state.store.clone();
     let result = storage_task(move || {
         let providers = store.list_status()?;
-        let roles = store.roles()?;
+        let roles = default_roles_map(store.default_model()?);
         let config_usage = Some(store.config_usage()?);
         let mcp_servers = store.mcp_servers()?;
         Ok::<_, Error>((providers, roles, config_usage, mcp_servers))
@@ -693,28 +693,70 @@ async fn dispatch_authenticated_api(
     json_error(404, "Not Found", "unknown API endpoint")
 }
 
+const DEFAULT_ROLE_ONLY_ERROR: &str = "only the global `default` model can be stored here; bind prompt roles in runvil.toml or per-run inputs";
+
+fn default_roles_map(default_model: Option<String>) -> BTreeMap<String, String> {
+    let mut roles = BTreeMap::new();
+    if let Some(slug) = default_model {
+        roles.insert(String::from("default"), slug);
+    }
+    roles
+}
+
 async fn handle_roles(parsed: RolesUpdateRequest, store: &CredentialStore) -> HttpResponse {
-    let writer = store.clone();
-    let result = if let Some(updates) = parsed.updates {
-        storage_task(move || {
-            let mut typed = Vec::with_capacity(updates.len());
-            for (name, value) in &updates {
-                typed.push((crate::parse_role(name)?, value.as_deref()));
+    let next_default: Option<Option<String>> = if let Some(updates) = parsed.updates {
+        let mut seen = false;
+        let mut chosen = None;
+        for (name, value) in updates {
+            if !name.trim().eq_ignore_ascii_case("default") {
+                return json_error(400, "Bad Request", DEFAULT_ROLE_ONLY_ERROR);
             }
-            writer.update_roles(typed)
-        })
-        .await
+            if seen {
+                return json_error(
+                    400,
+                    "Bad Request",
+                    "duplicate model role `default`; supply it only once",
+                );
+            }
+            seen = true;
+            chosen = Some(value);
+        }
+        chosen
     } else if let Some(roles) = parsed.roles {
-        storage_task(move || writer.replace_roles(&roles)).await
+        let mut seen = false;
+        let mut chosen = None;
+        for (name, value) in roles {
+            if !name.trim().eq_ignore_ascii_case("default") {
+                return json_error(400, "Bad Request", DEFAULT_ROLE_ONLY_ERROR);
+            }
+            if seen {
+                return json_error(
+                    400,
+                    "Bad Request",
+                    "duplicate model role `default`; supply it only once",
+                );
+            }
+            seen = true;
+            chosen = Some(value);
+        }
+        Some(chosen)
     } else {
         return json_error(400, "Bad Request", "provide `updates` or `roles`");
     };
-    if let Err(err) = result {
-        return json_error(400, "Bad Request", &err.message);
+
+    if let Some(model_slug) = next_default {
+        let writer = store.clone();
+        if let Err(err) =
+            storage_task(move || writer.set_default_model(model_slug.as_deref())).await
+        {
+            return json_error(400, "Bad Request", &err.message);
+        }
     }
     let store = store.clone();
-    match storage_task(move || store.roles()).await {
-        Ok(roles) => json_ok(&serde_json::json!({ "roles": roles })),
+    match storage_task(move || store.default_model()).await {
+        Ok(default_model) => {
+            json_ok(&serde_json::json!({ "roles": default_roles_map(default_model) }))
+        }
         Err(err) => json_error(500, "Internal Server Error", &err.message),
     }
 }
@@ -2053,6 +2095,100 @@ mod tests {
             .unwrap();
         assert_eq!(del["removed"], true);
         assert!(store.mcp_servers().unwrap().is_empty());
+
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn console_roles_api_accepts_only_global_default_model() {
+        let store = CredentialStore::in_memory();
+        let handle = start_console(
+            &store,
+            ConsoleOptions {
+                open_browser: false,
+                idle_timeout: Duration::from_secs(30),
+                ..ConsoleOptions::default()
+            },
+            None,
+        )
+        .await
+        .expect("start console");
+        let base = format!("http://127.0.0.1:{}", handle.addr().port());
+        let token = handle.session_token().to_owned();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let get_status = || async {
+            client
+                .get(format!("{base}/api/status"))
+                .header("X-Runvil-Token", &token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        let put_roles = |body: Value| {
+            client
+                .put(format!("{base}/api/roles"))
+                .header("X-Runvil-Token", &token)
+                .json(&body)
+                .send()
+        };
+
+        assert_eq!(get_status().await["roles"], serde_json::json!({}));
+
+        let saved = put_roles(serde_json::json!({
+            "updates": { "default": "anthropic/claude-sonnet-4-6" }
+        }))
+        .await
+        .unwrap();
+        assert_eq!(saved.status().as_u16(), 200);
+        let expected = serde_json::json!({ "default": "anthropic/claude-sonnet-4-6" });
+        assert_eq!(saved.json::<Value>().await.unwrap()["roles"], expected);
+        assert_eq!(get_status().await["roles"], expected);
+
+        for payload in [
+            serde_json::json!({ "updates": { "strong": "openai/gpt-5" } }),
+            serde_json::json!({ "updates": { "default": "openai/gpt-5", "writer": "openai/gpt-5" } }),
+            serde_json::json!({ "roles": { "fast": "gemini/gemini-2.5-flash" } }),
+        ] {
+            let rejected = put_roles(payload.clone()).await.unwrap();
+            assert_eq!(rejected.status().as_u16(), 400, "payload {payload}");
+            let body: Value = rejected.json().await.unwrap();
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("only the global `default` model")
+            );
+        }
+        assert_eq!(
+            store.default_model().unwrap().as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+
+        let cleared = put_roles(serde_json::json!({ "updates": { "default": null } }))
+            .await
+            .unwrap();
+        assert_eq!(cleared.status().as_u16(), 200);
+        assert_eq!(
+            cleared.json::<Value>().await.unwrap()["roles"],
+            serde_json::json!({})
+        );
+        assert_eq!(store.default_model().unwrap(), None);
+
+        let replaced = put_roles(serde_json::json!({ "roles": { "default": "openai/gpt-5" } }))
+            .await
+            .unwrap();
+        assert_eq!(replaced.status().as_u16(), 200);
+        assert_eq!(
+            store.default_model().unwrap().as_deref(),
+            Some("openai/gpt-5")
+        );
+
+        let empty = put_roles(serde_json::json!({ "roles": {} })).await.unwrap();
+        assert_eq!(empty.status().as_u16(), 200);
+        assert_eq!(store.default_model().unwrap(), None);
 
         handle.shutdown().await.unwrap();
     }

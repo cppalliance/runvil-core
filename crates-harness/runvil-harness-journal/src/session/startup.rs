@@ -129,7 +129,7 @@ impl Shared {
         // A fork needs the parent's expected Packs for validation,
         // but becomes ready only after its own Packs pass preparation.
         let mut next = json!({
-            "version": 2,
+            "version": 3,
             "entry": prompt.file(),
             "ready": false,
             "config": config(setup),
@@ -352,7 +352,7 @@ fn incomplete() -> Error {
 }
 
 fn previous_ready(raw: &Value, required: bool) -> Result<bool, Error> {
-    if raw["version"] != 2 {
+    if raw["version"] != 3 {
         return Err(incomplete());
     }
     match raw["ready"].as_bool() {
@@ -725,7 +725,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .has_user(true)
             .max_tool_calls_in_flight(NonZeroUsize::MIN)
             .selected_model(old.clone())
-            .role_models(BTreeMap::from([(ModelRole::Strong, old)]));
+            .role_models(BTreeMap::from([(ModelRole::new("strong").unwrap(), old)]));
         original.limits.max_concurrency = NonZeroUsize::MIN;
         original.limits.tool_iterations_ceiling = NonZeroU32::MIN;
         let saved = config(&original);
@@ -736,7 +736,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         legacy["selected_model"] = json!({"server": "old", "name": "shared"});
         legacy["role_models"] = json!({"strong": {"server": "old", "name": ""}});
         let current = ModelId::new("current", "shared").unwrap();
-        let roles = BTreeMap::from([(ModelRole::Strong, current.clone())]);
+        let roles = BTreeMap::from([(ModelRole::new("strong").unwrap(), current.clone())]);
         let mut restored = setup().selected_model(current.clone()).role_models(roles);
         restore_config(&mut restored, &legacy).unwrap();
         assert_eq!(config(&restored), saved);
@@ -867,10 +867,12 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         report.result.unwrap();
         let run = report.run_id;
         let raw = journal.manifest(run).unwrap().unwrap();
-        assert_eq!(raw["version"], 2);
-        let mut legacy = raw.clone();
-        legacy["version"] = json!(1);
-        assert!(super::previous_ready(&legacy, true).is_err());
+        assert_eq!(raw["version"], 3);
+        for old_version in [1, 2] {
+            let mut legacy = raw.clone();
+            legacy["version"] = json!(old_version);
+            assert!(super::previous_ready(&legacy, true).is_err());
+        }
         assert_eq!(raw["entry"], "Entry");
         assert_eq!(raw["sources"], json!({"Entry": ENTRY, "leaf": LEAF}));
         assert_eq!(raw["agent"], metadata);

@@ -1,6 +1,6 @@
 # Compare one help edit
 
-Run from the repository root with the debug Agent and matching helpbench Plugin already built. In Agent settings, configure the unsloth endpoint for `unsloth/Llama-3.2-3B-Instruct-GGUF` and openai-responses for `gpt-6.3-astra`. Keep credentials there. A live launch sends tasks to Strong and answers, criteria and help text to Default. It can incur charges.
+Run from the repository root with the debug Agent and matching helpbench Plugin already built. In Agent settings, configure the unsloth endpoint for `unsloth/Llama-3.2-3B-Instruct-GGUF` and openai-responses for `gpt-6.3-astra`. Keep credentials there. A live launch sends tasks to the `subject` role and answers, criteria and help text to `default`. It can incur charges.
 
 Before opening the workspace, check that `help/` and `crates-tools/help/optimizer/tasks.jsonl` exist. Create the ignored `help-work/` directory. Keep the source tree unchanged during the comparison. Stage only `target/debug/plugin_helpbench.dll` in a dedicated `target/helpbench-plugins/` directory, outside the debug output and writable scratch. From PowerShell:
 
@@ -12,7 +12,7 @@ Copy-Item target/debug/plugin_helpbench.dll target/helpbench-plugins/
 
 The directory option retains linked Plugins. The workspace enables std and helpbench. The renderer uses its own linked Pack catalog. Only scratch is writable.
 
-One run compares 100 ordered tasks twice. Each fanout uses up to 20 workers or the lower application ceiling. Strong gets a fresh conversation and only the help tool, with up to eight rounds and eight lookups per trial. Default grades each nonblank completed answer once and has eight rounds to propose one unique replacement in an existing page. The Plugin validates the complete candidate before its fanout.
+One run compares 100 ordered tasks twice. Each fanout uses up to 20 workers or the lower application ceiling. `subject` gets a fresh conversation and only the help tool, with up to eight rounds and eight lookups per trial. `default` grades each nonblank completed answer once and has eight rounds to propose one unique replacement in an existing page. The Plugin validates the complete candidate before its fanout.
 
 The returned JSON names the results directory and winning tree under `help-work/`. Each run keeps separate baseline and candidate trees. Read `comparison.json` for the effective concurrency, counts and regressed task IDs. Any lost pass rejects the edit. Otherwise more passes win, then fewer returned UTF-8 bytes as a token proxy, then fewer lookups. Exact ties keep the baseline.
 

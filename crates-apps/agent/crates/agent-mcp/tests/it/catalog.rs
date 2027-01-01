@@ -718,3 +718,50 @@ async fn catalog_token_isolation_and_dynamic_openapi_visibility() {
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn catalog_ignores_unrelated_workspace_model_roles_outside_published_prompt() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path();
+    fs::write(
+        root.join("runvil.toml"),
+        "[models]\ndefault = 'unsloth/default'\nwriter = 'unsloth/writer'\nunrelated_job = 'unconfigured-ep/broken'\n",
+    )
+    .expect("manifest");
+    fs::write(
+        root.join("alpha.md"),
+        "---\nrunvil: 0\nname: run_writer\ndescription: Uses declared writer role only\n\
+         models:\n  writer: {}\n---\n\n\
+         ## Run\n\n```lua\n\
+         local m = models.get('writer')\n\
+         return m.provider .. '/' .. m.model_id\n```\n",
+    )
+    .expect("alpha prompt");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: true,
+        publish_daemon_file: false,
+        catalogs: vec![CatalogMount::new("jobs", root)],
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start server");
+
+    let client = loopback_client();
+    let catalog_url = handle.catalog_url("jobs");
+    let call = modern_catalog_rpc(
+        &client,
+        &catalog_url,
+        None,
+        1,
+        "tools/call",
+        json!({"name": "run_writer", "arguments": {}}),
+        false,
+    )
+    .await;
+    assert_ne!(call["result"]["isError"], true, "{call}");
+    assert_eq!(call["result"]["content"][0]["text"], "unsloth/writer");
+
+    handle.shutdown().await;
+}

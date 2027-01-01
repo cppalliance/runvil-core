@@ -98,7 +98,7 @@ pub struct RunSetup {
     file_source: FileSource,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
-    /// The default when [`Self::role_models`] omits [`ModelRole::Default`].
+    /// The default when [`Self::role_models`] omits [`ModelRole::DEFAULT`].
     /// When both are unset, `default` stays unbound.
     pub selected_model: Option<ModelId>,
     role_models: BTreeMap<ModelRole, ModelId>,
@@ -613,8 +613,9 @@ impl Harness {
         if control.cancel.is_canceled() {
             return finish(Error::canceled());
         }
-        let Ok(live) = std::panic::catch_unwind(AssertUnwindSafe(|| LiveRouting::new(&setup)))
-        else {
+        let Ok(live) = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            LiveRouting::new(&setup, Arc::new(prompt.model_requirements().clone()))
+        })) else {
             return finish(Error::from_text(
                 ErrorCode::Internal,
                 "the inference broker panicked while providing its catalog",

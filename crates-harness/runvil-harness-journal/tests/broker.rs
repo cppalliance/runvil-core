@@ -21,7 +21,8 @@ use serde_json::json;
 const PRO: &str = "gemini-2.5-pro";
 const FLASH: &str = "gemini-2.5-flash";
 const KEY: &str = "test-gemini-key";
-const PROMPT: &str = "---\nname: roles\ndescription: Select two models\nrunvil: 0\n---\n\n\
+const PROMPT: &str = "---\nname: roles\ndescription: Select two models\nrunvil: 0\n\
+    models:\n  fast: {}\n---\n\n\
     ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
     ## Check\n\n```lua\nreturn var.draft .. ':' .. models.infer(models.get('fast'), 'check')\n```\n";
 
@@ -84,7 +85,7 @@ async fn gemini() -> (BrokerConfig, Calls) {
     .expect("mock endpoint");
     let config = BrokerConfig::new(vec![endpoint])
         .with_model("gemini/gemini-2.5-pro")
-        .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
+        .with_role(ModelRole::new("fast").unwrap(), "gemini/gemini-2.5-flash");
     (config, calls)
 }
 
@@ -152,7 +153,7 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
 #[tokio::test]
 async fn a_configured_default_role_takes_precedence_over_the_selected_model() {
     let (config, calls) = gemini().await;
-    let config = config.with_role(ModelRole::Default, "gemini/gemini-2.5-flash");
+    let config = config.with_role(ModelRole::default_role(), "gemini/gemini-2.5-flash");
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(Broker::new(config).unwrap()),

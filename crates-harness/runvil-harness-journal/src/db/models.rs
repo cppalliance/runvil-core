@@ -14,6 +14,7 @@ pub(crate) type Controls = Vec<(ControlPoint, Control)>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
+    version: u32,
     descriptors: Vec<ModelDescriptor>,
     selected: Option<ModelId>,
     roles: BTreeMap<ModelRole, ModelId>,
@@ -47,15 +48,19 @@ pub(super) fn attachment(
         group: "models".into(),
         name,
         bytes: serde_json::to_vec(&json!({
-            "descriptors":catalog.models(),
-            "selected":selection.selected_model,
-            "roles":selection.role_models
+            "version": 2,
+            "descriptors": catalog.models(),
+            "selected": selection.selected_model,
+            "roles": selection.role_models,
         }))?,
     })
 }
 
 fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
     let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if snapshot.version != 2 {
+        return Err(invalid());
+    }
     let catalog = ModelCatalog::new(snapshot.descriptors).map_err(|_| invalid())?;
     let selection = ModelSelection {
         selected_model: snapshot.selected,
@@ -65,7 +70,7 @@ fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
     let fallback = selection
         .selected_model
         .as_ref()
-        .filter(|_| !selection.role_models.contains_key(&ModelRole::Default));
+        .filter(|_| !selection.role_models.contains_key(ModelRole::DEFAULT));
     if selection
         .role_models
         .values()
@@ -83,7 +88,7 @@ fn explicit_default_shadows_a_missing_fallback() {
     let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
     let mut selection = ModelSelection {
         selected_model: Some(ModelId::new("test", "missing").unwrap()),
-        role_models: BTreeMap::from([(ModelRole::Default, id)]),
+        role_models: BTreeMap::from([(ModelRole::default_role(), id)]),
     };
     let restore = |s: &ModelSelection| {
         let file = attachment("initial".into(), &catalog, s).unwrap();
@@ -94,6 +99,37 @@ fn explicit_default_shadows_a_missing_fallback() {
     assert_eq!(saved.role_models, selection.role_models);
     selection.role_models.clear();
     assert!(matches!(restore(&selection), Err(JournalError::Corrupt(_))));
+}
+
+#[test]
+fn unversioned_and_legacy_version_model_snapshots_are_rejected() {
+    let id = ModelId::new("test", "active").unwrap();
+    let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
+    for bad in [
+        json!({
+            "descriptors": catalog.models(),
+            "selected": id,
+            "roles": {},
+        }),
+        json!({
+            "version": 1,
+            "descriptors": catalog.models(),
+            "selected": id,
+            "roles": {},
+        }),
+        json!({
+            "version": 3,
+            "descriptors": catalog.models(),
+            "selected": id,
+            "roles": {},
+        }),
+    ] {
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        assert!(
+            matches!(decode(&bytes), Err(JournalError::Corrupt(_))),
+            "{bad}"
+        );
+    }
 }
 
 fn load(view: &dyn ArchiveView, name: &str) -> Result<Models, JournalError> {

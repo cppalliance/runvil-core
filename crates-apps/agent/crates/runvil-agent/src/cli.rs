@@ -367,28 +367,20 @@ pub(crate) struct ModelsArgs {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub(crate) enum ModelsSubcommand {
-    #[command(
-        about = "Inspect, set, or clear persistent model role bindings (`default`, `strong`, `small`, `fast`, `creative`)"
-    )]
-    Role(ModelsRoleArgs),
+    #[command(about = "Inspect, set, or clear the persistent default model")]
+    Default(ModelsDefaultArgs),
 }
 
 #[derive(Debug, PartialEq, Eq, Args)]
-pub(crate) struct ModelsRoleArgs {
-    #[arg(
-        value_name = "ROLE",
-        value_parser = parse_non_empty_string,
-        help = "Role name (`default`, `strong`, `small`, `fast`, or `creative`); omit to list all roles"
-    )]
-    pub(crate) role: Option<String>,
+pub(crate) struct ModelsDefaultArgs {
     #[arg(
         value_name = "MODEL",
         conflicts_with = "clear",
         value_parser = parse_non_empty_string,
-        help = "Model slug (`<provider>/<model>`) to bind to ROLE"
+        help = "Model slug (`<provider>/<model>`) to save as the default model; omit to inspect"
     )]
     pub(crate) model: Option<String>,
-    #[arg(long, requires = "role", help = "Clear ROLE so it inherits `default`")]
+    #[arg(long, help = "Clear the saved default model")]
     pub(crate) clear: bool,
 }
 
@@ -700,7 +692,7 @@ impl CommonRunArgs {
                 model: self.model,
                 role_models: self.roles,
                 workspace_roles: std::collections::BTreeMap::new(),
-                stored_role_models: std::collections::BTreeMap::new(),
+                stored_default_model: None,
                 catalog_models: Vec::new(),
                 brave_key: self.brave_key,
                 stored_brave_url: None,
@@ -1123,7 +1115,7 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Models(models) if models.action.is_some() && models.provider.is_some() => {
             Err(CliError {
                 message: "--provider applies only to model discovery".into(),
-                fix: "Use `runvil models --provider ID` or omit --provider for `models role`."
+                fix: "Use `runvil models --provider ID` or omit --provider for `models default`."
                     .into(),
                 error_format: models.error_format,
             })
@@ -1131,7 +1123,7 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Models(models) if models.action.is_some() && models.no_daemon => {
             Err(CliError {
                 message: "--no-daemon applies only to model discovery".into(),
-                fix: "Use `runvil models --no-daemon` or omit --no-daemon for `models role`."
+                fix: "Use `runvil models --no-daemon` or omit --no-daemon for `models default`."
                     .into(),
                 error_format: models.error_format,
             })
@@ -1363,9 +1355,7 @@ enum RawCommand {
         about = "Open the Runvil Credentials browser console (or mint an OpenRouter key via PKCE)"
     )]
     Login(Box<TopLoginArgs>),
-    #[command(
-        about = "List available provider models or inspect/assign model roles (`default`, `strong`, `small`, `fast`, `creative`)"
-    )]
+    #[command(about = "List available provider models or inspect/set the persistent default model")]
     Models(Box<ModelsArgs>),
     #[command(
         about = "Run the localhost Streamable HTTP MCP daemon with shared model and Web Plugin clients"
@@ -1657,7 +1647,7 @@ struct RawCommonRunArgs {
         long = "role",
         value_name = "ROLE=MODEL",
         value_parser = parse_role_spec,
-        help = "Bind a model role (`default`, `strong`, `small`, `fast`, `creative`) to `<provider>/<model>` (repeatable)"
+        help = "Bind a declared model role (or `default`) to `<provider>/<model>` (repeatable)"
     )]
     roles: Vec<(String, String)>,
     #[arg(
@@ -2220,13 +2210,13 @@ mod tests {
         assert!(
             matches!(before, ParseOutcome::Auth(args) if args.error_format == ErrorFormat::Json)
         );
-        let roles = parse(["models", "--json", "role"]).unwrap();
-        assert_eq!(roles, parse(["models", "role", "--json"]).unwrap());
-        assert!(matches!(roles, ParseOutcome::Models(args) if args.json));
+        let default_cmd = parse(["models", "--json", "default"]).unwrap();
+        assert_eq!(default_cmd, parse(["models", "default", "--json"]).unwrap());
+        assert!(matches!(default_cmd, ParseOutcome::Models(args) if args.json));
 
         for (parent, action) in [
             ("auth", "status"),
-            ("models", "role"),
+            ("models", "default"),
             ("service", "status"),
         ] {
             for args in [
@@ -2239,13 +2229,13 @@ mod tests {
     }
 
     #[test]
-    fn reject_misplaced_options_and_incomplete_role_clear() {
+    fn reject_misplaced_options_and_conflicting_default_clear() {
         assert!(parse(["auth", "--no-open", "ui"]).is_err());
         assert!(parse(["auth", "--focus", "gemini", "status"]).is_err());
-        assert!(parse(["models", "--provider", "gemini", "role"]).is_err());
-        assert!(parse(["models", "role", "--clear"]).is_err());
+        assert!(parse(["models", "--provider", "gemini", "default"]).is_err());
+        assert!(parse(["models", "default", "openai/gpt-5", "--clear"]).is_err());
         assert!(parse(["auth", "ui", "--no-open", "--focus", "gemini"]).is_ok());
-        assert!(parse(["models", "role", "fast", "--clear"]).is_ok());
+        assert!(parse(["models", "default", "--clear"]).is_ok());
     }
 
     #[test]
@@ -2311,7 +2301,7 @@ mod tests {
                         model: Some(String::from("openai/gpt-5")),
                         role_models: std::collections::BTreeMap::new(),
                         workspace_roles: std::collections::BTreeMap::new(),
-                        stored_role_models: std::collections::BTreeMap::new(),
+                        stored_default_model: None,
                         catalog_models: Vec::new(),
                         brave_key: Some(String::from("brave-secret")),
                         stored_brave_url: None,
@@ -3045,7 +3035,7 @@ mod tests {
         assert_eq!(models.provider.as_deref(), Some("openai"));
         assert!(models.json);
 
-        let err = parse(["models", "--no-daemon", "role"]).unwrap_err();
+        let err = parse(["models", "--no-daemon", "default"]).unwrap_err();
         assert!(err.message.contains("--no-daemon"), "{}", err.message);
 
         for enabled in ["1", " 1 ", "true", "TRUE", "True", "yes", "YES", "Yes"] {

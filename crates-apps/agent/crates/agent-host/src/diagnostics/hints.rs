@@ -497,7 +497,7 @@ fn build_runtime_fix_hint(error: &Error, offline: bool) -> String {
             "This prompt invokes a model. Replace `--offline` with `--model <endpoint>/<model>`.",
         ),
         ErrorCode::ModelRequired => String::from(
-            "Select a model with `--model <endpoint>/<model>` or save a binding with `runvil models role default <endpoint>/<model>`.",
+            "Select a model with `--model <endpoint>/<model>` or save a binding with `runvil models default <endpoint>/<model>`.",
         ),
         ErrorCode::Unavailable => String::from(
             "Verify the configured endpoint and credentials with `runvil auth test <provider>`, or pass `--offline` for model-free prompts.",

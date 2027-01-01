@@ -92,7 +92,7 @@ impl ContractKey for String {
 }
 
 impl ContractKey for ModelRole {
-    /// A role name is checked while it deserializes, against the five names.
+    /// A role name is validated against `[a-z][a-z0-9_-]{0,63}` while it deserializes.
     fn check(&self, _what: &str) -> Result<(), String> {
         Ok(())
     }

@@ -70,7 +70,8 @@ fn two_round_provider() -> (common::MockHttpServer, Receiver<()>, Sender<()>) {
 async fn cli_rounds_preserve_aliases_and_avoid_sidecar_leaks_live_and_standalone() {
     let original = TempDir::new().unwrap();
     let archive = TempDir::new().unwrap();
-    let prompt = "---\nname: chat\ndescription: Two model roles\nrunvil: 0\nuses: [web]\n---\n\n\
+    let prompt = "---\nname: chat\ndescription: Two model roles\nrunvil: 0\nuses: [web]\n\
+                  models:\n  strong: {}\n---\n\n\
                   ## Chat\n\n```lua\n\
                   tools.offer('web/search')\ncontext:user('first-private-message')\nmodels.loop()\n\
                   models.use('strong', {max_tokens=64})\ncontext:user('second-private-message')\n\

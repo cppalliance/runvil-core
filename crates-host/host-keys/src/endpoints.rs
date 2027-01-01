@@ -1,24 +1,13 @@
-//! Endpoint and model role settings stored separately from API keys.
+//! Endpoint and default model settings stored separately from API keys.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use host_providers::{BaseUrl, Dialect, ProviderSpec, provider_by_name};
-use runvil_types::{Error, ModelRole};
+use runvil_types::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, find_provider};
-
-/// Model roles that can be assigned to model slugs.
-pub const VALID_ROLES: [&str; ModelRole::ALL.len()] = {
-    let mut roles = [""; ModelRole::ALL.len()];
-    let mut i = 0;
-    while i < roles.len() {
-        roles[i] = ModelRole::ALL[i].as_str();
-        i += 1;
-    }
-    roles
-};
 
 impl ProviderEntry {
     pub(crate) fn is_builtin(&self) -> bool {
@@ -156,27 +145,6 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<BaseUrl, Error> {
     })
 }
 
-/// Parses a role name (ignoring surrounding whitespace and ASCII case) into a
-/// [`ModelRole`].
-///
-/// # Errors
-/// Returns `invalid_role` when `raw` does not name one of [`VALID_ROLES`].
-pub fn parse_role(raw: &str) -> Result<ModelRole, Error> {
-    let trimmed = raw.trim();
-    ModelRole::ALL
-        .into_iter()
-        .find(|role| role.as_str().eq_ignore_ascii_case(trimmed))
-        .ok_or_else(|| {
-            Error::setup(
-                "invalid_role",
-                format!(
-                    "unknown model role; choose one of: {}",
-                    VALID_ROLES.join(", ")
-                ),
-            )
-        })
-}
-
 /// Validates and normalizes a custom endpoint ID.
 pub(crate) fn validate_custom_id(raw: &str) -> Result<String, Error> {
     let id = raw.trim().to_ascii_lowercase();
@@ -231,8 +199,8 @@ pub(crate) fn build_custom_endpoint(
 #[cfg(test)]
 mod tests {
     use super::{
-        Dialect, ProbeKind, StoredConfig, VALID_ROLES, build_custom_endpoint, parse_role,
-        validate_custom_id, validate_http_base,
+        Dialect, ProbeKind, StoredConfig, build_custom_endpoint, validate_custom_id,
+        validate_http_base,
     };
 
     #[test]
@@ -262,12 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn roles_are_case_insensitive_and_ids_reserve_provider_names() {
-        for role in VALID_ROLES {
-            let input = format!(" {} ", role.to_ascii_uppercase());
-            assert_eq!(parse_role(&input).unwrap().as_str(), role);
-        }
-        assert!(parse_role("other").is_err());
+    fn custom_ids_reserve_provider_names() {
         for invalid in ["", "-lab", "_lab", "lab box", "lab/box", "OpenAI", "GOOGLE"] {
             assert!(validate_custom_id(invalid).is_err());
         }

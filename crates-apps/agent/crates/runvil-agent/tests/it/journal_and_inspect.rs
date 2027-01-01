@@ -302,7 +302,7 @@ fn only_the_unanswered_parallel_arm_uses_the_current_workspace_role() {
     let dir = temp.path();
     fs::write(
         dir.join("roles.md"),
-        "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\n---\n\n\
+        "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\nmodels:\n  fast: {}\n---\n\n\
          ## Draft\n\n```lua\nlocal r = tasks.fanout('../Worker', {'left', 'right'})\n\
          return r[1].text .. '|' .. r[2].text\n```\n\n\
          ## Worker\n\n```lua\nreturn models.infer(models.get('fast'), item)\n```\n",
@@ -678,7 +678,7 @@ fn replay_guards_model_and_web_calls_and_does_not_repeat_writes() {
     fs::write(
         &prompt,
         "\
----\nname: guard\ndescription: Test replay dispatch\nrunvil: 0\nuses: [std, web]\n---\n\n\
+---\nname: guard\ndescription: Test replay dispatch\nrunvil: 0\nuses: [std, web]\nmodels:\n  fast: {}\n---\n\n\
 ## Saved\n\n```lua\n\
 tools.call('std/write', {path = '/marker.txt', contents = 'initial'})\n\
 var.first = json.decode(tools.call('web/search', {query = 'first'})).query\n\

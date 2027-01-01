@@ -1,72 +1,68 @@
 //! Local lookups against the active ordered catalog.
-use std::collections::BTreeMap;
 
-use runvil_context::{lookup_catalog_model, resolve_model_selection};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use runvil_context::{lookup_catalog_model, resolve_model_selection, resolve_role_descriptor};
 use runvil_lua::{Answer, ModelSelectTarget};
+use runvil_prompt::ModelRequirements;
 use runvil_types::{
     Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelRole,
-    ModelSelection, ModelWorkload,
+    ModelSelection, ModelTarget, ModelWorkload,
 };
 
 use super::{ChainIndex, Phase, Scheduler};
 use crate::Result;
-use crate::execute::run::ModelTarget;
-
-/// Returns the [`ModelRole`] matching `alias`, if `alias` names a role.
-pub(super) fn role_of(alias: &str) -> Option<ModelRole> {
-    ModelRole::ALL
-        .into_iter()
-        .find(|role| role.as_str() == alias)
-}
-
-pub(super) fn target_of(binding: &ModelBinding) -> ModelTarget {
-    match role_of(binding.alias()) {
-        Some(role) => ModelTarget::Role(role),
-        None => ModelTarget::Id(binding.id().clone()),
-    }
-}
 
 type Roles = BTreeMap<ModelRole, ModelDescriptor>;
+
 pub(in crate::execute) fn resolve(
     catalog: &ModelCatalog,
     selection: &ModelSelection,
 ) -> Result<Roles> {
     resolve_model_selection(catalog, selection)
 }
+
 #[derive(Default)]
 pub(in crate::execute) struct Snapshot {
     pub(in crate::execute) catalog: ModelCatalog,
     pub(in crate::execute) roles: Roles,
+    pub(in crate::execute) requirements: Arc<ModelRequirements>,
 }
+
 impl Snapshot {
     pub(super) fn default_for(&self, ctx: &super::ChainState) -> Option<ModelBinding> {
-        let base = ctx.role_base(ModelRole::Default);
+        let default = ModelRole::default_role();
+        let base = ctx.role_base(&default);
         Some(rebuild_binding(
             &base,
             Some(self.descriptor(&base).ok()?.clone()),
         ))
     }
+
     fn descriptor(&self, base: &ModelBinding) -> Result<&ModelDescriptor> {
-        match target_of(base) {
-            ModelTarget::Role(role) => self
-                .roles
-                .get(&role)
-                .or_else(|| self.roles.get(&ModelRole::Default))
-                .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired)),
-            ModelTarget::Id(id) => lookup_catalog_model(&self.catalog, &id, None),
+        match base.target() {
+            ModelTarget::Role { role } => resolve_role_descriptor(&self.roles, role, |name| {
+                self.requirements.fallback_of(name)
+            })
+            .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired)),
+            ModelTarget::Catalog { id } => lookup_catalog_model(&self.catalog, id, None),
+            _ => Err(Error::phrased(ErrorCode::ModelRequired)),
         }
     }
+
     pub(super) fn bind(&self, base: &ModelBinding) -> Result<ModelBinding> {
         base.rebind(self.descriptor(base)?.clone())
     }
 }
+
 /// Rebuilds `base` against a newly observed `ModelDescriptor` (or marks it
-/// anonymous/unknown when `info` is `None`), preserving its alias, invocation
-/// settings, and prompt requirements.
+/// anonymous/unknown when `info` is `None`), preserving its structured
+/// [`ModelTarget`], invocation settings, and prompt requirements.
 pub(super) fn rebuild_binding(base: &ModelBinding, info: Option<ModelDescriptor>) -> ModelBinding {
     match info {
         Some(desc) => ModelBinding::new(
-            base.alias(),
+            base.target().clone(),
             desc.description(),
             desc.id().clone(),
             ModelBindingOptions::new().with_thinking(base.required_thinking()),
@@ -75,12 +71,14 @@ pub(super) fn rebuild_binding(base: &ModelBinding, info: Option<ModelDescriptor>
         .with_minimum_context(base.minimum_context())
         .with_catalog_info(desc)
         .with_invocation(base.invocation().clone()),
-        None => match role_of(base.alias()) {
-            Some(role) => ModelBinding::anonymous(role, base.required_thinking())
-                .with_minimum_context(base.minimum_context())
-                .with_invocation(base.invocation().clone()),
-            None => ModelBinding::new(
-                base.alias(),
+        None => match base.target() {
+            ModelTarget::Role { role } => {
+                ModelBinding::anonymous(role.clone(), base.required_thinking())
+                    .with_minimum_context(base.minimum_context())
+                    .with_invocation(base.invocation().clone())
+            }
+            _ => ModelBinding::new(
+                base.target().clone(),
                 "",
                 base.id().clone(),
                 ModelBindingOptions::new().with_thinking(base.required_thinking()),
@@ -105,7 +103,12 @@ impl Scheduler {
             ));
         }
         let roles = resolve(&catalog, selection)?;
-        let snapshot = Snapshot { catalog, roles };
+        let snapshot = Snapshot {
+            catalog,
+            roles,
+            requirements: Arc::clone(&self.models.requirements),
+        };
+        let default = ModelRole::default_role();
         for chain in self
             .chains
             .iter_mut()
@@ -113,7 +116,7 @@ impl Scheduler {
         {
             let base = chain
                 .current_model()?
-                .unwrap_or_else(|| chain.ctx.role_base(ModelRole::Default));
+                .unwrap_or_else(|| chain.ctx.role_base(&default));
             let current = rebuild_binding(&base, snapshot.descriptor(&base).ok().cloned());
             if let Ok(frame) = chain.frame() {
                 frame.vm().set_current_model(current)?;
@@ -128,6 +131,7 @@ impl Scheduler {
         self.inference_refusal = None;
         Ok(())
     }
+
     pub(super) fn dispatch_model_available(
         &mut self,
         id: ChainIndex,
@@ -143,6 +147,7 @@ impl Scheduler {
             .collect();
         self.answer_inline(id, Ok(Answer::ModelList(list)))
     }
+
     pub(super) fn dispatch_model_select(
         &mut self,
         id: ChainIndex,
@@ -152,7 +157,23 @@ impl Scheduler {
         set_current: bool,
     ) -> Result<()> {
         let base = match target {
-            ModelSelectTarget::Role(role) => self.chains[id].ctx.role_base(role),
+            ModelSelectTarget::Name(name) => {
+                if name != ModelRole::DEFAULT && !self.models.requirements.contains(&name) {
+                    let valid = self.models.requirements.valid_role_names().join(", ");
+                    let error = Error::setup(
+                        "invalid_value",
+                        format!(
+                            "unknown model role `{name}` (valid roles for this prompt: {valid})"
+                        ),
+                    );
+                    return self.answer_inline(id, Err(error));
+                }
+                let role = match ModelRole::new(name) {
+                    Ok(role) => role,
+                    Err(error) => return self.answer_inline(id, Err(error)),
+                };
+                self.chains[id].ctx.role_base(&role)
+            }
             ModelSelectTarget::Handle(binding) => *binding,
         };
         let answer = (|| {
@@ -170,10 +191,12 @@ impl Scheduler {
         })();
         self.answer_inline(id, answer)
     }
+
     pub(super) fn dispatch_model_current(&mut self, id: ChainIndex) -> Result<()> {
+        let default = ModelRole::default_role();
         let base = self.chains[id]
             .current_model()?
-            .unwrap_or_else(|| self.chains[id].ctx.role_base(ModelRole::Default));
+            .unwrap_or_else(|| self.chains[id].ctx.role_base(&default));
         let answer = self
             .models
             .bind(&base)

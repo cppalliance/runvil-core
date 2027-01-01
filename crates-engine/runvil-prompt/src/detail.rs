@@ -168,6 +168,6 @@ pub fn key_line(prompt: &Prompt, key: &str) -> Option<NonZeroU32> {
 /// Returns the 1-based file line of `role`'s declaration inside the
 /// frontmatter's `models:` map, when present.
 #[must_use]
-pub fn model_key_line(prompt: &Prompt, role: runvil_types::ModelRole) -> Option<NonZeroU32> {
-    prompt.model_key_lines.get(&role).copied()
+pub fn model_key_line(prompt: &Prompt, role: &str) -> Option<NonZeroU32> {
+    prompt.model_key_lines.get(role).copied()
 }

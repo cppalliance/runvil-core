@@ -83,6 +83,9 @@ auto runvil_harness::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, U
 auto runvil_harness::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::prompt::ModelDeclarationSite: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::prompt::ModelRequirement: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::prompt::ModelRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::vfs::AcquireContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -172,7 +175,10 @@ derives runvil_harness::plugin::RenderContext: Debug
 derives runvil_harness::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil_harness::plugin::ToolContext: Debug
 derives runvil_harness::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
-derives runvil_harness::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::prompt::ModelDeclarationSite: Clone, Debug, Eq, PartialEq
+derives runvil_harness::prompt::ModelRequirement: Clone, Debug, Eq, PartialEq
+derives runvil_harness::prompt::ModelRequirements: Clone, Debug, Default, Eq, PartialEq
+derives runvil_harness::prompt::RoleRequirements: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_harness::vfs::Access: Debug
 derives runvil_harness::vfs::AcquireContext: Clone, Debug
 derives runvil_harness::vfs::AllowAll: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
@@ -228,6 +234,9 @@ impl runvil_harness::vfs::Vfs for runvil_harness::vfs::MemoryBackend
 impl runvil_harness::vfs::Vfs for runvil_harness::vfs::RealBackend
 impl runvil_harness::vfs::Vfs for runvil_harness::vfs::VfsRef
 impl<'a> core::convert::From<&'a str> for runvil_harness::HelpScope<'a>
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_harness::prompt::ModelRequirements
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_harness::prompt::ModelRequirements { type IntoIter = alloc::collections::btree::map::Iter<'a, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement> }
+impl<'a> core::iter::traits::collect::IntoIterator for &'a runvil_harness::prompt::ModelRequirements { type Item = (&'a runvil_types::ModelRole, &'a runvil_harness::prompt::ModelRequirement) }
 impl<'a> runvil_harness::plugin::RenderContext<'a>
 impl<'a> runvil_harness::plugin::ToolContext<'a>
 impl<'a> runvil_harness::vfs::OpEvent<'a>
@@ -316,6 +325,7 @@ pub fn runvil_harness::Prompt::check_version(&self) -> core::result::Result<(), 
 pub fn runvil_harness::Prompt::file(&self) -> &str
 pub fn runvil_harness::Prompt::frontmatter(&self) -> &runvil_harness::prompt::Frontmatter
 pub fn runvil_harness::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil_harness::Prompt>>
+pub fn runvil_harness::Prompt::model_requirements(&self) -> &runvil_harness::prompt::ModelRequirements
 pub fn runvil_harness::Prompt::parse(finder: &dyn runvil_harness::PromptFinder, name: &str) -> core::result::Result<runvil_harness::Prompt, runvil_types::Error>
 pub fn runvil_harness::Prompt::source(&self) -> &str
 pub fn runvil_harness::Prompt::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
@@ -473,13 +483,31 @@ pub fn runvil_harness::plugin::ToolContext::with_resources(self, resources: &'a 
 pub fn runvil_harness::plugin::ToolFiles::request(&self, op: runvil_harness::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>>
 pub fn runvil_harness::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil_harness::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::Frontmatter::models(&self) -> &alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_harness::prompt::RoleRequirements>
 pub fn runvil_harness::prompt::Frontmatter::name(&self) -> &str
 pub fn runvil_harness::prompt::Frontmatter::prompts(&self) -> &[alloc::string::String]
-pub fn runvil_harness::prompt::Frontmatter::role_requirements(&self, role: runvil_types::ModelRole) -> core::option::Option<&runvil_harness::prompt::RoleRequirements>
+pub fn runvil_harness::prompt::Frontmatter::role_requirements(&self, role: &str) -> core::option::Option<&runvil_harness::prompt::RoleRequirements>
 pub fn runvil_harness::prompt::Frontmatter::runvil(&self) -> core::option::Option<u32>
 pub fn runvil_harness::prompt::Frontmatter::title(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
 pub fn runvil_harness::prompt::Frontmatter::uses(&self) -> &[runvil_harness::packs::PackRef]
+pub fn runvil_harness::prompt::ModelDeclarationSite::file(&self) -> &str
+pub fn runvil_harness::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
+pub fn runvil_harness::prompt::ModelRequirement::locations(&self) -> &[runvil_harness::prompt::ModelDeclarationSite]
+pub fn runvil_harness::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
+pub fn runvil_harness::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
+pub fn runvil_harness::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
+pub fn runvil_harness::prompt::ModelRequirements::contains(&self, role: &str) -> bool
+pub fn runvil_harness::prompt::ModelRequirements::fallback_of(&self, role: &runvil_types::ModelRole) -> core::option::Option<&runvil_types::ModelRole>
+pub fn runvil_harness::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_harness::prompt::ModelRequirement>
+pub fn runvil_harness::prompt::ModelRequirements::is_empty(&self) -> bool
+pub fn runvil_harness::prompt::ModelRequirements::iter(&self) -> alloc::collections::btree::map::Iter<'_, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement>
+pub fn runvil_harness::prompt::ModelRequirements::len(&self) -> usize
+pub fn runvil_harness::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement>
+pub fn runvil_harness::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
+pub fn runvil_harness::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_harness::prompt::RoleRequirements::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_harness::prompt::RoleRequirements::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_harness::vfs::Access::append(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_harness::vfs::VfsError>
@@ -1138,6 +1166,9 @@ pub struct runvil_harness::plugin::PermissionRequest { .. }
 pub struct runvil_harness::plugin::ReplayCall<'a> { .. }
 pub struct runvil_harness::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil_harness::prompt::Frontmatter { /* private fields */ }
+pub struct runvil_harness::prompt::ModelDeclarationSite { /* private fields */ }
+pub struct runvil_harness::prompt::ModelRequirement { /* private fields */ }
+pub struct runvil_harness::prompt::ModelRequirements { /* private fields */ }
 pub struct runvil_harness::prompt::RoleRequirements { /* private fields */ }
 pub struct runvil_harness::vfs::Access { /* private fields */ }
 pub struct runvil_harness::vfs::AcquireContext { /* private fields */ }

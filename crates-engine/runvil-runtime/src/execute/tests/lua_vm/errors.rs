@@ -181,8 +181,7 @@ fn an_engine_callback_failure_caught_by_pcall_is_the_same_error_table() {
 }
 
 /// The refusal of `models.get("missing")`.
-const MISSING_ROLE: &str = "models.get label \"missing\" is not a model role: expected default, \
-                            strong, small, fast or creative";
+const MISSING_ROLE: &str = "unknown model role `missing`";
 
 #[test]
 fn a_callback_failure_caught_by_pcall_names_the_failing_line_not_the_pcall() {

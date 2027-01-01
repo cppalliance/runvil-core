@@ -329,7 +329,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use runvil_host::keys::KeyStore;
-    use runvil_types::{ErrorCode, ModelId, ModelRole};
+    use runvil_types::{ErrorCode, ModelId};
 
     use tempfile::TempDir;
 
@@ -349,7 +349,7 @@ mod tests {
             .unwrap();
         ModelOptions {
             endpoints: resolved.endpoints,
-            stored_role_models: BTreeMap::from([("default".into(), "gemini/pro".into())]),
+            stored_default_model: Some("gemini/pro".into()),
             ..Default::default()
         }
     }
@@ -567,9 +567,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_live_model_freezes_credentials_across_a_later_role_change() {
+    async fn first_live_model_freezes_credentials_across_a_later_default_change() {
         if !super::super::routing_tests::isolated_test(
-            "runner::live::tests::first_live_model_freezes_credentials_across_a_later_role_change",
+            "runner::live::tests::first_live_model_freezes_credentials_across_a_later_default_change",
             &[],
         ) {
             return;
@@ -588,15 +588,12 @@ mod tests {
                 .unwrap();
         };
         save("first-test-key");
-        store
-            .set_role(ModelRole::Fast, Some("local-test/two"))
-            .unwrap();
+        store.set_default_model(Some("local-test/two")).unwrap();
         let runtime = SharedRuntime::new().with_run_credentials(false, Some(dir.path().into()));
-        let options = ModelOptions {
-            model: Some("local-test/one".into()),
+        let mut options = ModelOptions {
+            role_models: BTreeMap::from([("writer".into(), "local-test/one".into())]),
             ..Default::default()
         };
-        let mut options = options;
         let raw = runtime.default_model(&options);
         let resolved = runtime
             .fresh(
@@ -612,18 +609,11 @@ mod tests {
             .broker;
         let first = ModelId::new("local-test", "one").unwrap();
         let second = ModelId::new("local-test", "two").unwrap();
-        assert_eq!(
-            resolved.model_selection().selected_model.as_ref(),
-            Some(&first)
-        );
+        assert_eq!(resolved.model_selection().role_models["writer"], first);
+        assert_eq!(resolved.model_selection().role_models["default"], second);
         save("second-test-key");
-        store
-            .set_role(ModelRole::Fast, Some("local-test/three"))
-            .unwrap();
-        assert_eq!(
-            resolved.model_selection().role_models[&ModelRole::Fast],
-            second
-        );
+        store.set_default_model(Some("local-test/three")).unwrap();
+        assert_eq!(resolved.model_selection().role_models["default"], second);
         assert_eq!(resolved.catalog().models().len(), 2);
         let snapshot = &options;
         let key = |options: &ModelOptions| {
@@ -643,7 +633,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(key(&next), "second-test-key");
-        assert_eq!(next.stored_role_models["fast"], "local-test/three");
+        assert_eq!(
+            next.stored_default_model.as_deref(),
+            Some("local-test/three")
+        );
         assert!(runtime.default_broker.try_lock().unwrap().is_none());
     }
 
@@ -690,9 +683,7 @@ mod tests {
                 Some(model_key),
             )
             .unwrap();
-        store
-            .set_role(ModelRole::Fast, Some("local-test/fast"))
-            .unwrap();
+        store.set_default_model(Some("local-test/default")).unwrap();
         let runtime = SharedRuntime::new()
             .with_run_credentials(false, Some(dir.path().into()))
             .start(
@@ -730,8 +721,8 @@ mod tests {
         let routing = Routing::resolved(result, true, &options, Some(2.0), &mut redactor).unwrap();
         let resolved = routing.broker.unwrap();
         assert_eq!(
-            resolved.model_selection().role_models[&ModelRole::Fast],
-            ModelId::new("local-test", "fast").unwrap()
+            resolved.model_selection().role_models["default"],
+            ModelId::new("local-test", "default").unwrap()
         );
         let search = serde_json::to_value(routing.web_search.unwrap()).unwrap();
         assert_eq!(search["api_key"], search_key);

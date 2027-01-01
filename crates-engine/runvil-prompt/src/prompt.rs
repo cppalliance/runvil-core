@@ -14,7 +14,7 @@
 //! For general source-preserving Markdown parsing without prompt schemas or
 //! Lua compilation, pick `runvil-markdown`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque, btree_map};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::Range;
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use runvil_lua::LuaProgram;
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ToolDescriptor, make_failure_error, place, with_fact,
+    Error, ErrorCode, ErrorFact, ModelRole, ToolDescriptor, make_failure_error, place, with_fact,
 };
 
 use crate::frontmatter::{PROMPTS_KEY, SplitSource};
@@ -367,6 +367,169 @@ impl fmt::Debug for PromptFile {
     }
 }
 
+/// One prompt file and line declaring a model role under `models:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDeclarationSite {
+    file: String,
+    line: Option<NonZeroU32>,
+}
+
+impl ModelDeclarationSite {
+    /// Returns the lookup name of the prompt declaring this role.
+    #[must_use]
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    /// Returns the 1-based line number of the role declaration, when known.
+    #[must_use]
+    pub fn line(&self) -> Option<NonZeroU32> {
+        self.line
+    }
+
+    /// Formats `file:line` when a line is known, or `file` alone otherwise.
+    fn display_coordinates(&self) -> String {
+        match self.line {
+            Some(line) => format!("{}:{line}", self.file),
+            None => self.file.clone(),
+        }
+    }
+}
+
+/// Merged graph-wide requirements for one declared model role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRequirement {
+    min_context: Option<NonZeroU32>,
+    min_context_site: Option<ModelDeclarationSite>,
+    thinking: Option<bool>,
+    thinking_site: Option<ModelDeclarationSite>,
+    fallback: Option<ModelRole>,
+    locations: Vec<ModelDeclarationSite>,
+}
+
+impl ModelRequirement {
+    /// Returns the largest `min_context` required by any prompt in the graph,
+    /// or `None` when no prompt sets a context minimum for this role.
+    #[must_use]
+    pub fn min_context(&self) -> Option<NonZeroU32> {
+        self.min_context
+    }
+
+    /// Returns the first prompt location that imposed [`Self::min_context`].
+    #[must_use]
+    pub fn min_context_site(&self) -> Option<&ModelDeclarationSite> {
+        self.min_context_site.as_ref()
+    }
+
+    /// Returns the merged `thinking` constraint for this role, or `None` when
+    /// no prompt constrains thinking.
+    #[must_use]
+    pub fn thinking(&self) -> Option<bool> {
+        self.thinking
+    }
+
+    /// Returns the first prompt location that imposed [`Self::thinking`].
+    #[must_use]
+    pub fn thinking_site(&self) -> Option<&ModelDeclarationSite> {
+        self.thinking_site.as_ref()
+    }
+
+    /// Returns the agreed scalar fallback role, or `None` when unbound calls
+    /// must not fall back.
+    #[must_use]
+    pub fn fallback(&self) -> Option<&ModelRole> {
+        self.fallback.as_ref()
+    }
+
+    /// Returns every prompt file and line declaring this role, ordered with
+    /// the root prompt first followed by linked prompts in lookup-name order.
+    #[must_use]
+    pub fn locations(&self) -> &[ModelDeclarationSite] {
+        &self.locations
+    }
+}
+
+/// Graph-wide model requirements merged across the entry [`Prompt`] and every
+/// reachable linked prompt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelRequirements {
+    roles: BTreeMap<ModelRole, ModelRequirement>,
+}
+
+impl ModelRequirements {
+    /// Returns the merged [`ModelRequirement`] for `role`, or `None` when no
+    /// prompt in the graph declares it.
+    #[must_use]
+    pub fn get(&self, role: &str) -> Option<&ModelRequirement> {
+        self.roles.get(role)
+    }
+
+    /// Returns `true` when any prompt in the graph declares `role`.
+    #[must_use]
+    pub fn contains(&self, role: &str) -> bool {
+        self.roles.contains_key(role)
+    }
+
+    /// Returns `true` when no prompt in the graph declares any model role.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.roles.is_empty()
+    }
+
+    /// Returns the number of distinct model roles declared across the graph.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.roles.len()
+    }
+
+    /// Returns the declared fallback role for `role`, when one is declared.
+    #[must_use]
+    pub fn fallback_of(&self, role: &ModelRole) -> Option<&ModelRole> {
+        self.roles.get(role).and_then(ModelRequirement::fallback)
+    }
+
+    /// Iterates over every `(role, requirement)` pair in lexicographic order.
+    pub fn iter(&self) -> btree_map::Iter<'_, ModelRole, ModelRequirement> {
+        self.roles.iter()
+    }
+
+    /// Iterates over every declared [`ModelRole`] in lexicographic order.
+    pub fn roles(&self) -> btree_map::Keys<'_, ModelRole, ModelRequirement> {
+        self.roles.keys()
+    }
+
+    /// Returns every valid role name accepted by runtime lookups and per-run
+    /// overrides: `"default"` plus every declared role, sorted and deduplicated.
+    #[must_use]
+    pub fn valid_role_names(&self) -> Vec<&str> {
+        let mut names = Vec::with_capacity(self.roles.len() + 1);
+        let mut inserted_default = false;
+        for role in self.roles.keys() {
+            let name = role.as_str();
+            if !inserted_default && name >= ModelRole::DEFAULT {
+                if name != ModelRole::DEFAULT {
+                    names.push(ModelRole::DEFAULT);
+                }
+                inserted_default = true;
+            }
+            names.push(name);
+        }
+        if !inserted_default {
+            names.push(ModelRole::DEFAULT);
+        }
+        names
+    }
+}
+
+impl<'a> IntoIterator for &'a ModelRequirements {
+    type Item = (&'a ModelRole, &'a ModelRequirement);
+    type IntoIter = btree_map::Iter<'a, ModelRole, ModelRequirement>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// A fully parsed and compiled prompt file, ready for inspection or
 /// execution.
 ///
@@ -374,14 +537,15 @@ impl fmt::Debug for PromptFile {
 /// original UTF-8 text ([`source`](Self::source)), validated frontmatter
 /// ([`frontmatter`](Self::frontmatter)), compiled section tree, and - on the
 /// root prompt returned by [`Prompt::parse`] - every transitively reached
-/// prompt ([`linked`](Self::linked)).
+/// prompt ([`linked`](Self::linked)) and merged
+/// [`model_requirements`](Self::model_requirements).
 ///
 /// Construct a `Prompt` with [`Prompt::parse`]. Call
 /// [`check_version`](Self::check_version) before running it if you need to
 /// require the supported `runvil:` major version. `PartialEq` and `Eq` compare
 /// the prompt's lookup name (ignoring raw `source` text differences when the
-/// name matches) along with `frontmatter`, `sections`, `key_lines`, and
-/// `linked`.
+/// name matches) along with `frontmatter`, `sections`, `key_lines`,
+/// `model_requirements`, and `linked`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     file: Arc<PromptFile>,
@@ -396,7 +560,10 @@ pub struct Prompt {
     pub(crate) key_lines: BTreeMap<String, NonZeroU32>,
     /// The file line of each role entry declared under `models:`; the Engine
     /// reaches it through [`crate::detail::model_key_line`].
-    pub(crate) model_key_lines: BTreeMap<runvil_types::ModelRole, NonZeroU32>,
+    pub(crate) model_key_lines: BTreeMap<ModelRole, NonZeroU32>,
+    /// Merged model requirements across this prompt and every reachable linked
+    /// prompt. Computed once on the root prompt returned by [`Prompt::parse`].
+    pub(crate) model_requirements: ModelRequirements,
     /// Every other prompt the `prompts:` lists reach from this one, by the
     /// name it was found under. Only the prompt a parse returns holds any:
     /// the table of each prompt in it is empty.
@@ -513,6 +680,15 @@ impl Prompt {
         self.linked.values()
     }
 
+    /// Returns the merged [`ModelRequirements`] across this prompt and every
+    /// reachable linked prompt.
+    ///
+    /// Computed once on the root prompt returned by [`Prompt::parse`].
+    #[must_use]
+    pub fn model_requirements(&self) -> &ModelRequirements {
+        &self.model_requirements
+    }
+
     /// The entry-point section: the first top-level section in file order;
     /// the Engine reaches it through [`crate::detail::entry`].
     #[must_use]
@@ -587,7 +763,167 @@ impl Prompt {
         let source = finder.find(name)?;
         let mut prompt = Self::parse_source(source, name)?;
         prompt.linked = Self::parse_linked(finder, &prompt)?;
+        prompt.model_requirements = Self::collect_model_requirements(&prompt)?;
         Ok(prompt)
+    }
+
+    /// Merges `models:` declarations across `root` and every reachable linked
+    /// prompt, rejecting conflicting `thinking`, disagreeing `fallback`,
+    /// undeclared non-default fallback targets, and fallback cycles.
+    fn collect_model_requirements(root: &Prompt) -> Result<ModelRequirements, Error> {
+        let mut roles: BTreeMap<ModelRole, ModelRequirement> = BTreeMap::new();
+        let mut prompt_names: BTreeMap<String, String> = BTreeMap::new();
+
+        for prompt in std::iter::once(root).chain(root.linked.values().map(Arc::as_ref)) {
+            prompt_names
+                .entry(prompt.file().to_owned())
+                .or_insert_with(|| prompt.frontmatter().name().to_owned());
+            for (role, req) in prompt.frontmatter().models() {
+                let site = ModelDeclarationSite {
+                    file: prompt.file().to_owned(),
+                    line: prompt
+                        .model_key_lines
+                        .get(role)
+                        .copied()
+                        .or_else(|| prompt.key_lines.get("models").copied()),
+                };
+                match roles.entry(role.clone()) {
+                    btree_map::Entry::Vacant(slot) => {
+                        slot.insert(ModelRequirement {
+                            min_context: req.min_context(),
+                            min_context_site: req.min_context().map(|_| site.clone()),
+                            thinking: req.thinking(),
+                            thinking_site: req.thinking().map(|_| site.clone()),
+                            fallback: req.fallback().cloned(),
+                            locations: vec![site],
+                        });
+                    }
+                    btree_map::Entry::Occupied(mut slot) => {
+                        let merged = slot.get_mut();
+                        if let Some(next_ctx) = req.min_context()
+                            && merged.min_context.is_none_or(|cur| next_ctx > cur)
+                        {
+                            merged.min_context = Some(next_ctx);
+                            merged.min_context_site = Some(site.clone());
+                        }
+                        if let Some(next_thinking) = req.thinking() {
+                            if let Some(cur_thinking) = merged.thinking {
+                                if cur_thinking != next_thinking {
+                                    let first = merged
+                                        .thinking_site
+                                        .as_ref()
+                                        .unwrap_or(&merged.locations[0]);
+                                    let err = place(
+                                        make_failure_error(
+                                            ErrorCode::FrontmatterInvalid,
+                                            format!(
+                                                "conflicting thinking requirement for role `{role}`: {} sets `thinking: {next_thinking}` but {} sets `thinking: {cur_thinking}`",
+                                                site.display_coordinates(),
+                                                first.display_coordinates(),
+                                            ),
+                                        ),
+                                        site.file(),
+                                        site.line(),
+                                    );
+                                    return Err(error::with_prompt_context(
+                                        err,
+                                        Some(prompt.frontmatter().name()),
+                                        site.file(),
+                                    ));
+                                }
+                            } else {
+                                merged.thinking = Some(next_thinking);
+                                merged.thinking_site = Some(site.clone());
+                            }
+                        }
+                        if merged.fallback.as_ref() != req.fallback() {
+                            let first = &merged.locations[0];
+                            let describe = |fb: Option<&ModelRole>| match fb {
+                                Some(target) => format!("`{target}`"),
+                                None => String::from("none"),
+                            };
+                            let err = place(
+                                make_failure_error(
+                                    ErrorCode::FrontmatterInvalid,
+                                    format!(
+                                        "conflicting fallback declaration for role `{role}`: {} declares fallback {} but {} declares fallback {}",
+                                        site.display_coordinates(),
+                                        describe(req.fallback()),
+                                        first.display_coordinates(),
+                                        describe(merged.fallback.as_ref()),
+                                    ),
+                                ),
+                                site.file(),
+                                site.line(),
+                            );
+                            return Err(error::with_prompt_context(
+                                err,
+                                Some(prompt.frontmatter().name()),
+                                site.file(),
+                            ));
+                        }
+                        merged.locations.push(site);
+                    }
+                }
+            }
+        }
+
+        // Validate every fallback target exists (either `"default"` or a declared role).
+        for (role, req) in &roles {
+            if let Some(target) = req.fallback()
+                && !target.is_default()
+                && !roles.contains_key(target)
+            {
+                let site = &req.locations[0];
+                let err = place(
+                    make_failure_error(
+                        ErrorCode::FrontmatterInvalid,
+                        format!(
+                            "role `{role}` declared at {} specifies fallback `{target}`, which is not declared in this prompt graph",
+                            site.display_coordinates(),
+                        ),
+                    ),
+                    site.file(),
+                    site.line(),
+                );
+                let name = prompt_names.get(site.file()).map(String::as_str);
+                return Err(error::with_prompt_context(err, name, site.file()));
+            }
+        }
+
+        // Reject multi-hop fallback cycles across the merged graph.
+        for start in roles.keys() {
+            let mut chain: Vec<&ModelRole> = vec![start];
+            let mut cur = start;
+            while let Some(next) = roles.get(cur).and_then(ModelRequirement::fallback) {
+                if let Some(pos) = chain.iter().position(|seen| *seen == next) {
+                    let cycle = chain[pos..]
+                        .iter()
+                        .map(|r| r.as_str())
+                        .chain(std::iter::once(next.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" -> ");
+                    let site = &roles[start].locations[0];
+                    let err = place(
+                        make_failure_error(
+                            ErrorCode::FrontmatterInvalid,
+                            format!(
+                                "cyclic model fallback for role `{start}` at {}: {cycle}",
+                                site.display_coordinates(),
+                            ),
+                        ),
+                        site.file(),
+                        site.line(),
+                    );
+                    let name = prompt_names.get(site.file()).map(String::as_str);
+                    return Err(error::with_prompt_context(err, name, site.file()));
+                }
+                chain.push(next);
+                cur = next;
+            }
+        }
+
+        Ok(ModelRequirements { roles })
     }
 
     /// Finds and parses every prompt the `prompts:` lists reach from
@@ -645,6 +981,7 @@ impl Prompt {
             sections,
             key_lines: split.key_lines,
             model_key_lines: split.model_key_lines,
+            model_requirements: ModelRequirements::default(),
             file: Arc::new(PromptFile {
                 name: file.to_owned(),
                 source,

@@ -30,7 +30,7 @@ use runvil_prompt::Prompt;
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
 use runvil_types::{
     Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelBindings, ModelDescriptor, ModelId,
-    ModelRole, ThinkingSupport, Timestamp, ToolDescriptor, ToolId,
+    ModelRole, ModelTarget, ThinkingSupport, Timestamp, ToolDescriptor, ToolId,
 };
 use runvil_vfs::{Access, Origin, Store, VfsError, VfsRef};
 
@@ -79,13 +79,19 @@ pub(crate) fn test_model_with(id: &str, window: u32, thinking: ThinkingSupport) 
     )
 }
 
+/// A validated [`ModelRole`] for test fixtures.
+#[track_caller]
+pub(crate) fn role(name: &str) -> ModelRole {
+    ModelRole::new(name).expect("the test model role is valid")
+}
+
 /// The binding `alias` to the test model `model` as a test fills a
 /// model set by hand: described as `description`, on a 4096-token window,
 /// and with no request settings.
 #[track_caller]
 pub(crate) fn test_binding(alias: &str, description: &str, model: &str) -> ModelBinding {
     ModelBinding::new(
-        alias,
+        ModelTarget::role(role(alias)),
         description,
         ModelId::new("test", model).expect("the test model id is valid"),
         ModelBindingOptions::new(),
@@ -377,10 +383,9 @@ impl Scenario {
         self.current_model(test_model(TEST_MODEL))
     }
 
-    /// Makes `model` the run's `default` model, which fills every role the
-    /// map gives no model of its own.
+    /// Makes `model` the run's `default` model.
     pub(crate) fn current_model(self, model: ModelDescriptor) -> Scenario {
-        self.role_model(ModelRole::Default, model)
+        self.role_model(ModelRole::default_role(), model)
     }
 
     /// Gives `role` its own model in the role map the run fills its model
@@ -599,10 +604,10 @@ impl Scenario {
             Err(error) => panic!("expected the scenario source to parse, got {error}"),
         };
         if let Some(prefill) = &self.prefill.models {
-            for role in ModelRole::ALL {
-                if let Some(binding) = prefill.binding(role.as_str()) {
+            for binding in prefill.bindings() {
+                if let Some(role) = binding.target().as_role() {
                     self.roles
-                        .entry(role)
+                        .entry(role.clone())
                         .or_insert_with(|| binding.render_info());
                 }
             }

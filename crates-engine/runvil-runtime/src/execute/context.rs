@@ -19,6 +19,7 @@ use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, LazyLock};
 
+use runvil_context::resolve_role_descriptor;
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
@@ -27,10 +28,10 @@ use runvil_engine_types::packs::Prelude;
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
-use runvil_prompt::{Prompt, RoleRequirements};
+use runvil_prompt::{ModelRequirements, Prompt};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelRole,
-    PackId, ThinkingSupport, is_reserved_pack_id, place,
+    ModelTarget, PackId, ThinkingSupport, is_reserved_pack_id, place,
 };
 use runvil_vfs::{Store, VfsRef};
 
@@ -86,7 +87,8 @@ struct SharedState {
     /// The run's `started_at` rendered as RFC 3339, stamped into every
     /// section's `sys.when`.
     when: Arc<str>,
-    minimum: BTreeMap<ModelRole, NonZeroU32>,
+    /// Graph-wide model requirements computed once on the root prompt.
+    model_requirements: Arc<ModelRequirements>,
 
     /// Test-only: installs the raw `tools.call_as_model` shim in every
     /// section VM, so a fixture section can yield one model-issued
@@ -131,19 +133,18 @@ impl PromptState {
     /// that only another prompt declares.
     fn build(
         prompt: Arc<Prompt>,
+        prompt_order: usize,
         linked: bool,
+        model_set: Arc<ModelBindings>,
         params: &RunParams,
         requirements: &mut Requirements,
     ) -> Self {
-        // The first gap determines the location, with uses before models
-        // in each prompt, even when the notice groups the lines differently.
         let prefix = if linked {
             format!("{}: ", prompt.file())
         } else {
             String::new()
         };
-        requirements.check_packs(&prompt, &prefix, params.packs.as_deref());
-        let model_set = requirements.fill_model_set(&prompt, &prefix, params);
+        requirements.check_packs(&prompt, prompt_order, &prefix, params.packs.as_deref());
         let uses = prompt.frontmatter().uses();
         let tool_set = ToolSet::with_shared_roster(
             uses.iter().map(|entry| entry.id().clone()).collect(),
@@ -163,7 +164,7 @@ impl PromptState {
         Self {
             prompt,
             tool_set: Arc::new(tool_set),
-            model_set: Arc::new(model_set),
+            model_set,
             preludes,
         }
     }
@@ -245,36 +246,39 @@ impl ChainState {
         args: &str,
         params: RunParams,
     ) -> (Self, super::scheduler::models::Snapshot) {
-        let mut requirements = Requirements::default();
-        // Rebinding a role must still satisfy every linked prompt's window.
-        for source in std::iter::once(&prompt).chain(prompt.linked()) {
-            for role in ModelRole::ALL {
-                if let Some(minimum) = source
-                    .frontmatter()
-                    .role_requirements(role)
-                    .and_then(RoleRequirements::min_context)
-                {
-                    requirements
-                        .minimum
-                        .entry(role)
-                        .and_modify(|held| *held = (*held).max(minimum))
-                        .or_insert(minimum);
-                }
-            }
+        let model_requirements = Arc::new(prompt.model_requirements().clone());
+        let mut prompt_order = BTreeMap::from([(prompt.file().to_owned(), 0usize)]);
+        for (index, linked) in prompt.linked().enumerate() {
+            prompt_order.insert(linked.file().to_owned(), index + 1);
         }
+        let mut requirements = Requirements::default();
+        let model_set = Arc::new(requirements.fill_model_set(
+            &prompt,
+            &model_requirements,
+            &prompt_order,
+            &params,
+        ));
         // Check the main prompt first, then linked prompts in name order.
         let own = Arc::new(PromptState::build(
             prompt,
+            0,
             false,
+            Arc::clone(&model_set),
             &params,
             &mut requirements,
         ));
         let mut prompts = BTreeMap::from([(own.prompt.file().to_owned(), Arc::clone(&own))]);
-        for linked in own.prompt.linked() {
-            let state = PromptState::build(Arc::clone(linked), true, &params, &mut requirements);
+        for (index, linked) in own.prompt.linked().enumerate() {
+            let state = PromptState::build(
+                Arc::clone(linked),
+                index + 1,
+                true,
+                Arc::clone(&model_set),
+                &params,
+                &mut requirements,
+            );
             prompts.insert(linked.file().to_owned(), Arc::new(state));
         }
-        let minimum = requirements.minimum.clone();
         let (args, refusal) = match runvil_prompt::detail::accept_args(&own.prompt, args) {
             Ok(args) => (
                 Arc::new(args),
@@ -296,6 +300,7 @@ impl ChainState {
         let initial = super::scheduler::models::Snapshot {
             catalog: params.catalog,
             roles: params.models,
+            requirements: Arc::clone(&model_requirements),
         };
         (
             Self {
@@ -310,7 +315,7 @@ impl ChainState {
                     cancel,
                     refusal,
                     when: Arc::from(params.started_at.to_rfc3339()),
-                    minimum,
+                    model_requirements,
 
                     #[cfg(test)]
                     raw_shims: false,
@@ -512,7 +517,7 @@ impl ChainState {
     /// on. It is `None` when the caller supplied no model.
     #[cfg(test)]
     pub(super) fn default_binding(&self) -> Option<&ModelBinding> {
-        self.prompt.model_set.binding(ModelRole::Default.as_str())
+        self.prompt.model_set.binding(ModelRole::DEFAULT)
     }
 
     /// The model set of the prompt this chain runs, shared with every
@@ -521,16 +526,16 @@ impl ChainState {
         &self.prompt.model_set
     }
 
-    /// The prompt's base binding for `role` (carrying its declared thinking
+    /// The prompt's base binding for `role` (carrying its merged thinking
     /// and minimum-context requirements even when startup had no models).
-    pub(super) fn role_base(&self, role: ModelRole) -> ModelBinding {
+    pub(super) fn role_base(&self, role: &ModelRole) -> ModelBinding {
         if let Some(binding) = self.prompt.model_set.binding(role.as_str()) {
             return binding.clone();
         }
-        let declared = self.prompt.prompt.frontmatter().role_requirements(role);
-        let thinking = declared.and_then(RoleRequirements::thinking);
-        let minimum = self.shared.minimum.get(&role).copied();
-        ModelBinding::anonymous(role, thinking).with_minimum_context(minimum)
+        let declared = self.shared.model_requirements.get(role.as_str());
+        let thinking = declared.and_then(runvil_prompt::ModelRequirement::thinking);
+        let minimum = declared.and_then(runvil_prompt::ModelRequirement::min_context);
+        ModelBinding::anonymous(role.clone(), thinking).with_minimum_context(minimum)
     }
 
     /// The first argument or requirements failure, if any.
@@ -649,7 +654,7 @@ impl fmt::Debug for SharedState {
             .field("caller_cancel", &self.caller_cancel)
             .field("refusal", &self.refusal)
             .field("when", &self.when)
-            .field("minimum", &self.minimum)
+            .field("model_requirements", &self.model_requirements)
             .finish()
     }
 }
@@ -668,17 +673,22 @@ impl fmt::Debug for PromptState {
     }
 }
 
-enum RequirementSite {
-    Key(&'static str),
-    Role(ModelRole),
+enum FirstSite {
+    Key {
+        prompt: Arc<Prompt>,
+        key: &'static str,
+    },
+    Location {
+        file: String,
+        line: Option<NonZeroU32>,
+    },
 }
 
-/// Collects the refusal notice in display order while the prompts are
-/// visited in location order. Only the first declaration sets the location.
+/// Collects the refusal notice in display order while preserving location
+/// priority (`uses` before `models` within each prompt, root before linked).
 #[derive(Default)]
 struct Requirements {
-    minimum: BTreeMap<ModelRole, NonZeroU32>,
-    first: Option<(Arc<Prompt>, RequirementSite)>,
+    first: Option<((usize, bool), FirstSite)>,
     reported: BTreeSet<PackId>,
     missing: String,
     unavailable: String,
@@ -686,9 +696,20 @@ struct Requirements {
 }
 
 impl Requirements {
+    fn record_site(&mut self, priority: (usize, bool), site: FirstSite) {
+        if self
+            .first
+            .as_ref()
+            .is_none_or(|(existing, _)| priority < *existing)
+        {
+            self.first = Some((priority, site));
+        }
+    }
+
     fn check_packs(
         &mut self,
         prompt: &Arc<Prompt>,
+        prompt_order: usize,
         prefix: &str,
         roster: Option<&BTreeMap<PackId, RosterEntry>>,
     ) {
@@ -703,8 +724,13 @@ impl Requirements {
             if !self.reported.insert(id.clone()) {
                 continue;
             }
-            self.first
-                .get_or_insert_with(|| (Arc::clone(prompt), RequirementSite::Key("uses")));
+            self.record_site(
+                (prompt_order, false),
+                FirstSite::Key {
+                    prompt: Arc::clone(prompt),
+                    key: "uses",
+                },
+            );
             if let Some(reason) = reason {
                 let _ = write!(
                     self.unavailable,
@@ -716,35 +742,77 @@ impl Requirements {
         }
     }
 
-    /// Binds every role to its own model or the default and checks the
-    /// requirements of this prompt against the model that fills each role.
+    /// Binds every declared role (plus optional undeclared `default`) against
+    /// `params.models` using declared fallbacks and records any missing or
+    /// unmet role requirements before section 1 runs.
     fn fill_model_set(
         &mut self,
-        prompt: &Arc<Prompt>,
-        prefix: &str,
+        root: &Arc<Prompt>,
+        requirements: &ModelRequirements,
+        prompt_order: &BTreeMap<String, usize>,
         params: &RunParams,
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
-        let default = params.models.get(&ModelRole::Default);
-        for role in ModelRole::ALL {
-            let declared = prompt.frontmatter().role_requirements(role);
-            let minimum = declared.and_then(RoleRequirements::min_context);
-            let thinking = declared.and_then(RoleRequirements::thinking);
-            let required_window = self.minimum.get(&role).copied();
-            let Some(info) = params.models.get(&role).or(default) else {
+        let root_file = root.file();
+        for (role, req) in requirements {
+            let minimum = req.min_context();
+            let thinking = req.thinking();
+            let resolved =
+                resolve_role_descriptor(&params.models, role, |r| requirements.fallback_of(r));
+            let Some(info) = resolved else {
+                let site = &req.locations()[0];
+                let order = prompt_order.get(site.file()).copied().unwrap_or(usize::MAX);
+                self.record_site(
+                    (order, true),
+                    FirstSite::Location {
+                        file: site.file().to_owned(),
+                        line: site.line(),
+                    },
+                );
+                let prefix = if site.file() == root_file {
+                    String::new()
+                } else {
+                    format!("{}: ", site.file())
+                };
+                if let Some(fallback) = req.fallback() {
+                    let _ = write!(
+                        self.models,
+                        "\n- {prefix}role '{}': no model assigned (fallback '{}' is also unbound)",
+                        role.as_str(),
+                        fallback.as_str()
+                    );
+                } else {
+                    let _ = write!(
+                        self.models,
+                        "\n- {prefix}role '{}': no model assigned",
+                        role.as_str()
+                    );
+                }
                 continue;
             };
             let binding = ModelBinding::new(
-                role.as_str(),
+                ModelTarget::role(role.clone()),
                 info.description(),
                 info.id().clone(),
                 ModelBindingOptions::new().with_thinking(thinking),
                 info.context(),
             )
             .with_catalog_info(info.clone());
-            let mut gap = |reason: fmt::Arguments<'_>| {
-                self.first
-                    .get_or_insert_with(|| (Arc::clone(prompt), RequirementSite::Role(role)));
+            let mut gap = |site: &runvil_prompt::ModelDeclarationSite,
+                           reason: fmt::Arguments<'_>| {
+                let order = prompt_order.get(site.file()).copied().unwrap_or(usize::MAX);
+                self.record_site(
+                    (order, true),
+                    FirstSite::Location {
+                        file: site.file().to_owned(),
+                        line: site.line(),
+                    },
+                );
+                let prefix = if site.file() == root_file {
+                    String::new()
+                } else {
+                    format!("{}: ", site.file())
+                };
                 let _ = write!(
                     self.models,
                     "\n- {prefix}role '{}': {reason}",
@@ -754,13 +822,17 @@ impl Requirements {
             if let Some(minimum) = minimum
                 && info.context().is_none_or(|ctx| ctx < minimum)
             {
+                let site = req.min_context_site().unwrap_or(&req.locations()[0]);
                 let actual = info
                     .context()
                     .map_or_else(|| "none".to_owned(), |ctx| ctx.to_string());
-                gap(format_args!(
-                    "requires a context of at least {minimum} tokens; \
-                    the model filling it provides {actual}"
-                ));
+                gap(
+                    site,
+                    format_args!(
+                        "requires a context of at least {minimum} tokens; \
+                        the model filling it provides {actual}"
+                    ),
+                );
             }
             let mode = info.thinking();
             // A switchable deployment can still require an active default
@@ -768,6 +840,7 @@ impl Requirements {
             if let Some(on) = thinking
                 && let Err(error) = binding.effective_options(false)
             {
+                let site = req.thinking_site().unwrap_or(&req.locations()[0]);
                 let mismatch = match (on, mode) {
                     (true, Some(ThinkingSupport::Never)) => Some("Never"),
                     (false, Some(ThinkingSupport::Always)) => Some("Always"),
@@ -775,15 +848,35 @@ impl Requirements {
                     _ => None,
                 };
                 if let Some(actual) = mismatch {
-                    gap(format_args!(
-                        "requires 'thinking: {on}'; \
-                        the thinking capability of the model filling it is {actual}"
-                    ));
+                    gap(
+                        site,
+                        format_args!(
+                            "requires 'thinking: {on}'; \
+                            the thinking capability of the model filling it is {actual}"
+                        ),
+                    );
                 } else {
-                    gap(format_args!("requires 'thinking: {on}'; {error}"));
+                    gap(site, format_args!("requires 'thinking: {on}'; {error}"));
                 }
             }
-            set.push(binding.with_minimum_context(required_window));
+            set.push(binding.with_minimum_context(minimum));
+        }
+
+        // Undeclared `default` stays optional at launch while remaining
+        // available for implicit calls and `models.get("default")`.
+        if !requirements.contains(ModelRole::DEFAULT)
+            && let Some(info) = params.models.get(ModelRole::DEFAULT)
+        {
+            set.push(
+                ModelBinding::new(
+                    ModelTarget::role(ModelRole::default_role()),
+                    info.description(),
+                    info.id().clone(),
+                    ModelBindingOptions::new(),
+                    info.context(),
+                )
+                .with_catalog_info(info.clone()),
+            );
         }
         set
     }
@@ -842,17 +935,12 @@ impl Requirements {
                 .insert(ErrorFact::Reason, "model_requirements".into());
         }
         Some(match self.first {
-            Some((prompt, RequirementSite::Key(key))) => place(
+            Some((_, FirstSite::Key { prompt, key })) => place(
                 error,
                 prompt.file(),
                 runvil_prompt::detail::key_line(&prompt, key),
             ),
-            Some((prompt, RequirementSite::Role(role))) => place(
-                error,
-                prompt.file(),
-                runvil_prompt::detail::model_key_line(&prompt, role)
-                    .or_else(|| runvil_prompt::detail::key_line(&prompt, "models")),
-            ),
+            Some((_, FirstSite::Location { file, line })) => place(error, &file, line),
             None => error,
         })
     }

@@ -13,7 +13,7 @@ Sealed read-only global exposing current run, task, section, and model metadata 
 - `sys.section_name` (`string`): Current section heading text without `#` (`""` in the preamble).
 - `sys.section_count` (`integer`): Top-level section count in the current prompt (including a Lua preamble).
 - `sys.index` is the 1-based item position in a `tasks.fanout` worker or the non-negative integer supplied to `tasks.spawn(..., { index = n })`. It persists across that task chain. Reading it raises `unknown sys field 'index'` on the main walk, inside `call` or `execute`, and in a task spawned without an index.
-- `sys.model` (`string | nil`): The chain's current local model name without the server prefix. Reading it raises until the first tool dispatch installs it for a selected model or role. It then tracks `models.use`. During replay an unresolved role reads as `nil`. For a one-off `models.loop(handle)`, read `handle.model_id` and `handle.effort` directly. See `reference/models`.
+- `sys.model` (`string | nil`): The chain's current local model name without the server prefix. Reading it raises until the first tool dispatch installs it for a selected model or declared role. It then tracks `models.use`. When `default` is unbound or a replayed role has no deployment, `sys.model` reads as `nil`. For a one-off `models.loop(handle)`, read `handle.model_id` and `handle.effort` directly. See `reference/models`.
 
 ## Example
 

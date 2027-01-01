@@ -21,6 +21,7 @@ class ConsoleTest(unittest.TestCase):
         self.page = browser.new_page()
         self.page.set_default_timeout(3000)
         self.providers = [self.provider("alpha")]
+        self.roles = {}
         self.mcp_servers = []
         self.config_usage = {"used_bytes": 120, "limit_bytes": 2560}
         self.local_service = {
@@ -38,7 +39,7 @@ class ConsoleTest(unittest.TestCase):
     def respond(self, route):
         url = route.request.url
         if url.endswith("/api/status"):
-            route.fulfill(json={"providers": self.providers, "roles": {}, "focus": "alpha",
+            route.fulfill(json={"providers": self.providers, "roles": self.roles, "focus": "alpha",
                                 "storage_label": "Memory", "config_usage": self.config_usage,
                                 "mcp_servers": self.mcp_servers, "mcp_override_active": False,
                                 "local_service": self.local_service})
@@ -48,7 +49,9 @@ class ConsoleTest(unittest.TestCase):
         elif url.endswith("/api/credentials/alpha"):
             route.fulfill(json={"status": self.providers[0], "stored_in": "Memory"})
         elif url.endswith("/api/roles"):
-            route.fulfill(json={"roles": route.request.post_data_json["updates"]})
+            updates = route.request.post_data_json["updates"]
+            self.roles = {k: v for k, v in updates.items() if v}
+            route.fulfill(json={"roles": self.roles})
         elif url.endswith("/api/custom-endpoints"):
             provider = self.provider(route.request.post_data_json["id"])
             self.providers.append(provider)
@@ -201,7 +204,7 @@ class ConsoleTest(unittest.TestCase):
         self.page.locator('#navList [data-filter="roles"]').click()
         self.page.locator(".row-top .chip").wait_for()
         self.page.locator(".row-controls input").first.fill("alpha/test")
-        self.page.get_by_role("button", name="Save Roles").click()
+        self.page.get_by_role("button", name="Save Default").click()
         self.click_done_while_saving("#doneSidebarBtn")
         self.respond(save[0])
         expect(self.page.locator("#toastStack")).to_contain_text("Saved Alpha")
@@ -337,6 +340,8 @@ class ConsoleTest(unittest.TestCase):
             {"provider_id": "openai", "display_name": "OpenAI", "models": openai_models, "error": None}
         ]
         self.page.locator('button.nav-item[data-filter="roles"]').click()
+        expect(self.page.locator("#count-roles")).to_have_text("Unset")
+        expect(self.page.locator(".role-row")).to_have_count(1)
         self.page.get_by_role("button", name="Refresh Live Models").click()
         card = self.page.locator('[data-model-provider="openai"]')
         expect(card).to_be_visible()
@@ -347,16 +352,18 @@ class ConsoleTest(unittest.TestCase):
         # Show all expands to 15 on this route (not 30 combined).
         card.locator('[data-toggle-models="openai"]').click()
         expect(card.locator(".model-cell")).to_have_count(15)
-        # Assign older model to strong role via popover; stays green and visible even when collapsed.
+        # Assign older model as global default via popover; stays green and visible even when collapsed.
         card.locator('[data-model-slug="openai-responses/gpt-1"]').click()
-        card.locator('.model-popover [data-role-action="strong"]').click()
+        card.locator('.model-popover [data-role-action="default"]').click()
         expect(card.locator('[data-model-slug="openai-responses/gpt-1"]')).to_have_class("model-cell is-assigned")
         card.locator('[data-toggle-models="openai"]').click()
         expect(card.locator('[data-model-slug="openai-responses/gpt-1"]')).to_be_visible()
-        expect(card.locator('[data-model-slug="openai-responses/gpt-1"]')).to_contain_text("strong")
-        # Remove from role via popover toggle.
+        expect(card.locator('[data-model-slug="openai-responses/gpt-1"]')).to_contain_text("default")
+        self.page.get_by_role("button", name="Save Default").click()
+        expect(self.page.locator("#count-roles")).to_have_text("Set")
+        # Remove default via popover toggle.
         card.locator('[data-model-slug="openai-responses/gpt-1"]').click()
-        card.locator('.model-popover [data-role-action="strong"]').click()
+        card.locator('.model-popover [data-role-action="default"]').click()
         expect(card.locator('[data-model-slug="openai-responses/gpt-1"]')).to_have_count(0)
         # Switch route tab to Chat Completions.
         card.locator('[data-route="openai"]').click()

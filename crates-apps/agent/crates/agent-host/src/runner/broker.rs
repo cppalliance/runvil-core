@@ -44,8 +44,8 @@ pub struct ModelOptions {
     pub role_models: BTreeMap<String, String>,
     /// Workspace `runvil.toml` `[models]` role bindings (`role_name -> <endpoint>/<model>`).
     pub workspace_roles: BTreeMap<String, String>,
-    /// Stored role bindings from the credential store (`role_name -> <provider>/<model>`).
-    pub stored_role_models: BTreeMap<String, String>,
+    /// Stored default model from the credential store (`<provider>/<model>`).
+    pub stored_default_model: Option<String>,
     /// Explicit `<endpoint>/<model>` deployments registered into `ModelCatalog`
     /// independently of bound roles.
     pub catalog_models: Vec<String>,
@@ -70,7 +70,7 @@ impl fmt::Debug for ModelOptions {
             .field("explicit_model", &self.model.is_some())
             .field("roles", &self.role_models.len())
             .field("workspace_roles", &self.workspace_roles.len())
-            .field("stored_roles", &self.stored_role_models.len())
+            .field("stored_default_model", &self.stored_default_model.is_some())
             .field("catalog_models", &self.catalog_models.len())
             .field("endpoints", &self.endpoints.len())
             .field("search_rps", &self.search_rps)
@@ -146,12 +146,9 @@ impl ModelOptions {
             return Ok(());
         }
         let explicit = self.model.is_some() || read_env("RUNVIL_MODEL").is_some();
-        for (role, target) in &resolved.role_models {
-            if role != "default" || !explicit {
-                self.stored_role_models
-                    .entry(role.clone())
-                    .or_insert_with(|| target.clone());
-            }
+        if !explicit && self.stored_default_model.is_none() {
+            self.stored_default_model
+                .clone_from(&resolved.default_model);
         }
         Ok(())
     }
@@ -247,7 +244,7 @@ pub(super) fn resolve_gateway_broker(
         request_roles: Some(&options.role_models),
         workspace_roles: Some(&options.workspace_roles),
         host_default_model: raw_model,
-        stored_roles: Some(&options.stored_role_models),
+        stored_default_model: options.stored_default_model.as_deref(),
         daemon_selection: Some(daemon_selection),
     })?;
     let (selection, catalog) =
@@ -322,7 +319,7 @@ fn resolve_gateway_snapshot(
         }
     }
 
-    for (&role, binding) in &bindings.role_models {
+    for (role, binding) in &bindings.role_models {
         let resolved = resolve_gateway_target(
             options,
             &live_base,
@@ -333,11 +330,11 @@ fn resolve_gateway_snapshot(
         );
         match resolved {
             Ok(GatewayTarget::Local(id)) => {
-                local_config = local_config.with_role(role, &binding.slug);
-                selection.role_models.insert(role, id);
+                local_config = local_config.with_role(role.clone(), &binding.slug);
+                selection.role_models.insert(role.clone(), id);
             }
             Ok(GatewayTarget::Daemon { id, descriptor }) => {
-                selection.role_models.insert(role, id);
+                selection.role_models.insert(role.clone(), id);
                 if let Some(info) = descriptor {
                     extra_descriptors.entry(info.id().clone()).or_insert(*info);
                 }
@@ -460,7 +457,7 @@ pub(super) fn missing_gateway_servers(
         request_roles: Some(&options.role_models),
         workspace_roles: Some(&options.workspace_roles),
         host_default_model: raw_model,
-        stored_roles: Some(&options.stored_role_models),
+        stored_default_model: options.stored_default_model.as_deref(),
         daemon_selection: Some(daemon_selection),
     }) else {
         return Vec::new();
@@ -577,7 +574,7 @@ fn direct_config(
         request_roles: Some(role_models),
         workspace_roles: Some(&options.workspace_roles),
         host_default_model: raw_model,
-        stored_roles: Some(&options.stored_role_models),
+        stored_default_model: options.stored_default_model.as_deref(),
         daemon_selection: None,
     })?;
     let mut config = match resolution {
@@ -594,11 +591,11 @@ fn direct_config(
         check_endpoint_url(options, &binding.slug)?;
         config = config.with_model(&binding.slug);
     }
-    for (&role, binding) in &bindings.role_models {
+    for (role, binding) in &bindings.role_models {
         match binding.requirement(role) {
             BindingRequirement::Mandatory => {
                 check_endpoint_url(options, &binding.slug)?;
-                config = config.with_role(role, &binding.slug);
+                config = config.with_role(role.clone(), &binding.slug);
             }
             BindingRequirement::Optional => {
                 // Skip an unavailable optional role so healthy bindings can
@@ -610,7 +607,7 @@ fn direct_config(
                         check_endpoint_url(options, &binding.slug).and_then(|()| {
                             config
                                 .clone()
-                                .with_role(role, &binding.slug)
+                                .with_role(role.clone(), &binding.slug)
                                 .local_models()
                                 .map(|_| ())
                         })
@@ -622,7 +619,7 @@ fn direct_config(
                     }
                     continue;
                 }
-                config = config.with_role(role, &binding.slug);
+                config = config.with_role(role.clone(), &binding.slug);
             }
         }
     }
@@ -953,11 +950,7 @@ mod tests {
                 .unwrap()
                 .endpoints,
             invalid_endpoint_urls: vec!["gemini".into()],
-            stored_role_models: BTreeMap::from([
-                ("default".into(), "unsloth/model".into()),
-                ("strong".into(), "openai/needs-key".into()),
-                ("fast".into(), "google/bad-url".into()),
-            ]),
+            stored_default_model: Some("unsloth/model".into()),
             brave_key: Some(String::new()),
             ..Default::default()
         };
@@ -988,8 +981,37 @@ mod tests {
         .unwrap();
         let roles = resolved.broker.model_selection().role_models;
         assert_eq!(roles.len(), 1);
-        assert_eq!(roles[&ModelRole::Default].server(), "unsloth");
+        assert_eq!(roles["default"].server(), "unsloth");
         assert!(default_broker.try_lock().unwrap().is_some());
+
+        // Optional non-default daemon roles with missing credentials or bad URLs are skipped.
+        let daemon_selection = ModelSelection {
+            selected_model: None,
+            role_models: BTreeMap::from([
+                (
+                    ModelRole::new("strong").unwrap(),
+                    ModelId::new("openai", "needs-key").unwrap(),
+                ),
+                (
+                    ModelRole::new("fast").unwrap(),
+                    ModelId::new("google", "bad-url").unwrap(),
+                ),
+            ]),
+        };
+        let gw = resolve_gateway_broker(
+            &options,
+            None,
+            None,
+            &mut redactor,
+            &pool,
+            GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
+            &ModelCatalog::default(),
+            &daemon_selection,
+        )
+        .unwrap();
+        let gw_roles = gw.broker.model_selection().role_models;
+        assert_eq!(gw_roles.len(), 1);
+        assert_eq!(gw_roles["default"].server(), "unsloth");
     }
 
     #[test]
@@ -1029,7 +1051,7 @@ mod tests {
         );
 
         options
-            .stored_role_models
+            .role_models
             .insert("fast".into(), "runpod/b/team/model".into());
         assert!(local(&options, slug).is_err());
         assert!(live(&options, slug).is_err());
@@ -1071,7 +1093,7 @@ mod tests {
             Some(&expected_id)
         );
         assert_eq!(
-            resolved.broker.model_selection().role_models[&ModelRole::Fast],
+            resolved.broker.model_selection().role_models["fast"],
             expected_id
         );
         assert!(resolved.broker.catalog().get(&expected_id).is_some());

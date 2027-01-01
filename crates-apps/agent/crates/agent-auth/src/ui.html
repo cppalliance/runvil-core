@@ -1417,7 +1417,7 @@ html, body {
         <span>Configured</span><span class="nav-badge" id="count-configured">0</span>
       </button>
       <button class="nav-item" data-filter="roles" type="button">
-        <span>Models &amp; Roles</span><span class="nav-badge" id="count-roles">0/5</span>
+        <span>Default Model</span><span class="nav-badge" id="count-roles">Unset</span>
       </button>
       <button class="nav-item" data-filter="mcp" type="button">
         <span>MCP Servers</span><span class="nav-badge" id="count-mcp">0</span>
@@ -1455,7 +1455,7 @@ html, body {
 
   <nav class="compact-nav" id="compactNav" aria-label="Compact settings navigation">
     <button class="button button-secondary" data-filter="all" type="button">Providers</button>
-    <button class="button button-ghost" data-filter="roles" type="button">Roles</button>
+    <button class="button button-ghost" data-filter="roles" type="button">Default Model</button>
     <button class="button button-ghost" data-filter="mcp" type="button">MCP Servers</button>
     <button class="button button-ghost" data-filter="registry" type="button">MCP Registry</button>
     <span class="config-usage" id="compactConfigUsage">Config: loading...</span>
@@ -1541,13 +1541,11 @@ html, body {
   const sessionToken = hashParams.get('token') || '';
   const oauthNotice = hashParams.get('oauth') || '';
 
-  const ROLE_SPECS = [
-    { id: 'default', title: 'Default Role', desc: 'Primary model and fallback for any unassigned role.' },
-    { id: 'strong', title: 'Strong (Frontier)', desc: 'Hard reasoning, synthesis, and complex judgment (`models.use("strong")`).' },
-    { id: 'fast', title: 'Fast (Low Latency)', desc: 'High-speed classification, scouts, and extraction (`models.use("fast")`).' },
-    { id: 'small', title: 'Small (Compact / Local)', desc: 'Lightweight or local Unsloth / RunPod workers (`models.use("small")`).' },
-    { id: 'creative', title: 'Creative', desc: 'Open-ended drafting and prose generation (`models.use("creative")`).' }
-  ];
+  const DEFAULT_MODEL_SPEC = {
+    id: 'default',
+    title: 'Default Model',
+    desc: 'Global fallback model when a prompt or CLI invocation omits --model. Bind prompt roles in runvil.toml or per-run inputs.'
+  };
 
   const state = {
     storageLabel: '',
@@ -1705,8 +1703,8 @@ html, body {
     document.getElementById('count-fast').textContent = String(fast);
     document.getElementById('count-local').textContent = String(local);
     document.getElementById('count-tools').textContent = String(tools);
-    const assignedRoles = Object.values(state.roles).filter(Boolean).length;
-    document.getElementById('count-roles').textContent = `${assignedRoles}/5`;
+    const hasDefaultModel = Boolean((state.roles.default || '').trim());
+    document.getElementById('count-roles').textContent = hasDefaultModel ? 'Set' : 'Unset';
     document.getElementById('count-mcp').textContent = String(state.mcpServers.length);
     document.getElementById('storeLabel').textContent = state.storageLabel;
     renderConfigUsage();
@@ -2103,21 +2101,15 @@ html, body {
   }
 
   function roleUpdates() {
-    const updates = {};
-    for (const role of Object.keys(Object.assign({}, state.roles, state.roleDrafts))) {
-      const before = (state.roles[role] || '').trim();
-      const after = (state.roleDrafts[role] || '').trim();
-      if (before !== after) {
-        updates[role] = after || null;
-      }
-    }
-    return updates;
+    const before = (state.roles.default || '').trim();
+    const after = (state.roleDrafts.default || '').trim();
+    return before !== after ? { default: after || null } : {};
   }
 
   async function saveRoles() {
     const updates = roleUpdates();
     if (Object.keys(updates).length === 0) {
-      showToast('No role changes to save.', 'info');
+      showToast('No default model changes to save.', 'info');
       return;
     }
     const res = await api('/api/roles', {
@@ -2127,7 +2119,7 @@ html, body {
     state.roles = res.roles || {};
     state.roleDrafts = Object.assign({}, state.roles);
     await refreshStatus();
-    showToast(`Saved role bindings to ${state.storageLabel}.`, 'success');
+    showToast(`Saved default model to ${state.storageLabel}.`, 'success');
   }
 
   function renderRolesAndModelsView(root) {
@@ -2157,7 +2149,7 @@ html, body {
     const roleLbl = document.createElement('h2');
     roleLbl.className = 'section-label';
     roleLbl.style.margin = '0';
-    roleLbl.textContent = 'Model Role Bindings (Compressed in OS Keyring)';
+    roleLbl.textContent = 'Global Default Model (Compressed in OS Keyring)';
     const btnBar = document.createElement('div');
     btnBar.style.display = 'flex';
     btnBar.style.gap = '8px';
@@ -2172,7 +2164,7 @@ html, body {
     const saveRolesBtn = document.createElement('button');
     saveRolesBtn.type = 'button';
     saveRolesBtn.className = 'button button-primary';
-    saveRolesBtn.textContent = 'Save Roles';
+    saveRolesBtn.textContent = 'Save Default';
     saveRolesBtn.addEventListener('click', () => trackSave('roles', saveRoles));
 
     btnBar.append(fetchBtn, saveRolesBtn);
@@ -2182,7 +2174,8 @@ html, body {
     const roleCard = document.createElement('div');
     roleCard.className = 'glass-card';
 
-    for (const spec of ROLE_SPECS) {
+    {
+      const spec = DEFAULT_MODEL_SPEC;
       const row = document.createElement('div');
       row.className = 'provider-row role-row';
       const currentVal = state.roleDrafts[spec.id] || '';
@@ -2215,9 +2208,7 @@ html, body {
       input.type = 'text';
       input.setAttribute('list', 'discoveredModelsList');
       input.className = 'url-input';
-      input.placeholder = spec.id === 'default'
-        ? 'Select or type <provider>/<model> (e.g. anthropic/claude-sonnet-4-6)'
-        : 'Inherits default role unless set (e.g. gemini/gemini-2.5-flash)';
+      input.placeholder = 'Select or type <provider>/<model> (e.g. anthropic/claude-sonnet-4-6)';
       input.value = currentVal;
       input.addEventListener('input', (e) => {
         state.roleDrafts[spec.id] = e.target.value;
@@ -2298,13 +2289,7 @@ html, body {
           const q = state.query.toLowerCase();
           const filtered = routeModels.filter(m => !q || m.slug.toLowerCase().includes(q));
 
-          const assignedBySlug = new Map();
-          for (const spec of ROLE_SPECS) {
-            const bound = (state.roleDrafts[spec.id] || '').trim();
-            if (!bound) continue;
-            if (!assignedBySlug.has(bound)) assignedBySlug.set(bound, []);
-            assignedBySlug.get(bound).push(spec.id);
-          }
+          const boundDefault = (state.roleDrafts[DEFAULT_MODEL_SPEC.id] || '').trim();
 
           const headRight = document.createElement('div');
           headRight.className = 'model-head-right';
@@ -2342,7 +2327,7 @@ html, body {
           const isExpanded = Boolean(state.expandedModelGroups[prov.provider_id]);
           const shown = (isExpanded || Boolean(q))
             ? filtered
-            : filtered.filter((m, idx) => idx < TOP_RECENT_MODELS || assignedBySlug.has(m.slug));
+            : filtered.filter((m, idx) => idx < TOP_RECENT_MODELS || boundDefault === m.slug);
 
           if (filtered.length === 0) {
             const none = document.createElement('div');
@@ -2355,18 +2340,18 @@ html, body {
             for (const m of shown) {
               const wrap = document.createElement('div');
               wrap.className = 'model-cell-wrap';
-              const roles = assignedBySlug.get(m.slug) || [];
+              const isAssigned = boundDefault === m.slug;
               const pickerOpen = state.openModelPicker === m.slug;
 
               const cell = document.createElement('button');
               cell.type = 'button';
               cell.className = 'model-cell'
-                + (roles.length > 0 ? ' is-assigned' : '')
+                + (isAssigned ? ' is-assigned' : '')
                 + (pickerOpen ? ' is-open' : '');
               cell.dataset.modelSlug = m.slug;
-              cell.title = roles.length > 0
-                ? `${m.slug} (assigned: ${roles.join(', ')})`
-                : `${m.slug} (click to assign role)`;
+              cell.title = isAssigned
+                ? `${m.slug} (default model)`
+                : `${m.slug} (click to set as default model)`;
               cell.setAttribute('aria-expanded', pickerOpen ? 'true' : 'false');
 
               const slugSpan = document.createElement('span');
@@ -2374,15 +2359,13 @@ html, body {
               slugSpan.textContent = m.slug;
               cell.appendChild(slugSpan);
 
-              if (roles.length > 0) {
+              if (isAssigned) {
                 const tags = document.createElement('span');
                 tags.className = 'model-role-tags';
-                for (const r of roles) {
-                  const tag = document.createElement('span');
-                  tag.className = 'model-role-tag';
-                  tag.textContent = r;
-                  tags.appendChild(tag);
-                }
+                const tag = document.createElement('span');
+                tag.className = 'model-role-tag';
+                tag.textContent = DEFAULT_MODEL_SPEC.id;
+                tags.appendChild(tag);
                 cell.appendChild(tags);
               }
 
@@ -2398,31 +2381,28 @@ html, body {
                 pop.className = 'model-popover';
                 pop.setAttribute('role', 'menu');
                 pop.addEventListener('click', (e) => e.stopPropagation());
-                for (const spec of ROLE_SPECS) {
-                  const isBoundHere = (state.roleDrafts[spec.id] || '').trim() === m.slug;
-                  const pBtn = document.createElement('button');
-                  pBtn.type = 'button';
-                  pBtn.className = 'model-popover-btn' + (isBoundHere ? ' is-active' : '');
-                  pBtn.setAttribute('role', 'menuitem');
-                  pBtn.dataset.roleAction = spec.id;
-                  const lbl = document.createElement('span');
-                  lbl.textContent = spec.id;
-                  const hint = document.createElement('span');
-                  hint.textContent = isBoundHere ? 'Remove' : 'Assign';
-                  pBtn.append(lbl, hint);
-                  pBtn.addEventListener('click', () => {
-                    if (isBoundHere) {
-                      state.roleDrafts[spec.id] = '';
-                      showToast(`Removed ${m.slug} from ${spec.id}. Click Save Roles to persist.`, 'info');
-                    } else {
-                      state.roleDrafts[spec.id] = m.slug;
-                      showToast(`Assigned ${spec.id} to ${m.slug}. Click Save Roles to persist.`, 'info');
-                    }
-                    state.openModelPicker = null;
-                    render();
-                  });
-                  pop.appendChild(pBtn);
-                }
+                const pBtn = document.createElement('button');
+                pBtn.type = 'button';
+                pBtn.className = 'model-popover-btn' + (isAssigned ? ' is-active' : '');
+                pBtn.setAttribute('role', 'menuitem');
+                pBtn.dataset.roleAction = DEFAULT_MODEL_SPEC.id;
+                const lbl = document.createElement('span');
+                lbl.textContent = DEFAULT_MODEL_SPEC.id;
+                const hint = document.createElement('span');
+                hint.textContent = isAssigned ? 'Remove' : 'Set as default';
+                pBtn.append(lbl, hint);
+                pBtn.addEventListener('click', () => {
+                  if (isAssigned) {
+                    state.roleDrafts[DEFAULT_MODEL_SPEC.id] = '';
+                    showToast(`Removed ${m.slug} as default model. Click Save Default to persist.`, 'info');
+                  } else {
+                    state.roleDrafts[DEFAULT_MODEL_SPEC.id] = m.slug;
+                    showToast(`Selected ${m.slug} as default model. Click Save Default to persist.`, 'info');
+                  }
+                  state.openModelPicker = null;
+                  render();
+                });
+                pop.appendChild(pBtn);
                 wrap.appendChild(pop);
               }
               table.appendChild(wrap);
@@ -2630,7 +2610,7 @@ html, body {
     const subMap = {
       mcp: 'Configure outbound Streamable HTTP and local stdio MCP servers stored in your keystore.',
       registry: 'Search the official MCP Registry and review drafts before adding them locally.',
-      roles: 'Assign model roles and discover models across configured providers.',
+      roles: 'Set your global default model and discover live models across configured providers.',
     };
     const heading = labelMap[filter] || btn.querySelector('span')?.textContent || btn.textContent;
     document.getElementById('sectionHeading').textContent = heading;

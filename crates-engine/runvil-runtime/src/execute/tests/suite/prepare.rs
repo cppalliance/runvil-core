@@ -21,7 +21,7 @@ use runvil_vfs::VfsRef;
 use crate::execute::context::ChainState;
 use crate::execute::tests::context::test_params;
 use crate::execute::{Effect, EffectAnswer, RunParams};
-use crate::test_support::scenario::Scenario;
+use crate::test_support::scenario::{Scenario, role};
 use crate::test_support::scripted_chat::{ScriptedChat, text};
 
 /// A prompt declaring no Packs at all.
@@ -131,34 +131,50 @@ fn refusal(scenario: Scenario) -> String {
 }
 
 #[test]
-fn a_one_model_map_gives_all_five_roles_that_model() {
+fn a_one_model_map_binds_default_and_declared_roles_with_fallback_default() {
     let model = model_named("only", 32_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
-        test_params().with_roles(role_map([(ModelRole::Default, model.clone())])),
+        test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
     );
     assert_eq!(state.refusal(), None);
     let set = state.model_set();
-    let bindings = set.bindings();
     assert_eq!(
-        aliases(bindings),
-        ["default", "strong", "small", "fast", "creative"],
-        "five bindings in role order, whether or not the prompt declares them"
+        aliases(set.bindings()),
+        ["default"],
+        "a prompt with no models block binds only default"
     );
+    assert_eq!(set.bindings()[0].id(), model.id());
+
+    let declared = parse_ok(&runvil_prompt::test_support::prompt(
+        "models: { writer: { fallback: default }, editor: { fallback: default } }",
+        &[("Only", "return 'x'")],
+    ));
+    let state = state_of(
+        &declared,
+        test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
+    );
+    assert_eq!(state.refusal(), None);
+    let bindings = state.model_set().bindings();
+    assert_eq!(aliases(bindings), ["editor", "writer", "default"]);
     for binding in bindings {
         assert_eq!(binding.id(), model.id(), "role {}", binding.alias());
     }
 }
 
 #[test]
-fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_default() {
+fn a_map_with_a_strong_entry_gives_strong_that_model_and_fallback_roles_the_default() {
     let default = model_named("default-model", 32_000, ThinkingSupport::Switchable);
     let strong = model_named("strong-model", 200_000, ThinkingSupport::Always);
+    let prompt = parse_ok(&runvil_prompt::test_support::prompt(
+        "models: { strong: { fallback: default }, fast: { fallback: default } }",
+        &[("Only", "return 'x'")],
+    ));
     let state = state_of(
-        &parse_ok(DECLARES_NOTHING),
+        &prompt,
         test_params().with_roles(role_map([
-            (ModelRole::Default, default.clone()),
-            (ModelRole::Strong, strong.clone()),
+            (ModelRole::default_role(), default.clone()),
+            (role("strong"), strong.clone()),
         ])),
     );
     assert_eq!(state.refusal(), None);
@@ -181,8 +197,11 @@ fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_def
 #[test]
 fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role() {
     let notice = refusal(
-        declaring("models: { strong: { min_context: 200000 } }", "return 'x'")
-            .current_model(current_model(32_000, ThinkingSupport::Switchable)),
+        declaring(
+            "models: { strong: { min_context: 200000, fallback: default } }",
+            "return 'x'",
+        )
+        .current_model(current_model(32_000, ThinkingSupport::Switchable)),
     );
     assert_eq!(
         notice,
@@ -198,8 +217,11 @@ fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role()
         None,
     );
     let notice = refusal(
-        declaring("models: { strong: { min_context: 200000 } }", "return 'x'")
-            .current_model(unannotated),
+        declaring(
+            "models: { strong: { min_context: 200000, fallback: default } }",
+            "return 'x'",
+        )
+        .current_model(unannotated),
     );
     assert_eq!(
         notice,
@@ -215,19 +237,19 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
     let always = model_named("always", 32_000, ThinkingSupport::Always);
     let notice = refusal(
         declaring(
-            "models: { strong: { thinking: true }, small: { thinking: false } }",
+            "models: { strong: { thinking: true, fallback: default }, small: { thinking: false, fallback: default } }",
             "return 'x'",
         )
         .current_model(never)
-        .role_model(ModelRole::Small, always),
+        .role_model(role("small"), always),
     );
     assert_eq!(
         notice,
         "the environment cannot satisfy this prompt:\n\
-         - role 'strong': requires 'thinking: true'; \
-         the thinking capability of the model filling it is Never\n\
          - role 'small': requires 'thinking: false'; \
-         the thinking capability of the model filling it is Always"
+         the thinking capability of the model filling it is Always\n\
+         - role 'strong': requires 'thinking: true'; \
+         the thinking capability of the model filling it is Never"
     );
 
     let unannotated = ModelDescriptor::new(
@@ -238,7 +260,7 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
     );
     let notice = refusal(
         declaring(
-            "models: { strong: { thinking: true }, small: { thinking: false } }",
+            "models: { strong: { thinking: true, fallback: default }, small: { thinking: false, fallback: default } }",
             "return 'x'",
         )
         .current_model(unannotated),
@@ -246,9 +268,9 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
     assert_eq!(
         notice,
         "the environment cannot satisfy this prompt:\n\
-         - role 'strong': requires 'thinking: true'; \
-         the thinking capability of the model filling it is none\n\
          - role 'small': requires 'thinking: false'; \
+         the thinking capability of the model filling it is none\n\
+         - role 'strong': requires 'thinking: true'; \
          the thinking capability of the model filling it is none"
     );
 }
@@ -256,13 +278,13 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
 #[test]
 fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
     let prompt = parse_ok(&runvil_prompt::test_support::prompt(
-        "models: { strong: {} }",
+        "models: { strong: { fallback: default } }",
         &[("Only", "return 'x'")],
     ));
     let state = state_of(
         &prompt,
         test_params().with_roles(role_map([(
-            ModelRole::Default,
+            ModelRole::default_role(),
             current_model(32_000, ThinkingSupport::Never),
         )])),
     );
@@ -270,14 +292,14 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
     let set = state.model_set();
     let strong = set.binding("strong").expect("the strong role is bound");
     assert_eq!(strong.description(), "A model for the prepare tests");
-    assert_eq!(set.bindings().len(), 5);
+    assert_eq!(set.bindings().len(), 2);
 }
 
 #[test]
 fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
     let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
-        "models: { strong: { thinking: true } }",
+        "models: { strong: { thinking: true, fallback: default }, fast: { fallback: default } }",
         "
         models.use('strong')
         local first = models.infer('one')
@@ -304,17 +326,17 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
 #[test]
 fn default_stays_unbound_when_only_strong_is_selected() {
     let strong = model_named("strong-model", 200_000, ThinkingSupport::Switchable);
+    let prompt = parse_ok(&runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[("Only", "return 'x'")],
+    ));
     let state = state_of(
-        &parse_ok(DECLARES_NOTHING),
-        test_params().with_roles(role_map([(ModelRole::Strong, strong.clone())])),
+        &prompt,
+        test_params().with_roles(role_map([(role("strong"), strong.clone())])),
     );
     assert!(state.default_binding().is_none());
     assert_eq!(
-        state
-            .model_set()
-            .binding(ModelRole::Strong.as_str())
-            .unwrap()
-            .id(),
+        state.model_set().binding("strong").unwrap().id(),
         strong.id()
     );
     assert!(state.refusal().is_none());
@@ -341,10 +363,10 @@ fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_require
 }
 
 #[test]
-fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another() {
+fn a_prompt_declaring_a_fallback_role_runs_on_default_and_can_pick_the_declared_role() {
     let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
-        "",
+        "models: { strong: { fallback: default } }",
         "
         local first = models.infer('one')
         models.use('strong')
@@ -361,7 +383,7 @@ fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another()
 fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
     let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
-        "",
+        "models: { strong: {}, fast: { fallback: default } }",
         "
         models.use('strong')
         local strong = models.infer('one')
@@ -370,7 +392,7 @@ fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
     )
     .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
     .role_model(
-        ModelRole::Strong,
+        role("strong"),
         model_named("model-b", 32_000, ThinkingSupport::Switchable),
     )
     .chat(&scripted)
@@ -384,14 +406,14 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
     let requested = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorder = Arc::clone(&requested);
     let trace = declaring(
-        "",
+        "models: { strong: {} }",
         "
         models.use('strong')
         return models.infer('ping')",
     )
     .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
     .role_model(
-        ModelRole::Strong,
+        role("strong"),
         model_named("model-b", 32_000, ThinkingSupport::Switchable),
     )
     .chat_with(move |effect| {
@@ -426,10 +448,10 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
 
 /// A scenario over `lua`, with `default` on model A and `strong` on model B.
 fn two_role_scenario(lua: &str) -> Scenario {
-    declaring("", lua)
+    declaring("models: { strong: {} }", lua)
         .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
         .role_model(
-            ModelRole::Strong,
+            role("strong"),
             model_named("model-b", 32_000, ThinkingSupport::Switchable),
         )
 }

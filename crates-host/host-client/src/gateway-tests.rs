@@ -126,7 +126,10 @@ fn models_list_response_round_trips_catalog_and_selection_and_validates() {
     let catalog = ModelCatalog::new([claude.clone(), flash.clone()]).expect("catalog");
     let selection = ModelSelection {
         selected_model: Some(claude.id().clone()),
-        role_models: BTreeMap::from([(ModelRole::Fast, flash.id().clone())]),
+        role_models: BTreeMap::from([
+            (ModelRole::new("writer").expect("role"), claude.id().clone()),
+            (ModelRole::new("judge").expect("role"), flash.id().clone()),
+        ]),
     };
 
     let wire = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
@@ -332,7 +335,7 @@ async fn gateway_broker_handles_non_streaming_streaming_models_and_redacts_token
     let catalog = ModelCatalog::new([claude.clone()]).expect("catalog");
     let selection = ModelSelection {
         selected_model: Some(claude.id().clone()),
-        role_models: BTreeMap::from([(ModelRole::Default, claude.id().clone())]),
+        role_models: BTreeMap::from([(ModelRole::default_role(), claude.id().clone())]),
     };
     let list_payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
 
@@ -1382,7 +1385,7 @@ async fn gateway_broker_preserves_100_model_catalog_with_zero_or_default_selecti
         ModelSelection::default(),
         ModelSelection {
             selected_model: Some(first_id.clone()),
-            role_models: BTreeMap::from([(ModelRole::Default, first_id.clone())]),
+            role_models: BTreeMap::from([(ModelRole::default_role(), first_id.clone())]),
         },
     ] {
         let payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());

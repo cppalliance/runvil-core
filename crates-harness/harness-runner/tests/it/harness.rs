@@ -165,8 +165,7 @@ async fn model_selection_and_role_lookup_rules_hold() {
         .expect("the run is reported");
     let text = raw_report.result.expect("the run completes");
     assert!(
-        text.starts_with("false:")
-            && text.contains("models.get label \"vendor/raw-model\" is not a model role"),
+        text.starts_with("false:") && text.contains("unknown model role `vendor/raw-model`"),
         "{text}"
     );
 }

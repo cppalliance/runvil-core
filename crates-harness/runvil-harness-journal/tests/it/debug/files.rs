@@ -313,6 +313,8 @@ description: Check the signed tool response before publishing
 runvil: 0
 uses: [acme/blobs]
 prompts: [draft.md]
+models:
+  strong: { fallback: default }
 ---
 
 ## Capture
@@ -436,7 +438,7 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
         .setup(session)
         .vfs(services.files.mount(VfsRef::default()))
         .role_models(BTreeMap::from([(
-            ModelRole::Strong,
+            ModelRole::new("strong").unwrap(),
             ModelId::new("test", OTHER_MODEL).unwrap(),
         )]));
     let report = timeout(

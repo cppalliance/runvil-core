@@ -6,9 +6,8 @@ use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 
 use agent_auth::{
     ConsoleOptions, CredentialSource, CredentialStatus, CredentialStore, Dialect, DiscoveredModel,
-    LocalServiceSummary, Provider, ProviderModels, VALID_ROLES, VerifyOutcome, catalog,
-    discover_models, find_provider, login_openrouter_pkce, parse_role, read_secret_line,
-    run_console, verify_credential,
+    LocalServiceSummary, Provider, ProviderModels, VerifyOutcome, catalog, discover_models,
+    find_provider, login_openrouter_pkce, read_secret_line, run_console, verify_credential,
 };
 use agent_host::HostError;
 use agent_service::{ServiceConfig, cursor_http_mcp_snippet, ensure_running, service_status};
@@ -19,7 +18,7 @@ use serde_json::Value;
 
 use crate::cli::{
     AuthAddEndpointArgs, AuthArgs, AuthLoginArgs, AuthRemoveArgs, AuthSetArgs, AuthStatusArgs,
-    AuthSubcommand, AuthTestArgs, AuthUiArgs, ModelsArgs, ModelsRoleArgs, ModelsSubcommand,
+    AuthSubcommand, AuthTestArgs, AuthUiArgs, ModelsArgs, ModelsDefaultArgs, ModelsSubcommand,
 };
 use crate::diagnostics::{Diagnostic, ErrorFormat, ExitKind};
 use crate::mcp_cmd::map_service_error;
@@ -75,7 +74,9 @@ pub(crate) async fn execute_models(args: ModelsArgs) -> Result<Option<String>, D
             let no_daemon = args.no_daemon || crate::cli::no_daemon_from_env();
             run_models_list(args.provider.as_deref(), args.json, no_daemon).await
         }
-        Some(ModelsSubcommand::Role(role_args)) => run_models_role(&role_args, args.json),
+        Some(ModelsSubcommand::Default(default_args)) => {
+            run_models_default(&default_args, args.json)
+        }
     }
 }
 
@@ -651,55 +652,32 @@ fn render_models_list(providers: &[ProviderModels], as_json: bool) -> String {
     out
 }
 
-fn run_models_role(args: &ModelsRoleArgs, as_json: bool) -> Result<Option<String>, Diagnostic> {
+fn run_models_default(
+    args: &ModelsDefaultArgs,
+    as_json: bool,
+) -> Result<Option<String>, Diagnostic> {
     let store = CredentialStore::open_default();
-    if let Some(ref role_raw) = args.role {
-        let parsed_role = parse_role(role_raw).map_err(map_auth_error)?;
-        let role = parsed_role.as_str();
-        if args.clear {
-            store.set_role(parsed_role, None).map_err(map_auth_error)?;
-            eprintln!("cleared: role `{role}` now inherits `default`");
-            return Ok(None);
-        }
-        if let Some(ref model_slug) = args.model {
-            store
-                .set_role(parsed_role, Some(model_slug))
-                .map_err(map_auth_error)?;
-            eprintln!("saved: role `{role}` -> `{model_slug}`");
-            return Ok(None);
-        }
-        let val = store.role(parsed_role).map_err(map_auth_error)?;
-        if as_json {
-            let payload = serde_json::json!({ "role": role, "model": val });
-            return Ok(Some(format!("{payload}\n")));
-        }
-        return Ok(Some(format!(
-            "{role}: {}\n",
-            val.as_deref().unwrap_or("(inherits default)")
-        )));
+    if args.clear {
+        store.set_default_model(None).map_err(map_auth_error)?;
+        eprintln!("cleared: default model unset");
+        return Ok(None);
     }
-
-    let roles = store.roles().map_err(map_auth_error)?;
+    if let Some(ref model_slug) = args.model {
+        store
+            .set_default_model(Some(model_slug))
+            .map_err(map_auth_error)?;
+        eprintln!("saved: default model -> `{model_slug}`");
+        return Ok(None);
+    }
+    let val = store.default_model().map_err(map_auth_error)?;
     if as_json {
-        let text = serde_json::to_string_pretty(&roles).unwrap_or_else(|_| String::from("{}"));
-        return Ok(Some(format!("{text}\n")));
+        let payload = serde_json::json!({ "default": val });
+        return Ok(Some(format!("{payload}\n")));
     }
-    let mut out = String::new();
-    let _ = writeln!(out, "{:<12} MODEL", "ROLE");
-    for role in VALID_ROLES {
-        let target = roles.get(role).map_or_else(
-            || {
-                if role == "default" {
-                    "(unset)"
-                } else {
-                    "(inherits default)"
-                }
-            },
-            String::as_str,
-        );
-        let _ = writeln!(out, "{role:<12} {target}");
-    }
-    Ok(Some(out))
+    Ok(Some(format!(
+        "default: {}\n",
+        val.as_deref().unwrap_or("(unset)")
+    )))
 }
 
 #[cfg(test)]

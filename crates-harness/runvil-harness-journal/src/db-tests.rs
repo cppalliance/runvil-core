@@ -50,7 +50,7 @@ impl Drop for TempDir {
 
 fn manifest() -> Value {
     json!({
-        "version": 2, "entry": "entry.md", "ready": false,
+        "version": 3, "entry": "entry.md", "ready": false,
         "sources": {
             "entry.md": "\u{feff}---\r\nname: main\n---\r\nbody \t \n",
             "lib/child.md": "ÃŸ\r\n\n",
@@ -288,6 +288,7 @@ fn invalid_graph_rejects_admission_and_setup_preserves_original_sources() {
     let mut initial = manifest();
     for (field, bad) in [
         ("version", json!(1)),
+        ("version", json!(2)),
         ("ready", json!("true")),
         ("entry", json!("missing.md")),
         ("sources", json!({"entry.md":1})),

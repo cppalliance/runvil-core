@@ -411,7 +411,8 @@ impl ScriptedChat {
 mod tests {
     use runvil_context::SharedItem;
     use runvil_types::{
-        ErrorFact, MessageBlock, MessageRole, ModelBinding, ModelControlSupport, ModelId, ToolCall,
+        ErrorFact, MessageBlock, MessageRole, ModelBinding, ModelControlSupport, ModelId,
+        ModelRole, ModelTarget, ToolCall,
     };
 
     use super::{MOCK_MODEL, ScriptedChat, text};
@@ -420,7 +421,7 @@ mod tests {
     fn history_only_tool_rejection_preserves_the_script() {
         let chat = ScriptedChat::new(vec![text("only")]);
         let binding = ModelBinding::new(
-            "default",
+            ModelTarget::role(ModelRole::default_role()),
             "",
             ModelId::new("test", MOCK_MODEL).expect("valid model"),
             runvil_types::ModelBindingOptions::default(),
@@ -452,7 +453,7 @@ mod tests {
     fn a_round_after_a_nonempty_script_is_spent_panics() {
         let chat = ScriptedChat::new(vec![text("only")]);
         let binding = ModelBinding::new(
-            "default",
+            ModelTarget::role(ModelRole::default_role()),
             "",
             ModelId::new("test", MOCK_MODEL).expect("valid model"),
             runvil_types::ModelBindingOptions::default(),

@@ -230,10 +230,10 @@ fn linked_prompts_share_one_pack_roster_even_for_undeclared_packs() {
 }
 
 #[test]
-fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
+fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_models() {
     let prompt = linking_prompt(
-        "uses: [web]\nmodels: { strong: { thinking: true } }\n",
-        "uses: [kit, web]\nmodels: { strong: { thinking: false } }\nmax_tool_iterations: 3\n",
+        "uses: [web]\nmodels: { strong: { thinking: true, fallback: default } }\n",
+        "uses: [kit, web]\nmodels: { fast: { thinking: false, fallback: default } }\nmax_tool_iterations: 3\n",
     );
     // The preludes come in no prompt's order, and `stray` is of a Pack
     // neither prompt declares.
@@ -243,7 +243,10 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
     let ctx = state_over(
         &prompt,
         RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
-            .with_roles(BTreeMap::from([(ModelRole::Default, test_model("m"))]))
+            .with_roles(BTreeMap::from([(
+                ModelRole::default_role(),
+                test_model("m"),
+            )]))
             .with_preludes(preludes),
     );
     let review = ctx
@@ -253,13 +256,15 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
     assert_eq!(review.prompt().file(), "review.md");
     assert_eq!(ctx.tool_set().declared(), [pack("web")]);
     assert_eq!(review.tool_set().declared(), [pack("kit"), pack("web")]);
-    let thinking = |ctx: &ChainState| {
+    let thinking = |ctx: &ChainState, name: &str| {
         let set = ctx.model_set();
-        let strong = set.binding("strong").expect("the role map fills the role");
-        strong.invocation().thinking
+        let binding = set.binding(name).expect("the role map fills the role");
+        binding.invocation().thinking
     };
-    assert_eq!(thinking(&ctx), Some(true));
-    assert_eq!(thinking(&review), Some(false));
+    assert_eq!(thinking(&ctx, "strong"), Some(true));
+    assert_eq!(thinking(&ctx, "fast"), Some(false));
+    assert_eq!(thinking(&review, "strong"), Some(true));
+    assert_eq!(thinking(&review, "fast"), Some(false));
     assert_eq!(
         ctx.default_binding()
             .expect("the role map fills the role")
@@ -423,7 +428,7 @@ fn a_filled_role_binds_with_the_catalog_info_its_render_receives() {
     let info =
         test_model_with("catalog-model", 65_536, ThinkingSupport::Switchable).with_provider("acme");
     let ctx = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
-        .with_roles(BTreeMap::from([(ModelRole::Default, info.clone())]));
+        .with_roles(BTreeMap::from([(ModelRole::default_role(), info.clone())]));
     let state = state_over(&prompt, ctx);
     let set = state.model_set();
     let binding = set.binding("default").expect("the filled role binds");

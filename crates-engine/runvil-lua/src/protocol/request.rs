@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{Error, ModelBinding, ModelBindingOptions, ModelRole, ModelWorkload};
+use runvil_types::{Error, ModelBinding, ModelBindingOptions, ModelWorkload};
 use runvil_vfs::VfsOp;
 
 use super::NonEmpty;
@@ -397,8 +397,9 @@ pub enum Request {
 /// Target of a Lua `models.get` or `models.use` request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelSelectTarget {
-    /// A named prompt role (`default`, `strong`, `small`, `fast`, or `creative`).
-    Role(ModelRole),
+    /// A role name string validated at runtime against the prompt graph's
+    /// declared model roles (plus `"default"`).
+    Name(String),
     /// An existing model handle's binding.
     Handle(Box<ModelBinding>),
 }

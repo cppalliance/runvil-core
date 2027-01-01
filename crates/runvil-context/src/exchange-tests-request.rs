@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use runvil_types::{
-    ErrorCode, ErrorFact, ModelBindingOptions, ModelControlSupport, ModelControls,
-    SamplingTemperature, ThinkingEffort, ThinkingRequest, ThinkingSupport,
+    ErrorCode, ErrorFact, ModelBindingOptions, ModelControlSupport, ModelControls, ModelRole,
+    ModelTarget, SamplingTemperature, ThinkingEffort, ThinkingRequest, ThinkingSupport,
 };
 
 fn assert_json<T: Serialize>(value: &T, expected: &Value) {
@@ -30,7 +30,7 @@ fn test_id(name: &str) -> ModelId {
 
 fn binding(alias: &str) -> ModelBinding {
     ModelBinding::new(
-        alias,
+        ModelTarget::role(ModelRole::new(alias).expect("test role is valid")),
         "a model",
         test_id(alias),
         ModelBindingOptions::new(),
@@ -343,7 +343,7 @@ fn tool_rules_apply_to_offers_and_later_tool_history() -> Result<(), Error> {
 fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Result<(), Error> {
     let info = profile();
     let handle = ModelBinding::new(
-        "strong",
+        ModelTarget::role(ModelRole::new("reviewer").expect("valid role")),
         info.description(),
         info.id().clone(),
         ModelBindingOptions::new(),

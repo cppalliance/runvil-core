@@ -1,6 +1,6 @@
 //! Token budgets, deterministic pruning and the proactive admission gate.
 
-use runvil_types::{ModelBinding, ModelBindingOptions, ModelId};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ModelRole, ModelTarget};
 use serde_json::json;
 
 use super::super::{
@@ -28,7 +28,7 @@ fn only_estimated_reserves_are_clamped() {
         (8_192, None, Some(8_192), 4_096),
     ] {
         let binding = ModelBinding::new(
-            "default",
+            ModelTarget::role(ModelRole::default_role()),
             "test",
             ModelId::new("test", "test").expect("valid id"),
             ModelBindingOptions::new().with_max_tokens(cap.map(window)),
@@ -46,7 +46,7 @@ fn only_estimated_reserves_are_clamped() {
 #[test]
 fn compaction_budget_classifies_small_and_large_window_tiers() {
     let small_binding = ModelBinding::new(
-        "small",
+        ModelTarget::role(ModelRole::new("small").expect("valid role")),
         "16k local model",
         ModelId::new("test", "qwen3-16k").expect("valid id"),
         ModelBindingOptions::new(),

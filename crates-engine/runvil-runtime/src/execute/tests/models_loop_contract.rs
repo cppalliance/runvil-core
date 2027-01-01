@@ -134,13 +134,17 @@ fn an_uncaught_loop_arity_error_fails_the_run_naming_the_authors_prompt_line() {
 #[test]
 fn each_loop_entry_returns_exactly_one_value() {
     let scripted = ScriptedChat::new(vec![text("one"), text("two")]);
-    let source = one_section(
-        "context:user('first')
+    let source = runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[(
+            "Only",
+            "context:user('first')
          local n = select('#', models.loop())
          context:user('second')
          local other = models.get('strong')
          local m = select('#', models.loop(other))
          return n .. '|' .. m",
+        )],
     );
     let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|1");

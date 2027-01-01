@@ -4,7 +4,7 @@ max_concurrency = 20
 enable = ["std", "helpbench"]
 
 [models]
-strong = "unsloth/unsloth/Llama-3.2-3B-Instruct-GGUF"
+subject = "unsloth/unsloth/Llama-3.2-3B-Instruct-GGUF"
 default = "openai-responses/gpt-6.3-astra"
 
 [files]

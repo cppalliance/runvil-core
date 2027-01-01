@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::execute::tests::preludes::prelude;
-use crate::test_support::scenario::test_model_with;
+use crate::test_support::scenario::{role, test_model_with};
 use runvil_lua::RosterEntry;
 use runvil_types::{ModelRole, PackId, ThinkingSupport};
 
@@ -167,13 +167,13 @@ fn tools_packs_marks_the_running_prompts_own_packs_as_required_and_lists_the_res
 }
 
 #[test]
-fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts_on_default() {
+fn each_declared_roles_thinking_switch_applies_and_the_executed_prompt_starts_on_default() {
     let scripted = ScriptedChat::new(vec![text("a1"), text("b1"), text("b2"), text("a2")]);
     let main = listing("t", &["child.md"])
-        .front("models: { strong: { thinking: true } }")
+        .front("models: { thinker: { thinking: true } }")
         .section(
             "Main",
-            "models.use('strong')
+            "models.use('thinker')
              local first = models.infer('a1')
              local child = execute('child.md')
              return first .. ' ' .. child .. ' ' .. models.infer('a2')",
@@ -181,15 +181,19 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
         .build();
     let child = PromptSource::new()
         .name("child")
-        .front("models: { strong: { thinking: false } }")
+        .front("models: { plain: { thinking: false } }")
         .section(
             "Only",
             "local on_default = models.infer('b1')
-             models.use('strong')
+             models.use('plain')
              return on_default .. ' ' .. models.infer('b2')",
         )
         .build();
-    let roles = BTreeMap::from([(ModelRole::Default, "base"), (ModelRole::Strong, "big")]);
+    let roles = BTreeMap::from([
+        (ModelRole::default_role(), "base"),
+        (role("thinker"), "big"),
+        (role("plain"), "big"),
+    ]);
     let mut scenario = Scenario::new(main)
         .prompt("child.md", child)
         .chat(&scripted);
@@ -215,8 +219,8 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
             round("big", Some(runvil_types::ThinkingRequest::Disabled)),
             round("big", Some(runvil_types::ThinkingRequest::Enabled)),
         ],
-        "the executed prompt starts on its own `default`, its `strong` has its own switch, \
-         and its `models.use` leaves its caller's current model alone"
+        "the executed prompt starts on its own `default`, each declared role carries its own switch, \
+         and the child's `models.use` leaves its caller's current model alone"
     );
 }
 

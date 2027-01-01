@@ -133,7 +133,7 @@ impl Application {
     fn defaults(&self) -> BTreeMap<String, String> {
         super::precedence::resolve_role_bindings(&super::precedence::RoleLayers {
             host_default_model: self.model.model.as_deref(),
-            stored_roles: Some(&self.model.stored_role_models),
+            stored_default_model: self.model.stored_default_model.as_deref(),
             ..super::precedence::RoleLayers::default()
         })
         .map(super::precedence::ResolvedRoleBindings::into_string_map)
@@ -419,7 +419,7 @@ impl SharedRuntime {
             snapshot.catalog_models = options.catalog_models;
             snapshot.model = options.model;
             if snapshot.model.is_some() || app.model.model.is_some() {
-                snapshot.stored_role_models.remove("default");
+                snapshot.stored_default_model = None;
             }
             snapshot.add_secrets(&mut redactor);
             return Ok(snapshot);
@@ -485,7 +485,11 @@ impl SharedRuntime {
             ..super::precedence::RoleLayers::default()
         })
         .ok()?;
-        resolved.selected_model.map(|binding| binding.slug)
+        resolved
+            .role_models
+            .get(runvil_types::ModelRole::DEFAULT)
+            .or(resolved.selected_model.as_ref())
+            .map(|binding| binding.slug.clone())
     }
 
     /// Resolve credentials and install trusted Plugins once, before serving jobs.
@@ -830,9 +834,13 @@ fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
             e.span().map_or(0, |s| s.start)
         ))
     })?;
-    broker::parse_role_entries(&config.models)?;
     for (role, value) in &config.models {
-        if role != &role.trim().to_lowercase() || broker::direct_parts(value).is_none() {
+        if runvil_types::ModelRole::new(role.as_str()).is_err() {
+            return Err(error(format!(
+                "invalid model role `{role}` in runvil.toml: expected 1 to 64 lowercase ASCII characters matching [a-z][a-z0-9_-]{{0,63}}"
+            )));
+        }
+        if broker::direct_parts(value).is_none() {
             return Err(error(format!("expected endpoint/model for {role}")));
         }
     }
@@ -1023,7 +1031,7 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
     let models = super::precedence::resolve_role_bindings(&super::precedence::RoleLayers {
         workspace_roles: Some(&config.models),
         host_default_model: app.model.model.as_deref(),
-        stored_roles: Some(&app.model.stored_role_models),
+        stored_default_model: app.model.stored_default_model.as_deref(),
         ..super::precedence::RoleLayers::default()
     })?
     .into_string_map();
@@ -1443,6 +1451,63 @@ mod tests {
         assert!(
             dup_err.message.contains("duplicate published tool name"),
             "{dup_err}"
+        );
+    }
+
+    #[test]
+    fn manifest_validates_custom_lowercase_model_roles_and_rejects_malformed_keys() {
+        let valid = manifest(Some(
+            &"[models]\ndefault = 'openai/gpt-5'\nwriter = 'anthropic/claude'\njudge_1 = 'unsloth/qwen'\n"
+                .to_owned(),
+        ))
+        .expect("valid custom roles");
+        assert_eq!(valid.models["writer"], "anthropic/claude");
+        assert_eq!(valid.models["judge_1"], "unsloth/qwen");
+
+        for bad in [
+            "[models]\nWriter = 'openai/gpt-5'\n",
+            "[models]\n'1bad' = 'openai/gpt-5'\n",
+            "[models]\n' bad ' = 'openai/gpt-5'\n",
+            "[models]\nwriter = 'bare-model'\n",
+        ] {
+            assert!(
+                manifest(Some(&bad.to_owned())).is_err(),
+                "expected invalid manifest `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn default_model_honors_role_default_and_workspace_default() {
+        let runtime = SharedRuntime::new();
+
+        let ws_only = ModelOptions {
+            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            ..ModelOptions::default()
+        };
+        assert_eq!(runtime.default_model(&ws_only).as_deref(), Some("ws/model"));
+
+        let req_model_beats_ws = ModelOptions {
+            model: Some(String::from("req/model")),
+            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            ..ModelOptions::default()
+        };
+        assert_eq!(
+            runtime.default_model(&req_model_beats_ws).as_deref(),
+            Some("req/model")
+        );
+
+        let req_role_default_beats_req_model = ModelOptions {
+            model: Some(String::from("req/model")),
+            role_models: BTreeMap::from([(String::from("default"), String::from("req/role-def"))]),
+            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            ..ModelOptions::default()
+        };
+        assert_eq!(
+            runtime
+                .default_model(&req_role_default_beats_req_model)
+                .as_deref(),
+            Some("req/role-def")
         );
     }
 }

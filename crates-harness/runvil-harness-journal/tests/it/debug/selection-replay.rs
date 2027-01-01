@@ -68,7 +68,10 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
     let setup = journal
         .start(launch())
         .setup(small.clone(), Arc::new(FixedTimer))
-        .role_models(BTreeMap::from([(ModelRole::Fast, id(FLASH))]));
+        .role_models(BTreeMap::from([(
+            ModelRole::new("fast").unwrap(),
+            id(FLASH),
+        )]));
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), expected);
     assert_eq!(small.calls.load(Ordering::SeqCst), origins.len());
@@ -92,8 +95,8 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
         } else {
             fork.setup(larger.clone(), Arc::new(FixedTimer))
                 .role_models(BTreeMap::from([
-                    (ModelRole::Default, id(PRO)),
-                    (ModelRole::Fast, id(PRO)),
+                    (ModelRole::default_role(), id(PRO)),
+                    (ModelRole::new("fast").unwrap(), id(PRO)),
                 ]))
         };
         let replay = program("roles.md", source, setup).run().await.unwrap();
@@ -108,7 +111,8 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
 
 #[tokio::test]
 async fn a_missing_local_choice_keeps_other_roles_visible() {
-    let source = "---\nname: roles\ndescription: Read fast\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Read fast\nrunvil: 0\n\
+        models:\n  fast: {}\n---\n\n\
         ## Draft\n\n```lua\n\
         assert(models.get('fast').model_id == 'gemini-2.5-flash')\n\
         return models.infer('draft')\n```\n";
@@ -125,8 +129,8 @@ async fn a_missing_local_choice_keeps_other_roles_visible() {
         let setup = child
             .setup(current.clone(), Arc::new(FixedTimer))
             .role_models(BTreeMap::from([
-                (ModelRole::Strong, id("unavailable")),
-                (ModelRole::Fast, id(FLASH)),
+                (ModelRole::new("strong").unwrap(), id("unavailable")),
+                (ModelRole::new("fast").unwrap(), id(FLASH)),
             ]));
         let report = program("roles.md", source, setup).run().await.unwrap();
         assert_eq!(report.result.unwrap(), PRO);
@@ -137,7 +141,8 @@ async fn a_missing_local_choice_keeps_other_roles_visible() {
 
 #[tokio::test]
 async fn a_prompt_cannot_catch_a_corrupt_recorded_decision() {
-    let source = "---\nname: roles\ndescription: Ignore both outcomes\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Ignore both outcomes\nrunvil: 0\n\
+        models:\n  fast: { fallback: default }\n---\n\n\
         ## Draft\n\n```lua\n\
         pcall(models.get, 'fast', { effort = 'high' })\n\
         pcall(models.get, 'default')\n\
@@ -205,7 +210,8 @@ async fn prompt_edit_inserting_models_available_in_replayed_prefix_replays() {
 
 #[tokio::test]
 async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_assignment() {
-    let source = "---\nname: roles\ndescription: Explicit unavailable role\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Explicit unavailable role\nrunvil: 0\n\
+        models:\n  fast: {}\n  creative: { fallback: default }\n---\n\n\
         ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
         ## Check\n\n```lua\n\
         local fast = models.get('fast')\n\
@@ -241,7 +247,10 @@ async fn explicit_unavailable_role_reads_nil_not_default_and_dispatches_to_live_
     let live_broker = SharedBroker::new(PRO, FLASH);
     let setup = child
         .setup(live_broker, Arc::new(FixedTimer))
-        .role_models(BTreeMap::from([(ModelRole::Fast, id("missing"))]));
+        .role_models(BTreeMap::from([(
+            ModelRole::new("fast").unwrap(),
+            id("missing"),
+        )]));
     let report = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(
         report.result.unwrap_err().code,
@@ -386,7 +395,8 @@ async fn step_effect_skips_models_effect_and_stops_on_next_chat() {
 
 #[tokio::test]
 async fn a_caught_effort_refusal_replays_before_default_inference() {
-    let source = "---\nname: roles\ndescription: Fall back to default\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Fall back to default\nrunvil: 0\n\
+        models:\n  fast: {}\n---\n\n\
         ## Draft\n\n```lua\n\
         local ok, err = pcall(models.use, 'fast', { effort = 'high' })\n\
         assert(not ok and err.reason == 'unsupported_setting')\n\
@@ -410,7 +420,8 @@ async fn near_limit_compaction_replays_the_summary_before_the_chat() {
 
 #[tokio::test]
 async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
-    let source = "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\n---\n\n\
+    let source = "---\nname: roles\ndescription: Parallel replies\nrunvil: 0\n\
+        models:\n  fast: {}\n---\n\n\
         ## Draft\n\n```lua\n\
         local r = tasks.fanout('../Worker', {'a', 'b'})\n\
         return r[1].text .. ':' .. r[2].text\n```\n\n\
@@ -722,7 +733,7 @@ async fn handoff_failure_is_terminal_even_with_a_saved_catalog() {
         + 1;
     let invalid = run(fork(parent.run_id, ForkPoint::Record(ready))
         .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
-        .role_model(ModelRole::Strong, id("missing")))
+        .role_model(ModelRole::new("strong").unwrap(), id("missing")))
     .run()
     .await
     .unwrap();
@@ -743,7 +754,7 @@ async fn handoff_failure_is_terminal_even_with_a_saved_catalog() {
     assert_eq!(rows[0].payload["kind"], "inbox_message");
     let fresh_invalid = run(fork(parent.run_id, ForkPoint::Record(1))
         .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
-        .role_model(ModelRole::Strong, id("missing")))
+        .role_model(ModelRole::new("strong").unwrap(), id("missing")))
     .run()
     .await
     .unwrap();
@@ -943,7 +954,7 @@ async fn invalid_startup_selection_can_be_restarted_at_record_zero() {
             .start(launch())
             .setup(broker.clone(), Arc::new(FixedTimer));
         let setup = if missing_role {
-            setup.role_model(ModelRole::Strong, id("absent-strong"))
+            setup.role_model(ModelRole::new("strong").unwrap(), id("absent-strong"))
         } else {
             setup
                 .selected_model(id("absent-default"))
@@ -1218,4 +1229,216 @@ async fn fork_right_after_render_failed_answer_preserves_original_error_on_catal
     .unwrap();
     assert_eq!(child.result.unwrap_err(), expected);
     assert_eq!(replacement.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn custom_job_roles_replay_and_swap_deployments_across_fork() {
+    let source = "---\nname: jobs\ndescription: Custom writer and judge roles\nrunvil: 0\n\
+        models:\n  writer: {}\n  judge: {}\n---\n\n\
+        ## Draft\n\n```lua\n\
+        var.draft = models.infer(models.get('writer'), 'draft')\n```\n\n\
+        ## Review\n\n```lua\n\
+        return var.draft .. ':' .. models.infer(models.get('judge'), 'review')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let alternate = ModelId::new("test", "alternate").unwrap();
+    let writer_role = ModelRole::new("writer").unwrap();
+    let judge_role = ModelRole::new("judge").unwrap();
+
+    let parent_broker = SharedBroker::new(PRO, FLASH);
+    let parent_setup = journal
+        .start(launch())
+        .setup(parent_broker.clone(), Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([
+            (writer_role.clone(), id(PRO)),
+            (judge_role.clone(), id(FLASH)),
+        ]));
+    let parent = program("roles.md", source, parent_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(parent.result.unwrap(), format!("{PRO}:{FLASH}"));
+    assert_eq!(*parent_broker.calls.lock().unwrap(), [id(PRO), id(FLASH)]);
+
+    // Full replay matches with different live assignments for `writer` and `judge`.
+    let replay_broker = SharedBroker::new(PRO, FLASH);
+    let full = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let full_setup = full
+        .setup(replay_broker.clone(), Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([
+            (writer_role.clone(), alternate.clone()),
+            (judge_role.clone(), id(PRO)),
+        ]));
+    let replayed = program("roles.md", source, full_setup).run().await.unwrap();
+    assert_eq!(replayed.result.unwrap(), format!("{PRO}:{FLASH}"));
+    assert!(replay_broker.calls.lock().unwrap().is_empty());
+
+    // Fork after Draft swaps `judge`'s live deployment to `alternate`.
+    let live_broker = SharedBroker::new(PRO, FLASH);
+    let partial = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let partial_setup = partial
+        .setup(live_broker.clone(), Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([
+            (writer_role.clone(), id(FLASH)),
+            (judge_role.clone(), alternate.clone()),
+        ]));
+    let continued = program("roles.md", source, partial_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
+    assert_eq!(*live_broker.calls.lock().unwrap(), [alternate]);
+
+    // Changing the prompt from `writer` to `judge` inside the replayed prefix diverges.
+    let edited = source.replace("models.get('writer')", "models.get('judge')");
+    let divergent = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let err = program(
+        "roles.md",
+        &edited,
+        divergent.setup_offline(Error::unavailable(), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::RecorderFailed);
+    assert!(err.message.contains("replay diverged"), "{err}");
+}
+
+#[tokio::test]
+async fn unanswered_custom_role_rebinds_through_declared_fallback_on_fork_handoff() {
+    let source = "---\nname: fallback\ndescription: Custom role fallback on handoff\nrunvil: 0\n\
+        models:\n  writer: { fallback: default }\n  judge: { fallback: writer }\n---\n\n\
+        ## Review\n\n```lua\n\
+        return models.infer(models.get('judge'), 'check')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let alternate = ModelId::new("test", "alternate").unwrap();
+    let writer_role = ModelRole::new("writer").unwrap();
+    let judge_role = ModelRole::new("judge").unwrap();
+
+    let parent_broker = SharedBroker::new(PRO, FLASH);
+    let parent_setup = journal
+        .start(launch())
+        .setup(parent_broker, Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([(judge_role.clone(), id(FLASH))]));
+    let parent = program("roles.md", source, parent_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(parent.result.unwrap(), FLASH);
+
+    // Cut right before the Chat answer so `judge`'s binding was already emitted
+    // by the Engine during replay and must be rebound by `LiveRouting::bind`.
+    let records = journal.stored_records(parent.run_id).unwrap();
+    let cut = records
+        .iter()
+        .rposition(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+
+    // 1. Live broker unbinds `judge` and binds `writer` -> `alternate` (one hop).
+    let one_hop_broker = SharedBroker::new(PRO, FLASH);
+    let one_hop_fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let one_hop_setup = one_hop_fork
+        .setup(one_hop_broker.clone(), Arc::new(FixedTimer))
+        .role_models(BTreeMap::from([(writer_role, alternate.clone())]));
+    let one_hop = program("roles.md", source, one_hop_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(one_hop.result.unwrap(), "alternate");
+    assert_eq!(*one_hop_broker.calls.lock().unwrap(), [alternate]);
+
+    // 2. Live broker unbinds both `judge` and `writer` -> two hops to `default` (`PRO`).
+    let two_hop_broker = SharedBroker::new(PRO, FLASH);
+    let two_hop_fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let two_hop_setup = two_hop_fork
+        .setup(two_hop_broker.clone(), Arc::new(FixedTimer))
+        .role_models(BTreeMap::new());
+    let two_hop = program("roles.md", source, two_hop_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(two_hop.result.unwrap(), PRO);
+    assert_eq!(*two_hop_broker.calls.lock().unwrap(), [id(PRO)]);
+}
+
+#[tokio::test]
+async fn legacy_v2_manifest_and_unversioned_or_v1_models_attachment_are_rejected() {
+    let source = "---\nname: legacy\ndescription: Reject legacy archive metadata\nrunvil: 0\n---\n\n\
+        ## Only\n\n```lua\nreturn models.infer('hello')\n```\n";
+    let capture = Capture::new();
+    let journal = capture.journal();
+    let setup = journal
+        .start(launch())
+        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), PRO);
+
+    // 1. Downgrade the archive manifest version from 3 to 2.
+    let mut v2_manifest = capture.recording();
+    for batch in &mut v2_manifest.batches {
+        if let Some(state) = batch.changes.state.as_mut() {
+            edit_json(state, |meta| {
+                meta["fields"]["version"] = json!(2);
+            });
+        }
+    }
+    assert!(matches!(
+        v2_manifest
+            .restore()
+            .fork(parent.run_id, ForkPoint::PauseOrEnd, None),
+        Err(runvil_harness_journal::JournalError::Corrupt(msg))
+            if msg.contains("invalid version 3 archive manifest")
+    ));
+
+    // 2. Downgrade the `"models"` attachment to unversioned (pre-v2) and v1.
+    for replacement in [None, Some(json!(1))] {
+        let mut recording = capture.recording();
+        let file = recording
+            .batches
+            .iter_mut()
+            .flat_map(|b| &mut b.attachments)
+            .find(|f| f.group == "models")
+            .unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
+        match replacement {
+            None => {
+                raw.as_object_mut().unwrap().remove("version");
+            }
+            Some(v) => {
+                raw["version"] = v;
+            }
+        }
+        file.bytes = serde_json::to_vec(&raw).unwrap();
+        assert!(matches!(
+            recording
+                .restore()
+                .fork(parent.run_id, ForkPoint::PauseOrEnd, None),
+            Err(runvil_harness_journal::JournalError::Corrupt(_))
+        ));
+    }
 }

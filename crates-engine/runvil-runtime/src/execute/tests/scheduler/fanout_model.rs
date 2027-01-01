@@ -8,7 +8,7 @@ use super::*;
 
 #[test]
 fn a_three_argument_fanout_runs_every_arm_on_the_given_model() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "local r = tasks.fanout(models.get('fast'), 'Arm', {'a', 'b', 'c'})\n\
@@ -22,7 +22,7 @@ fn a_three_argument_fanout_runs_every_arm_on_the_given_model() {
 
 #[test]
 fn the_parents_model_after_a_three_argument_fanout_is_what_it_was_before() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\
@@ -37,7 +37,7 @@ fn the_parents_model_after_a_three_argument_fanout_is_what_it_was_before() {
 
 #[test]
 fn a_c_boundary_yield_error_in_model_first_fanout_restores_parents_model() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\
@@ -62,7 +62,7 @@ fn a_c_boundary_yield_error_in_model_first_fanout_restores_parents_model() {
 #[test]
 fn a_c_boundary_yield_error_in_models_loop_clears_loop_running() {
     let scripted = ScriptedChat::new(vec![text("recovered")]);
-    let md = sections(&[(
+    let md = model_sections(&[(
         "## Main",
         "context:user('hi')\n\
          local ok = pcall(function()\n\
@@ -86,7 +86,7 @@ fn a_spawn_failure_part_way_still_restores_the_parents_model() {
     // The chain at depth 8 asks a model-first fanout, whose spawn the depth
     // cap refuses. The shim restores the chain's model before it re-raises,
     // so the label read after the caught failure is the label read before it.
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Alpha",
             "var.n = (var.n or 0) + 1\n\
@@ -114,7 +114,7 @@ fn a_failing_arm_still_leaves_the_parents_model_as_it_was_before_the_call() {
     // The arm raises, so the fanout re-raises the failure at its join. The
     // model is already back by then, so the label read after the caught
     // failure is the label read before the call.
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\
@@ -130,7 +130,7 @@ fn a_failing_arm_still_leaves_the_parents_model_as_it_was_before_the_call() {
 
 #[test]
 fn a_first_argument_that_is_not_a_model_handle_is_refused() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "local out = {}\n\
@@ -160,7 +160,7 @@ fn a_first_argument_that_is_not_a_model_handle_is_refused() {
 
 #[test]
 fn an_argument_count_other_than_two_or_three_is_refused() {
-    let md = sections(&[(
+    let md = model_sections(&[(
         "## Main",
         "local ok0, err0 = pcall(tasks.fanout)\n\
          local ok1, err1 = pcall(tasks.fanout, 'Arm')\n\
@@ -180,7 +180,7 @@ fn an_argument_count_other_than_two_or_three_is_refused() {
 
 #[test]
 fn an_arms_own_switch_stays_inside_that_arm() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "local r = tasks.fanout(models.get('fast'), 'Arm', {'a', 'b'})\n\
@@ -197,7 +197,7 @@ fn an_arms_own_switch_stays_inside_that_arm() {
 
 #[test]
 fn models_use_default_inside_an_arm_selects_the_default_role() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "local r = tasks.fanout(models.get('fast'), 'Arm', {'a', 'b'})\n\
@@ -214,7 +214,7 @@ fn models_use_default_inside_an_arm_selects_the_default_role() {
 
 #[test]
 fn a_two_argument_fanout_gives_every_arm_the_parents_current_model() {
-    let md = sections(&[
+    let md = model_sections(&[
         (
             "## Main",
             "models.use('strong')\n\

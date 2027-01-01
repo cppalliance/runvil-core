@@ -3,8 +3,9 @@ name: review_portable
 description: Prefer xhigh for a review and accept high when the model lacks that level.
 runvil: 0
 models:
-  strong:
+  reviewer:
     min_context: 16384
+    fallback: default
 ---
 
 ## Review
@@ -12,7 +13,7 @@ models:
 Give one practical way to verify the following claim. Answer in one sentence.
 
 ```lua
-local base = models.get("strong", { max_tokens = 4096 })
+local base = models.get("reviewer", { max_tokens = 4096 })
 local ok, review = pcall(models.get, base, { effort = "xhigh" })
 if not ok then
     local err = review

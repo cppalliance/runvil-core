@@ -4,6 +4,9 @@ name: optimize
 description: Compare one help edit against the same 100 lookup tasks.
 uses: [std, helpbench]
 max_tool_iterations: 8
+models:
+  default: {}
+  subject: {}
 ---
 
 ## Compare
@@ -63,7 +66,7 @@ local report = {directory = directory, concurrency = tasks.concurrency(), regres
 local function measure(label, generation)
   assert(tools.call("helpbench/prepare", {generation = generation}) == "ok")
   for _, entry in ipairs(batch) do entry.generation = generation end
-  local results = tasks.fanout(models.get("strong"), "Trial", batch)
+  local results = tasks.fanout(models.get("subject"), "Trial", batch)
   assert(tools.call("helpbench/release", {generation = generation}) == "ok")
   assert(#results == #rows, "Incomplete fanout: " .. label)
   local score = {correct = 0, bytes = 0, queries = 0, failed = 0, exhausted = 0}

@@ -1120,11 +1120,11 @@ fn assert_job_routes(requests: &[String]) {
     // Match by prompt, not by the order in which concurrent jobs reached the mock.
     let mut expected = BTreeMap::new();
     for (job, default, fast) in [
-        ("w0", "m1", "flash"),
-        ("w1", "pro", "flash"),
+        ("w0", "m1", "m1"),
+        ("w1", "pro", "pro"),
         ("w2", "role", "quick"),
         ("w3", "pro", "small"),
-        ("w4", "pro", "flash"),
+        ("w4", "pro", "pro"),
     ] {
         expected.insert(format!("hi {job}"), ("custom", Some(ORIGINAL_KEY), default));
         expected.insert(format!("fast {job}"), ("custom", Some(ORIGINAL_KEY), fast));
@@ -1353,17 +1353,8 @@ async fn five_concurrent_runs_share_pacer_and_brave_rps_queue_with_fast_control_
     };
     configure(ORIGINAL_KEY);
     store
-        .set_role(
-            agent_auth::parse_role("default").expect("default role"),
-            Some("mock-ep/pro"),
-        )
+        .set_default_model(Some("mock-ep/pro"))
         .expect("default");
-    store
-        .set_role(
-            agent_auth::parse_role("fast").expect("fast role"),
-            Some("mock-ep/flash"),
-        )
-        .expect("fast");
     store.set("openai", STORED_OPENAI_KEY).expect("stored key");
     store.set("brave", "BSA-shared-brave-key").expect("brave");
     store
@@ -1373,7 +1364,8 @@ async fn five_concurrent_runs_share_pacer_and_brave_rps_queue_with_fast_control_
     let prompt = temp.path().join("concurrent.md");
     std::fs::write(
         &prompt,
-        "---\nname: conc\ndescription: Concurrent\nrunvil: 0\nuses: [web]\n---\n\n\
+        "---\nname: conc\ndescription: Concurrent\nrunvil: 0\nuses: [web]\n\
+         models:\n  fast:\n    fallback: default\n---\n\n\
          ## Go\n\n```lua\n\
          local reply = models.infer(models.get('default'), 'hi ' .. tostring(args.text))\n\
          local raw = tools.call('web/search', { query = 'runvil ' .. tostring(args.text), count = 1 })\n\
@@ -1469,7 +1461,8 @@ async fn five_concurrent_runs_share_pacer_and_brave_rps_queue_with_fast_control_
     // override before admission. The next default job sees the rotated key.
     std::fs::write(
         &prompt,
-        "---\nname: probe\ndescription: Probe\nrunvil: 0\n---\n\n\
+        "---\nname: probe\ndescription: Probe\nrunvil: 0\n\
+         models:\n  fast:\n    fallback: default\n---\n\n\
          ## Go\n\n```lua\n\
          local role = args.text == 'environment' and 'fast' or 'default'\n\
          return models.infer(models.get(role), args.text)\n\
@@ -2333,6 +2326,93 @@ async fn openapi_endpoint_serves_live_schema_enforces_dns_rebinding_and_matches_
         .await
         .expect("POST openapi");
     assert_eq!(post_not_found.status(), reqwest::StatusCode::NOT_FOUND);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn workspace_info_reports_custom_roles_and_runvil_run_rejects_unknown_request_roles() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path();
+    std::fs::write(
+        root.join("runvil.toml"),
+        "[models]\nwriter = 'unsloth/writer-m'\njudge = 'unsloth/judge-m'\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        root.join("review.md"),
+        "---\nrunvil: 0\nname: review\ndescription: Custom roles\n\
+         models:\n  writer: {}\n  judge: {}\n---\n\n\
+         ## Run\n\n```lua\nreturn 'ok'\n```\n",
+    )
+    .expect("prompt");
+
+    let creds_dir = temp.path().join("creds");
+    let store = agent_auth::CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .set_default_model(Some("unsloth/stored-default"))
+        .expect("default model");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+
+    // 1. WorkspaceInfo.models includes custom workspace jobs (`writer`, `judge`) plus effective `default`.
+    let opened = call_tool(
+        &client,
+        &handle,
+        &sid,
+        1,
+        "runvil_open",
+        json!({ "directory": root }),
+    )
+    .await;
+    let ws = &opened["result"]["structuredContent"];
+    let ws_id = ws["workspace_id"].as_str().expect("workspace_id");
+    let fetched = call_tool(
+        &client,
+        &handle,
+        &sid,
+        2,
+        "runvil_get_workspace",
+        json!({ "workspace_id": ws_id }),
+    )
+    .await;
+    let ws_models = &fetched["result"]["structuredContent"]["models"];
+    assert_eq!(ws_models["default"], "unsloth/stored-default", "{fetched}");
+    assert_eq!(ws_models["writer"], "unsloth/writer-m", "{fetched}");
+    assert_eq!(ws_models["judge"], "unsloth/judge-m", "{fetched}");
+
+    // 2. MCP `runvil_run` rejects an undeclared request role name (`reviewer`).
+    let rejected = call_tool(
+        &client,
+        &handle,
+        &sid,
+        3,
+        "runvil_run",
+        json!({
+            "workspace_id": ws_id,
+            "prompt": "review.md",
+            "roles": { "reviewer": "unsloth/other" },
+            "wait_seconds": 10
+        }),
+    )
+    .await;
+    let body = &rejected["result"]["structuredContent"];
+    assert_eq!(body["status"], "failed", "{rejected}");
+    let err_text = body["error_text"].as_str().unwrap_or("");
+    assert!(err_text.contains("reviewer"), "{rejected}");
+    assert!(err_text.contains("writer"), "{rejected}");
+    assert!(err_text.contains("judge"), "{rejected}");
 
     handle.shutdown().await;
 }

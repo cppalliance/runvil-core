@@ -1077,6 +1077,13 @@ fn prepare_journal_state(
     )
     .map_err(|error| enrich_parse_error(error, discovery, &[], &[]))?;
 
+    precedence::scope_roles_for_prompt(
+        &request.model.role_models,
+        &request.model.workspace_roles,
+        pre_parsed.model_requirements(),
+    )
+    .map_err(|error| enrich_parse_error(error, discovery, &[], &[]))?;
+
     let path_guard = if replay_guard.is_some() {
         replay_guard
     } else {
@@ -1233,6 +1240,18 @@ fn run_resources_override(
     routing.resources(offline).map(Some)
 }
 
+fn scope_env_roles(env: &mut ExecEnv, parsed: &Prompt) -> Result<(), HostError> {
+    let scoped = precedence::scope_roles_for_prompt(
+        &env.request.model.role_models,
+        &env.request.model.workspace_roles,
+        parsed.model_requirements(),
+    )
+    .map_err(|error| enrich_parse_error(error, &env.assets.discovery, &[], &[]))?;
+    env.request.model.role_models = scoped.request_roles;
+    env.request.model.workspace_roles = scoped.workspace_roles;
+    Ok(())
+}
+
 async fn build_run_setup(
     host: &Host,
     env: &mut ExecEnv,
@@ -1242,6 +1261,7 @@ async fn build_run_setup(
 ) -> Result<(RunSetup, Option<Arc<TraceRecorder>>), HostError> {
     let vfs = live::vfs(env)
         .map_err(|error| enrich_parse_error(error, &env.assets.discovery, &[], &[]))?;
+    scope_env_roles(env, parsed)?;
     let routing = live::Routing::new(env).await.map_err(|error| {
         if error.code == ErrorCode::Canceled {
             return HostError::Interrupted { signal: "CANCEL" };
@@ -2342,7 +2362,7 @@ mod tests {
         let prompt = temp.path().join("local.md");
         fs::write(
             &prompt,
-            "---\nname: local\ndescription: Test\nrunvil: 0\n---\n\n## Answer\n\n```lua\nreturn 'ok'\n```\n",
+            "---\nname: local\ndescription: Test\nrunvil: 0\nmodels:\n  fast: {}\n---\n\n## Answer\n\n```lua\nreturn 'ok'\n```\n",
         )
         .unwrap();
         let path = temp.path().join("local.db");
@@ -2365,9 +2385,7 @@ mod tests {
         req.model
             .role_models
             .insert("fast".into(), "google/fast".into());
-        req.model
-            .stored_role_models
-            .insert("default".into(), "google/test".into());
+        req.model.stored_default_model = Some("google/test".into());
         let RunOutcome::Completed {
             run_id: Some(id), ..
         } = execute(req.clone()).await.unwrap()
@@ -2453,7 +2471,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_ambiguous_runpod_deployments_even_for_stored_roles() {
+    fn refuses_ambiguous_runpod_deployments_even_for_optional_daemon_roles() {
         let options = ModelOptions {
             endpoints: runvil_host::keys::KeyStore::in_memory()
                 .resolver()
@@ -2462,18 +2480,25 @@ mod tests {
                 .resolve()
                 .unwrap()
                 .endpoints,
-            stored_role_models: BTreeMap::from([("fast".into(), "runpod/b/model".into())]),
             ..Default::default()
         };
+        let daemon_selection = runvil_types::ModelSelection {
+            selected_model: None,
+            role_models: BTreeMap::from([(
+                runvil_types::ModelRole::new("fast").unwrap(),
+                runvil_types::ModelId::new("runpod", "b/model").unwrap(),
+            )]),
+        };
         assert!(
-            broker::resolve_broker(
+            broker::resolve_gateway_broker(
                 &options,
                 Some("runpod/a/model"),
                 None,
                 &mut Redactor::default(),
                 &BrokerPool::default(),
-                None,
-                None,
+                GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
+                &runvil_types::ModelCatalog::default(),
+                &daemon_selection,
             )
             .is_err()
         );
@@ -2944,10 +2969,7 @@ mod tests {
             .resolve()
             .unwrap()
             .endpoints;
-        request
-            .model
-            .stored_role_models
-            .insert("default".into(), "unsloth/test".into());
+        request.model.stored_default_model = Some("unsloth/test".into());
         let runtime = SharedRuntime::new();
         let cancel = RunCancel::new();
         cancel.cancel();
@@ -2957,6 +2979,74 @@ mod tests {
             result.unwrap_err().kind(),
             HostError::Interrupted { signal: "CANCEL" }
         ));
+    }
+
+    #[tokio::test]
+    async fn unknown_request_role_fails_before_creating_journal_run() {
+        let dir = TempDir::new().unwrap();
+        let prompt = dir.path().join("writer.md");
+        fs::write(
+            &prompt,
+            "---\nname: writer\ndescription: Declared writer role\nrunvil: 0\nmodels:\n  writer: {}\n---\n\n## Run\n\n```lua\nreturn 'ok'\n```\n",
+        )
+        .unwrap();
+        let journal_path = dir.path().join("runs.db");
+        let mut request = test_request(prompt);
+        request.plugins.no_default = true;
+        request.journal.journal = Some(journal_path.clone());
+        request
+            .model
+            .role_models
+            .insert("judge".into(), "unsloth/model".into());
+
+        let failure = execute(request).await.unwrap_err();
+        let err = failure.error().expect("host error");
+        assert_eq!(err.facts[&ErrorFact::Reason], "provider_config");
+        assert!(err.message.contains("judge"), "{err}");
+        assert!(err.message.contains("writer"), "{err}");
+        assert!(
+            !journal_path.exists(),
+            "journal must not be created when an unknown request role fails preflight"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_run_ignores_unrelated_manifest_model_roles_outside_prompt_graph() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("runvil.toml"),
+            "[models]\ndefault = 'unsloth/default'\nwriter = 'unsloth/writer'\nunrelated_job = 'unconfigured-ep/broken'\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("main.md"),
+            "---\nrunvil: 0\nname: main\ndescription: Uses writer only\nmodels:\n  writer: {}\n---\n\n## Run\n\n```lua\nreturn 'ok'\n```\n",
+        )
+        .unwrap();
+        let mut options = ModelOptions::default();
+        options
+            .resolve_credentials(&runvil_host::keys::KeyStore::in_memory(), true)
+            .unwrap();
+        let runtime = SharedRuntime::new()
+            .start(
+                PluginOptions {
+                    no_default: true,
+                    ..Default::default()
+                },
+                options,
+                Startup::Live,
+            )
+            .await
+            .unwrap();
+        let ws = runtime.open_workspace(root).await.unwrap();
+        assert_eq!(ws.info().models["unrelated_job"], "unconfigured-ep/broken");
+        assert_eq!(ws.info().models["writer"], "unsloth/writer");
+
+        let outcome = runtime.execute(ws.prompt("main.md")).await.unwrap();
+        assert!(
+            matches!(outcome, RunOutcome::Completed { output: Some(text), .. } if text == "ok")
+        );
     }
 
     #[test]

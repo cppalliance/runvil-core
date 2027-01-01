@@ -4,18 +4,15 @@ use std::num::NonZeroU32;
 
 use runvil_types::{
     ContextWindowLayout, ModelBinding, ModelBindingOptions, ModelBindings, ModelControls,
-    ModelDescriptor, ModelId, SamplingTemperature, ThinkingSupport,
+    ModelDescriptor, ModelId, ModelRole, ModelTarget, SamplingTemperature, ThinkingSupport,
 };
 
 use crate::test_vm::{BuiltVm, TestVm};
 
-/// The role-name list every label rejection ends with.
-const ROLE_LIST: &str = "expected default, strong, small, fast or creative";
-
 /// A bound role for the shared set, under `label`, on the model `model`.
 fn bound_role(label: &str, model: &str) -> ModelBinding {
     ModelBinding::new(
-        label,
+        ModelTarget::role(ModelRole::new(label).expect("test role is valid")),
         "A general model for tests",
         ModelId::new("test", model).expect("a static model id is valid"),
         ModelBindingOptions::new(),
@@ -182,11 +179,15 @@ fn models_use_and_current_track_roles_and_handles() {
 #[test]
 fn models_use_get_and_current_reject_unknown_roles_missing_bindings_and_bad_targets() {
     let vm = models_vm();
-    let use_bad_role = format!("models.use label \"reviewer\" is not a model role: {ROLE_LIST}");
-    let get_bad_role = format!("models.get label \"reviewer\" is not a model role: {ROLE_LIST}");
     vm.assert_raises(&[
-        ("models.use('reviewer')", &use_bad_role),
-        ("models.get('reviewer')", &get_bad_role),
+        (
+            "models.use('reviewer')",
+            "the caller supplied no model for the reviewer role",
+        ),
+        (
+            "models.get('reviewer')",
+            "the caller supplied no model for the reviewer role",
+        ),
         (
             "models.use('fast')",
             "the caller supplied no model for the fast role",
@@ -207,7 +208,6 @@ fn models_use_get_and_current_reject_unknown_roles_missing_bindings_and_bad_targ
     );
 
     let empty = TestVm::new().shims().build();
-    let ghost_role = format!("models.get label \"ghost\" is not a model role: {ROLE_LIST}");
     empty.assert_raises(&[
         (
             "models.use('default')",
@@ -218,7 +218,10 @@ fn models_use_get_and_current_reject_unknown_roles_missing_bindings_and_bad_targ
             "the caller supplied no model for the default role",
         ),
         ("models.current()", "the caller supplied no model"),
-        ("models.get('ghost')", &ghost_role),
+        (
+            "models.get('ghost')",
+            "the caller supplied no model for the ghost role",
+        ),
     ]);
 }
 
@@ -522,7 +525,7 @@ fn reasoning_vm() -> BuiltVm {
     models.push(bound_role("strong", "review").with_catalog_info(info.clone()));
     models.push(
         ModelBinding::new(
-            "small",
+            ModelTarget::role(ModelRole::new("small").expect("valid role")),
             "",
             info.id().clone(),
             ModelBindingOptions::new().with_thinking(Some(false)),

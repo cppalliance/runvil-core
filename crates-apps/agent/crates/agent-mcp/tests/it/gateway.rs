@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_auth::{CredentialStore, Dialect, parse_role};
+use agent_auth::{CredentialStore, Dialect};
 use agent_mcp::{ServeOptions, start_server};
 use runvil_context::{InferenceBroker as _, InferenceRequest};
 use runvil_host::client::{
@@ -17,7 +17,7 @@ use runvil_host::client::{
     SearchRequest, SearchResults,
 };
 use runvil_host::daemon::ROUTE_SHUTDOWN;
-use runvil_types::{ErrorFact, ModelId, ModelRole, SecretString, StreamDelta, StreamEvent};
+use runvil_types::{ErrorFact, ModelId, SecretString, StreamDelta, StreamEvent};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -175,11 +175,8 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
         )
         .expect("initial endpoint");
     store
-        .set_role(
-            parse_role("default").expect("default"),
-            Some("mock-ep/alpha"),
-        )
-        .expect("default role");
+        .set_default_model(Some("mock-ep/alpha"))
+        .expect("default model");
 
     let handle = start_server(ServeOptions {
         port: 0,
@@ -247,7 +244,7 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
     assert_eq!(*deltas.lock().expect("deltas"), vec!["Hello ", "Gateway!"]);
 
     // Live credential reload WITHOUT restarting runvil serve:
-    // rotate mock-ep key to KEY_B, add mock-ep2 with KEY_C, bind role `fast`.
+    // rotate mock-ep key to KEY_B, add mock-ep2 with KEY_C, update default model.
     store
         .upsert_custom_endpoint(
             "mock-ep",
@@ -267,8 +264,8 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
         )
         .expect("add second endpoint");
     store
-        .set_role(parse_role("fast").expect("fast"), Some("mock-ep2/beta"))
-        .expect("fast role");
+        .set_default_model(Some("mock-ep2/beta"))
+        .expect("updated default model");
 
     // 1. Live filtered discovery picks up new endpoint immediately.
     let ep2_models = broker
@@ -278,7 +275,7 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
     assert_eq!(ep2_models.data.len(), 1);
     assert_eq!(ep2_models.data[0].id, "mock-ep2/beta");
 
-    // 2. discover=false returns updated roles and local descriptors with zero new /models calls.
+    // 2. discover=false returns updated default selection and local descriptors with zero new /models calls.
     let models_count_before = seen_models.lock().expect("models").len();
     let offline_list = broker
         .fetch_models(None, Some(false))
@@ -290,7 +287,8 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
     );
     let (_, selection) = offline_list.into_parts().expect("valid list");
     let beta_id = ModelId::new("mock-ep2", "beta").expect("beta id");
-    assert_eq!(selection.role_models.get(&ModelRole::Fast), Some(&beta_id));
+    assert_eq!(selection.selected_model.as_ref(), Some(&beta_id));
+    assert_eq!(selection.role_models.get("default"), Some(&beta_id));
 
     // 3. Subsequent inference uses rotated KEY_B on mock-ep and KEY_C on mock-ep2.
     let rotated = broker
@@ -536,7 +534,7 @@ async fn concurrent_mcp_and_gateway_infer_share_port_and_broker_pool_pacer() {
         )
         .expect("endpoint");
     store
-        .set_role(parse_role("default").expect("default"), Some("mock-ep/pro"))
+        .set_default_model(Some("mock-ep/pro"))
         .expect("default");
 
     let prompt_file = temp.path().join("shared.md");
@@ -1210,11 +1208,8 @@ async fn gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_
 
     // 2c. Only `default` bound on daemon-only custom endpoint + 100 catalog models: succeeds.
     store
-        .set_role(
-            parse_role("default").expect("default"),
-            Some("mock-hundred/model-005"),
-        )
-        .expect("set default role");
+        .set_default_model(Some("mock-hundred/model-005"))
+        .expect("set default model");
     let mut default_req = agent_host::RunRequest::file(&implicit_prompt);
     default_req.plugins.no_default = true;
     default_req.model.catalog_models = catalog_slugs;
@@ -1226,6 +1221,133 @@ async fn gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_
         panic!("expected gateway completion with default");
     };
     assert_eq!(output.as_deref(), Some("gw:model-005"));
+
+    handle.shutdown().await;
+    llm_mock.stop();
+}
+
+#[tokio::test]
+async fn declared_custom_jobs_writer_and_judge_route_over_gateway_v1_models() {
+    let models_json = serde_json::json!({
+        "object": "list",
+        "data": [
+            { "id": "writer-m", "object": "model" },
+            { "id": "judge-m", "object": "model" }
+        ]
+    })
+    .to_string();
+
+    let llm_mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let first_line = raw.lines().next().unwrap_or("");
+        if first_line.contains("/models") {
+            let _ = stream.write_all(&http_ok("application/json", &models_json));
+            return;
+        }
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        let parsed: Value = serde_json::from_slice(body.as_bytes()).unwrap_or(Value::Null);
+        let model = parsed["model"].as_str().unwrap_or("unknown");
+        let reply_text = format!("served:{model}");
+        if parsed["stream"].as_bool() == Some(true) {
+            let sse = openai_sse_body(&[&reply_text], 4, 2);
+            let _ = stream.write_all(&http_ok("text/event-stream", &sse));
+        } else {
+            let reply = json!({
+                "id": "chatcmpl-jobs",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": reply_text},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let _ = stream.write_all(&http_ok("application/json", &reply));
+        }
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+    let store = CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-jobs",
+            "Mock Jobs",
+            &format!("http://{}/v1", llm_mock.addr),
+            Dialect::OpenAi,
+            Some("sk-custom-jobs"),
+        )
+        .expect("custom endpoint");
+    store
+        .set_default_model(Some("mock-jobs/writer-m"))
+        .expect("default model");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    // 1. GET /v1/models advertises both models and the stored default binding.
+    let client = loopback_client();
+    let models_resp: Value = client
+        .get(format!("{}/v1/models", handle.base_url()))
+        .bearer_auth(handle.daemon_token())
+        .send()
+        .await
+        .expect("GET /v1/models")
+        .json()
+        .await
+        .expect("models json");
+    assert_eq!(
+        models_resp["selection"]["role_models"]["default"],
+        json!({"server": "mock-jobs", "name": "writer-m"})
+    );
+
+    // 2. Run a prompt declaring custom `writer` and `judge` roles over the gateway.
+    let prompt_file = temp.path().join("review.md");
+    std::fs::write(
+        &prompt_file,
+        "---\nname: review\ndescription: Writer and judge\nrunvil: 0\n\
+         models:\n  writer: {}\n  judge: {}\n---\n\n\
+         ## Run\n\n```lua\n\
+         local draft = models.infer(models.get('writer'), 'draft')\n\
+         local verdict = models.infer(models.get('judge'), 'grade')\n\
+         return draft .. '|' .. verdict\n```\n",
+    )
+    .expect("write prompt");
+
+    let base_url = handle.base_url();
+    let token = SecretString::new(handle.daemon_token()).expect("token");
+    let runtime = agent_host::SharedRuntime::new()
+        .with_run_credentials(true, None)
+        .with_gateway_connector(move || {
+            let base_url = base_url.clone();
+            let token = token.clone();
+            Box::pin(async move { Ok(GatewayConfig::from_url(&base_url)?.with_token(token)) })
+        });
+
+    let mut req = agent_host::RunRequest::file(&prompt_file);
+    req.plugins.no_default = true;
+    req.model
+        .role_models
+        .insert("writer".into(), "mock-jobs/writer-m".into());
+    req.model
+        .role_models
+        .insert("judge".into(), "mock-jobs/judge-m".into());
+    let agent_host::RunOutcome::Completed { output, .. } =
+        runtime.execute(req).await.expect("gateway run")
+    else {
+        panic!("expected gateway completion");
+    };
+    assert_eq!(output.as_deref(), Some("served:writer-m|served:judge-m"));
 
     handle.shutdown().await;
     llm_mock.stop();
