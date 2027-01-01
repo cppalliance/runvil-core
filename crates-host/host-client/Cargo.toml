@@ -37,6 +37,7 @@ schema = ["dep:schemars", "runvil-types/schema", "runvil-context/schema"]
 [dev-dependencies]
 # Loopback servers for provider and web search requests.
 axum.workspace = true
+flate2.workspace = true
 host-keys.workspace = true
 # The raw-socket mocks read the request and write paced or truncated
 # responses by hand, and the transport tests pause tokio's clock.

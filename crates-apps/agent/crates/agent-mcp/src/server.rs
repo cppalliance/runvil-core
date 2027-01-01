@@ -41,6 +41,7 @@ use self::sessions::Sessions;
 use crate::catalog::{CatalogHandler, CatalogMount, CatalogSettings, validate_catalog_mounts};
 use crate::error::McpError;
 use crate::jobs::JobRegistry;
+use crate::model_sheet;
 use crate::protocol::Handler;
 use crate::schema::{
     CatalogSchema, HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS,
@@ -76,6 +77,15 @@ pub struct ServeOptions {
     pub publish_daemon_file: bool,
     /// Optional prompt catalogs mounted at `/mcp/<slug>`.
     pub catalogs: Vec<CatalogMount>,
+    /// Enable background 24-hour refresh of `cloud-provider-models.json.gz`.
+    /// Defaults to `false` for embedded/test launches; `runvil serve` enables
+    /// this unless `--no-sheet-refresh` or `RUNVIL_NO_SHEET_REFRESH` is set.
+    pub refresh_model_sheet: bool,
+    /// Optional cache directory for `cloud-provider-models.json.gz` (defaults
+    /// to `~/.runvil/cache` when refresh is enabled).
+    pub model_sheet_cache_dir: Option<PathBuf>,
+    /// Optional sheet download URL override (mainly for loopback tests).
+    pub model_sheet_url: Option<String>,
 }
 
 impl Default for ServeOptions {
@@ -90,6 +100,9 @@ impl Default for ServeOptions {
             credentials_dir: None,
             publish_daemon_file: true,
             catalogs: Vec::new(),
+            refresh_model_sheet: false,
+            model_sheet_cache_dir: None,
+            model_sheet_url: None,
         }
     }
 }
@@ -228,7 +241,6 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
     let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
     let addr = listener.local_addr()?;
     let port = addr.port();
-
     let daemon_token = random_hex(24);
     let build_id = current_build_id();
 
@@ -302,12 +314,19 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
     };
 
     let idle_secs = options.idle_timeout_secs;
+    let refresh_task = model_sheet::start_for_server(
+        options.refresh_model_sheet,
+        options.model_sheet_cache_dir.as_deref(),
+        options.model_sheet_url,
+        &shutdown_tx,
+    );
     let join = tokio::spawn(run_accept_loop(
         listener,
         state,
         shutdown_rx,
         idle_secs,
         daemon_dir,
+        refresh_task,
     ));
 
     Ok(ServerHandle {
@@ -343,6 +362,7 @@ async fn run_accept_loop(
     mut shutdown_rx: watch::Receiver<bool>,
     idle_timeout_secs: Option<u64>,
     daemon_dir: Option<PathBuf>,
+    refresh_task: Option<tokio::task::JoinHandle<()>>,
 ) {
     let graceful = GracefulShutdown::new();
     let mut idle_tick = tokio::time::interval(IDLE_CHECK_INTERVAL);
@@ -387,6 +407,10 @@ async fn run_accept_loop(
     state.mcp.config.cancellation_token.cancel();
     for catalog in &state.catalogs {
         catalog.service.config.cancellation_token.cancel();
+    }
+    if let Some(task) = refresh_task {
+        task.abort();
+        let _ = task.await;
     }
     let _ = tokio::time::timeout(GRACEFUL_DRAIN_DEADLINE, graceful.shutdown()).await;
 

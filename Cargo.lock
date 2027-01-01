@@ -823,6 +823,7 @@ version = "0.3.0"
 dependencies = [
  "axum",
  "bytes",
+ "flate2",
  "host-keys",
  "host-providers",
  "host-resources",
@@ -916,6 +917,7 @@ dependencies = [
 name = "host-providers"
 version = "0.3.0"
 dependencies = [
+ "flate2",
  "percent-encoding",
  "runvil-context",
  "runvil-types",

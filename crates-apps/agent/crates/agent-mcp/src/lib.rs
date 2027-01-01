@@ -18,6 +18,7 @@ mod catalog;
 mod client;
 mod error;
 mod jobs;
+mod model_sheet;
 mod protocol;
 mod resources;
 mod schema;

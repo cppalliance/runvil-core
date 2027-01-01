@@ -5,7 +5,7 @@ use crate::{
 use runvil_context::{InferenceRequest, SharedItem};
 use runvil_types::{
     ErrorCode, ErrorFact, InferenceOptions, InferenceStopReason, ModelDescriptor, ModelId,
-    StreamEvent, ThinkingRequest, ToolOffer, ToolReply,
+    StreamEvent, ThinkingRequest, ThinkingSupport, ToolOffer, ToolReply,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -236,7 +236,26 @@ fn controls_distinguish_off_default_and_explicit_effort() {
         send("gpt-5.4", off.clone()).unwrap()["reasoning"]["effort"],
         "none"
     );
-    assert!(send("gpt-5", off.clone()).is_err());
+    let always_id = ModelId::new(ep.id(), "always-on-fixture").unwrap();
+    let always_info = ModelDescriptor::new(always_id.clone(), "", None, ThinkingSupport::Always);
+    let always_tools = vec![ToolOffer {
+        name: "read".into(),
+        description: "read".into(),
+        input_schema: json!({"type":"object","properties":{"n":{"type":"integer"}}}),
+    }];
+    assert!(
+        ep.encode_request(
+            &always_info,
+            InferenceRequest::new(
+                always_id,
+                vec![SharedItem::user("hi")],
+                always_tools,
+                off.clone()
+            )
+            .unwrap()
+        )
+        .is_err()
+    );
     assert!(
         send("gpt-4.1-mini", off)
             .unwrap()

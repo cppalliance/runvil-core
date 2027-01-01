@@ -84,6 +84,11 @@ pub(crate) struct ServeArgs {
     )]
     pub(crate) no_keyring: bool,
     #[arg(
+        long = "no-sheet-refresh",
+        help = "Disable background refresh of cloud-provider-models.json.gz (also RUNVIL_NO_SHEET_REFRESH=1)"
+    )]
+    pub(crate) no_sheet_refresh: bool,
+    #[arg(
         long = "catalog",
         value_name = "SLUG=DIR",
         value_parser = parse_catalog_mount_spec,
@@ -961,14 +966,21 @@ enum CliValueError {
 }
 
 pub(crate) const NO_DAEMON_ENV: &str = "RUNVIL_NO_DAEMON";
+pub(crate) const NO_SHEET_REFRESH_ENV: &str = "RUNVIL_NO_SHEET_REFRESH";
 
 /// Returns `true` when `RUNVIL_NO_DAEMON` requests in-process direct execution.
 #[must_use]
 pub(crate) fn no_daemon_from_env() -> bool {
-    parse_no_daemon_env(std::env::var(NO_DAEMON_ENV).ok().as_deref())
+    parse_bool_env(std::env::var(NO_DAEMON_ENV).ok().as_deref())
 }
 
-fn parse_no_daemon_env(raw: Option<&str>) -> bool {
+/// Returns `true` when `RUNVIL_NO_SHEET_REFRESH` disables background model sheet updates.
+#[must_use]
+pub(crate) fn no_sheet_refresh_from_env() -> bool {
+    parse_bool_env(std::env::var(NO_SHEET_REFRESH_ENV).ok().as_deref())
+}
+
+fn parse_bool_env(raw: Option<&str>) -> bool {
     let Some(val) = raw else {
         return false;
     };
@@ -2617,11 +2629,23 @@ mod tests {
                 search_rps: Some(2.5),
                 max_concurrency: NonZeroUsize::new(20),
                 no_keyring: true,
+                no_sheet_refresh: false,
                 catalogs: Vec::new(),
                 catalog_tokens: Vec::new(),
                 error_format: ErrorFormat::Text,
             }))
         );
+
+        let serve_offline = parse(["serve", "--no-sheet-refresh"]).unwrap();
+        assert!(matches!(
+            serve_offline,
+            ParseOutcome::Serve(args) if args.no_sheet_refresh
+        ));
+        assert!(parse_bool_env(Some("1")));
+        assert!(parse_bool_env(Some("true")));
+        assert!(parse_bool_env(Some("YES")));
+        assert!(!parse_bool_env(Some("0")));
+        assert!(!parse_bool_env(None));
 
         let mcp = parse([
             "mcp",
@@ -3022,7 +3046,7 @@ mod tests {
 
         for enabled in ["1", " 1 ", "true", "TRUE", "True", "yes", "YES", "Yes"] {
             assert!(
-                parse_no_daemon_env(Some(enabled)),
+                parse_bool_env(Some(enabled)),
                 "expected enabled for {enabled:?}"
             );
         }
@@ -3035,7 +3059,7 @@ mod tests {
             Some("no"),
         ] {
             assert!(
-                !parse_no_daemon_env(disabled),
+                !parse_bool_env(disabled),
                 "expected disabled for {disabled:?}"
             );
         }

@@ -89,6 +89,7 @@ pub mod client {
     pub use host_client::BrokerPool;
     pub use host_client::Client;
     pub use host_client::DEFAULT_BRAVE_BASE_URL;
+    pub use host_client::DEFAULT_MODEL_SHEET_URL;
     pub use host_client::GatewayBroker;
     pub use host_client::GatewayConfig;
     pub use host_client::GatewayErrorResponse;
@@ -98,6 +99,7 @@ pub mod client {
     pub use host_client::InferWireRequest;
     pub use host_client::Model;
     pub use host_client::ModelChoice;
+    pub use host_client::ModelSheetFetch;
     pub use host_client::ModelsListEntry;
     pub use host_client::ModelsListResponse;
     pub use host_client::ROUTE_INFER;
@@ -117,6 +119,7 @@ pub mod client {
     pub use host_client::clean_web_url;
     pub use host_client::decode_sse_event;
     pub use host_client::encode_sse_event;
+    pub use host_client::fetch_model_sheet;
     pub use host_providers::ALL_PROVIDERS;
     pub use host_providers::BaseUrl;
     pub use host_providers::Dialect;
@@ -129,6 +132,7 @@ pub mod client {
 pub mod providers {
     //! Wire-level request encoders, reply decoders, and Server-Sent Event framing.
 
+    pub use host_providers::ModelSheet;
     pub use host_providers::NativeStream;
     pub use host_providers::SseSplitter;
     pub use host_providers::apply_profile;
@@ -137,6 +141,7 @@ pub mod providers {
     pub use host_providers::encode_request;
     pub use host_providers::ends_sse_event;
     pub use host_providers::gemini_address;
+    pub use host_providers::install_model_sheet;
     pub use host_providers::sse_data;
     pub use host_providers::sse_lines;
     pub use host_providers::sse_lines_inclusive;

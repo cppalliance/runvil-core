@@ -40,6 +40,7 @@ auto runvil_host::client::InferWireEvent: Freeze, RefUnwindSafe, Send, Sync, Unp
 auto runvil_host::client::InferWireRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::Model: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::ModelChoice: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::ModelSheetFetch: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ModelsListEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ModelsListResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ProviderSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -103,6 +104,7 @@ auto runvil_host::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, 
 auto runvil_host::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::plugins::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::plugins::RunHandle: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::providers::ModelSheet: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::providers::NativeStream: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::providers::SseSplitter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -156,6 +158,7 @@ derives runvil_host::client::InferWireEvent: Clone, Debug, Deserialize, PartialE
 derives runvil_host::client::InferWireRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::Model: Clone, Debug
 derives runvil_host::client::ModelChoice: Clone, Debug
+derives runvil_host::client::ModelSheetFetch: Clone, Debug
 derives runvil_host::client::ModelsListEntry: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::ModelsListResponse: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::ProviderSpec: Clone, Debug, Eq, PartialEq
@@ -219,6 +222,7 @@ derives runvil_host::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil_host::plugin::ToolContext: Debug
 derives runvil_host::plugins::Attachment: Debug
 derives runvil_host::plugins::RunHandle: Debug
+derives runvil_host::providers::ModelSheet: Clone, Debug
 derives runvil_host::providers::NativeStream: Debug
 derives runvil_host::providers::SseSplitter: Debug, Default
 derives runvil_host::vfs::Access: Debug
@@ -306,6 +310,7 @@ pub async fn runvil_host::client::GatewayBroker::fetch_models(&self, provider: c
 pub async fn runvil_host::client::GatewayBroker::refresh_catalog(&self) -> core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search_filtered(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest, keep: impl core::ops::function::FnMut(&runvil_host::client::SearchResult) -> bool) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
+pub async fn runvil_host::client::fetch_model_sheet(url: &str, etag: core::option::Option<&str>, timeout: core::time::Duration) -> core::result::Result<runvil_host::client::ModelSheetFetch, runvil_types::Error>
 pub async fn runvil_host::daemon::DaemonLock::acquire(dir: &std::path::Path) -> core::result::Result<Self, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::DaemonLock::acquire_with(dir: &std::path::Path, stale_age: core::time::Duration, retry_interval: core::time::Duration, timeout: core::time::Duration) -> core::result::Result<Self, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::ensure_running(config: &runvil_host::daemon::DaemonConfig) -> core::result::Result<runvil_host::daemon::DaemonInfo, runvil_host::daemon::DaemonError>
@@ -332,6 +337,7 @@ pub const fn runvil_host::mcp_registry::RegistryError::is_retryable(&self) -> bo
 pub const fn runvil_host::vfs::Access::id(&self) -> runvil_host::vfs::ExecId
 pub const fn runvil_host::vfs::Op::is_read_only(self) -> bool
 pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
+pub const runvil_host::client::DEFAULT_MODEL_SHEET_URL: &str
 pub const runvil_host::client::ROUTE_INFER: &str
 pub const runvil_host::client::ROUTE_MODELS: &str
 pub const runvil_host::client::ROUTE_SEARCH: &str
@@ -345,6 +351,7 @@ pub enum runvil_host::client::Dialect
 pub enum runvil_host::client::InferInput<'a>
 pub enum runvil_host::client::InferWireEvent
 pub enum runvil_host::client::ModelChoice
+pub enum runvil_host::client::ModelSheetFetch
 pub enum runvil_host::client::SafeSearch
 pub enum runvil_host::client::SearchFailure
 pub enum runvil_host::client::SearchFreshness
@@ -656,6 +663,12 @@ pub fn runvil_host::plugins::load_plugin_file(path: &std::path::Path) -> core::r
 pub fn runvil_host::plugins::load_plugin_file_with(path: &std::path::Path, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
 pub fn runvil_host::plugins::load_plugin_with(entry: runvil_plugin_sys::PluginEntry, resources: &runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
 pub fn runvil_host::provide_web_search(resources: &mut runvil_host::HostResources, current: impl core::ops::function::Fn() -> core::option::Option<runvil_host::client::WebSearchResource> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::providers::ModelSheet::apply_to(&self, provider: &str, dialect: runvil_host::client::Dialect, info: &mut runvil_types::ModelDescriptor)
+pub fn runvil_host::providers::ModelSheet::embedded() -> &'static runvil_host::providers::ModelSheet
+pub fn runvil_host::providers::ModelSheet::generated_at(&self) -> &str
+pub fn runvil_host::providers::ModelSheet::is_newer_than(&self, other: &runvil_host::providers::ModelSheet) -> bool
+pub fn runvil_host::providers::ModelSheet::parse(json: &str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::providers::ModelSheet::parse_gzip(bytes: &[u8]) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_host::providers::NativeStream::finish(self) -> core::result::Result<runvil_context::InferenceResponse, runvil_types::Error>
 pub fn runvil_host::providers::NativeStream::finished(&self) -> bool
 pub fn runvil_host::providers::NativeStream::for_endpoint(endpoint: &runvil_host::client::Endpoint, model: &str) -> core::result::Result<Self, runvil_types::Error>
@@ -672,6 +685,7 @@ pub fn runvil_host::providers::encode_for_provider(provider: &str, dialect: runv
 pub fn runvil_host::providers::encode_request(dialect: runvil_host::client::Dialect, request: &runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
 pub fn runvil_host::providers::ends_sse_event(bytes: &[u8]) -> bool
 pub fn runvil_host::providers::gemini_address(base_url: &str, upstream: &str, stream: bool) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_host::providers::install_model_sheet(sheet: runvil_host::providers::ModelSheet) -> bool
 pub fn runvil_host::providers::sse_data(event: &[u8]) -> core::option::Option<alloc::string::String>
 pub fn runvil_host::providers::sse_lines(text: &str) -> alloc::vec::Vec<&str>
 pub fn runvil_host::providers::sse_lines_inclusive(text: &str) -> alloc::vec::Vec<(&str, &str)>
@@ -784,6 +798,11 @@ pub runvil_host::client::ModelChoice::Model(..)
 pub runvil_host::client::ModelChoice::Model::0: runvil_host::client::Model
 pub runvil_host::client::ModelChoice::Selector(..)
 pub runvil_host::client::ModelChoice::Selector::0: alloc::string::String
+pub runvil_host::client::ModelSheetFetch::NotModified
+pub runvil_host::client::ModelSheetFetch::Updated { .. }
+pub runvil_host::client::ModelSheetFetch::Updated::etag: core::option::Option<alloc::string::String>
+pub runvil_host::client::ModelSheetFetch::Updated::raw_gzip: alloc::vec::Vec<u8>
+pub runvil_host::client::ModelSheetFetch::Updated::sheet: runvil_host::providers::ModelSheet
 pub runvil_host::client::ModelsListEntry::id: alloc::string::String
 pub runvil_host::client::ModelsListEntry::object: alloc::string::String
 pub runvil_host::client::ModelsListEntry::owned_by: core::option::Option<alloc::string::String>
@@ -1279,6 +1298,7 @@ pub struct runvil_host::plugin::ReplayCall<'a> { .. }
 pub struct runvil_host::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil_host::plugins::Attachment { /* private fields */ }
 pub struct runvil_host::plugins::RunHandle { /* private fields */ }
+pub struct runvil_host::providers::ModelSheet { /* private fields */ }
 pub struct runvil_host::providers::NativeStream { /* private fields */ }
 pub struct runvil_host::providers::SseSplitter { /* private fields */ }
 pub struct runvil_host::vfs::Access { /* private fields */ }

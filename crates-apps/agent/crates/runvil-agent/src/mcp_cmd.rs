@@ -23,7 +23,7 @@ use runvil_types::{ErrorCode, SecretString};
 
 use crate::cli::{
     FinishUpgradeArgs, McpArgs, PrepareUpgradeArgs, SchemaArgs, ServeArgs, ServiceAction,
-    ServiceArgs, no_daemon_from_env,
+    ServiceArgs, no_daemon_from_env, no_sheet_refresh_from_env,
 };
 use crate::diagnostics::{Diagnostic, ExitKind};
 
@@ -232,6 +232,9 @@ pub(crate) async fn execute_serve(args: ServeArgs) -> Result<(), Diagnostic> {
         credentials_dir: None,
         publish_daemon_file: true,
         catalogs,
+        refresh_model_sheet: !(args.no_sheet_refresh || no_sheet_refresh_from_env()),
+        model_sheet_cache_dir: std::env::home_dir().map(|home| home.join(".runvil").join("cache")),
+        model_sheet_url: None,
     };
     serve(options).await.map_err(|err| map_mcp_error(&err))
 }

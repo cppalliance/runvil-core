@@ -225,18 +225,6 @@ fn chat_controls_match_the_native_request_without_extra_switches() {
         ),
         (
             "moonshot",
-            "kimi-k2.6",
-            on(),
-            json!({"thinking":{"type":"enabled"}}),
-        ),
-        (
-            "moonshot",
-            "kimi-k2.6",
-            off(),
-            json!({"thinking":{"type":"disabled"}}),
-        ),
-        (
-            "moonshot",
             "kimi-k3",
             high(),
             json!({"reasoning_effort":"high"}),
@@ -291,12 +279,6 @@ fn chat_controls_match_the_native_request_without_extra_switches() {
             off(),
             json!({"reasoning_effort":"none"}),
         ),
-        (
-            "mistral",
-            "mistral-large-4-0",
-            high(),
-            json!({"reasoning_effort":"high"}),
-        ),
     ] {
         let req = prompt(model, options.with_max_tokens(tokens(4096)));
         let info = profile(provider, OpenAi, &req);
@@ -311,6 +293,51 @@ fn chat_controls_match_the_native_request_without_extra_switches() {
         } else {
             "max_tokens"
         }] = json!(4096);
+        want.as_object_mut()
+            .unwrap()
+            .extend(expected.as_object().unwrap().clone());
+        assert_eq!(body, want, "{provider}/{model}");
+    }
+    // Verify wire encoders for models no longer listed in the live sheet using explicit descriptors.
+    for (provider, model, options, mode, levels, expected) in [
+        (
+            "moonshot",
+            "kimi-k2.6",
+            on(),
+            ThinkingSupport::Switchable,
+            vec![],
+            json!({"thinking":{"type":"enabled"}}),
+        ),
+        (
+            "moonshot",
+            "kimi-k2.6",
+            off(),
+            ThinkingSupport::Switchable,
+            vec![],
+            json!({"thinking":{"type":"disabled"}}),
+        ),
+        (
+            "mistral",
+            "mistral-large-4-0",
+            high(),
+            ThinkingSupport::Always,
+            vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            json!({"reasoning_effort":"high"}),
+        ),
+    ] {
+        let req = prompt(model, options.with_max_tokens(tokens(4096)));
+        let mut info =
+            ModelDescriptor::new(req.model().clone(), "", None, mode).with_effort_levels(levels);
+        if provider == "moonshot" {
+            info.controls.default_thinking = Some(true);
+        }
+        let req = req.resolve_for(&info).unwrap();
+        let body = encode_for_provider(provider, OpenAi, &req).unwrap();
+        let mut want = json!({
+            "model": model, "stream": true, "stream_options": {"include_usage":true},
+            "messages":[{"role":"user","content":"go"}],
+            "max_tokens": 4096
+        });
         want.as_object_mut()
             .unwrap()
             .extend(expected.as_object().unwrap().clone());
@@ -411,7 +438,7 @@ fn anthropic_adaptive_and_manual_settings_preserve_effort_and_signed_history() {
         .with_thinking_budget(tokens(4096))
         .with_effort("high")
         .with_max_tokens(tokens(4097));
-    let req = prompt("claude-opus-4-5", manual);
+    let req = prompt("claude-opus-4-5-20251101", manual);
     let info = profile("anthropic", Anthropic, &req);
     let body =
         encode_for_provider("anthropic", Anthropic, &req.resolve_for(&info).unwrap()).unwrap();

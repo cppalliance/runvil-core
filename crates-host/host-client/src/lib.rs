@@ -80,6 +80,7 @@ mod pacer;
 mod pool;
 mod retry;
 mod search;
+mod sheet;
 mod transport;
 mod wire;
 
@@ -100,3 +101,4 @@ pub use crate::search::{
     SearchRequest, SearchResult, SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient,
     WebSearchResource, canonicalize_web_url, clean_web_url, provide_web_search,
 };
+pub use crate::sheet::{DEFAULT_MODEL_SHEET_URL, ModelSheetFetch, fetch_model_sheet};

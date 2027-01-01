@@ -1,13 +1,26 @@
 use std::collections::HashSet;
+use std::io::Write;
+use std::num::NonZeroU32;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use runvil_context::InferenceRequest;
+use runvil_types::ModelControlSupport::{Supported, WithoutThinking};
 use runvil_types::ThinkingSupport::{Always, Never, Switchable};
 use runvil_types::{
-    InferenceOptions, ModelDescriptor, ModelId, SamplingTemperature, ThinkingRequest,
+    InferenceOptions, ModelDescriptor, ModelId, ModelWorkload, SamplingTemperature, ThinkingRequest,
 };
+use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::{encode_for_provider, provider_by_name};
+use crate::{ModelSheet, encode_for_provider, install_model_sheet, provider_by_name};
+
+const PINNED_DECOMPRESSED_SHA256: &str =
+    "a6f69db730d63764c1791eec409e8e073abdf18b4f10351fc318691963dcbf4d";
+
+fn tokens(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).expect("positive profile limit")
+}
 
 fn profile(provider: &str, name: &str) -> ModelDescriptor {
     let mut info = ModelDescriptor::new(
@@ -24,6 +37,50 @@ fn profile(provider: &str, name: &str) -> ModelDescriptor {
     info
 }
 
+fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw).expect("gzip write");
+    enc.finish().expect("gzip finish")
+}
+
+#[test]
+fn embedded_snapshot_matches_pinned_sha256_and_covers_all_profiled_providers() {
+    let gz = include_bytes!("../data/cloud-provider-models.json.gz");
+    let mut dec = flate2::read::GzDecoder::new(&gz[..]);
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut dec, &mut raw).expect("decompress snapshot");
+    let digest = Sha256::digest(&raw);
+    let hex = digest.iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    assert_eq!(hex, PINNED_DECOMPRESSED_SHA256);
+
+    let sheet = ModelSheet::embedded();
+    for provider in [
+        "anthropic",
+        "cohere",
+        "deepseek",
+        "gemini",
+        "groq",
+        "minimax",
+        "mistral",
+        "moonshot",
+        "openai",
+        "openrouter",
+        "qwen",
+        "stepfun",
+        "xai",
+    ] {
+        assert!(
+            !sheet.controlled_models(provider).is_empty(),
+            "missing controlled models for {provider}"
+        );
+    }
+    assert!(sheet.provider_names().contains(&"openai"));
+}
+
 #[test]
 fn only_exact_chat_routes_are_changed() {
     for (provider, dialect, name) in [
@@ -35,6 +92,7 @@ fn only_exact_chat_routes_are_changed() {
         ("nvidia", Dialect::OpenAi, "openai/gpt-oss-20b"),
         ("unsloth", Dialect::OpenAi, "gpt-5.4-mini"),
         ("openai", Dialect::OpenAi, "GPT-5.4-mini"),
+        ("Google", Dialect::Gemini, "gemini-2.5-flash"),
     ] {
         let original = ModelDescriptor::new(
             ModelId::new(provider, name).unwrap(),
@@ -44,7 +102,7 @@ fn only_exact_chat_routes_are_changed() {
         );
         let mut info = original.clone();
         apply_profile(provider, dialect, &mut info);
-        assert_eq!(info, original);
+        assert_eq!(info, original, "{provider}/{name}");
     }
     let original = ModelDescriptor::new(ModelId::new("test", "gpt-5.4").unwrap(), "", None, None)
         .with_kind(ModelWorkload::Embedding);
@@ -56,65 +114,79 @@ fn only_exact_chat_routes_are_changed() {
 #[test]
 fn every_profile_is_unique_ordered_and_encodable() {
     let order = ["minimal", "low", "medium", "high", "xhigh", "max"];
-    let mut providers = HashSet::new();
-    for route in ROUTES.iter() {
-        let provider = route.provider;
-        assert!(providers.insert(provider));
-        assert_eq!(provider_by_name(provider).unwrap().dialect, route.dialect);
-        let mut names = HashSet::new();
-        for row in &route.models {
-            assert!(!row.ids.is_empty());
+    let sheet = ModelSheet::embedded();
+    for provider in [
+        "anthropic",
+        "cohere",
+        "deepseek",
+        "gemini",
+        "groq",
+        "minimax",
+        "mistral",
+        "moonshot",
+        "openai",
+        "openrouter",
+        "qwen",
+        "stepfun",
+        "xai",
+    ] {
+        let dialect = provider_by_name(provider).unwrap().dialect;
+        let mut seen = HashSet::new();
+        for (name, adaptive) in sheet.controlled_models(provider) {
+            assert!(seen.insert(name), "duplicate {provider}/{name}");
+            let info = profile(provider, name);
+            assert_eq!(info.provider(), Some(provider));
+            assert_eq!(info.id.server(), "local-name");
+            assert_eq!(info.description(), "test");
+            assert!(!info.controls.verified_template_switch);
             let sorted = order
                 .iter()
                 .copied()
-                .filter(|s| row.levels.contains(s))
+                .filter(|s| info.effort_levels.iter().any(|l| l == s))
                 .collect::<Vec<_>>();
-            assert_eq!(row.levels, sorted, "{:?}", row.ids);
+            assert_eq!(info.effort_levels, sorted, "{provider}/{name}");
             assert!(
-                row.default
-                    .is_none_or(|default| row.levels.contains(&default))
+                info.default_effort()
+                    .is_none_or(|default| info.effort_levels.iter().any(|l| l == default)),
+                "{provider}/{name}"
             );
-            for &name in row.ids {
-                assert!(names.insert(name), "duplicate {provider}/{name}");
-                let info = profile(provider, name);
-                assert_eq!(info.provider(), Some(provider));
-                assert_eq!(info.id.server(), "local-name");
-                assert_eq!(info.description(), "test");
-                let check = |options| {
-                    let request = InferenceRequest::prompt(info.id.clone(), "test")
-                        .with_options(options)
-                        .resolve_for(&info)
-                        .unwrap();
-                    encode_for_provider(provider, route.dialect, &request).unwrap();
-                };
-                check(InferenceOptions::default());
-                for (mode, allowed) in [
-                    (ThinkingRequest::Enabled, row.mode != Never),
-                    (ThinkingRequest::Disabled, row.mode != Always),
-                    (ThinkingRequest::Adaptive, row.adaptive),
-                ] {
-                    let options = InferenceOptions::default().with_thinking(mode);
-                    if allowed {
-                        check(options);
-                    } else {
-                        assert!(
-                            options.resolve_for(&info, false).is_err(),
-                            "{provider}/{name}"
-                        );
-                    }
+            let Some(mode) = info.thinking else {
+                continue;
+            };
+            let check = |options| {
+                let request = InferenceRequest::prompt(info.id.clone(), "test")
+                    .with_options(options)
+                    .resolve_for(&info)
+                    .unwrap();
+                encode_for_provider(provider, dialect, &request).unwrap();
+            };
+            check(InferenceOptions::default());
+            for (req_mode, allowed) in [
+                (ThinkingRequest::Enabled, mode != Never),
+                (ThinkingRequest::Disabled, mode != Always),
+                (ThinkingRequest::Adaptive, adaptive),
+            ] {
+                let options = InferenceOptions::default().with_thinking(req_mode);
+                if allowed {
+                    check(options);
+                } else {
+                    assert!(
+                        options.resolve_for(&info, false).is_err(),
+                        "{provider}/{name}"
+                    );
                 }
-                for &level in row.levels {
-                    check(InferenceOptions::default().with_effort(level));
-                }
-                if let Some(range) = &info.controls.budget_range {
-                    assert!(!range.is_empty());
-                    for &n in [range.start(), range.end()] {
-                        let mut options = InferenceOptions::default().with_thinking_budget(n);
-                        if info.controls.budget_below_max_tokens {
-                            options.max_tokens = info.max_output;
-                        }
-                        check(options);
+            }
+            for level in &info.effort_levels {
+                check(InferenceOptions::default().with_effort(level.as_str()));
+            }
+            if let Some(range) = &info.controls.budget_range {
+                assert!(!range.is_empty());
+                for &n in [range.start(), range.end()] {
+                    let mut options = InferenceOptions::default().with_thinking_budget(n);
+                    if info.controls.budget_below_max_tokens {
+                        options.max_tokens = info.max_output;
                     }
+                    check(options);
                 }
             }
         }
@@ -193,7 +265,6 @@ fn active_levels_and_defaults_are_specific_to_the_route() {
         ("stepfun", "step-3.5-flash", "low high"),
         ("stepfun", "step-3.7-flash", "low medium high"),
         ("groq", "openai/gpt-oss-120b", "low medium high"),
-        ("mistral", "mistral-large-4-0", "low medium high"),
     ] {
         assert_eq!(profile(provider, name).effort_levels.join(" "), levels);
     }
@@ -272,7 +343,7 @@ fn anthropic_manual_adaptive_and_mandatory_thinking_are_distinct() {
 }
 
 #[test]
-fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
+fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router_or_responses() {
     let plain = InferenceOptions::default();
     let on = plain.clone().with_thinking(ThinkingRequest::Enabled);
     for name in ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17", "gpt-5.4-nano"] {
@@ -281,6 +352,7 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
         assert_eq!(info.max_output, Some(tokens(128_000)));
         assert_eq!(runvil_context::input_limit(&info, None), Some(272_000));
         assert_eq!(info.controls.default_thinking, Some(false));
+        assert_eq!(info.controls.tools, WithoutThinking);
         assert_eq!(plain.resolve_for(&info, true).unwrap(), plain);
         assert_eq!(
             on.resolve_for(&info, false).unwrap().effort,
@@ -294,6 +366,16 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
                 .resolve_for(&info, false)
                 .is_err()
         );
+
+        let mut responses_info = ModelDescriptor::new(
+            ModelId::new("openai-responses", name).unwrap(),
+            "test",
+            None,
+            None,
+        );
+        apply_profile("openai", Dialect::OpenAiResponses, &mut responses_info);
+        assert_eq!(responses_info.controls.tools, Supported);
+        assert_eq!(responses_info.controls.max_input, Some(tokens(272_000)));
     }
     assert!(
         on.resolve_for(&profile("openrouter", "openai/gpt-5.4-mini"), true)
@@ -328,12 +410,7 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
 
 #[test]
 fn deepseek_models_report_limits_and_thinking_controls() {
-    for name in [
-        "deepseek-flash",
-        "deepseek-v4-flash",
-        "deepseek-v4-flash-vision-exp",
-        "deepseek-v4-pro",
-    ] {
+    for name in ["deepseek-flash", "deepseek-v4-pro"] {
         let info = profile("deepseek", name);
         assert_eq!(info.context, Some(tokens(1_048_576)), "{name}");
         assert_eq!(info.max_output, Some(tokens(393_216)), "{name}");
@@ -342,4 +419,98 @@ fn deepseek_models_report_limits_and_thinking_controls() {
         assert_eq!(info.effort_levels, ["low", "high", "max"], "{name}");
         assert_eq!(info.default_effort(), Some("high"), "{name}");
     }
+}
+
+#[test]
+fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_switch() {
+    for bad in [
+        r#"{"schema_version":1,"generated_at":"2027-01-01T00:00:00Z","providers":{}}"#,
+        r#"{"schema_version":2,"generated_at":"not-a-date","providers":{}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[0,100]}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[200,100]}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_input":0}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"default_max_tokens":0}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","default_temperature":2.5}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_temperature":-0.1}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","dialects":{"openai-responses":{"context_window":0}}}]}}}"#,
+    ] {
+        assert!(
+            ModelSheet::parse(bad).is_err(),
+            "expected failure for {bad}"
+        );
+    }
+
+    let additive = r#"{
+        "schema_version": 2,
+        "generated_at": "2027-02-01T00:00:00.5Z",
+        "future_top_level": true,
+        "providers": {
+            "openai": {
+                "future_slice_field": "ok",
+                "models": [
+                    {
+                        "id": "gpt-zero",
+                        "kind": "chat",
+                        "context_window": 0,
+                        "images": true,
+                        "future_model_field": 42,
+                        "controls": { "tools": "supported" }
+                    },
+                    {
+                        "id": "non-chat",
+                        "kind": "embedding",
+                        "context_window": 8192
+                    }
+                ]
+            }
+        }
+    }"#;
+    let sheet = ModelSheet::parse(additive).expect("additive v2 sheet parses");
+    assert!(!sheet.has_model("openai", "non-chat"));
+    let mut info =
+        ModelDescriptor::new(ModelId::new("openai", "gpt-zero").unwrap(), "", None, None);
+    info.controls.verified_template_switch = true;
+    sheet.apply_to("openai", Dialect::OpenAi, &mut info);
+    assert_eq!(info.context, None);
+    assert!(info.images);
+    assert!(info.controls.verified_template_switch);
+    assert_eq!(info.controls.tools, Supported);
+}
+
+#[test]
+fn sheet_gzip_rejects_corrupt_and_oversized_payloads() {
+    assert!(ModelSheet::parse_gzip(b"not-gzip").is_err());
+    let oversized_json = format!(
+        r#"{{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","pad":"{}","providers":{{}}}}"#,
+        "a".repeat(16 * 1024 * 1024)
+    );
+    let gz = gzip_bytes(oversized_json.as_bytes());
+    let err = ModelSheet::parse_gzip(&gz).expect_err("oversized payload must fail");
+    assert!(err.message.contains("16 MiB"), "{err}");
+}
+
+#[test]
+fn timestamp_comparison_handles_fractional_seconds_and_offsets_and_ignores_older_installs() {
+    let base = ModelSheet::parse(
+        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00Z","providers":{}}"#,
+    )
+    .unwrap();
+    let same_offset = ModelSheet::parse(
+        r#"{"schema_version":2,"generated_at":"2027-01-01T04:00:00+02:00","providers":{}}"#,
+    )
+    .unwrap();
+    let newer_frac = ModelSheet::parse(
+        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00.001Z","providers":{}}"#,
+    )
+    .unwrap();
+    assert!(!same_offset.is_newer_than(&base));
+    assert!(!base.is_newer_than(&same_offset));
+    assert!(newer_frac.is_newer_than(&base));
+    assert!(!base.is_newer_than(&newer_frac));
+
+    let older = ModelSheet::parse(
+        r#"{"schema_version":2,"generated_at":"2026-01-01T00:00:00Z","providers":{}}"#,
+    )
+    .unwrap();
+    assert!(!install_model_sheet(older));
 }

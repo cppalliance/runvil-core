@@ -51,6 +51,7 @@ mod profiles;
 mod replay;
 mod responses;
 mod responses_reply;
+mod sheet;
 mod sse;
 #[cfg(test)]
 mod test_support;
@@ -63,6 +64,7 @@ pub use self::catalog::{
 pub use self::endpoint::{BaseUrl, Endpoint};
 pub use self::gemini::address as gemini_address;
 pub use self::profiles::apply_profile;
+pub use self::sheet::{ModelSheet, install_model_sheet};
 pub use self::sse::{
     SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,
     lines_inclusive as sse_lines_inclusive,

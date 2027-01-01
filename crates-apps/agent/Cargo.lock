@@ -1304,6 +1304,7 @@ dependencies = [
 name = "host-providers"
 version = "0.3.0"
 dependencies = [
+ "flate2",
  "percent-encoding",
  "runvil-context",
  "runvil-types",
