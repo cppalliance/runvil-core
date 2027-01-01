@@ -302,13 +302,21 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
 }
 
 #[test]
-fn first_catalog_entry_fills_default_when_only_strong_is_selected() {
+fn default_stays_unbound_when_only_strong_is_selected() {
     let strong = model_named("strong-model", 200_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
         test_params().with_roles(role_map([(ModelRole::Strong, strong.clone())])),
     );
-    assert_eq!(state.default_binding().unwrap().id(), strong.id());
+    assert!(state.default_binding().is_none());
+    assert_eq!(
+        state
+            .model_set()
+            .binding(ModelRole::Strong.as_str())
+            .unwrap()
+            .id(),
+        strong.id()
+    );
     assert!(state.refusal().is_none());
 }
 

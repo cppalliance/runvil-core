@@ -732,9 +732,6 @@ impl Requirements {
             let thinking = declared.and_then(RoleRequirements::thinking);
             let required_window = self.minimum.get(&role).copied();
             let Some(info) = params.models.get(&role).or(default) else {
-                set.push(
-                    ModelBinding::anonymous(role, thinking).with_minimum_context(required_window),
-                );
                 continue;
             };
             let binding = ModelBinding::new(
