@@ -4,12 +4,17 @@
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::common::bin;
+use crate::common::{
+    MockHttpServer, bin, chat_reply, http_ok_response, isolated_bin, read_http_request, usage,
+};
 
 #[test]
 fn substitution_fixes_distinguish_null_values_from_missing_keys() {
@@ -1472,4 +1477,459 @@ fn exec_passthrough_resolves_path_and_reports_missing_binary() {
         missing_err.contains("RUNVIL_ASSISTANT_BIN"),
         "{missing_err}"
     );
+}
+
+struct DescribeDaemon {
+    child: Option<Child>,
+    creds_dir: PathBuf,
+    run_dir: PathBuf,
+    disabled_cache: PathBuf,
+}
+
+impl DescribeDaemon {
+    fn start(base: &Path) -> Self {
+        let creds_dir = base.join("empty-creds");
+        let run_dir = base.join("daemon-run");
+        let disabled_cache = base.join("disabled-embeddings");
+        fs::create_dir_all(&creds_dir).unwrap();
+        fs::write(&disabled_cache, []).unwrap();
+
+        let child = isolated_bin(&creds_dir)
+            .env_remove("RUNVIL_NO_DAEMON")
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .env("RUNVIL_EMBEDDINGS_DIR", &disabled_cache)
+            .args(["serve", "--port", "0", "--no-keyring"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let guard = Self {
+            child: Some(child),
+            creds_dir,
+            run_dir,
+            disabled_cache,
+        };
+        let daemon_file = guard.run_dir.join("daemon.json");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !daemon_file.exists()
+            || fs::read_to_string(&daemon_file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v["port"].as_u64())
+                .is_none()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for daemon.json"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        guard
+    }
+
+    fn call_json(&self, args: &[&str]) -> Value {
+        let out = isolated_bin(&self.creds_dir)
+            .env_remove("RUNVIL_NO_DAEMON")
+            .env("RUNVIL_RUN_DIR", &self.run_dir)
+            .env("RUNVIL_EMBEDDINGS_DIR", &self.disabled_cache)
+            .arg("daemon")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn stop(mut self) {
+        let stop_out = isolated_bin(&self.creds_dir)
+            .env_remove("RUNVIL_NO_DAEMON")
+            .env("RUNVIL_RUN_DIR", &self.run_dir)
+            .args(["service", "stop", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(stop_out.status.code(), Some(0), "{stop_out:?}");
+        if let Some(mut child) = self.child.take() {
+            let status = child.wait().unwrap();
+            assert!(status.success(), "{status}");
+        }
+    }
+}
+
+impl Drop for DescribeDaemon {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = isolated_bin(&self.creds_dir)
+                .env_remove("RUNVIL_NO_DAEMON")
+                .env("RUNVIL_RUN_DIR", &self.run_dir)
+                .args(["service", "stop", "--json"])
+                .output();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn rewrite_entry_filename(mut sig: Value, from: &str, to: &str) -> Value {
+    if sig["prompt"].as_str() == Some(from) {
+        sig["prompt"] = json!(to);
+    }
+    if let Some(models) = sig["models"].as_object_mut() {
+        for role in models.values_mut() {
+            if let Some(locs) = role["locations"].as_array_mut() {
+                for loc in locs {
+                    if loc["file"].as_str() == Some(from) {
+                        loc["file"] = json!(to);
+                    }
+                }
+            }
+        }
+    }
+    sig
+}
+
+fn assert_describe_conflict_exits_2_with_locations(base: &Path) {
+    let conflict_dir = base.join("conflict-ws");
+    fs::create_dir_all(&conflict_dir).unwrap();
+    fs::write(
+        conflict_dir.join("root.md"),
+        concat!(
+            "---\n",
+            "name: conflict_root\n",
+            "description: Root thinking requirement\n",
+            "runvil: 0\n",
+            "prompts: [child.md]\n",
+            "models:\n",
+            "  writer: { thinking: true }\n",
+            "---\n\n## Run\n\n```lua\nreturn 'a'\n```\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        conflict_dir.join("child.md"),
+        concat!(
+            "---\n",
+            "name: conflict_child\n",
+            "description: Child thinking conflict\n",
+            "runvil: 0\n",
+            "models:\n",
+            "  writer: { thinking: false }\n",
+            "---\n\n## Sub\n\n```lua\nreturn 'b'\n```\n",
+        ),
+    )
+    .unwrap();
+
+    let out = isolated_bin(base)
+        .args(["describe", "--workspace"])
+        .arg(&conflict_dir)
+        .args(["root.md", "--error-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let diag: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(diag["code"], "prompt.frontmatter_invalid", "{diag}");
+    let msg = diag["message"].as_str().unwrap();
+    assert!(msg.contains("root.md:7"), "{msg}");
+    assert!(msg.contains("child.md:6"), "{msg}");
+}
+
+const DESCRIBE_MAIN_MD: &str = concat!(
+    "---\n",
+    "name: digest\n",
+    "description: Static signature check without credentials or installed packs\n",
+    "annotations:\n",
+    "  readOnlyHint: true\n",
+    "args:\n",
+    "  type: object\n",
+    "  properties:\n",
+    "    topic:\n",
+    "      type: string\n",
+    "  required:\n",
+    "    - topic\n",
+    "---\n\n",
+    "## Summarize\n\n",
+    "```lua\n",
+    "return args.topic\n",
+    "```\n\n",
+    "```yaml\n",
+    "runvil: 0\n",
+    "uses: [std, vendor/uninstalled_pack]\n",
+    "models:\n",
+    "  writer:\n",
+    "    description: Draft digest.\n",
+    "    min_context: 32768\n",
+    "  judge:\n",
+    "    description: Audit digest.\n",
+    "    thinking: true\n",
+    "    fallback: writer\n",
+    "```\n",
+);
+
+#[test]
+fn describe_cli_and_daemon_return_identical_json_signature_for_files_stdin_and_workspaces() {
+    let temp = TempDir::new().unwrap();
+    let base = temp.path();
+    let ws_dir = base.join("ws");
+    let inline_dir = base.join("standalone");
+    fs::create_dir_all(&ws_dir).unwrap();
+    fs::create_dir_all(&inline_dir).unwrap();
+
+    let main_path = ws_dir.join("main.md");
+    let inline_path = inline_dir.join("inline.md");
+    fs::write(&main_path, DESCRIBE_MAIN_MD).unwrap();
+    fs::write(&inline_path, DESCRIBE_MAIN_MD).unwrap();
+
+    let describe_cli = |args: &[&str]| -> Value {
+        let out = isolated_bin(base)
+            .arg("describe")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let main_str = main_path.to_str().unwrap();
+    let ws_str = ws_dir.to_str().unwrap();
+    let inline_str = inline_path.to_str().unwrap();
+
+    let sig_file = describe_cli(&[main_str]);
+    let sig_file_json = describe_cli(&[main_str, "--json"]);
+    let sig_ws = describe_cli(&["--workspace", ws_str, "main.md"]);
+    assert_eq!(sig_file_json, sig_file);
+    assert_eq!(sig_ws, sig_file);
+    assert_eq!(
+        sig_file["packs"],
+        json!(["runvil/std", "vendor/uninstalled_pack"])
+    );
+    assert_eq!(sig_file["models"]["writer"]["min_context"], 32768);
+    assert_eq!(sig_file["models"]["judge"]["fallback"], "writer");
+
+    let mut piped = isolated_bin(base)
+        .args(["describe", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    piped
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(DESCRIBE_MAIN_MD.as_bytes())
+        .unwrap();
+    let piped_out = piped.wait_with_output().unwrap();
+    assert_eq!(piped_out.status.code(), Some(0), "{piped_out:?}");
+    let sig_stdin: Value = serde_json::from_slice(&piped_out.stdout).unwrap();
+    let sig_inline_file = describe_cli(&[inline_str]);
+    assert_eq!(sig_stdin, sig_inline_file);
+    assert_eq!(
+        rewrite_entry_filename(sig_stdin.clone(), "inline.md", "main.md"),
+        sig_file
+    );
+
+    let daemon = DescribeDaemon::start(base);
+    let sig_daemon = daemon.call_json(&["describe", "main.md", "--workspace", ws_str]);
+    let sig_daemon_source = daemon.call_json(&["describe", "--source", DESCRIBE_MAIN_MD]);
+    daemon.stop();
+    assert_eq!(sig_daemon, sig_file);
+    assert_eq!(sig_daemon_source, sig_stdin);
+
+    assert_describe_conflict_exits_2_with_locations(base);
+}
+
+fn start_recording_openai_mock() -> (MockHttpServer, Arc<Mutex<Vec<Value>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_bg = Arc::clone(&recorded);
+    let server = MockHttpServer::start(move |mut stream| {
+        let Some((headers, body)) = read_http_request(&mut stream) else {
+            return;
+        };
+        if headers.starts_with("GET /v1/models") {
+            let _ = stream.write_all(&http_ok_response(
+                "application/json",
+                r#"{"data":[{"id":"gpt-5.4-mini"}]}"#,
+            ));
+            return;
+        }
+        if !headers.starts_with("POST /v1/chat/completions ") {
+            return;
+        }
+        let req: Value = serde_json::from_slice(&body).unwrap();
+        let content = req["messages"]
+            .as_array()
+            .and_then(|msgs| msgs.last())
+            .and_then(|msg| msg["content"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        recorded_bg.lock().unwrap().push(req);
+        let reply = chat_reply(
+            &json!({ "content": format!("ok:{content}") }),
+            &usage(20, 8),
+        );
+        let _ = stream.write_all(&reply);
+    });
+    (server, recorded)
+}
+
+fn assert_bogus_effort_fails_preflight(dir: &Path, base_url: &str, recorded: &Mutex<Vec<Value>>) {
+    fs::write(
+        dir.join("guard.md"),
+        concat!(
+            "---\n",
+            "name: guard\n",
+            "description: Must fail preflight before running section 1\n",
+            "runvil: 0\n",
+            "uses: [std]\n",
+            "models:\n",
+            "  writer: {}\n",
+            "---\n\n",
+            "## Draft\n\n",
+            "```lua\n",
+            "tools.call('std/write', { path = '/sentinel.txt', contents = 'ran' })\n",
+            "error('must not run')\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+
+    let preflight = isolated_bin(dir)
+        .current_dir(dir)
+        .env("OPENAI_API_KEY", "sk-role-options-test")
+        .env("OPENAI_BASE_URL", base_url)
+        .args([
+            "guard.md",
+            "--workdir",
+            ".",
+            "--no-keyring",
+            "--no-user-plugins",
+            "--no-system-plugins",
+            "--role",
+            r#"writer={"model":"openai/gpt-5.4-mini","effort":"bogus_level"}"#,
+            "--error-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(preflight.status.code(), Some(1), "{preflight:?}");
+    assert!(preflight.stdout.is_empty());
+    let diag: Value = serde_json::from_slice(&preflight.stderr).unwrap();
+    assert_eq!(diag["code"], "requirements_unmet", "{diag}");
+    let msg = diag["message"].as_str().unwrap();
+    assert!(
+        msg.contains("writer") && msg.contains("bogus_level"),
+        "{msg}"
+    );
+    assert!(!msg.contains("must not run"), "{msg}");
+    assert!(
+        !dir.join("sentinel.txt").exists(),
+        "prompt code must not run"
+    );
+    assert!(
+        recorded.lock().unwrap().is_empty(),
+        "zero HTTP calls expected"
+    );
+}
+
+#[test]
+fn cli_inline_json_role_options_validate_preflight_and_replay_across_forks() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let (server, recorded) = start_recording_openai_mock();
+    let base_url = format!("http://{}/v1", server.addr());
+
+    assert_bogus_effort_fails_preflight(dir, &base_url, &recorded);
+
+    fs::write(
+        dir.join("flow.md"),
+        concat!(
+            "---\n",
+            "name: flow\n",
+            "description: Fork replay with updated role options\n",
+            "runvil: 0\n",
+            "models:\n",
+            "  writer: {}\n",
+            "---\n\n",
+            "## Draft\n\n",
+            "```lua\n",
+            "local w = models.get('writer')\n",
+            "assert(w.temperature == 0.25 and w.max_tokens == 1024, 'unexpected draft options')\n",
+            "var.draft = models.infer(w, 'draft')\n",
+            "```\n\n",
+            "## Revise\n\n",
+            "```lua\n",
+            "var.revise = models.infer(models.get('writer'), 'revise')\n",
+            "```\n\n",
+            "## Summary\n\n",
+            "```lua\n",
+            "local w = models.get('writer')\n",
+            "assert(w.temperature == 0.75 and w.max_tokens == 2048, 'unexpected replay options')\n",
+            "return var.draft .. '|' .. var.revise .. '|' .. models.infer(w, 'summary')\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+
+    let journal = dir.join("runs.db");
+    let paused = isolated_bin(dir)
+        .current_dir(dir)
+        .env("OPENAI_API_KEY", "sk-role-options-test")
+        .env("OPENAI_BASE_URL", &base_url)
+        .args([
+            "flow.md",
+            "--no-keyring",
+            "--no-user-plugins",
+            "--no-system-plugins",
+            "--role",
+            r#"writer={"model":"openai/gpt-5.4-mini","temperature":0.25,"max_tokens":1024}"#,
+            "--stop-after",
+            "Draft",
+            "--journal",
+        ])
+        .arg(&journal)
+        .output()
+        .unwrap();
+    assert_eq!(paused.status.code(), Some(0), "{paused:?}");
+    {
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0]["model"], "gpt-5.4-mini");
+        assert_eq!(reqs[0]["temperature"], json!(0.25));
+        assert_eq!(reqs[0]["max_completion_tokens"], json!(1024));
+    }
+
+    let replayed = isolated_bin(dir)
+        .current_dir(dir)
+        .env("OPENAI_API_KEY", "sk-role-options-test")
+        .env("OPENAI_BASE_URL", &base_url)
+        .args([
+            "replay",
+            "1",
+            "--no-keyring",
+            "--no-user-plugins",
+            "--no-system-plugins",
+            "--role",
+            r#"writer={"model":"openai/gpt-5.4-mini","temperature":0.75,"max_tokens":2048}"#,
+            "--journal",
+        ])
+        .arg(&journal)
+        .output()
+        .unwrap();
+    assert_eq!(replayed.status.code(), Some(0), "{replayed:?}");
+    assert_eq!(
+        String::from_utf8(replayed.stdout).unwrap().trim(),
+        "ok:draft|ok:revise|ok:summary"
+    );
+    {
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "{reqs:?}");
+        for req in &reqs[1..=2] {
+            assert_eq!(req["model"], "gpt-5.4-mini");
+            assert_eq!(req["temperature"], json!(0.75));
+            assert_eq!(req["max_completion_tokens"], json!(2048));
+        }
+    }
+
+    server.stop();
 }

@@ -36,6 +36,7 @@ pub fn is_alias(name: &str) -> bool {
 /// or server default, call `binding.configure(changes, true)` with all three
 /// reasoning fields set to `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelBindingOptions {
     /// The sampling temperature, when the binding's builder or a `models.use`
@@ -43,18 +44,23 @@ pub struct ModelBindingOptions {
     ///
     /// It is a validated [`SamplingTemperature`], so the binding and the request carry
     /// only finite values within `[0.0, 2.0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<SamplingTemperature>,
     /// The maximum number of tokens to generate, when the binding's builder or
     /// a `models.use` option set a cap.
     ///
     /// The cap is at least one, so it always allows some output.
     /// `models.use` rejects a zero cap when it is called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<NonZeroU32>,
     /// Requested thinking switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<bool>,
     /// Literal or relative effort selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ThinkingEffort>,
     /// Native reasoning-token allowance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<NonZeroU32>,
 }
 
@@ -103,15 +109,72 @@ impl ModelBindingOptions {
         self.thinking_budget = Some(budget);
         self
     }
+
+    /// Returns `true` when no sampling, token-cap, or reasoning field is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.temperature.is_none()
+            && self.max_tokens.is_none()
+            && self.thinking.is_none()
+            && self.effort.is_none()
+            && self.thinking_budget.is_none()
+    }
+
+    /// Validates internal option consistency and compatibility with
+    /// `required_thinking` without requiring a concrete [`ModelDescriptor`].
+    ///
+    /// # Errors
+    /// Returns [`Error`] with `ErrorFact::Reason` set to `"invalid_value"` for
+    /// an inactive literal effort name, `"requirement_conflict"` when reasoning
+    /// conflicts with `required_thinking`, or `"conflicting_settings"` when
+    /// `thinking == Some(false)` is combined with `thinking_budget`.
+    pub fn validate_pending(&self, required_thinking: Option<bool>) -> Result<(), Error> {
+        if let Some(ThinkingEffort::Exact(level)) = &self.effort
+            && !is_active_effort_name(level)
+        {
+            return Err(Error::setup(
+                "invalid_value",
+                "effort must name an active level, lowest or highest; use thinking to switch off",
+            ));
+        }
+        // Some deployments allow effort while thinking is off. A native
+        // thinking budget, unlike effort, always requires thinking on.
+        if required_thinking.is_some_and(|required| {
+            self.thinking.is_some_and(|on| on != required)
+                || (!required && self.thinking_budget.is_some())
+        }) {
+            return Err(Error::setup(
+                "requirement_conflict",
+                "reasoning selection conflicts with the role's thinking requirement",
+            ));
+        }
+        if self.thinking == Some(false) && self.thinking_budget.is_some() {
+            return Err(Error::setup(
+                "conflicting_settings",
+                "selected reasoning controls require thinking on",
+            ));
+        }
+        Ok(())
+    }
 }
+
+const EMPTY_BINDING_OPTIONS: ModelBindingOptions = ModelBindingOptions {
+    temperature: None,
+    max_tokens: None,
+    thinking: None,
+    effort: None,
+    thinking_budget: None,
+};
 
 /// A prompt handle that selects one model target and its request settings.
 ///
 /// For example, a declared `reviewer` role can refer to a deployment with
 /// reasoning required, while a catalog target stays pinned to one [`ModelId`].
-/// [`Self::configure`] returns a new binding with checked settings. It
-/// preserves the original [`ModelTarget`] and any reasoning requirement set at
-/// construction. Use [`Self::effective_options`] to see what the next call will
+/// Caller-supplied per-binding defaults (`binding_options`) stay separate from
+/// `required_thinking` and Lua overrides (`invocation`), so `thinking = "default"`
+/// in Lua resets reasoning overrides back to the caller binding or role
+/// requirement baseline. [`Self::configure`] returns a new binding with checked
+/// settings. Use [`Self::effective_options`] to see what the next call will
 /// send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelBinding {
@@ -120,6 +183,7 @@ pub struct ModelBinding {
     description: String,
     id: ModelId,
     anonymous: bool,
+    binding_options: Option<Box<ModelBindingOptions>>,
     invocation: ModelBindingOptions,
     required_thinking: Option<bool>,
     minimum_context: Option<NonZeroU32>,
@@ -139,8 +203,9 @@ impl ModelBinding {
     /// identity, invocation settings, and context window.
     ///
     /// A thinking switch in the initial invocation is the role's binding
-    /// requirement. Use [`Self::configure`] for a replaceable choice after
-    /// construction.
+    /// requirement. Use [`Self::with_binding_options`] for caller-supplied
+    /// binding defaults and [`Self::configure`] for a replaceable choice in
+    /// Lua after construction.
     #[must_use]
     pub fn new(
         target: ModelTarget,
@@ -156,6 +221,7 @@ impl ModelBinding {
             description: description.into(),
             id,
             anonymous: false,
+            binding_options: None,
             required_thinking: invocation.thinking,
             minimum_context: None,
             invocation,
@@ -200,9 +266,10 @@ impl ModelBinding {
             ModelTarget::role(role),
             "",
             id,
-            ModelBindingOptions::new().with_thinking(thinking),
+            ModelBindingOptions::new(),
             None,
-        );
+        )
+        .with_required_thinking(thinking);
         binding.anonymous = true;
         binding
     }
@@ -240,19 +307,24 @@ impl ModelBinding {
     /// Rejects an unknown or insufficient required window, unmet thinking
     /// requirements and settings the current deployment cannot honor.
     pub fn rebind(&self, info: ModelDescriptor) -> Result<Self, Error> {
-        let binding = Self::new(
+        let bare = Self::new(
             self.target.clone(),
             info.description(),
             info.id().clone(),
-            ModelBindingOptions::new().with_thinking(self.required_thinking),
+            ModelBindingOptions::new(),
             info.context(),
         )
+        .with_required_thinking(self.required_thinking)
         .with_minimum_context(self.minimum_context)
         .with_catalog_info(info);
-        if self.required_thinking.is_some() && self.invocation != binding.invocation {
-            binding.effective_options(false)?;
+        if self.required_thinking.is_some() {
+            bare.effective_options(false)?;
         }
-        let binding = binding.with_invocation(self.invocation.clone());
+        let with_caller = bare.with_binding_options(self.binding_options().clone());
+        if !self.binding_options().is_empty() {
+            with_caller.effective_options(false)?;
+        }
+        let binding = with_caller.with_invocation(self.invocation.clone());
         binding.effective_options(false)?;
         Ok(binding)
     }
@@ -288,12 +360,76 @@ impl ModelBinding {
         self.catalog.as_ref()
     }
 
-    /// Replaces all requested settings, preserving the role requirement.
-    /// Use [`Self::configure`] for checked partial changes.
+    /// Replaces all Lua-requested settings, preserving the role requirement
+    /// and caller binding defaults. Use [`Self::configure`] for checked
+    /// partial changes.
     #[must_use]
     pub fn with_invocation(mut self, invocation: ModelBindingOptions) -> Self {
         self.invocation = invocation;
         self
+    }
+
+    /// Sets the prompt-declared `thinking` requirement, independent of caller
+    /// binding defaults and Lua overrides.
+    #[must_use]
+    pub fn with_required_thinking(mut self, required: Option<bool>) -> Self {
+        self.required_thinking = required;
+        self
+    }
+
+    /// Replaces the caller-supplied per-binding defaults (`runvil.toml`
+    /// `[models]`, MCP `roles`, or CLI `--role`), preserving the role
+    /// requirement and any Lua overrides.
+    #[must_use]
+    pub fn with_binding_options(mut self, options: ModelBindingOptions) -> Self {
+        self.binding_options = (!options.is_empty()).then(|| Box::new(options));
+        self
+    }
+
+    /// Returns the caller-supplied per-binding defaults before Lua overrides.
+    #[must_use]
+    pub fn binding_options(&self) -> &ModelBindingOptions {
+        self.binding_options
+            .as_deref()
+            .unwrap_or(&EMPTY_BINDING_OPTIONS)
+    }
+
+    /// Returns the combined caller-binding and Lua-override settings before
+    /// resolving against a [`ModelDescriptor`].
+    ///
+    /// `temperature` and `max_tokens` inherit independently from
+    /// [`Self::binding_options`] when omitted in [`Self::invocation`]. Any
+    /// reasoning choice (`thinking`, `effort`, or `thinking_budget`) in
+    /// [`Self::invocation`] replaces the entire reasoning group from
+    /// [`Self::binding_options`]; when all three are `None` in
+    /// [`Self::invocation`] (including after `thinking = "default"`), the
+    /// reasoning group falls back to [`Self::binding_options`].
+    #[must_use]
+    pub fn merged_options(&self) -> ModelBindingOptions {
+        let caller = self.binding_options();
+        let lua_reasoning = self.invocation.thinking.is_some()
+            || self.invocation.effort.is_some()
+            || self.invocation.thinking_budget.is_some();
+        let (thinking, effort, thinking_budget) = if lua_reasoning {
+            (
+                self.invocation.thinking,
+                self.invocation.effort.clone(),
+                self.invocation.thinking_budget,
+            )
+        } else {
+            (
+                caller.thinking,
+                caller.effort.clone(),
+                caller.thinking_budget,
+            )
+        };
+        ModelBindingOptions {
+            temperature: self.invocation.temperature.or(caller.temperature),
+            max_tokens: self.invocation.max_tokens.or(caller.max_tokens),
+            thinking,
+            effort,
+            thinking_budget,
+        }
     }
 
     /// Returns the original role requirement, independent of handle overrides.
@@ -304,9 +440,10 @@ impl ModelBinding {
 
     /// Derives a new handle. Omitted temperature and output cap inherit.
     /// Any thinking, effort or budget selection replaces that entire group.
-    /// `reset_thinking` implements `thinking = "default"`: restore the role
-    /// requirement or provider default while preserving unrelated settings.
-    /// For an anonymous role, deployment checks wait until [`Self::rebind`].
+    /// `reset_thinking` implements `thinking = "default"`: restore the caller
+    /// binding defaults, role requirement, or provider default while
+    /// preserving unrelated settings. For an anonymous role, deployment checks
+    /// wait until [`Self::rebind`].
     ///
     /// # Errors
     /// Rejects a reset combined with a reasoning choice, role conflicts and
@@ -347,33 +484,10 @@ impl ModelBinding {
     }
 
     fn check_pending(&self) -> Result<(), Error> {
-        let requested = &self.invocation;
-        if let Some(ThinkingEffort::Exact(level)) = &requested.effort
-            && !is_active_effort_name(level)
-        {
-            return Err(Error::setup(
-                "invalid_value",
-                "effort must name an active level, lowest or highest; use thinking to switch off",
-            ));
-        }
-        // Some deployments allow effort while thinking is off. A native
-        // thinking budget, unlike effort, always requires thinking on.
-        if self.required_thinking.is_some_and(|required| {
-            requested.thinking.is_some_and(|on| on != required)
-                || (!required && requested.thinking_budget.is_some())
-        }) {
-            return Err(Error::setup(
-                "requirement_conflict",
-                "reasoning selection conflicts with the role's thinking requirement",
-            ));
-        }
-        if requested.thinking == Some(false) && requested.thinking_budget.is_some() {
-            return Err(Error::setup(
-                "conflicting_settings",
-                "selected reasoning controls require thinking on",
-            ));
-        }
-        Ok(())
+        self.binding_options()
+            .validate_pending(self.required_thinking)?;
+        self.merged_options()
+            .validate_pending(self.required_thinking)
     }
 
     /// Resolves the requested settings against this handle's frozen catalog.
@@ -420,9 +534,10 @@ impl ModelBinding {
                 "binding and catalog identities differ",
             ));
         }
+        let merged = self.merged_options();
         resolve(
             info,
-            InferenceOptions::from(&self.invocation),
+            InferenceOptions::from(&merged),
             self.required_thinking,
             has_tools,
         )

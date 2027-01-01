@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use runvil_harness::harness::{Control, ControlPoint, StopAt, StopCheck};
 use runvil_journal::{ArchiveView, Attachment, Note};
-use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection};
+use runvil_types::{
+    ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -18,6 +20,8 @@ struct Snapshot {
     descriptors: Vec<ModelDescriptor>,
     selected: Option<ModelId>,
     roles: BTreeMap<ModelRole, ModelId>,
+    #[serde(default)]
+    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
 }
 
 pub(crate) fn stops(controls: &Controls) -> Vec<StopAt> {
@@ -44,15 +48,19 @@ pub(super) fn attachment(
     catalog: &ModelCatalog,
     selection: &ModelSelection,
 ) -> Result<Attachment, JournalError> {
+    let mut body = json!({
+        "version": 2,
+        "descriptors": catalog.models(),
+        "selected": selection.selected_model,
+        "roles": selection.role_models,
+    });
+    if !selection.role_options.is_empty() {
+        body["role_options"] = serde_json::to_value(&selection.role_options)?;
+    }
     Ok(Attachment {
         group: "models".into(),
         name,
-        bytes: serde_json::to_vec(&json!({
-            "version": 2,
-            "descriptors": catalog.models(),
-            "selected": selection.selected_model,
-            "roles": selection.role_models,
-        }))?,
+        bytes: serde_json::to_vec(&body)?,
     })
 }
 
@@ -62,9 +70,15 @@ fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
         return Err(invalid());
     }
     let catalog = ModelCatalog::new(snapshot.descriptors).map_err(|_| invalid())?;
+    for (role, opts) in &snapshot.role_options {
+        if !snapshot.roles.contains_key(role) || opts.validate_pending(None).is_err() {
+            return Err(invalid());
+        }
+    }
     let selection = ModelSelection {
         selected_model: snapshot.selected,
         role_models: snapshot.roles,
+        role_options: snapshot.role_options,
     };
     // The Engine consults selected_model only when default is unbound.
     let fallback = selection
@@ -89,6 +103,7 @@ fn explicit_default_shadows_a_missing_fallback() {
     let mut selection = ModelSelection {
         selected_model: Some(ModelId::new("test", "missing").unwrap()),
         role_models: BTreeMap::from([(ModelRole::default_role(), id)]),
+        ..Default::default()
     };
     let restore = |s: &ModelSelection| {
         let file = attachment("initial".into(), &catalog, s).unwrap();

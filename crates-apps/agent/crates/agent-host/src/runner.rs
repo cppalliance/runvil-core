@@ -1,6 +1,7 @@
 //! End-to-end prompt verification, recording, replay, and execution driver.
 
 mod broker;
+mod describe;
 mod gateway;
 mod help;
 mod journal;
@@ -10,8 +11,14 @@ mod output;
 mod plugin_sets;
 mod precedence;
 mod rag;
+mod role_spec;
 mod worker;
 mod workspace;
+pub use describe::{
+    DescribeRequest, DescribedLocation, DescribedModelRole, PromptAnnotations, PromptSignature,
+    describe_prompt,
+};
+pub use role_spec::RoleBindingSpec;
 pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};
 #[cfg(test)]
 mod routing_tests;
@@ -2488,6 +2495,7 @@ mod tests {
                 runvil_types::ModelRole::new("fast").unwrap(),
                 runvil_types::ModelId::new("runpod", "b/model").unwrap(),
             )]),
+            ..runvil_types::ModelSelection::default()
         };
         assert!(
             broker::resolve_gateway_broker(

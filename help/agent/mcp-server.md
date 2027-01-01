@@ -20,7 +20,7 @@ For on-demand startup, add this entry to the editor's MCP configuration, for exa
 ```
 
 1. Call `runvil_doc({})` for the index, then `runvil_doc({"topics":["quickstart"]})` for a complete prompt. The connected daemon describes its own build. `serverInfo.version` reports the SemVer version; compare it with `runvil --version` (or `/health` for `built_at` and `build_id`) if your local help differs.
-2. Run directly: `runvil_run({"prompt":"hello.md","offline":true})`. Use an absolute path visible to the daemon if its working directory differs. To validate without executing, use `runvil_check` with `prompt` only.
+2. Run directly: `runvil_run({"prompt":"hello.md","offline":true})`. Use an absolute path visible to the daemon if its working directory differs. To inspect the static signature (`args`, `models`, `packs`, `linked_prompts`) without Plugins or execution use `runvil_describe({"prompt":"hello.md"})`; to also validate installed Packs and sample `input` use `runvil_check({"prompt":"hello.md"})`.
 3. Read the returned result. If pending, use `runvil_get_job({"job_id":"JOB_ID","wait_seconds":25})` with the actual handle. See `jobs` before submitting work you need to recover. For a recording, keep the returned `journal` and `run_id` for `inspect` and `replay`.
 
 Clients supporting resources can also read `runvil://docs/index`, `runvil://docs/model-card`, `runvil://docs/replay` or another exact topic under `runvil://docs/`. The tools work independently of resource support.

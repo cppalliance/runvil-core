@@ -59,6 +59,9 @@ fn main() -> ExitCode {
         ParseOutcome::Schema(args) if args.catalogs.is_empty() => {
             return finish_command(args.error_format, mcp_cmd::execute_schema_static(&args));
         }
+        ParseOutcome::Describe(args) => {
+            return execute_describe(*args);
+        }
         _ => {}
     }
 
@@ -94,7 +97,9 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
             let markdown = onboarding::render_live().await;
             emit_stdout(&markdown, ErrorFormat::Text)
         }
-        ParseOutcome::Help(_) | ParseOutcome::Exec(_) => ExitCode::SUCCESS,
+        ParseOutcome::Help(_) | ParseOutcome::Exec(_) | ParseOutcome::Describe(_) => {
+            ExitCode::SUCCESS
+        }
         ParseOutcome::Schema(args) => {
             finish_command(args.error_format, mcp_cmd::execute_schema(args).await)
         }
@@ -121,22 +126,7 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
             }
         }
         ParseOutcome::HelpModel => help_model().await,
-        ParseOutcome::Doc(args) => {
-            let plugins = args.plugin_options();
-            let topics = args.topics;
-            let error_format = args.error_format;
-            let Ok(res) = tokio::task::spawn_blocking(move || {
-                SharedRuntime::new().render_help(&plugins, &topics)
-            })
-            .await
-            else {
-                return diagnostics::exit_code(ExitKind::Runtime);
-            };
-            match res {
-                Ok(markdown) => emit_stdout(&markdown, error_format),
-                Err(failure) => finish_run(Err(failure), error_format),
-            }
-        }
+        ParseOutcome::Doc(args) => dispatch_doc(*args).await,
         ParseOutcome::Auth(args) => {
             let format = args.error_format;
             match auth_cmd::execute_auth(*args).await {
@@ -176,7 +166,14 @@ async fn dispatch(outcome: ParseOutcome) -> ExitCode {
             no_daemon,
             error_format,
         } => {
-            run_with_credentials(*request, stdin_prompt, no_keyring, no_daemon, error_format).await
+            Box::pin(run_with_credentials(
+                *request,
+                stdin_prompt,
+                no_keyring,
+                no_daemon,
+                error_format,
+            ))
+            .await
         }
     }
 }
@@ -188,11 +185,63 @@ fn finish_server(format: ErrorFormat, result: Result<(), Diagnostic>) -> ExitCod
     }
 }
 
+async fn dispatch_doc(args: cli::DocArgs) -> ExitCode {
+    let plugins = args.plugin_options();
+    let topics = args.topics;
+    let error_format = args.error_format;
+    let Ok(res) =
+        tokio::task::spawn_blocking(move || SharedRuntime::new().render_help(&plugins, &topics))
+            .await
+    else {
+        return diagnostics::exit_code(ExitKind::Runtime);
+    };
+    match res {
+        Ok(markdown) => emit_stdout(&markdown, error_format),
+        Err(failure) => finish_run(Err(failure), error_format),
+    }
+}
+
 fn finish_command(format: ErrorFormat, result: Result<Option<String>, Diagnostic>) -> ExitCode {
     match result {
         Ok(Some(text)) => emit_stdout(&text, format),
         Ok(None) => ExitCode::SUCCESS,
         Err(diag) => render_error(&diag, format, &Redactor::from_env(None)),
+    }
+}
+
+fn execute_describe(mut args: cli::DescribeArgs) -> ExitCode {
+    if args.stdin_prompt {
+        let mut source = String::new();
+        if let Err(err) = io::Read::read_to_string(&mut io::stdin(), &mut source) {
+            let diag = Diagnostic::new(
+                ExitKind::UsageOrCheck,
+                "cli.stdin_read",
+                format!("cannot read UTF-8 prompt from stdin: {err}"),
+                ErrorCode::Io.prose(),
+                "Pipe valid UTF-8 Runvil Markdown into `runvil describe -` or pass a prompt file path.",
+            );
+            return render_error(&diag, args.error_format, &Redactor::from_env(None));
+        }
+        args.request = agent_host::DescribeRequest::source(source);
+    }
+    match agent_host::describe_prompt(args.request) {
+        Ok(signature) => match serde_json::to_string_pretty(&signature) {
+            Ok(mut rendered) => {
+                rendered.push('\n');
+                emit_stdout(&rendered, args.error_format)
+            }
+            Err(err) => {
+                let diag = Diagnostic::new(
+                    ExitKind::Runtime,
+                    "describe.serialize",
+                    format!("cannot serialize prompt signature: {err}"),
+                    ErrorCode::Internal.prose(),
+                    "Rebuild `runvil` and retry `runvil describe`.",
+                );
+                render_error(&diag, args.error_format, &Redactor::from_env(None))
+            }
+        },
+        Err(failure) => finish_run(Err(failure), args.error_format),
     }
 }
 

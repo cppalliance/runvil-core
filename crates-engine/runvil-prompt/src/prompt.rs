@@ -399,6 +399,7 @@ impl ModelDeclarationSite {
 /// Merged graph-wide requirements for one declared model role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequirement {
+    description: Option<String>,
     min_context: Option<NonZeroU32>,
     min_context_site: Option<ModelDeclarationSite>,
     thinking: Option<bool>,
@@ -408,6 +409,14 @@ pub struct ModelRequirement {
 }
 
 impl ModelRequirement {
+    /// Returns the human-facing summary for this role (from the entry prompt
+    /// when present, otherwise the first linked prompt in lookup-name order
+    /// that provides one), or `None` when omitted everywhere.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
     /// Returns the largest `min_context` required by any prompt in the graph,
     /// or `None` when no prompt sets a context minimum for this role.
     #[must_use]
@@ -790,6 +799,7 @@ impl Prompt {
                 match roles.entry(role.clone()) {
                     btree_map::Entry::Vacant(slot) => {
                         slot.insert(ModelRequirement {
+                            description: req.description().map(str::to_owned),
                             min_context: req.min_context(),
                             min_context_site: req.min_context().map(|_| site.clone()),
                             thinking: req.thinking(),
@@ -800,6 +810,11 @@ impl Prompt {
                     }
                     btree_map::Entry::Occupied(mut slot) => {
                         let merged = slot.get_mut();
+                        if merged.description.is_none()
+                            && let Some(desc) = req.description()
+                        {
+                            merged.description = Some(desc.to_owned());
+                        }
                         if let Some(next_ctx) = req.min_context()
                             && merged.min_context.is_none_or(|cur| next_ctx > cur)
                         {

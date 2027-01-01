@@ -348,7 +348,9 @@ pub fn runvil_harness::RunSetup::private_memory(&self) -> core::option::Option<&
 pub fn runvil_harness::RunSetup::resources(self, resources: runvil_harness::harness::HostResources) -> Self
 pub fn runvil_harness::RunSetup::restored(recording: runvil_harness::harness::Recording, broker: core::result::Result<alloc::sync::Arc<dyn runvil_context::InferenceBroker>, runvil_types::Error>, timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>) -> Self
 pub fn runvil_harness::RunSetup::role_model(self, role: runvil_types::ModelRole, id: runvil_types::ModelId) -> Self
+pub fn runvil_harness::RunSetup::role_model_with_options(self, role: runvil_types::ModelRole, id: runvil_types::ModelId, options: runvil_types::ModelBindingOptions) -> Self
 pub fn runvil_harness::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::role_options(self, role_options: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelBindingOptions>) -> runvil_harness::RunSetup
 pub fn runvil_harness::RunSetup::seed(self, seed: runvil_harness::RunSeed) -> runvil_harness::RunSetup
 pub fn runvil_harness::RunSetup::selected_model(self, model: runvil_types::ModelId) -> runvil_harness::RunSetup
 pub fn runvil_harness::RunSetup::streaming(self, sink: impl core::ops::function::Fn(runvil_types::InferenceRound, runvil_types::StreamDelta) + core::marker::Send + core::marker::Sync + 'static) -> runvil_harness::RunSetup
@@ -493,6 +495,7 @@ pub fn runvil_harness::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Ar
 pub fn runvil_harness::prompt::Frontmatter::uses(&self) -> &[runvil_harness::packs::PackRef]
 pub fn runvil_harness::prompt::ModelDeclarationSite::file(&self) -> &str
 pub fn runvil_harness::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_harness::prompt::ModelRequirement::locations(&self) -> &[runvil_harness::prompt::ModelDeclarationSite]
 pub fn runvil_harness::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
@@ -507,6 +510,7 @@ pub fn runvil_harness::prompt::ModelRequirements::iter(&self) -> alloc::collecti
 pub fn runvil_harness::prompt::ModelRequirements::len(&self) -> usize
 pub fn runvil_harness::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement>
 pub fn runvil_harness::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
+pub fn runvil_harness::prompt::RoleRequirements::description(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_harness::prompt::RoleRequirements::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_harness::prompt::RoleRequirements::thinking(&self) -> core::option::Option<bool>

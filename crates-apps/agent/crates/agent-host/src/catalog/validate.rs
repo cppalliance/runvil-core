@@ -6,6 +6,7 @@ use runvil_types::ModelRole;
 use serde_json::{Map, Value};
 
 use super::{Operation, OperationOption, OptionKind};
+use crate::RoleBindingSpec;
 
 impl Operation {
     /// Check explicit arguments without opening files or consulting daemon state.
@@ -32,7 +33,7 @@ impl Operation {
             );
         }
         match self.name {
-            "check" | "run" | "replay" => validate_prompt(self.name, args),
+            "check" | "describe" | "run" | "replay" => validate_prompt(self.name, args),
             "inspect" => validate_inspect(args),
             "get-job" if args.contains_key("job_id") == args.contains_key("retry_key") => {
                 Err("Pass exactly one of job_id or retry_key.".into())
@@ -112,11 +113,14 @@ fn uuid_shape(key: &str) -> bool {
         })
 }
 
-/// Canonicalize role names and trim model identifiers for a run or replay.
+/// Canonicalize role names and validate role binding targets/options for a run or replay.
 ///
 /// # Errors
-/// Rejects malformed or duplicate normalized roles and missing or blank targets.
-pub fn normalize_roles(roles: &Map<String, Value>) -> Result<BTreeMap<String, String>, String> {
+/// Rejects malformed or duplicate normalized roles, missing or blank targets,
+/// and invalid per-binding invocation options.
+pub fn normalize_roles(
+    roles: &Map<String, Value>,
+) -> Result<BTreeMap<String, RoleBindingSpec>, String> {
     let mut result = BTreeMap::new();
     for (name, value) in roles {
         let canonical = name.trim().to_ascii_lowercase();
@@ -125,13 +129,20 @@ pub fn normalize_roles(roles: &Map<String, Value>) -> Result<BTreeMap<String, St
                 "Invalid role `{name}` in roles: use 1 to 64 lowercase ASCII characters matching [a-z][a-z0-9_-]{{0,63}} (or default)."
             )
         })?;
-        let Some(target) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err("Each value in roles must be a nonblank model string.".into());
+        let spec = match value {
+            Value::String(raw) => {
+                let Some(target) = Some(raw.trim()).filter(|s| !s.is_empty()) else {
+                    return Err("Each value in roles must be a nonblank model string or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.".into());
+                };
+                RoleBindingSpec::model_only(target)
+            }
+            Value::Object(_) => serde_json::from_value::<RoleBindingSpec>(value.clone())
+                .map_err(|err| format!("Invalid binding for role `{}`: {err}", role.as_str()))?,
+            _ => {
+                return Err("Each value in roles must be a nonblank model string or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.".into());
+            }
         };
-        if result
-            .insert(role.as_str().to_owned(), target.to_owned())
-            .is_some()
-        {
+        if result.insert(role.as_str().to_owned(), spec).is_some() {
             return Err(format!("Specify the {} role only once.", role.as_str()));
         }
     }

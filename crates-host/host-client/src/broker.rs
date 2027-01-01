@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
-    ModelSelection, StreamEventSink, with_fact,
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelBindingOptions, ModelCatalog, ModelDescriptor,
+    ModelId, ModelRole, ModelSelection, StreamEventSink, with_fact,
 };
 
 use crate::direct::{ModelConfig, ModelLimits};
@@ -87,6 +87,7 @@ pub struct BrokerConfig {
     catalog: Vec<ModelChoice>,
     model: Option<ModelChoice>,
     roles: BTreeMap<ModelRole, ModelChoice>,
+    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
     limits: Option<(Duration, NonZeroU64)>,
     profiles: BTreeMap<ModelId, ModelDescriptor>,
     model_limits: BTreeMap<ModelId, ModelLimits>,
@@ -99,6 +100,7 @@ impl fmt::Debug for BrokerConfig {
             .field("catalog", &self.catalog.len())
             .field("has_selection", &self.model.is_some())
             .field("roles", &self.roles.keys())
+            .field("role_options", &self.role_options.keys())
             .field("limits", &self.limits)
             .field("profiles", &self.profiles.len())
             .field("model_limits", &self.model_limits.len())
@@ -171,7 +173,35 @@ impl BrokerConfig {
 
     /// Bind one role. Leave the remaining bindings to the Harness.
     #[must_use]
-    pub fn with_role(mut self, role: ModelRole, choice: impl Into<ModelChoice>) -> Self {
+    pub fn with_role(self, role: ModelRole, choice: impl Into<ModelChoice>) -> Self {
+        self.with_role_options(role, choice, ModelBindingOptions::new())
+    }
+
+    /// Binds one role together with caller-supplied [`ModelBindingOptions`]
+    /// defaults applied before Lua overrides.
+    ///
+    /// # Examples
+    /// ```text
+    /// let config = BrokerConfig::default().with_role_options(
+    ///     ModelRole::new("writer")?,
+    ///     "openai/gpt-5.4-mini",
+    ///     ModelBindingOptions::new().with_effort("high"),
+    /// );
+    /// let (selection, _) = config.local_models()?;
+    /// assert!(selection.role_options.contains_key("writer"));
+    /// ```
+    #[must_use]
+    pub fn with_role_options(
+        mut self,
+        role: ModelRole,
+        choice: impl Into<ModelChoice>,
+        options: ModelBindingOptions,
+    ) -> Self {
+        if options.is_empty() {
+            self.role_options.remove(&role);
+        } else {
+            self.role_options.insert(role.clone(), options);
+        }
         self.roles.insert(role, choice.into());
         self
     }
@@ -566,7 +596,7 @@ impl Resolved {
             Ok(id)
         };
         let selected_model = config.model.as_ref().map(&mut register).transpose()?;
-        let role_models = config
+        let role_models: BTreeMap<ModelRole, ModelId> = config
             .roles
             .iter()
             .map(|(role, choice)| Ok((role.clone(), register(choice)?)))
@@ -575,18 +605,25 @@ impl Resolved {
             let _ = register(choice)?;
         }
 
+        let role_options = config
+            .role_options
+            .iter()
+            .filter(|(role, opts)| role_models.contains_key(*role) && !opts.is_empty())
+            .map(|(role, opts)| (role.clone(), opts.clone()))
+            .collect();
+
         Ok(Self {
             targets,
             selection: ModelSelection {
                 selected_model,
                 role_models,
+                role_options,
             },
         })
     }
 
     fn matches(&self, active: &Broker) -> bool {
-        self.selection.selected_model == active.selection.selected_model
-            && self.selection.role_models == active.selection.role_models
+        self.selection == active.selection
             && self.targets.len() == active.routes.len()
             && self.targets.iter().all(|(id, target)| {
                 active.routes.get(id).is_some_and(|route| {

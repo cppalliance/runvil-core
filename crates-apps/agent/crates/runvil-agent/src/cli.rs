@@ -38,6 +38,7 @@ pub(crate) enum ParseOutcome {
     Mcp(Box<McpArgs>),
     Service(Box<ServiceArgs>),
     Schema(SchemaArgs),
+    Describe(Box<DescribeArgs>),
     Run {
         request: Box<RunRequest>,
         stdin_prompt: bool,
@@ -650,7 +651,7 @@ pub(crate) struct CommonRunArgs {
     pub(crate) brave_key: Option<String>,
     pub(crate) search_rps: Option<f64>,
     pub(crate) model: Option<String>,
-    pub(crate) roles: BTreeMap<String, String>,
+    pub(crate) roles: BTreeMap<String, agent_host::RoleBindingSpec>,
     pub(crate) timeout: Option<NonZeroU64>,
     pub(crate) journal: Option<PathBuf>,
     pub(crate) stop: Option<StopCondition>,
@@ -709,6 +710,29 @@ impl CommonRunArgs {
             },
         };
         (req, no_keyring, no_daemon, error_format)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DescribeArgs {
+    pub(crate) request: agent_host::DescribeRequest,
+    pub(crate) stdin_prompt: bool,
+    pub(crate) error_format: ErrorFormat,
+}
+
+impl PartialEq for DescribeArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.request.prompt == other.request.prompt
+            && self.request.include_dirs == other.request.include_dirs
+            && self.stdin_prompt == other.stdin_prompt
+            && self.error_format == other.error_format
+            && match (&self.request.origin, &other.request.origin) {
+                (agent_host::Origin::File, agent_host::Origin::File) => true,
+                (agent_host::Origin::Source(a), agent_host::Origin::Source(b)) => a == b,
+                (agent_host::Origin::Directory(a), agent_host::Origin::Directory(b)) => a == b,
+                (agent_host::Origin::Workspace(a), agent_host::Origin::Workspace(b)) => a == b,
+                _ => false,
+            }
     }
 }
 
@@ -949,8 +973,12 @@ enum CliValueError {
     InvalidRunId(String),
     #[error("run id must be a positive integer, got {0}")]
     NonPositiveRunId(i64),
-    #[error("expected `ROLE=MODEL` (for example `strong=anthropic/claude-opus-4-6`), got {0:?}")]
+    #[error(
+        "expected `ROLE=MODEL` or `ROLE={{...}}` (for example `writer=anthropic/claude-opus-4-6` or `writer={{\"model\":\"anthropic/claude-opus-4-6\",\"effort\":\"high\"}}`), got {0:?}"
+    )]
     InvalidRoleSpec(String),
+    #[error("invalid inline JSON for `--role {role}=...`: {detail}")]
+    InvalidRoleJson { role: String, detail: String },
     #[error("expected `SLUG=DIR` (for example `wg21=./wg21-prompts`), got {0:?}")]
     InvalidCatalogSpec(String),
     #[error("expected `SLUG=TOKEN` with a non-empty token")]
@@ -1133,6 +1161,7 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Mcp(mcp) => Ok(ParseOutcome::Mcp(mcp)),
         RawCommand::Service(service) => Ok(ParseOutcome::Service(service)),
         RawCommand::Schema(schema) => finish_schema(schema),
+        RawCommand::Describe(raw) => finish_describe(*raw),
         RawCommand::Exec(raw) => Ok(ParseOutcome::Exec(raw.args)),
         RawCommand::Login(login) => {
             let action = match login.provider.as_deref() {
@@ -1200,6 +1229,84 @@ fn finish_schema(schema: SchemaArgs) -> Result<ParseOutcome, CliError> {
         }
     }
     Ok(ParseOutcome::Schema(schema))
+}
+
+fn finish_describe(raw: RawDescribeArgs) -> Result<ParseOutcome, CliError> {
+    let error_format = raw.error_format;
+    let _ = raw.json;
+    let Some(prompt_input) = raw.prompt.into_input() else {
+        return Err(CliError {
+            message: String::from("missing required prompt file"),
+            fix: String::from(
+                "Pass a Runvil prompt path (`runvil describe <PROMPT_FILE>`), `-` for stdin, or `--source <MARKDOWN>`.",
+            ),
+            error_format,
+        });
+    };
+    if matches!(
+        prompt_input,
+        RunPromptInput::Source(_) | RunPromptInput::Stdin
+    ) {
+        if raw.workspace.is_some() {
+            return Err(CliError {
+                message: String::from(
+                    "--source and stdin `-` prompts cannot be used with --workspace",
+                ),
+                fix: String::from(
+                    "Use `--source` or `-` alone, or pass a workspace .md filename with `runvil describe --workspace DIR <FILE.md>`.",
+                ),
+                error_format,
+            });
+        }
+        if !raw.include_dirs.is_empty() {
+            return Err(CliError {
+                message: String::from(
+                    "--source and stdin `-` prompts cannot be used with --include-dir",
+                ),
+                fix: String::from(
+                    "Use `--source` or `-` for standalone prompts, or pass a prompt file path to use `--include-dir`.",
+                ),
+                error_format,
+            });
+        }
+    }
+    if raw.workspace.is_some() && !raw.include_dirs.is_empty() {
+        return Err(CliError {
+            message: String::from("--include-dir requires a standalone prompt file"),
+            fix: String::from(
+                "Omit `--include-dir` when using `--workspace`, or inspect a standalone prompt file.",
+            ),
+            error_format,
+        });
+    }
+    let resolve_rel = |path: PathBuf| match &raw.workdir {
+        Some(base) if path.is_relative() => base.join(path),
+        _ => path,
+    };
+    let (request, stdin_prompt) = match prompt_input {
+        RunPromptInput::File(path) => {
+            if let Some(ws_dir) = raw.workspace {
+                (
+                    agent_host::DescribeRequest::workspace_dir(ws_dir, path),
+                    false,
+                )
+            } else {
+                let resolved_includes = raw.include_dirs.into_iter().map(&resolve_rel).collect();
+                (
+                    agent_host::DescribeRequest::file(resolve_rel(path))
+                        .with_include_dirs(resolved_includes),
+                    false,
+                )
+            }
+        }
+        RunPromptInput::Source(markdown) => (agent_host::DescribeRequest::source(markdown), false),
+        RunPromptInput::Stdin => (agent_host::DescribeRequest::source(String::new()), true),
+    };
+    Ok(ParseOutcome::Describe(Box::new(DescribeArgs {
+        request,
+        stdin_prompt,
+        error_format,
+    })))
 }
 
 fn finish_run(raw: RawRunArgs) -> Result<ParseOutcome, CliError> {
@@ -1331,6 +1438,10 @@ struct RawCli {
 enum RawCommand {
     #[command(about = "Run or statically check a Runvil prompt (default subcommand)")]
     Run(Box<RawRunArgs>),
+    #[command(
+        about = "Inspect a prompt graph's static JSON signature without credentials, Plugins, or execution"
+    )]
+    Describe(Box<RawDescribeArgs>),
     #[command(about = "Replay a recorded run prefix from the journal and continue live")]
     Replay(Box<RawReplayArgs>),
     #[command(about = "Step one live section (or effect with --effect) from a recorded run")]
@@ -1478,6 +1589,47 @@ struct RawRunArgs {
     common: RawCommonRunArgs,
     #[command(flatten)]
     stop: RawStopArgs,
+}
+
+#[derive(Args)]
+struct RawDescribeArgs {
+    #[command(flatten)]
+    prompt: RawRunPromptArg,
+    #[arg(
+        long,
+        value_name = "DIR",
+        value_parser = parse_non_empty_path,
+        help = "Workspace directory to inspect by exact relative .md filename"
+    )]
+    workspace: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        value_parser = parse_non_empty_path,
+        help = "Base directory for relative standalone prompt and include paths"
+    )]
+    workdir: Option<PathBuf>,
+    #[arg(
+        long = "include-dir",
+        visible_aliases = ["include-dirs", "prompts-dir"],
+        value_name = "DIR",
+        value_parser = parse_non_empty_path,
+        help = "Additional standalone .md search directory (repeatable)"
+    )]
+    include_dirs: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Print JSON signature to stdout (default for describe; accepted for CLI parity)"
+    )]
+    json: bool,
+    #[arg(
+        long = "error-format",
+        value_enum,
+        default_value_t = ErrorFormat::Text,
+        value_name = "FMT",
+        help = "Diagnostic format on stderr: text (default) or json"
+    )]
+    error_format: ErrorFormat,
 }
 
 #[derive(Args)]
@@ -1645,11 +1797,11 @@ struct RawCommonRunArgs {
     model: Option<String>,
     #[arg(
         long = "role",
-        value_name = "ROLE=MODEL",
+        value_name = "ROLE=SPEC",
         value_parser = parse_role_spec,
-        help = "Bind a declared model role (or `default`) to `<provider>/<model>` (repeatable)"
+        help = "Bind a declared model role (or `default`) to `<endpoint>/<model>` or inline JSON `{\"model\":...,\"effort\":...}` (repeatable)"
     )]
-    roles: Vec<(String, String)>,
+    roles: Vec<(String, Value)>,
     #[arg(
         long = "timeout",
         visible_alias = "timeout-seconds",
@@ -1937,16 +2089,36 @@ fn parse_run_id(raw: &str) -> Result<RunId, CliValueError> {
     Ok(RunId::from_raw(parsed))
 }
 
-fn parse_role_spec(raw: &str) -> Result<(String, String), CliValueError> {
-    let Some((role, model)) = raw.split_once('=') else {
+fn parse_role_spec(raw: &str) -> Result<(String, Value), CliValueError> {
+    let Some((role, spec)) = raw.split_once('=') else {
         return Err(CliValueError::InvalidRoleSpec(raw.to_owned()));
     };
     let role = role.trim().to_ascii_lowercase();
-    let model = model.trim().to_owned();
-    if role.is_empty() || model.is_empty() {
+    let spec = spec.trim();
+    if role.is_empty() || spec.is_empty() {
         return Err(CliValueError::InvalidRoleSpec(raw.to_owned()));
     }
-    Ok((role, model))
+    if spec.starts_with('{') {
+        let parsed: Value =
+            serde_json::from_str(spec).map_err(|err| CliValueError::InvalidRoleJson {
+                role: role.clone(),
+                detail: err.to_string(),
+            })?;
+        if !parsed.is_object() {
+            return Err(CliValueError::InvalidRoleJson {
+                role,
+                detail: "expected a JSON object".into(),
+            });
+        }
+        return Ok((role, parsed));
+    }
+    if spec.starts_with(['[', '"']) {
+        return Err(CliValueError::InvalidRoleJson {
+            role,
+            detail: "expected `endpoint/model` or a `{ \"model\": ... }` JSON object".into(),
+        });
+    }
+    Ok((role, Value::String(spec.to_owned())))
 }
 
 fn parse_catalog_slug(raw: &str) -> Result<String, CliValueError> {
@@ -1985,10 +2157,12 @@ fn parse_secret_token(raw: &str) -> Result<SecretString, CliValueError> {
     SecretString::new(raw).map_err(|_| CliValueError::EmptyValue)
 }
 
-fn role_bindings(roles: Vec<(String, String)>) -> Result<BTreeMap<String, String>, String> {
+fn role_bindings(
+    roles: Vec<(String, Value)>,
+) -> Result<BTreeMap<String, agent_host::RoleBindingSpec>, String> {
     let mut values = Map::new();
     for (role, target) in roles {
-        if values.insert(role, Value::String(target)).is_some() {
+        if values.insert(role, target).is_some() {
             return Err("Specify each role only once.".into());
         }
     }

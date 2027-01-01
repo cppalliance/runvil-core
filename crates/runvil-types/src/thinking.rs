@@ -123,7 +123,15 @@ impl Serialize for ThinkingEffort {
 
 impl<'de> Deserialize<'de> for ThinkingEffort {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(Self::from)
+        let effort = Self::from(String::deserialize(deserializer)?);
+        if let Self::Exact(level) = &effort
+            && !is_active_effort_name(level)
+        {
+            return Err(serde::de::Error::custom(
+                "effort must name an active level, lowest or highest; use thinking to switch off",
+            ));
+        }
+        Ok(effort)
     }
 }
 

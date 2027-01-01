@@ -506,7 +506,7 @@ fn stdio_bridge_autostarts_single_daemon_reuses_it_and_stops_cleanly() {
         assert!(by_id.insert(id, frame).is_none(), "duplicate reply to {id}");
     }
     let tools = by_id[&2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
     assert_eq!(tools.len(), agent_host::operations().len());
     for (tool, op) in tools.iter().zip(agent_host::operations()) {
         assert_eq!(tool["name"], op.tool_name());

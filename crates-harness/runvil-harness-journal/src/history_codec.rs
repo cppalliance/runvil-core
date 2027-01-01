@@ -39,6 +39,11 @@ struct Binding<'a> {
     required_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     min_context: Option<NonZeroU32>,
+    #[serde(
+        rename = "binding_options",
+        skip_serializing_if = "InferenceOptions::is_empty"
+    )]
+    caller_options: InferenceOptions,
     requested_options: InferenceOptions,
     options: Option<InferenceOptions>,
     render_info: Option<ModelDescriptor>,
@@ -57,6 +62,7 @@ impl<'a> Binding<'a> {
             provider: binding.provider(),
             required_thinking: binding.required_thinking(),
             min_context: binding.minimum_context(),
+            caller_options: binding.binding_options().into(),
             requested_options: binding.invocation().into(),
             // A replayed role can lack a deployment. Live dispatch validates
             // the settings against the model that will actually answer.

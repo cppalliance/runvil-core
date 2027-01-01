@@ -720,7 +720,7 @@ async fn tool_schemas_are_sorted_flat_annotated_and_resources_render() {
     )
     .await;
     let tools = tools_val["result"]["tools"].as_array().expect("arr");
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
     assert_eq!(tools.len(), agent_host::operations().len());
     let current = modern["tools"].as_array().expect("modern tools");
     assert_eq!(current.len(), tools.len());
@@ -2415,4 +2415,533 @@ async fn workspace_info_reports_custom_roles_and_runvil_run_rejects_unknown_requ
     assert!(err_text.contains("judge"), "{rejected}");
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn describe_tool_returns_merged_graph_signature_across_header_footer_split_cycles_and_conflicts()
+ {
+    let temp = TempDir::new().expect("tempdir");
+    let ws_dir = temp.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("ws dir");
+
+    let main_md = concat!(
+        "---\n",
+        "name: newsroom\n",
+        "description: Multi-file newsroom pipeline\n",
+        "annotations:\n",
+        "  readOnlyHint: true\n",
+        "args:\n",
+        "  type: object\n",
+        "  properties:\n",
+        "    brief:\n",
+        "      type: string\n",
+        "    limit:\n",
+        "      type: integer\n",
+        "      default: 5\n",
+        "  required:\n",
+        "    - brief\n",
+        "---\n",
+        "\n",
+        "## Run\n",
+        "\n",
+        "```lua\n",
+        "return execute(\"branch_a.md\", {})\n",
+        "```\n",
+        "\n",
+        "```yaml\n",
+        "runvil: 0\n",
+        "uses: [std, custom/future_pack]\n",
+        "prompts: [branch_a.md, branch_b.md]\n",
+        "models:\n",
+        "  writer:\n",
+        "    description: Draft the article.\n",
+        "    min_context: 16384\n",
+        "  editor:\n",
+        "    description: Polish headlines.\n",
+        "```\n",
+    );
+    let branch_a_md = concat!(
+        "---\n",
+        "name: branch_a\n",
+        "description: Primary drafting branch\n",
+        "runvil: 0\n",
+        "prompts: [shared.md, main.md]\n",
+        "models:\n",
+        "  writer:\n",
+        "    min_context: 65536\n",
+        "---\n",
+        "\n",
+        "## Draft\n",
+        "\n",
+        "```lua\n",
+        "return execute(\"shared.md\", {})\n",
+        "```\n",
+    );
+    let untaken_footer_md = concat!(
+        "## Audit\n",
+        "\n",
+        "```lua\n",
+        "return execute(\"shared.md\", {})\n",
+        "```\n",
+        "\n",
+        "```yaml\n",
+        "name: branch_b\n",
+        "description: Untaken fact-check branch\n",
+        "runvil: 0\n",
+        "prompts: [shared.md]\n",
+        "models:\n",
+        "  judge:\n",
+        "    description: Fact-check claims.\n",
+        "    thinking: true\n",
+        "    fallback: writer\n",
+        "```\n",
+    );
+    let shared_md = concat!(
+        "---\n",
+        "name: shared\n",
+        "description: Shared verification leaf\n",
+        "runvil: 0\n",
+        "uses: [web]\n",
+        "models:\n",
+        "  judge:\n",
+        "    fallback: writer\n",
+        "---\n",
+        "\n",
+        "## Verify\n",
+        "\n",
+        "```lua\n",
+        "return \"verified\"\n",
+        "```\n",
+    );
+    std::fs::write(ws_dir.join("main.md"), main_md).expect("write main.md");
+    std::fs::write(ws_dir.join("branch_a.md"), branch_a_md).expect("write branch_a.md");
+    std::fs::write(ws_dir.join("branch_b.md"), untaken_footer_md).expect("write branch_b.md");
+    std::fs::write(ws_dir.join("shared.md"), shared_md).expect("write shared.md");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: true,
+        credentials_dir: Some(temp.path().join("empty-creds")),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+
+    let opened = call_tool(
+        &client,
+        &handle,
+        &sid,
+        1,
+        "runvil_open",
+        json!({ "directory": ws_dir }),
+    )
+    .await;
+    let ws_id = opened["result"]["structuredContent"]["workspace_id"]
+        .as_str()
+        .expect("workspace_id");
+
+    let by_ws_id = call_tool(
+        &client,
+        &handle,
+        &sid,
+        2,
+        "runvil_describe",
+        json!({ "workspace_id": ws_id, "prompt": "main.md" }),
+    )
+    .await;
+    assert_ne!(by_ws_id["result"]["isError"], json!(true), "{by_ws_id}");
+
+    let by_ws_dir = call_tool(
+        &client,
+        &handle,
+        &sid,
+        3,
+        "runvil_describe",
+        json!({ "workspace": ws_dir, "prompt": "main.md" }),
+    )
+    .await;
+    assert_ne!(by_ws_dir["result"]["isError"], json!(true), "{by_ws_dir}");
+
+    let sig = &by_ws_id["result"]["structuredContent"];
+    assert_eq!(sig, &by_ws_dir["result"]["structuredContent"]);
+    assert_eq!(sig["prompt"], "main.md");
+    assert_eq!(sig["name"], "newsroom");
+    assert_eq!(sig["description"], "Multi-file newsroom pipeline");
+    assert_eq!(sig["annotations"], json!({ "readOnlyHint": true }));
+    assert_eq!(
+        sig["args"],
+        json!({
+            "additionalProperties": false,
+            "properties": {
+                "brief": { "type": "string" },
+                "limit": { "default": 5, "type": "integer" }
+            },
+            "required": ["brief"],
+            "type": "object"
+        })
+    );
+    assert_eq!(
+        sig["packs"],
+        json!(["custom/future_pack", "runvil/std", "runvil/web"])
+    );
+    assert_eq!(
+        sig["linked_prompts"],
+        json!(["branch_a.md", "branch_b.md", "shared.md"])
+    );
+
+    let writer = &sig["models"]["writer"];
+    assert_eq!(writer["multiple"], false);
+    assert_eq!(writer["description"], "Draft the article.");
+    assert_eq!(writer["min_context"], 65536);
+    assert_eq!(
+        writer["locations"],
+        json!([
+            { "file": "main.md", "line": 29 },
+            { "file": "branch_a.md", "line": 7 }
+        ])
+    );
+
+    let judge = &sig["models"]["judge"];
+    assert_eq!(judge["multiple"], false);
+    assert_eq!(judge["description"], "Fact-check claims.");
+    assert_eq!(judge["thinking"], true);
+    assert_eq!(judge["fallback"], "writer");
+    assert_eq!(
+        judge["locations"],
+        json!([
+            { "file": "branch_b.md", "line": 13 },
+            { "file": "shared.md", "line": 7 }
+        ])
+    );
+
+    let editor = &sig["models"]["editor"];
+    assert_eq!(editor["multiple"], false);
+    assert_eq!(editor["description"], "Polish headlines.");
+    assert_eq!(
+        editor["locations"],
+        json!([{ "file": "main.md", "line": 32 }])
+    );
+
+    let inline_md = concat!(
+        "---\n",
+        "name: inline_probe\n",
+        "description: Inline source probe without installed packs\n",
+        "annotations:\n",
+        "  readOnlyHint: true\n",
+        "---\n",
+        "\n",
+        "## Only\n",
+        "\n",
+        "```lua\n",
+        "return \"ok\"\n",
+        "```\n",
+        "\n",
+        "```yaml\n",
+        "runvil: 0\n",
+        "uses: [nonexistent_vendor/future_pack]\n",
+        "models:\n",
+        "  writer:\n",
+        "    description: Draft inline.\n",
+        "    min_context: 8192\n",
+        "```\n",
+    );
+    let by_source = call_tool(
+        &client,
+        &handle,
+        &sid,
+        4,
+        "runvil_describe",
+        json!({ "source": inline_md }),
+    )
+    .await;
+    assert_ne!(by_source["result"]["isError"], json!(true), "{by_source}");
+    let inline_sig = &by_source["result"]["structuredContent"];
+    assert_eq!(inline_sig["prompt"], "inline.md");
+    assert_eq!(inline_sig["name"], "inline_probe");
+    assert_eq!(
+        inline_sig["packs"],
+        json!(["nonexistent_vendor/future_pack"])
+    );
+    assert_eq!(inline_sig["linked_prompts"], json!([]));
+    assert_eq!(inline_sig["models"]["writer"]["min_context"], 8192);
+
+    let conflict_dir = temp.path().join("conflict-ws");
+    std::fs::create_dir_all(&conflict_dir).expect("conflict dir");
+    std::fs::write(
+        conflict_dir.join("root.md"),
+        concat!(
+            "---\n",
+            "name: conflict_root\n",
+            "description: Root thinking requirement\n",
+            "runvil: 0\n",
+            "prompts: [child.md]\n",
+            "models:\n",
+            "  writer: { thinking: true }\n",
+            "---\n\n## Run\n\n```lua\nreturn 'x'\n```\n",
+        ),
+    )
+    .expect("write root.md");
+    std::fs::write(
+        conflict_dir.join("child.md"),
+        concat!(
+            "---\n",
+            "name: conflict_child\n",
+            "description: Child thinking conflict\n",
+            "runvil: 0\n",
+            "models:\n",
+            "  writer: { thinking: false }\n",
+            "---\n\n## Sub\n\n```lua\nreturn 'y'\n```\n",
+        ),
+    )
+    .expect("write child.md");
+
+    let conflict = call_tool(
+        &client,
+        &handle,
+        &sid,
+        5,
+        "runvil_describe",
+        json!({ "workspace": conflict_dir, "prompt": "root.md" }),
+    )
+    .await;
+    assert_eq!(conflict["result"]["isError"], json!(true), "{conflict}");
+    let err_body = &conflict["result"]["structuredContent"];
+    assert_eq!(err_body["exit_code"], 2, "{conflict}");
+    assert_eq!(
+        err_body["diagnostic"]["code"], "prompt.frontmatter_invalid",
+        "{conflict}"
+    );
+    let err_msg = err_body["diagnostic"]["message"]
+        .as_str()
+        .expect("diagnostic message");
+    assert!(err_msg.contains("root.md:7"), "{err_msg}");
+    assert!(err_msg.contains("child.md:6"), "{err_msg}");
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn workspace_and_mcp_role_binding_objects_apply_three_layer_options_and_fork_replay() {
+    if std::env::var_os("RUNVIL_TEST_LLM_ORIGIN").is_none() {
+        run_isolated_jobs(
+            "workspace_and_mcp_role_binding_objects_apply_three_layer_options_and_fork_replay",
+            |calls| assert!(calls.is_empty(), "unexpected fallback OpenAI requests"),
+        );
+        return;
+    }
+
+    let recorded: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let (headers, body) = raw.split_once("\r\n\r\n").expect("HTTP request");
+        if headers.starts_with("GET ") {
+            let _ = stream.write_all(&http_ok(
+                "application/json",
+                r#"{"data":[{"id":"writer-m"},{"id":"editor-m"}]}"#,
+            ));
+            return;
+        }
+        let req: Value = serde_json::from_str(body).expect("chat JSON");
+        let prompt_text = req["messages"][0]["content"]
+            .as_str()
+            .expect("message text")
+            .to_owned();
+        recorded_srv.lock().expect("lock recorded").push(req);
+        let chunk = json!({
+            "id": "chat-1",
+            "model": "served-writer-m",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": format!("ans:{prompt_text}") },
+                "finish_reason": "stop"
+            }]
+        });
+        let _ = stream.write_all(&http_ok(
+            "text/event-stream",
+            &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        ));
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let ws_dir = temp.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("ws dir");
+    std::fs::write(
+        ws_dir.join("runvil.toml"),
+        concat!(
+            "[models]\n",
+            "writer = { model = 'mock-ep/writer-m', temperature = 0, max_tokens = 4096 }\n",
+            "editor = 'mock-ep/editor-m'\n",
+        ),
+    )
+    .expect("write runvil.toml");
+    std::fs::write(
+        ws_dir.join("article.md"),
+        concat!(
+            "---\n",
+            "runvil: 0\n",
+            "name: article\n",
+            "description: Three-layer options and fork replay\n",
+            "models:\n",
+            "  writer: {}\n",
+            "  editor: {}\n",
+            "---\n\n",
+            "## Section1\n\n",
+            "```lua\n",
+            "local w = models.get('writer')\n",
+            "assert(w.temperature == 0 and w.max_tokens == 4096, 'unexpected workspace options')\n",
+            "local local_cap = models.get(w, { max_tokens = 512 })\n",
+            "assert(local_cap.temperature == 0 and local_cap.max_tokens == 512, 'unexpected lua override')\n",
+            "var.draft = models.infer(models.get('writer'), 'draft')\n",
+            "```\n\n",
+            "## Section2\n\n",
+            "```lua\n",
+            "var.rev = models.infer(models.get('writer'), 'revise')\n",
+            "```\n\n",
+            "## Section3\n\n",
+            "```lua\n",
+            "local w = models.get('writer')\n",
+            "assert(w.temperature == 0.5 and w.max_tokens == 2048, 'unexpected replay options')\n",
+            "local sum = models.infer(w, 'summary')\n",
+            "return var.draft .. '|' .. var.rev .. '|' .. sum\n",
+            "```\n",
+        ),
+    )
+    .expect("write article.md");
+
+    let creds_dir = temp.path().join("creds");
+    let store = agent_auth::CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .upsert_custom_endpoint(
+            "mock-ep",
+            "Mock Ep",
+            &format!("http://{}/v1", mock.addr),
+            agent_auth::Dialect::OpenAi,
+            Some(ORIGINAL_KEY),
+        )
+        .expect("register mock-ep");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+
+    let opened = call_tool(
+        &client,
+        &handle,
+        &sid,
+        1,
+        "runvil_open",
+        json!({ "directory": ws_dir }),
+    )
+    .await;
+    let ws_id = opened["result"]["structuredContent"]["workspace_id"]
+        .as_str()
+        .expect("workspace_id");
+
+    let fetched = call_tool(
+        &client,
+        &handle,
+        &sid,
+        2,
+        "runvil_get_workspace",
+        json!({ "workspace_id": ws_id }),
+    )
+    .await;
+    let ws_models = &fetched["result"]["structuredContent"]["models"];
+    assert_eq!(
+        ws_models["writer"],
+        json!({
+            "model": "mock-ep/writer-m",
+            "temperature": 0.0,
+            "max_tokens": 4096
+        }),
+        "{fetched}"
+    );
+    assert_eq!(ws_models["editor"], json!("mock-ep/editor-m"), "{fetched}");
+
+    let journal_path = temp.path().join("runs.db");
+    let first = call_tool(
+        &client,
+        &handle,
+        &sid,
+        3,
+        "runvil_run",
+        json!({
+            "workspace_id": ws_id,
+            "prompt": "article.md",
+            "journal": journal_path,
+            "stop_after": "Section1",
+            "wait_seconds": 15
+        }),
+    )
+    .await;
+    let first_body = &first["result"]["structuredContent"];
+    assert_eq!(first_body["status"], "paused", "{first}");
+    assert_eq!(first_body["section"], "Section1", "{first}");
+    let parent_run_id = first_body["run_id"].as_u64().expect("parent run_id");
+    {
+        let bodies = recorded.lock().expect("lock recorded");
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert_eq!(bodies[0]["model"], "writer-m");
+        assert_eq!(bodies[0]["messages"][0]["content"], "draft");
+        assert_eq!(bodies[0]["temperature"], json!(0.0));
+        assert_eq!(bodies[0]["max_tokens"], json!(4096));
+    }
+
+    let replayed = call_tool(
+        &client,
+        &handle,
+        &sid,
+        4,
+        "runvil_replay",
+        json!({
+            "workspace_id": ws_id,
+            "run_id": parent_run_id,
+            "journal": journal_path,
+            "roles": {
+                "writer": {
+                    "model": "mock-ep/writer-m",
+                    "temperature": 0.5,
+                    "max_tokens": 2048
+                }
+            },
+            "wait_seconds": 15
+        }),
+    )
+    .await;
+    let replay_body = &replayed["result"]["structuredContent"];
+    assert_eq!(replay_body["status"], "completed", "{replayed}");
+    assert_eq!(replay_body["run_id"], parent_run_id + 1, "{replayed}");
+    assert_eq!(
+        replay_body["output"], "ans:draft|ans:revise|ans:summary",
+        "{replayed}"
+    );
+    {
+        let bodies = recorded.lock().expect("lock recorded");
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        for (idx, expected_msg) in [(1, "revise"), (2, "summary")] {
+            assert_eq!(bodies[idx]["model"], "writer-m");
+            assert_eq!(bodies[idx]["messages"][0]["content"], expected_msg);
+            assert_eq!(bodies[idx]["temperature"], json!(0.5));
+            assert_eq!(bodies[idx]["max_tokens"], json!(2048));
+        }
+    }
+
+    handle.shutdown().await;
+    mock.stop();
 }

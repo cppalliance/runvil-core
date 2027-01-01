@@ -25,6 +25,14 @@ pub(super) fn definition(op: &Operation) -> Tool {
 fn output_schema(name: &str) -> JsonObject {
     let fields = match name {
         "check" => json!({"ok":{"type":"boolean"},"included_prompts":{"type":"integer"}}),
+        "describe" => json!({
+            "prompt":{"type":"string"},"name":{"type":"string"},"title":{"type":"string"},
+            "description":{"type":"string"},"max_tool_iterations":{"type":"integer"},
+            "annotations":{"type":"object"},"args":{"type":"object"},"models":{"type":"object"},
+            "packs":{"type":"array","items":{"type":"string"}},
+            "linked_prompts":{"type":"array","items":{"type":"string"}},
+            "warnings":{"type":"array","items":{"type":"string"}}
+        }),
         "doc" => json!({"markdown":{"type":"string"}}),
         "open" | "get-workspace" => json!({
             "workspace_id":{"type":"string"},"prompts":{"type":"array","items":{"type":"string"}}

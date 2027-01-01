@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use runvil_context::{InferenceBroker, InferenceRequest, lookup_catalog_model, resolve_role_id};
+use runvil_context::{
+    InferenceBroker, InferenceRequest, lookup_catalog_model, resolve_role_id, resolve_role_options,
+};
 use runvil_engine::prompt::ModelRequirements;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelSelection, ModelTarget,
@@ -59,16 +61,25 @@ impl LiveRouting {
         // A catalog handle means the exact model Lua picked. For a role,
         // resolve just that choice and its declared fallback chain: a missing
         // unrelated role cannot block it.
-        let info = match binding.target() {
+        match binding.target() {
             ModelTarget::Role { role } => {
                 let id = resolve_role_id(selection, role, |r| requirements.fallback_of(r))
                     .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))?;
-                lookup_catalog_model(catalog, id, Some(role))?
+                let info = lookup_catalog_model(catalog, id, Some(role))?;
+                let opts = resolve_role_options(selection, role, |r| requirements.fallback_of(r))
+                    .cloned()
+                    .unwrap_or_default();
+                binding
+                    .clone()
+                    .with_binding_options(opts)
+                    .rebind(info.clone())
             }
-            ModelTarget::Catalog { id } => lookup_catalog_model(catalog, id, None)?,
-            _ => return Err(Error::phrased(ErrorCode::ModelRequired)),
-        };
-        binding.rebind(info.clone())
+            ModelTarget::Catalog { id } => {
+                let info = lookup_catalog_model(catalog, id, None)?;
+                binding.rebind(info.clone())
+            }
+            _ => Err(Error::phrased(ErrorCode::ModelRequired)),
+        }
     }
 }
 
@@ -168,6 +179,7 @@ mod tests {
             selection: ModelSelection {
                 selected_model: Some(alpha.clone()),
                 role_models: BTreeMap::from([(ModelRole::new("writer").unwrap(), beta.clone())]),
+                ..ModelSelection::default()
             },
         });
         let setup = RunSetup::new(

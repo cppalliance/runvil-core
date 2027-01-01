@@ -88,6 +88,7 @@ fn bound_request(current: &Value, saved: &Value) -> bool {
         "context",
         "max_output",
         "provider",
+        "binding_options",
         "options",
         "render_info",
     ];

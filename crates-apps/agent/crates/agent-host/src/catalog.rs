@@ -108,7 +108,7 @@ pub enum OptionKind {
     Uuid,
     /// Free text or an object of prompt arguments.
     Input,
-    /// Object mapping model roles to nonblank model identifiers.
+    /// Object mapping model roles to model selectors or per-binding option objects.
     Roles,
     /// Boolean switch.
     Boolean {
@@ -156,7 +156,10 @@ impl OperationOption {
             OptionKind::Choice(values) => json!({"type": "string", "enum": values}),
             OptionKind::Uuid => json!({"type": "string", "format": "uuid"}),
             OptionKind::Input => json!({"type": ["string", "object"]}),
-            OptionKind::Roles => json!({"type": "object", "additionalProperties": text()}),
+            OptionKind::Roles => json!({
+                "type": "object",
+                "additionalProperties": {"type": ["string", "object"]}
+            }),
             OptionKind::Boolean { .. } => json!({"type": "boolean"}),
             OptionKind::Integer { min, max, .. } => {
                 json!({"type": "integer", "minimum": min, "maximum": max})

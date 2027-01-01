@@ -16,8 +16,8 @@ use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelCatalog, ModelId, ModelRole,
-    ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelBindingOptions, ModelCatalog,
+    ModelId, ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
 };
 use serde_json::Value;
 
@@ -102,6 +102,7 @@ pub struct RunSetup {
     /// When both are unset, `default` stays unbound.
     pub selected_model: Option<ModelId>,
     role_models: BTreeMap<ModelRole, ModelId>,
+    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
     /// The run's arguments: the text of one JSON object, which the run's
     /// first step checks against the prompt's `args` declaration.
     pub args: String,
@@ -194,6 +195,7 @@ impl RunSetup {
             resources: None,
             selected_model: selection.selected_model,
             role_models: selection.role_models,
+            role_options: selection.role_options,
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -240,9 +242,16 @@ impl RunSetup {
     }
 
     pub(crate) fn selection(&self) -> ModelSelection {
+        let role_options = self
+            .role_options
+            .iter()
+            .filter(|(role, opts)| self.role_models.contains_key(*role) && !opts.is_empty())
+            .map(|(role, opts)| (role.clone(), opts.clone()))
+            .collect();
         ModelSelection {
             selected_model: self.selected_model.clone(),
             role_models: self.role_models.clone(),
+            role_options,
         }
     }
 
@@ -284,7 +293,24 @@ impl RunSetup {
 
     /// Change one role, preserving sibling bindings from the broker or replacement.
     #[must_use]
-    pub fn role_model(mut self, role: ModelRole, id: ModelId) -> Self {
+    pub fn role_model(self, role: ModelRole, id: ModelId) -> Self {
+        self.role_model_with_options(role, id, ModelBindingOptions::new())
+    }
+
+    /// Change one role together with caller-supplied [`ModelBindingOptions`]
+    /// defaults, preserving sibling bindings from the broker or replacement.
+    #[must_use]
+    pub fn role_model_with_options(
+        mut self,
+        role: ModelRole,
+        id: ModelId,
+        options: ModelBindingOptions,
+    ) -> Self {
+        if options.is_empty() {
+            self.role_options.remove(&role);
+        } else {
+            self.role_options.insert(role.clone(), options);
+        }
         self.role_models.insert(role, id);
         self
     }
@@ -294,6 +320,20 @@ impl RunSetup {
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
         self.role_models = role_models;
+        self.role_options.clear();
+        self
+    }
+
+    /// Replace caller-supplied [`ModelBindingOptions`] defaults across bound roles.
+    #[must_use]
+    pub fn role_options(
+        mut self,
+        role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    ) -> RunSetup {
+        self.role_options = role_options
+            .into_iter()
+            .filter(|(_, opts)| !opts.is_empty())
+            .collect();
         self
     }
 
@@ -395,6 +435,7 @@ impl fmt::Debug for RunSetup {
             .field("resources", &self.resources)
             .field("selected_model", &self.selected_model)
             .field("role_models", &self.role_models)
+            .field("role_options", &self.role_options)
             .field("args", &self.args)
             .field("limits", &self.limits)
             .field("max_tool_calls_in_flight", &self.max_tool_calls_in_flight)

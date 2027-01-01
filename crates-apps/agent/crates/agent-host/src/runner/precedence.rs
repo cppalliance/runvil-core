@@ -3,7 +3,11 @@
 use std::collections::BTreeMap;
 
 use runvil_harness::prompt::ModelRequirements;
-use runvil_types::{Error, ErrorCode, ErrorFact, ModelRole, ModelSelection, with_fact};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ModelBindingOptions, ModelRole, ModelSelection, with_fact,
+};
+
+use super::RoleBindingSpec;
 
 /// Provenance of one resolved role or default model binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +35,13 @@ pub(super) enum BindingRequirement {
     Optional,
 }
 
-/// One resolved `<endpoint>/<model>` binding together with its provenance.
+/// One resolved `<endpoint>/<model>` binding together with its caller options and provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RoleBinding {
     /// Raw `<endpoint>/<model>` selector string.
     pub(super) slug: String,
+    /// Caller-supplied per-binding invocation defaults (`runvil.toml` `[models]`, MCP `roles`, or CLI `--role`).
+    pub(super) options: ModelBindingOptions,
     /// Which precedence layer supplied this binding.
     pub(super) origin: BindingOrigin,
 }
@@ -66,9 +72,9 @@ pub(super) struct RoleLayers<'a> {
     /// Explicit per-run `--model` or MCP `model` override.
     pub(super) request_model: Option<&'a str>,
     /// Explicit per-run `--role` or MCP `roles` map.
-    pub(super) request_roles: Option<&'a BTreeMap<String, String>>,
+    pub(super) request_roles: Option<&'a BTreeMap<String, RoleBindingSpec>>,
     /// Workspace `runvil.toml` `[models]` map.
-    pub(super) workspace_roles: Option<&'a BTreeMap<String, String>>,
+    pub(super) workspace_roles: Option<&'a BTreeMap<String, RoleBindingSpec>>,
     /// Host startup default (`RUNVIL_MODEL` or `SharedRuntime` startup default).
     pub(super) host_default_model: Option<&'a str>,
     /// Stored credential-store default model (`runvil models default`).
@@ -99,7 +105,7 @@ impl ResolvedRoleBindings {
             )
     }
 
-    /// Renders the merged bindings as a flat role-name to selector map for workspace inspection.
+    /// Renders the merged bindings as a flat role-name to selector map for startup default inspection.
     #[must_use]
     pub(super) fn into_string_map(self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
@@ -112,15 +118,31 @@ impl ResolvedRoleBindings {
         }
         out
     }
+
+    /// Renders the merged bindings preserving caller invocation options for workspace inspection.
+    #[must_use]
+    pub(super) fn into_role_map(self) -> BTreeMap<String, RoleBindingSpec> {
+        let mut out = BTreeMap::new();
+        for (role, binding) in self.role_models {
+            let spec = RoleBindingSpec::new(binding.slug.clone(), binding.options)
+                .unwrap_or_else(|_| RoleBindingSpec::model_only(binding.slug));
+            out.insert(role.as_str().to_owned(), spec);
+        }
+        if let Some(selected) = self.selected_model {
+            out.entry(String::from(ModelRole::DEFAULT))
+                .or_insert_with(|| RoleBindingSpec::model_only(selected.slug));
+        }
+        out
+    }
 }
 
 /// Request and workspace role maps narrowed to the roles declared by a prompt graph.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ScopedRoles {
     /// Validated per-run role overrides accepted for the prompt graph.
-    pub(super) request_roles: BTreeMap<String, String>,
+    pub(super) request_roles: BTreeMap<String, RoleBindingSpec>,
     /// Workspace `[models]` entries retained for `"default"` and declared prompt roles.
-    pub(super) workspace_roles: BTreeMap<String, String>,
+    pub(super) workspace_roles: BTreeMap<String, RoleBindingSpec>,
 }
 
 fn parse_role_name(role_str: &str) -> Result<ModelRole, Error> {
@@ -137,22 +159,38 @@ fn parse_role_name(role_str: &str) -> Result<ModelRole, Error> {
     })
 }
 
+fn validate_spec_options(role: &ModelRole, spec: &RoleBindingSpec) -> Result<(), Error> {
+    spec.options().validate_pending(None).map_err(|err| {
+        let wrapped = Error::setup(
+            "provider_config",
+            format!(
+                "invalid options for role `{}`: {}",
+                role.as_str(),
+                err.message
+            ),
+        )
+        .with_prose(ErrorCode::InvalidValue.prose());
+        with_fact(wrapped, ErrorFact::Reason, "provider_config")
+    })
+}
+
 /// Validates `request_roles` against `requirements` and filters `workspace_roles`
 /// to `"default"` plus roles declared anywhere in the prompt graph.
 ///
 /// # Errors
 /// Returns a `provider_config` setup [`Error`] when any non-blank entry in
-/// `request_roles` has an invalid role name or names a role not declared by the
-/// prompt graph (other than `"default"`), or when `workspace_roles` contains an
-/// invalid role name.
+/// `request_roles` has an invalid role name, invalid options, or names a role
+/// not declared by the prompt graph (other than `"default"`), or when
+/// `workspace_roles` contains an invalid role name or invalid options on an
+/// in-scope role.
 pub(super) fn scope_roles_for_prompt(
-    request_roles: &BTreeMap<String, String>,
-    workspace_roles: &BTreeMap<String, String>,
+    request_roles: &BTreeMap<String, RoleBindingSpec>,
+    workspace_roles: &BTreeMap<String, RoleBindingSpec>,
     requirements: &ModelRequirements,
 ) -> Result<ScopedRoles, Error> {
     let mut scoped_request = BTreeMap::new();
     for (role_str, target) in request_roles {
-        let trimmed_target = target.trim();
+        let trimmed_target = target.model().trim();
         if trimmed_target.is_empty() {
             continue;
         }
@@ -169,18 +207,24 @@ pub(super) fn scope_roles_for_prompt(
             .with_prose(ErrorCode::InvalidValue.prose());
             return Err(with_fact(err, ErrorFact::Reason, "provider_config"));
         }
-        scoped_request.insert(role.as_str().to_owned(), trimmed_target.to_owned());
+        validate_spec_options(&role, target)?;
+        let normalized = RoleBindingSpec::new(trimmed_target, target.options().clone())
+            .unwrap_or_else(|_| RoleBindingSpec::model_only(trimmed_target));
+        scoped_request.insert(role.as_str().to_owned(), normalized);
     }
 
     let mut scoped_workspace = BTreeMap::new();
     for (role_str, target) in workspace_roles {
-        let trimmed_target = target.trim();
+        let trimmed_target = target.model().trim();
         if trimmed_target.is_empty() {
             continue;
         }
         let role = parse_role_name(role_str)?;
         if role.is_default() || requirements.contains(role.as_str()) {
-            scoped_workspace.insert(role.as_str().to_owned(), trimmed_target.to_owned());
+            validate_spec_options(&role, target)?;
+            let normalized = RoleBindingSpec::new(trimmed_target, target.options().clone())
+                .unwrap_or_else(|_| RoleBindingSpec::model_only(trimmed_target));
+            scoped_workspace.insert(role.as_str().to_owned(), normalized);
         }
     }
 
@@ -193,18 +237,22 @@ pub(super) fn scope_roles_for_prompt(
 /// Parses a raw role-name map into validated [`ModelRole`] entries, skipping blank values.
 ///
 /// # Errors
-/// Returns a `provider_config` setup [`Error`] when any non-blank entry has an invalid role name.
+/// Returns a `provider_config` setup [`Error`] when any non-blank entry has an
+/// invalid role name or invalid options.
 pub(super) fn parse_role_entries(
-    raw_roles: &BTreeMap<String, String>,
-) -> Result<Vec<(ModelRole, String)>, Error> {
+    raw_roles: &BTreeMap<String, RoleBindingSpec>,
+) -> Result<Vec<(ModelRole, RoleBindingSpec)>, Error> {
     let mut out = Vec::with_capacity(raw_roles.len());
     for (role_str, target) in raw_roles {
-        let trimmed_target = target.trim();
+        let trimmed_target = target.model().trim();
         if trimmed_target.is_empty() {
             continue;
         }
         let role = parse_role_name(role_str)?;
-        out.push((role, trimmed_target.to_owned()));
+        validate_spec_options(&role, target)?;
+        let normalized = RoleBindingSpec::new(trimmed_target, target.options().clone())
+            .unwrap_or_else(|_| RoleBindingSpec::model_only(trimmed_target));
+        out.push((role, normalized));
     }
     Ok(out)
 }
@@ -241,14 +289,16 @@ pub(super) fn resolve_role_bindings(
     if let Some(slug) = non_empty_trimmed(layers.request_model) {
         resolved.selected_model = Some(RoleBinding {
             slug: slug.to_owned(),
+            options: ModelBindingOptions::new(),
             origin: BindingOrigin::RequestModel,
         });
     }
-    for (role, slug) in request_roles {
+    for (role, spec) in request_roles {
         resolved.role_models.insert(
             role,
             RoleBinding {
-                slug,
+                slug: spec.model().to_owned(),
+                options: spec.options().clone(),
                 origin: BindingOrigin::RequestRole,
             },
         );
@@ -256,14 +306,18 @@ pub(super) fn resolve_role_bindings(
 
     // 2. Workspace layer (`runvil.toml` `[models]`).
     // Explicit request `--model` or `--role default` beats workspace `default`.
-    for (role, slug) in workspace_roles {
+    for (role, spec) in workspace_roles {
         if role.is_default() && resolved.selected_model.is_some() {
             continue;
         }
-        resolved.role_models.entry(role).or_insert(RoleBinding {
-            slug,
-            origin: BindingOrigin::Workspace,
-        });
+        resolved
+            .role_models
+            .entry(role)
+            .or_insert_with(|| RoleBinding {
+                slug: spec.model().to_owned(),
+                options: spec.options().clone(),
+                origin: BindingOrigin::Workspace,
+            });
     }
 
     // 3. Host default layer: `RUNVIL_MODEL` / startup default beats stored/daemon `default`,
@@ -273,6 +327,7 @@ pub(super) fn resolve_role_bindings(
     if !has_default && let Some(slug) = non_empty_trimmed(layers.host_default_model) {
         resolved.selected_model = Some(RoleBinding {
             slug: slug.to_owned(),
+            options: ModelBindingOptions::new(),
             origin: BindingOrigin::HostDefault,
         });
     }
@@ -285,6 +340,7 @@ pub(super) fn resolve_role_bindings(
             ModelRole::default_role(),
             RoleBinding {
                 slug: slug.to_owned(),
+                options: ModelBindingOptions::new(),
                 origin: BindingOrigin::Stored,
             },
         );
@@ -303,6 +359,7 @@ pub(super) fn resolve_role_bindings(
                 .entry(role.clone())
                 .or_insert_with(|| RoleBinding {
                     slug: format!("{}/{}", id.server(), id.name()),
+                    options: daemon.role_options.get(role).cloned().unwrap_or_default(),
                     origin: BindingOrigin::Daemon,
                 });
         }
@@ -311,6 +368,7 @@ pub(super) fn resolve_role_bindings(
         if !has_default && let Some(id) = daemon.selected_model.as_ref() {
             resolved.selected_model = Some(RoleBinding {
                 slug: format!("{}/{}", id.server(), id.name()),
+                options: ModelBindingOptions::new(),
                 origin: BindingOrigin::Daemon,
             });
         }
@@ -345,13 +403,19 @@ mod tests {
                 (role("editor"), id("daemon", "editor")),
                 (role("writer"), id("daemon", "writer")),
             ]),
+            ..ModelSelection::default()
         };
         let workspace = BTreeMap::from([
-            (String::from("default"), String::from("ws/default")),
-            (String::from("writer"), String::from("ws/writer")),
-            (String::from("editor"), String::from("ws/editor")),
+            (String::from("default"), RoleBindingSpec::from("ws/default")),
+            (String::from("writer"), RoleBindingSpec::from("ws/writer")),
+            (
+                String::from("editor"),
+                RoleBindingSpec::new("ws/editor", ModelBindingOptions::new().with_effort("high"))
+                    .expect("valid"),
+            ),
         ]);
-        let request = BTreeMap::from([(String::from("writer"), String::from("req/writer"))]);
+        let request =
+            BTreeMap::from([(String::from("writer"), RoleBindingSpec::from("req/writer"))]);
 
         // Without request `--model`, workspace `default` beats `RUNVIL_MODEL`, stored, and daemon.
         let ws_default = resolve_role_bindings(&RoleLayers {
@@ -397,10 +461,15 @@ mod tests {
         );
         assert!(!req_model.role_models.contains_key("default"));
 
-        // Request `--role default` beats request `--model` in effective role map.
+        // Request `--role default` beats request `--model` in effective role map,
+        // and plain request `editor` replaces workspace `editor` options in full.
         let req_with_default = BTreeMap::from([
-            (String::from("default"), String::from("req/default")),
-            (String::from("writer"), String::from("req/writer")),
+            (
+                String::from("default"),
+                RoleBindingSpec::from("req/default"),
+            ),
+            (String::from("writer"), RoleBindingSpec::from("req/writer")),
+            (String::from("editor"), RoleBindingSpec::from("req/editor")),
         ]);
         let req_role_default = resolve_role_bindings(&RoleLayers {
             request_model: Some("req/model"),
@@ -412,6 +481,7 @@ mod tests {
         })
         .expect("valid layers");
         assert_eq!(req_role_default.role_models["default"].slug, "req/default");
+        assert!(req_role_default.role_models["editor"].options.is_empty());
         assert_eq!(req_role_default.into_string_map()["default"], "req/default");
     }
 
@@ -420,6 +490,7 @@ mod tests {
         let daemon = ModelSelection {
             selected_model: Some(id("daemon", "selected")),
             role_models: BTreeMap::from([(ModelRole::default_role(), id("daemon", "default"))]),
+            ..ModelSelection::default()
         };
 
         // Without request or workspace `default`, `host_default_model` beats stored and daemon.
@@ -461,6 +532,7 @@ mod tests {
         let daemon_selected_only = ModelSelection {
             selected_model: Some(id("daemon", "only")),
             role_models: BTreeMap::new(),
+            ..ModelSelection::default()
         };
         let from_daemon = resolve_role_bindings(&RoleLayers {
             daemon_selection: Some(&daemon_selected_only),
@@ -480,7 +552,7 @@ mod tests {
 
     #[test]
     fn invalid_role_grammar_is_rejected_with_provider_config() {
-        let bad = BTreeMap::from([(String::from("1bad"), String::from("openai/gpt-5"))]);
+        let bad = BTreeMap::from([(String::from("1bad"), RoleBindingSpec::from("openai/gpt-5"))]);
         let err = resolve_role_bindings(&RoleLayers {
             request_roles: Some(&bad),
             ..RoleLayers::default()
@@ -502,15 +574,27 @@ mod tests {
         let reqs = prompt.model_requirements();
 
         let request = BTreeMap::from([
-            (String::from("default"), String::from("openai/gpt-5")),
-            (String::from("writer"), String::from("anthropic/claude")),
+            (
+                String::from("default"),
+                RoleBindingSpec::from("openai/gpt-5"),
+            ),
+            (
+                String::from("writer"),
+                RoleBindingSpec::from("anthropic/claude"),
+            ),
         ]);
         let workspace = BTreeMap::from([
-            (String::from("default"), String::from("unsloth/default")),
-            (String::from("writer"), String::from("unsloth/writer")),
+            (
+                String::from("default"),
+                RoleBindingSpec::from("unsloth/default"),
+            ),
+            (
+                String::from("writer"),
+                RoleBindingSpec::from("unsloth/writer"),
+            ),
             (
                 String::from("unused_job"),
-                String::from("unconfigured/nope"),
+                RoleBindingSpec::from("unconfigured/nope"),
             ),
         ]);
         let scoped = scope_roles_for_prompt(&request, &workspace, reqs).expect("declared roles");
@@ -518,12 +602,19 @@ mod tests {
         assert_eq!(
             scoped.workspace_roles,
             BTreeMap::from([
-                (String::from("default"), String::from("unsloth/default")),
-                (String::from("writer"), String::from("unsloth/writer")),
+                (
+                    String::from("default"),
+                    RoleBindingSpec::from("unsloth/default")
+                ),
+                (
+                    String::from("writer"),
+                    RoleBindingSpec::from("unsloth/writer")
+                ),
             ])
         );
 
-        let unknown = BTreeMap::from([(String::from("judge"), String::from("openai/gpt-5"))]);
+        let unknown =
+            BTreeMap::from([(String::from("judge"), RoleBindingSpec::from("openai/gpt-5"))]);
         let err = scope_roles_for_prompt(&unknown, &workspace, reqs)
             .expect_err("undeclared request role must fail");
         assert_eq!(

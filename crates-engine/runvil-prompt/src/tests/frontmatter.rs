@@ -1107,4 +1107,60 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
         .expect_err("fallback cycle must fail");
     assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
     assert!(err.message.contains("a -> b -> a"), "{err}");
+
+    // Role `description` merges in graph order (entry prompt wins over child;
+    // child fills when entry omits it), and empty/whitespace descriptions fail.
+    let desc_root = concat!(
+        "---\n",
+        "name: r\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "prompts: [c.md]\n",
+        "models:\n",
+        "  writer: { description: Draft and revise the article. }\n",
+        "  judge: {}\n",
+        "---\n",
+    );
+    let desc_child = concat!(
+        "---\n",
+        "name: c\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  writer: { description: Generic child writer. }\n",
+        "  judge: { description: Fact-check each claim. }\n",
+        "---\n",
+    );
+    let desc_graph = parse_graph(&[("r.md", desc_root), ("c.md", desc_child)], "r.md")
+        .expect("role descriptions parse and merge");
+    assert_eq!(
+        desc_graph
+            .model_requirements()
+            .get("writer")
+            .and_then(crate::ModelRequirement::description),
+        Some("Draft and revise the article.")
+    );
+    assert_eq!(
+        desc_graph
+            .model_requirements()
+            .get("judge")
+            .and_then(crate::ModelRequirement::description),
+        Some("Fact-check each claim.")
+    );
+
+    let blank_desc = concat!(
+        "---\n",
+        "name: bad\n",
+        "description: d\n",
+        "runvil: 0\n",
+        "models:\n",
+        "  writer: { description: \"   \" }\n",
+        "---\n",
+    );
+    assert_eq!(
+        parse_graph(&[("bad.md", blank_desc)], "bad.md")
+            .expect_err("blank role description must fail")
+            .code,
+        ErrorCode::FrontmatterInvalid
+    );
 }

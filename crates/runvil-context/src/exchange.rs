@@ -111,7 +111,7 @@ impl InferenceRequest {
                 .iter()
                 .map(|tool| ToolOffer::from(tool.as_ref()))
                 .collect(),
-            binding.invocation().into(),
+            (&binding.merged_options()).into(),
         )?;
         let effective = binding.effective_options(request.has_tools())?;
         if let Some(info) = binding.catalog_info() {

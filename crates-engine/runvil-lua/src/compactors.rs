@@ -14,7 +14,8 @@ impl RecordedBudget {
     pub(crate) fn from_binding(binding: Option<&ModelBinding>) -> Self {
         Self {
             input_limit: binding.and_then(|model| {
-                TokenBudget::new(&model.render_info(), model.invocation().max_tokens).input_limit()
+                TokenBudget::new(&model.render_info(), model.merged_options().max_tokens)
+                    .input_limit()
             }),
         }
     }

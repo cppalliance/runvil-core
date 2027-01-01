@@ -17,6 +17,7 @@ fn discovery_lists_only_current_verbs_in_order() {
             "cancel",
             "check",
             "close",
+            "describe",
             "doc",
             "export",
             "get-job",
@@ -138,7 +139,7 @@ fn rejects_malformed_execution_controls_before_admission() {
 
 #[test]
 fn prompt_selection_and_input_are_shared() {
-    for name in ["run", "check"] {
+    for name in ["run", "check", "describe"] {
         for args in [
             json!({}),
             json!({"source":"s","prompt":"x.md"}),
@@ -149,16 +150,22 @@ fn prompt_selection_and_input_are_shared() {
             json!({"prompt":"x.md","include_dirs":["a",3]}),
             json!({"prompt":"x.md","workspace_id":"id","include_dirs":["a"]}),
         ] {
-            assert!(check(name, &args).is_err(), "{args}");
+            assert!(check(name, &args).is_err(), "{name}: {args}");
         }
-        check(name, &json!({"source":"s","input":""})).unwrap();
-        check(
-            name,
-            &json!({"prompt":"x.md","workspace_id":"id","input":{"a":3}}),
-        )
-        .unwrap();
         check(name, &json!({"prompt":"x.md","workspace":"."})).unwrap();
         check(name, &json!({"prompt":"x.md","include_dirs":["lib"]})).unwrap();
+        if name == "describe" {
+            check(name, &json!({"source":"s"})).unwrap();
+            check(name, &json!({"prompt":"x.md","workspace_id":"id"})).unwrap();
+            assert!(check(name, &json!({"source":"s","input":""})).is_err());
+        } else {
+            check(name, &json!({"source":"s","input":""})).unwrap();
+            check(
+                name,
+                &json!({"prompt":"x.md","workspace_id":"id","input":{"a":3}}),
+            )
+            .unwrap();
+        }
     }
     assert!(check("check", &json!({"source":"s","offline":true})).is_err());
     check(
@@ -170,16 +177,36 @@ fn prompt_selection_and_input_are_shared() {
 
 #[test]
 fn role_normalization_rejects_ambiguous_bindings() {
-    let roles = json!({" FAST ":" p/M ", " Writer_1 ": " p/W "});
+    let roles = json!({
+        " FAST ":" p/M ",
+        " Writer_1 ": " p/W ",
+        " Judge ": {"model": " p/J ", "effort": "high", "temperature": 0}
+    });
     let normalized = normalize_roles(roles.as_object().unwrap()).unwrap();
     assert_eq!(normalized["fast"], "p/M");
     assert_eq!(normalized["writer_1"], "p/W");
+    assert_eq!(normalized["judge"].model(), "p/J");
+    assert_eq!(
+        normalized["judge"].options().effort,
+        Some(runvil_types::ThinkingEffort::from("high"))
+    );
     let duplicate = json!({"fast":"p/m","Fast":"p/n"});
     assert!(normalize_roles(duplicate.as_object().unwrap()).is_err());
     for bad in ["", "1writer", "_writer", "bad/role", "bad role"] {
         let mut map = serde_json::Map::new();
         map.insert(bad.to_owned(), json!("p/m"));
         assert!(normalize_roles(&map).is_err(), "expected {bad:?} to fail");
+    }
+    for bad_val in [
+        json!({"model": "  "}),
+        json!({"effort": "high"}),
+        json!({"model": "p/m", "extra": 1}),
+        json!({"model": "p/m", "effort": "off"}),
+        json!({"model": "p/m", "thinking": false, "thinking_budget": 1024}),
+    ] {
+        let mut map = serde_json::Map::new();
+        map.insert("writer".to_owned(), bad_val.clone());
+        assert!(normalize_roles(&map).is_err(), "expected {bad_val} to fail");
     }
 }
 

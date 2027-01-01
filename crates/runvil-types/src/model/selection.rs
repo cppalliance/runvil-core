@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Error, ErrorCode, ModelId};
+use crate::{Error, ErrorCode, ModelBindingOptions, ModelId};
 
 /// Returns whether `name` follows the lowercase model role grammar
 /// `[a-z][a-z0-9_-]{0,63}`: 1 to 64 ASCII bytes, a lowercase letter first,
@@ -275,6 +275,9 @@ pub struct ModelSelection {
     /// An exact model identity for each role the broker binds.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub role_models: BTreeMap<ModelRole, ModelId>,
+    /// Caller-supplied invocation defaults per bound role, applied before Lua overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_options: BTreeMap<ModelRole, ModelBindingOptions>,
 }
 
 #[cfg(test)]

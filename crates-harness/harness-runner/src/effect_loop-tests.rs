@@ -771,6 +771,7 @@ impl InferenceBroker for RoundBroker {
         ModelSelection {
             selected_model: Some(model("live")),
             role_models: [(ModelRole::new("fast").unwrap(), model("first"))].into(),
+            ..ModelSelection::default()
         }
     }
 

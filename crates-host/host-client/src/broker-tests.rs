@@ -874,7 +874,7 @@ fn standalone_model_broker_exposes_itself_in_model_selection() {
 #[test]
 fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
     let local = endpoint("unsloth", "http://localhost:9999/v1", None);
-    let config = BrokerConfig::new(vec![local])
+    let config = BrokerConfig::new(vec![local.clone()])
         .with_role(role("writer"), "unsloth/writer-7b")
         .with_role(role("judge"), "unsloth/judge-32b")
         .with_role(ModelRole::default_role(), "unsloth/default-14b");
@@ -889,8 +889,44 @@ fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
     assert_eq!(local_sel.role_models["writer"].name(), "writer-7b");
     assert_eq!(local_sel.role_models["judge"].name(), "judge-32b");
     assert_eq!(local_sel.role_models["default"].name(), "default-14b");
+    assert!(local_sel.role_options.is_empty());
 
     let broker = Broker::new(config).unwrap();
     assert_eq!(broker.model_selection(), local_sel);
     assert_eq!(broker.catalog(), local_cat);
+
+    // `with_role_options` populates `selection.role_options` and invalidates
+    // `BrokerPool::prepare` reuse when only `role_options` changes.
+    let pool = BrokerPool::default();
+    let plain_cfg = BrokerConfig::new(vec![local.clone()]).with_role(role("writer"), "unsloth/m1");
+    let low_opts = runvil_types::ModelBindingOptions::new().with_effort("low");
+    let high_opts = runvil_types::ModelBindingOptions::new().with_effort("high");
+    let low_cfg = BrokerConfig::new(vec![local.clone()]).with_role_options(
+        role("writer"),
+        "unsloth/m1",
+        low_opts.clone(),
+    );
+    let high_cfg = BrokerConfig::new(vec![local]).with_role_options(
+        role("writer"),
+        "unsloth/m1",
+        high_opts.clone(),
+    );
+
+    let b_plain = pool.prepare(plain_cfg, None).unwrap();
+    let b_low = pool.prepare(low_cfg.clone(), Some(&b_plain)).unwrap();
+    assert!(!Arc::ptr_eq(&b_plain, &b_low));
+    assert_eq!(
+        b_low.model_selection().role_options.get("writer"),
+        Some(&low_opts)
+    );
+
+    let b_low_reused = pool.prepare(low_cfg, Some(&b_low)).unwrap();
+    assert!(Arc::ptr_eq(&b_low, &b_low_reused));
+
+    let b_high = pool.prepare(high_cfg, Some(&b_low)).unwrap();
+    assert!(!Arc::ptr_eq(&b_low, &b_high));
+    assert_eq!(
+        b_high.model_selection().role_options.get("writer"),
+        Some(&high_opts)
+    );
 }

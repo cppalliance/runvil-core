@@ -81,8 +81,8 @@ struct RawAnnotations {
 ///
 /// # Validation
 ///
-/// Deserialization rejects unknown fields (anything other than `min_context`,
-/// `thinking`, or `fallback`), rejects invalid role names outside
+/// Deserialization rejects unknown fields (anything other than `description`,
+/// `min_context`, `thinking`, or `fallback`), rejects invalid role names outside
 /// `[a-z][a-z0-9_-]{0,63}`, and rejects `0`, negative numbers, or out-of-range
 /// values for `min_context`. Parsing rejects `default: { fallback: ... }` and
 /// self-cycles locally, and validates cross-prompt fallback targets, agreement,
@@ -91,6 +91,9 @@ struct RawAnnotations {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleRequirements {
+    /// Human-facing summary of this role's job.
+    #[serde(default, deserialize_with = "role_description")]
+    description: Option<String>,
     /// The minimum context window in tokens.
     #[serde(default)]
     min_context: Option<NonZeroU32>,
@@ -102,7 +105,29 @@ pub struct RoleRequirements {
     fallback: Option<ModelRole>,
 }
 
+fn role_description<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Err(serde::de::Error::custom(
+            "role description must not be empty",
+        ));
+    }
+    Ok(Some(raw))
+}
+
 impl RoleRequirements {
+    /// Returns the human-facing summary declared for this role, or `None` when
+    /// omitted or `null`.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
     /// Returns the smallest context window, in tokens, allowed for a model
     /// filling this role, or `None` when the prompt declares no minimum.
     ///

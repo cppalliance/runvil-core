@@ -147,7 +147,7 @@ impl UserData for LuaModelHandle {
         });
         fields.add_field_method_get("thinking", |_, this| {
             let effective = if this.binding.deployment().is_none() {
-                this.binding.invocation().into()
+                (&this.binding.merged_options()).into()
             } else {
                 this.binding
                     .effective_options(false)
@@ -160,7 +160,7 @@ impl UserData for LuaModelHandle {
         });
         fields.add_field_method_get("effort", |lua, this| {
             let effective = if this.binding.deployment().is_none() {
-                this.binding.invocation().into()
+                (&this.binding.merged_options()).into()
             } else {
                 this.binding
                     .effective_options(false)
@@ -173,7 +173,7 @@ impl UserData for LuaModelHandle {
         });
         fields.add_field_method_get("thinking_budget", |_, this| {
             let effective = if this.binding.deployment().is_none() {
-                this.binding.invocation().into()
+                (&this.binding.merged_options()).into()
             } else {
                 this.binding
                     .effective_options(false)
@@ -184,12 +184,16 @@ impl UserData for LuaModelHandle {
         fields.add_field_method_get("temperature", |_, this| {
             Ok(this
                 .binding
-                .invocation()
+                .merged_options()
                 .temperature
                 .map(SamplingTemperature::get))
         });
         fields.add_field_method_get("max_tokens", |_, this| {
-            Ok(this.binding.invocation().max_tokens.map(NonZeroU32::get))
+            Ok(this
+                .binding
+                .merged_options()
+                .max_tokens
+                .map(NonZeroU32::get))
         });
     }
 }

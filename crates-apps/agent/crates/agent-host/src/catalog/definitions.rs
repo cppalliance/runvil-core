@@ -35,6 +35,10 @@ fn entry(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single declarative table of all shared Host operations in alphabetical order"
+)]
 pub(super) fn catalog() -> Vec<Operation> {
     vec![
         entry(
@@ -57,6 +61,13 @@ pub(super) fn catalog() -> Vec<Operation> {
             "Release a workspace_id. Admitted jobs keep their snapshot and continue running.",
             Effects::Release,
             vec![WORKSPACE_ID.required()],
+        ),
+        entry(
+            "describe",
+            "Describe a prompt signature",
+            "Inspect a prompt graph's static signature (entry metadata, args schema, merged model roles, required Packs and linked prompts) without credentials, Plugins or execution.",
+            Effects::Read,
+            describe_options(),
         ),
         entry(
             "doc",
@@ -220,22 +231,28 @@ const AT: OperationOption = number(
 );
 const BASE: OperationOption = text("workdir", "Base directory for a relative journal path.");
 
-fn prompt_options(workdir: OperationOption) -> Vec<OperationOption> {
+fn describe_options() -> Vec<OperationOption> {
     vec![
         text(
             "prompt",
-            "File path or exact workspace prompt name. Omit with source.",
+            "File path or exact workspace .md filename (from open). Omit with source.",
         ),
         text(
             "source",
             "Standalone Markdown instead of prompt. Omit workspace, workspace_id and include_dirs.",
         ),
-        workdir,
+        text("workdir", "Base directory for relative paths."),
         WORKSPACE,
         WORKSPACE_ID,
         INCLUDES,
-        INPUT,
     ]
+}
+
+fn prompt_options(workdir: OperationOption) -> Vec<OperationOption> {
+    let mut options = describe_options();
+    options[2] = workdir;
+    options.push(INPUT);
+    options
 }
 
 const WORKSPACE: OperationOption = text(
@@ -319,7 +336,7 @@ const EXECUTION: &[OperationOption] = &[
     text("model", "Default endpoint/model for new calls."),
     arg(
         "roles",
-        "Map declared model roles (or default) to endpoint/model.",
+        "Map declared model roles (or default) to endpoint/model or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.",
         OptionKind::Roles,
     ),
     number(

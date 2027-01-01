@@ -215,7 +215,7 @@ impl Chain {
     ) -> Result<ContextAdmission> {
         binding.effective_options(chat_has_tools(conversation, tools))?;
         let info = binding.render_info();
-        let budget = TokenBudget::new(&info, binding.invocation().max_tokens);
+        let budget = TokenBudget::new(&info, binding.merged_options().max_tokens);
         let anchor = self.anchor.measured(binding.id());
         Ok(conversation.admission(binding.id(), budget, anchor))
     }
@@ -488,7 +488,8 @@ impl Scheduler {
                 return Ok(failure.map(Answer::Chat));
             }
         };
-        let resolved = rebuild_binding(&binding, Some((*dispatch_model).clone()));
+        let opts = self.models.role_binding_options(&binding);
+        let resolved = rebuild_binding(&binding, Some((*dispatch_model).clone()), opts);
         let turn = {
             let chain = &self.chains[id];
             let section = chain.section_name();

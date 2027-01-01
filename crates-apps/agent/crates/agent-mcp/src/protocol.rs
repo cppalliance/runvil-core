@@ -27,7 +27,7 @@ pub(crate) type Context = RequestContext<RoleServer>;
 pub(crate) const CATALOG_TTL_MS: u64 = 60_000;
 const INSTRUCTIONS: &str = "Write, check, run and debug Markdown prompts. \
 Call runvil_doc for the index or pass topics such as quickstart, manual, guide/practices, jobs, replay or an exact tool name. \
-Use runvil_check to validate without execution. Run a file with prompt or inline Markdown with source. \
+Use runvil_describe to inspect a prompt's signature and runvil_check to validate without execution. Run a file with prompt or inline Markdown with source. \
 For a collection, runvil_open returns workspace_id and prompt names. Release with runvil_close. \
 Use runvil_run with offline to block new model, search and outbound MCP calls. File writes can still occur. \
 Save a private retry_key before submission for recovery. If the reply is lost, use runvil_get_job with that key; never resubmit to check. \

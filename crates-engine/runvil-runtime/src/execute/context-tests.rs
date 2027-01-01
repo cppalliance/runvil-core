@@ -259,7 +259,7 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_mod
     let thinking = |ctx: &ChainState, name: &str| {
         let set = ctx.model_set();
         let binding = set.binding(name).expect("the role map fills the role");
-        binding.invocation().thinking
+        binding.required_thinking()
     };
     assert_eq!(thinking(&ctx, "strong"), Some(true));
     assert_eq!(thinking(&ctx, "fast"), Some(false));
@@ -268,8 +268,7 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_mod
     assert_eq!(
         ctx.default_binding()
             .expect("the role map fills the role")
-            .invocation()
-            .thinking,
+            .required_thinking(),
         None,
         "neither prompt declares a thinking switch for `default`"
     );

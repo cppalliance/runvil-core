@@ -22,6 +22,7 @@ fn current_model(
     let selection = ModelSelection {
         selected_model: selected.cloned(),
         role_models: BTreeMap::new(),
+        ..ModelSelection::default()
     };
     let mut map = resolve_model_selection(&broker.catalog(), &selection)?;
     Ok(map.remove(ModelRole::DEFAULT))
@@ -190,6 +191,7 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
     let role_selection = ModelSelection {
         selected_model: None,
         role_models: roles,
+        ..ModelSelection::default()
     };
     let role_err = resolve_model_selection(&gw_broker.catalog(), &role_selection)
         .expect_err("absent role model fails");

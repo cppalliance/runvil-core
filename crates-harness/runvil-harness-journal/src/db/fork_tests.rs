@@ -154,6 +154,7 @@ fn equal_position_controls_keep_their_order_and_owner_across_nested_cuts() {
     let selection = ModelSelection {
         selected_model: Some(ids[1].clone()),
         role_models: [(ModelRole::new("fast").unwrap(), ids[0].clone())].into(),
+        ..ModelSelection::default()
     };
     root.switch(point, &catalog, &selection).unwrap();
     root.stop(stop(1, 1, 0)).unwrap();

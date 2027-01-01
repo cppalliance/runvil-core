@@ -1217,5 +1217,17 @@ mod tests {
             role_models.get("properties").is_none(),
             "role_models must not hardcode fixed role properties: {role_models}"
         );
+        let role_options = &schemas["ModelSelection"]["properties"]["role_options"];
+        assert_eq!(role_options["type"], "object", "{role_options}");
+        assert_eq!(
+            role_options["patternProperties"]["^[a-z][a-z0-9_-]{0,63}$"]["$ref"],
+            "#/components/schemas/ModelBindingOptions",
+            "{role_options}"
+        );
+        let mcp_tools = doc["x-runvil-mcp-tools"].as_array().expect("mcp tools");
+        assert!(
+            mcp_tools.iter().any(|t| t["name"] == "runvil_describe"),
+            "OpenAPI x-runvil-mcp-tools must include runvil_describe"
+        );
     }
 }

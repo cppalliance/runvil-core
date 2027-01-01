@@ -1758,6 +1758,7 @@ impl InferenceBroker for Model {
         runvil_types::ModelSelection {
             selected_model: Some(self.model_id().clone()),
             role_models: std::collections::BTreeMap::new(),
+            ..runvil_types::ModelSelection::default()
         }
     }
 

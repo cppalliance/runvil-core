@@ -72,6 +72,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ),
     ("mcp-client", &["client", "mcp", "outbound", "mcp-servers"]),
     ("check", &["validate", "validation", "syntax"]),
+    ("describe", &["signature", "contract", "parameters"]),
     (
         "run",
         &[
@@ -373,7 +374,12 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "check" => (
             "hello.md",
             r#"{"prompt":"hello.md"}"#,
-            "Use `runvil hello.md --check` (or `--source \"<markdown>\"` / `-`) locally. Every linked prompt needs `runvil: 0`. Supply `input` to validate actual arguments. Checking skips execution and recording. An `offline` run still executes Lua, tools and writes. For a complete file, request `quickstart`.",
+            "Use `runvil hello.md --check` (or `--source \"<markdown>\"` / `-`) locally. Every linked prompt needs `runvil: 0`. Supply `input` to validate actual arguments. Checking skips execution and recording. An `offline` run still executes Lua, tools and writes. For static signature inspection without Plugins or sample input use `describe`. For a complete file, request `quickstart`.",
+        ),
+        "describe" => (
+            "hello.md",
+            r#"{"prompt":"hello.md"}"#,
+            "Use `runvil describe hello.md` (or `--source \"<markdown>\"` / `-`, or `--workspace DIR <FILE.md>`) locally. Both CLI and MCP return the same JSON signature (`args` schema, merged `models` requirements with descriptions and source locations, required `packs`, and `linked_prompts`) with zero credentials, Plugin loading, or execution. To also verify installed Packs and sample `input`, use `check`.",
         ),
         "run" => (
             "hello.md --input Ada --offline",

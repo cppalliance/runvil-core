@@ -18,6 +18,7 @@ use runvil_types::{
 };
 use url::Url;
 
+use super::RoleBindingSpec;
 use super::precedence::{
     BindingRequirement, RoleLayers, parse_role_entries as parse_precedence_roles,
     resolve_role_bindings,
@@ -40,10 +41,10 @@ pub struct ModelOptions {
     pub offline: bool,
     /// Explicit `--model` override (`<endpoint>/<model>`).
     pub model: Option<String>,
-    /// Explicit `--role` CLI overrides (`role_name -> <endpoint>/<model>`).
-    pub role_models: BTreeMap<String, String>,
-    /// Workspace `runvil.toml` `[models]` role bindings (`role_name -> <endpoint>/<model>`).
-    pub workspace_roles: BTreeMap<String, String>,
+    /// Explicit `--role` CLI or MCP `roles` overrides.
+    pub role_models: BTreeMap<String, RoleBindingSpec>,
+    /// Workspace `runvil.toml` `[models]` role bindings.
+    pub workspace_roles: BTreeMap<String, RoleBindingSpec>,
     /// Stored default model from the credential store (`<provider>/<model>`).
     pub stored_default_model: Option<String>,
     /// Explicit `<endpoint>/<model>` deployments registered into `ModelCatalog`
@@ -275,6 +276,38 @@ enum GatewayTarget {
     },
 }
 
+fn apply_gateway_role(
+    role: &ModelRole,
+    binding: &super::precedence::RoleBinding,
+    target: GatewayTarget,
+    local_config: &mut BrokerConfig,
+    selection: &mut ModelSelection,
+    extra_descriptors: &mut BTreeMap<ModelId, ModelDescriptor>,
+) {
+    let id = match target {
+        GatewayTarget::Local(id) => {
+            *local_config = local_config.clone().with_role_options(
+                role.clone(),
+                &binding.slug,
+                binding.options.clone(),
+            );
+            id
+        }
+        GatewayTarget::Daemon { id, descriptor } => {
+            if let Some(info) = descriptor {
+                extra_descriptors.entry(info.id().clone()).or_insert(*info);
+            }
+            id
+        }
+    };
+    selection.role_models.insert(role.clone(), id);
+    if !binding.options.is_empty() {
+        selection
+            .role_options
+            .insert(role.clone(), binding.options.clone());
+    }
+}
+
 fn resolve_gateway_snapshot(
     options: &ModelOptions,
     bindings: &super::precedence::ResolvedRoleBindings,
@@ -329,16 +362,14 @@ fn resolve_gateway_snapshot(
             &binding.slug,
         );
         match resolved {
-            Ok(GatewayTarget::Local(id)) => {
-                local_config = local_config.with_role(role.clone(), &binding.slug);
-                selection.role_models.insert(role.clone(), id);
-            }
-            Ok(GatewayTarget::Daemon { id, descriptor }) => {
-                selection.role_models.insert(role.clone(), id);
-                if let Some(info) = descriptor {
-                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
-                }
-            }
+            Ok(target) => apply_gateway_role(
+                role,
+                binding,
+                target,
+                &mut local_config,
+                &mut selection,
+                &mut extra_descriptors,
+            ),
             Err(err)
                 if binding.requirement(role) == BindingRequirement::Optional
                     && !is_ambiguous_route(&err) => {}
@@ -524,15 +555,15 @@ pub(super) fn prepare_broker(
 pub(super) fn local_models(
     defaults: &ModelOptions,
     raw_model: Option<&str>,
-    roles: &BTreeMap<String, String>,
+    roles: &BTreeMap<String, RoleBindingSpec>,
 ) -> Result<(runvil_types::ModelSelection, runvil_types::ModelCatalog), Error> {
     let config = direct_config(defaults, raw_model, roles, Resolution::Local)?;
     config.local_models()
 }
 
 pub(super) fn parse_role_entries(
-    raw_roles: &BTreeMap<String, String>,
-) -> Result<Vec<(ModelRole, String)>, Error> {
+    raw_roles: &BTreeMap<String, RoleBindingSpec>,
+) -> Result<Vec<(ModelRole, RoleBindingSpec)>, Error> {
     parse_precedence_roles(raw_roles)
 }
 
@@ -566,7 +597,7 @@ fn is_ambiguous_route(err: &Error) -> bool {
 fn direct_config(
     options: &ModelOptions,
     raw_model: Option<&str>,
-    role_models: &BTreeMap<String, String>,
+    role_models: &BTreeMap<String, RoleBindingSpec>,
     resolution: Resolution,
 ) -> Result<BrokerConfig, Error> {
     let bindings = resolve_role_bindings(&RoleLayers {
@@ -595,7 +626,8 @@ fn direct_config(
         match binding.requirement(role) {
             BindingRequirement::Mandatory => {
                 check_endpoint_url(options, &binding.slug)?;
-                config = config.with_role(role.clone(), &binding.slug);
+                config =
+                    config.with_role_options(role.clone(), &binding.slug, binding.options.clone());
             }
             BindingRequirement::Optional => {
                 // Skip an unavailable optional role so healthy bindings can
@@ -607,7 +639,11 @@ fn direct_config(
                         check_endpoint_url(options, &binding.slug).and_then(|()| {
                             config
                                 .clone()
-                                .with_role(role.clone(), &binding.slug)
+                                .with_role_options(
+                                    role.clone(),
+                                    &binding.slug,
+                                    binding.options.clone(),
+                                )
                                 .local_models()
                                 .map(|_| ())
                         })
@@ -619,7 +655,8 @@ fn direct_config(
                     }
                     continue;
                 }
-                config = config.with_role(role.clone(), &binding.slug);
+                config =
+                    config.with_role_options(role.clone(), &binding.slug, binding.options.clone());
             }
         }
     }
@@ -997,6 +1034,7 @@ mod tests {
                     ModelId::new("google", "bad-url").unwrap(),
                 ),
             ]),
+            ..ModelSelection::default()
         };
         let gw = resolve_gateway_broker(
             &options,

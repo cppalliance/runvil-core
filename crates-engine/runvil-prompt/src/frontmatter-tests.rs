@@ -237,7 +237,7 @@ fn an_unknown_field_in_a_role_is_a_parse_error_that_names_the_fields() {
     assert_parse_error(
         &prompt("models: { writer: { tier: 1 } }", &[]),
         ErrorCode::FrontmatterInvalid,
-        "unknown field `tier`, expected one of `min_context`, `thinking`, `fallback`",
+        "unknown field `tier`, expected one of `description`, `min_context`, `thinking`, `fallback`",
     );
 }
 

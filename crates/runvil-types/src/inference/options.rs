@@ -47,8 +47,40 @@ impl schemars::JsonSchema for SamplingTemperature {
 impl Eq for SamplingTemperature {}
 
 impl<'de> Deserialize<'de> for SamplingTemperature {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        Self::new(f64::deserialize(de)?).map_err(de::Error::custom)
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TemperatureVisitor;
+
+        impl de::Visitor<'_> for TemperatureVisitor {
+            type Value = SamplingTemperature;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a finite number in [0.0, 2.0]")
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                SamplingTemperature::new(value).map_err(E::custom)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "integers outside [0, 2] fail the range check in SamplingTemperature::new"
+                )]
+                let float = value as f64;
+                SamplingTemperature::new(float).map_err(E::custom)
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "integers outside [0, 2] fail the range check in SamplingTemperature::new"
+                )]
+                let float = value as f64;
+                SamplingTemperature::new(float).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(TemperatureVisitor)
     }
 }
 
@@ -160,6 +192,16 @@ impl InferenceOptions {
     pub fn with_temperature(mut self, temperature: SamplingTemperature) -> Self {
         self.temperature = Some(temperature);
         self
+    }
+
+    /// Returns `true` when no sampling, token-cap, or reasoning field is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.temperature.is_none()
+            && self.max_tokens.is_none()
+            && self.thinking.is_none()
+            && self.effort.is_none()
+            && self.thinking_budget.is_none()
     }
 
     /// Returns a validated selection without changing the request. First checks

@@ -256,6 +256,7 @@ pub fn runvil_engine::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Arc
 pub fn runvil_engine::prompt::Frontmatter::uses(&self) -> &[runvil_engine::packs::PackRef]
 pub fn runvil_engine::prompt::ModelDeclarationSite::file(&self) -> &str
 pub fn runvil_engine::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_engine::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_engine::prompt::ModelRequirement::locations(&self) -> &[runvil_engine::prompt::ModelDeclarationSite]
 pub fn runvil_engine::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
@@ -270,6 +271,7 @@ pub fn runvil_engine::prompt::ModelRequirements::iter(&self) -> alloc::collectio
 pub fn runvil_engine::prompt::ModelRequirements::len(&self) -> usize
 pub fn runvil_engine::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement>
 pub fn runvil_engine::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
+pub fn runvil_engine::prompt::RoleRequirements::description(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_engine::prompt::RoleRequirements::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::RoleRequirements::thinking(&self) -> core::option::Option<bool>

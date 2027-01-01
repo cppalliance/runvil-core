@@ -61,6 +61,7 @@ pub struct RunParams {
     /// The filesystem the run's tool calls work in; set by `with_vfs`.
     pub(super) vfs: VfsRef,
     pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
+    pub(super) selection: runvil_types::ModelSelection,
     pub(super) catalog: runvil_types::ModelCatalog,
     pub(super) selection_error: Option<runvil_types::Error>,
     /// The run's tool catalog; set by `with_tools`.
@@ -97,6 +98,7 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
+            selection: runvil_types::ModelSelection::default(),
             catalog: runvil_types::ModelCatalog::empty(),
             selection_error: None,
             tools: ToolCatalog::default(),
@@ -259,10 +261,6 @@ impl RunParams {
     /// Supplies the ordered catalog and role choices. The first step reports
     /// unknown IDs and unmet requirements across the linked prompts.
     #[must_use]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "public RunParams::with_models API takes ModelSelection by value"
-    )]
     pub fn with_models(
         mut self,
         catalog: runvil_types::ModelCatalog,
@@ -270,9 +268,13 @@ impl RunParams {
     ) -> RunParams {
         let roles = super::scheduler::models::resolve(&catalog, &selection);
         self.catalog = catalog;
-        (self.models, self.selection_error) = match roles {
-            Ok(models) => (models, None),
-            Err(error) => (BTreeMap::new(), Some(error)),
+        (self.models, self.selection, self.selection_error) = match roles {
+            Ok(models) => (models, selection, None),
+            Err(error) => (
+                BTreeMap::new(),
+                runvil_types::ModelSelection::default(),
+                Some(error),
+            ),
         };
         self
     }

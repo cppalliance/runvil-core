@@ -65,6 +65,7 @@ impl SharedBroker {
             selection: ModelSelection {
                 selected_model: Some(id(selected)),
                 role_models: BTreeMap::from([(ModelRole::new("fast").unwrap(), id(fast))]),
+                ..ModelSelection::default()
             },
             selections: AtomicUsize::new(0),
             catalogs: AtomicUsize::new(0),
@@ -828,4 +829,130 @@ async fn a_fork_at_record_zero_excludes_the_stop_and_uses_current_roles() {
         assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
         assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
     }
+}
+
+#[tokio::test]
+async fn scalar_role_options_replay_across_same_model_fork_and_reject_invalid_replacements() {
+    let source = "---\nname: roles\ndescription: Three-layer fork options\nrunvil: 0\n\
+        models:\n  writer: {}\n---\n\n\
+        ## Draft\n\n```lua\n\
+        local w = models.get('writer')\n\
+        var.draft = w.effort .. ':' .. models.infer(w, 'draft')\n```\n\n\
+        ## Revise\n\n```lua\n\
+        var.revise = models.infer(models.get('writer'), 'revise')\n```\n\n\
+        ## Summary\n\n```lua\n\
+        local w = models.get('writer')\n\
+        return var.draft .. '|' .. var.revise .. '|' .. w.effort .. ':' .. models.infer(w, 'summary')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let writer = ModelRole::new("writer").unwrap();
+    let broker = ProfileBroker::new(2048);
+    let model_id = broker.info.id().clone();
+
+    // 1. Pause after `Draft`, then continue on a fork swapping ONLY `role_options` on the
+    //    SAME `ModelId` (`low` -> `high`):
+    //    - `Draft` replays `low:low` from the journal,
+    //    - `Revise`'s unanswered transition round rebinds at `handoff` to `high`,
+    //    - `Summary`'s fresh `models.get('writer')` observes `w.effort == "high"` via `set_models`
+    //      and dispatches at `high`.
+    let paused_session = journal.start(launch());
+    paused_session.set_stop_condition(runvil_harness_journal::StopCondition::AfterSection {
+        section: "Draft".into(),
+        task_id: None,
+    });
+    let paused_setup = paused_session
+        .setup(broker.clone(), Arc::new(FixedTimer))
+        .role_model_with_options(
+            writer.clone(),
+            model_id.clone(),
+            runvil_types::ModelBindingOptions::new().with_effort("low"),
+        );
+    let paused_parent = program("roles.md", source, paused_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(broker.dispatched.load(Ordering::SeqCst), 1);
+
+    let swapped_broker = ProfileBroker::new(2048);
+    let child_from_pause = journal
+        .fork(paused_parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let swapped_setup = child_from_pause
+        .setup(swapped_broker.clone(), Arc::new(FixedTimer))
+        .role_model_with_options(
+            writer.clone(),
+            model_id.clone(),
+            runvil_types::ModelBindingOptions::new().with_effort("high"),
+        );
+    let swapped = program("roles.md", source, swapped_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(swapped.result.unwrap(), "low:low|high|high:high");
+    assert_eq!(swapped_broker.dispatched.load(Ordering::SeqCst), 2);
+
+    // Replaying that forked child offline preserves the recorded `role_options` switch!
+    let replay_child = journal
+        .fork(swapped.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let offline_setup = replay_child.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
+    let replayed = program("roles.md", source, offline_setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(replayed.result.unwrap(), "low:low|high|high:high");
+
+    // 2. Inspect recorded `binding_options` on a fresh completed run, then fork right before
+    //    the final `Chat` answer with unsupported `xhigh` `role_options` and verify failure
+    //    occurs before live `broker.infer`.
+    let full_broker = ProfileBroker::new(2048);
+    let full_setup = journal
+        .start(launch())
+        .setup(full_broker.clone(), Arc::new(FixedTimer))
+        .role_model_with_options(
+            writer.clone(),
+            model_id.clone(),
+            runvil_types::ModelBindingOptions::new().with_effort("low"),
+        );
+    let parent = program("roles.md", source, full_setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "low:low|low|low:low");
+    assert_eq!(full_broker.dispatched.load(Ordering::SeqCst), 3);
+
+    let records = journal.stored_records(parent.run_id).unwrap();
+    let chat_bindings: Vec<_> = records
+        .iter()
+        .filter_map(|row| row.answer.as_ref()?.pointer("/Chat/binding"))
+        .collect();
+    assert_eq!(chat_bindings.len(), 3);
+    assert_eq!(
+        chat_bindings[0]["binding_options"],
+        json!({"effort": "low"})
+    );
+    assert_eq!(chat_bindings[0]["requested_options"], json!({}));
+    assert_eq!(chat_bindings[0]["options"]["effort"], "low");
+
+    let cut = records
+        .iter()
+        .rposition(|row| {
+            row.record.kind == RecordKind::Answer && row.record.payload.get("Chat").is_some()
+        })
+        .unwrap();
+
+    let pending_bad_broker = ProfileBroker::new(2048);
+    let pending_bad = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let pending_bad_setup = pending_bad
+        .setup(pending_bad_broker.clone(), Arc::new(FixedTimer))
+        .role_model_with_options(
+            writer,
+            model_id,
+            runvil_types::ModelBindingOptions::new().with_effort("xhigh"),
+        );
+    let pending_bad_report = program("roles.md", source, pending_bad_setup)
+        .run()
+        .await
+        .unwrap();
+    let err = pending_bad_report.result.unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "unsupported_setting");
+    assert_eq!(pending_bad_broker.dispatched.load(Ordering::SeqCst), 0);
 }

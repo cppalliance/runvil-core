@@ -19,7 +19,7 @@ use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, LazyLock};
 
-use runvil_context::resolve_role_descriptor;
+use runvil_context::{resolve_role_descriptor, resolve_role_options};
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
@@ -300,6 +300,7 @@ impl ChainState {
         let initial = super::scheduler::models::Snapshot {
             catalog: params.catalog,
             roles: params.models,
+            selection: params.selection,
             requirements: Arc::clone(&model_requirements),
         };
         (
@@ -790,13 +791,18 @@ impl Requirements {
                 }
                 continue;
             };
+            let caller_opts =
+                resolve_role_options(&params.selection, role, |r| requirements.fallback_of(r))
+                    .cloned()
+                    .unwrap_or_default();
             let binding = ModelBinding::new(
                 ModelTarget::role(role.clone()),
                 info.description(),
                 info.id().clone(),
-                ModelBindingOptions::new().with_thinking(thinking),
+                ModelBindingOptions::new(),
                 info.context(),
             )
+            .with_required_thinking(thinking)
             .with_catalog_info(info.clone());
             let mut gap = |site: &runvil_prompt::ModelDeclarationSite,
                            reason: fmt::Arguments<'_>| {
@@ -837,9 +843,11 @@ impl Requirements {
             let mode = info.thinking();
             // A switchable deployment can still require an active default
             // level or budget to honor the prompt's switch.
+            let mut role_thinking_failed = false;
             if let Some(on) = thinking
                 && let Err(error) = binding.effective_options(false)
             {
+                role_thinking_failed = true;
                 let site = req.thinking_site().unwrap_or(&req.locations()[0]);
                 let mismatch = match (on, mode) {
                     (true, Some(ThinkingSupport::Never)) => Some("Never"),
@@ -859,6 +867,13 @@ impl Requirements {
                     gap(site, format_args!("requires 'thinking: {on}'; {error}"));
                 }
             }
+            let binding = binding.with_binding_options(caller_opts.clone());
+            if !role_thinking_failed
+                && !caller_opts.is_empty()
+                && let Err(error) = binding.effective_options(false)
+            {
+                gap(&req.locations()[0], format_args!("{error}"));
+            }
             set.push(binding.with_minimum_context(minimum));
         }
 
@@ -867,16 +882,33 @@ impl Requirements {
         if !requirements.contains(ModelRole::DEFAULT)
             && let Some(info) = params.models.get(ModelRole::DEFAULT)
         {
-            set.push(
-                ModelBinding::new(
-                    ModelTarget::role(ModelRole::default_role()),
-                    info.description(),
-                    info.id().clone(),
-                    ModelBindingOptions::new(),
-                    info.context(),
-                )
-                .with_catalog_info(info.clone()),
-            );
+            let default_role = ModelRole::default_role();
+            let caller_opts = resolve_role_options(&params.selection, &default_role, |_| None)
+                .cloned()
+                .unwrap_or_default();
+            let binding = ModelBinding::new(
+                ModelTarget::role(default_role),
+                info.description(),
+                info.id().clone(),
+                ModelBindingOptions::new(),
+                info.context(),
+            )
+            .with_catalog_info(info.clone())
+            .with_binding_options(caller_opts.clone());
+            if !caller_opts.is_empty()
+                && let Err(error) = binding.effective_options(false)
+            {
+                let order = prompt_order.get(root_file).copied().unwrap_or(0);
+                self.record_site(
+                    (order, true),
+                    FirstSite::Location {
+                        file: root_file.to_owned(),
+                        line: None,
+                    },
+                );
+                let _ = write!(self.models, "\n- role 'default': {error}");
+            }
+            set.push(binding);
         }
         set
     }

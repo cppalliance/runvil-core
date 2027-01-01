@@ -44,6 +44,13 @@ const ALLOWED: &[Allowed] = &[
         recorded: 13,
         reason: "holds execution options including the optional per-run task concurrency ceiling",
     },
+    Allowed {
+        krate: "crates/agent-auth",
+        name: "DiscoveredModel",
+        limit: Limit::Fields,
+        recorded: 15,
+        reason: "wire projection of discovered provider model capabilities, voices, controls, and deprecation",
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

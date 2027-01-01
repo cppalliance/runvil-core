@@ -590,8 +590,8 @@ pub struct WorkspaceInfo {
     pub prompts: Vec<String>,
     /// Entry prompt names published when mounted as a prompt-catalog MCP endpoint.
     pub published: Vec<String>,
-    /// Merged role bindings before request overrides.
-    pub models: BTreeMap<String, String>,
+    /// Merged role bindings (and any caller invocation defaults) before request overrides.
+    pub models: BTreeMap<String, super::RoleBindingSpec>,
     /// Selected application Plugins.
     pub plugins: Vec<String>,
     /// Selected Pack names. Tools become available during execution.
@@ -637,7 +637,7 @@ struct Opened {
     host: Arc<Host>,
     application: Arc<Application>,
     finder: Arc<AgentPromptFinder>,
-    roles: BTreeMap<String, String>,
+    roles: BTreeMap<String, super::RoleBindingSpec>,
 }
 impl Workspace {
     /// Select a filename from [`WorkspaceInfo::prompts`] in this snapshot.
@@ -739,7 +739,7 @@ impl Workspace {
 struct Manifest {
     max_concurrency: Option<NonZeroUsize>,
     publish: Option<Vec<String>>,
-    models: BTreeMap<String, String>,
+    models: BTreeMap<String, super::RoleBindingSpec>,
     plugins: Option<Plugins>,
     mcp: Option<Servers>,
     files: Option<RawFileGrants>,
@@ -840,7 +840,7 @@ fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
                 "invalid model role `{role}` in runvil.toml: expected 1 to 64 lowercase ASCII characters matching [a-z][a-z0-9_-]{{0,63}}"
             )));
         }
-        if broker::direct_parts(value).is_none() {
+        if broker::direct_parts(value.model()).is_none() {
             return Err(error(format!("expected endpoint/model for {role}")));
         }
     }
@@ -1034,7 +1034,7 @@ fn open(app: &Arc<Application>, dir: &Path) -> Result<Workspace, Error> {
         stored_default_model: app.model.stored_default_model.as_deref(),
         ..super::precedence::RoleLayers::default()
     })?
-    .into_string_map();
+    .into_role_map();
     let info = WorkspaceInfo {
         directory: dir.to_owned(),
         config: toml.map(|_| "runvil.toml".into()),
@@ -1096,28 +1096,74 @@ pub(super) async fn resolve(
             return Err(error("workspace belongs to another application"));
         }
         if discovery.is_none() {
-            let name = request
-                .prompt
-                .as_deref()
-                .and_then(Path::to_str)
-                .ok_or_else(|| error("missing workspace prompt name"))?;
-            if !ws.info().prompts.iter().any(|p| p == name) {
-                return Err(error(format!(
-                    "unknown workspace prompt. Choose one of {}",
-                    ws.info().prompts.join(", ")
-                )));
-            }
-            *discovery = Some(PromptDiscovery {
-                entry_name: name.into(),
-                prompt_display: name.into(),
-                finder: ws.0.finder.clone(),
-                searched_dirs: vec![],
-                warnings: vec![],
-            });
+            *discovery = Some(ws.discover_member(request.prompt.as_deref())?);
         }
         request.model.workspace_roles.clone_from(&ws.0.roles);
     }
     Ok(())
+}
+
+pub(super) fn discover_static(
+    dir: &Path,
+    prompt_name: Option<&Path>,
+) -> Result<PromptDiscovery, Error> {
+    let mut files = read_files(dir)?;
+    let toml = files.remove("runvil.toml");
+    let config = manifest(toml.as_ref())?;
+    let _grants = config
+        .files
+        .map(|raw| FileGrants::new(raw.read, raw.write))
+        .transpose()?;
+    let prompts: Vec<_> = files.keys().cloned().collect();
+    let first = prompts
+        .first()
+        .ok_or_else(|| error("workspace needs at least one .md file"))?;
+    let _published = resolve_published(config.publish, &prompts, &files)?;
+    if let Some(plugins) = config.plugins {
+        let enabled = sorted(plugins.enable)?;
+        if let Some(selection) = config.mcp {
+            let _servers = sorted(selection.servers)?;
+            if !enabled.iter().any(|p| p == "mcp") {
+                return Err(error("workspace must enable mcp to select servers"));
+            }
+        }
+    } else if let Some(selection) = config.mcp {
+        let _servers = sorted(selection.servers)?;
+    }
+    let finder = AgentPromptFinder::archived(first.clone(), files)?.finder;
+    select_workspace_prompt(&prompts, finder, prompt_name)
+}
+
+impl Workspace {
+    pub(super) fn discover_member(
+        &self,
+        prompt_name: Option<&Path>,
+    ) -> Result<PromptDiscovery, Error> {
+        select_workspace_prompt(&self.info().prompts, self.0.finder.clone(), prompt_name)
+    }
+}
+
+fn select_workspace_prompt(
+    prompts: &[String],
+    finder: Arc<AgentPromptFinder>,
+    prompt_name: Option<&Path>,
+) -> Result<PromptDiscovery, Error> {
+    let name = prompt_name
+        .and_then(Path::to_str)
+        .ok_or_else(|| error("missing workspace prompt name"))?;
+    if !prompts.iter().any(|p| p == name) {
+        return Err(error(format!(
+            "unknown workspace prompt. Choose one of {}",
+            prompts.join(", ")
+        )));
+    }
+    Ok(PromptDiscovery {
+        entry_name: name.into(),
+        prompt_display: name.into(),
+        finder,
+        searched_dirs: vec![],
+        warnings: vec![],
+    })
 }
 
 pub(super) fn grants(origin: &Origin) -> Value {
@@ -1482,14 +1528,20 @@ mod tests {
         let runtime = SharedRuntime::new();
 
         let ws_only = ModelOptions {
-            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            workspace_roles: BTreeMap::from([(
+                String::from("default"),
+                crate::RoleBindingSpec::from("ws/model"),
+            )]),
             ..ModelOptions::default()
         };
         assert_eq!(runtime.default_model(&ws_only).as_deref(), Some("ws/model"));
 
         let req_model_beats_ws = ModelOptions {
             model: Some(String::from("req/model")),
-            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            workspace_roles: BTreeMap::from([(
+                String::from("default"),
+                crate::RoleBindingSpec::from("ws/model"),
+            )]),
             ..ModelOptions::default()
         };
         assert_eq!(
@@ -1499,8 +1551,14 @@ mod tests {
 
         let req_role_default_beats_req_model = ModelOptions {
             model: Some(String::from("req/model")),
-            role_models: BTreeMap::from([(String::from("default"), String::from("req/role-def"))]),
-            workspace_roles: BTreeMap::from([(String::from("default"), String::from("ws/model"))]),
+            role_models: BTreeMap::from([(
+                String::from("default"),
+                crate::RoleBindingSpec::from("req/role-def"),
+            )]),
+            workspace_roles: BTreeMap::from([(
+                String::from("default"),
+                crate::RoleBindingSpec::from("ws/model"),
+            )]),
             ..ModelOptions::default()
         };
         assert_eq!(

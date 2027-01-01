@@ -276,6 +276,7 @@ fn declared_fallback_substitutes_only_when_unbound_and_never_bypasses_invalid_as
             (role("writer"), writer_info.id().clone()),
             (role("judge"), test_id("missing-judge")),
         ]),
+        ..ModelSelection::default()
     };
     let invalid_explicit_id = Scenario::new(&source)
         .params(move |params| params.with_models(catalog, selection))
@@ -377,4 +378,152 @@ fn declared_default_requires_launch_binding_while_omitted_default_fails_at_runti
     // Calling implicit `models.infer(...)` with zero roles bound fails at runtime with ModelRequired.
     let implicit_infer = Scenario::one("return models.infer('hello')").run();
     assert_eq!(implicit_infer.error().code, ErrorCode::ModelRequired);
+}
+
+#[test]
+fn three_layer_caller_options_apply_reset_update_across_set_models_and_validate_at_launch() {
+    use std::sync::Arc;
+
+    use crate::execute::{Run, RunParams, Step};
+    use crate::test_support::scenario::{TEST_SEED, chat_answer};
+    use runvil_prompt::Prompt;
+    use runvil_types::{ModelBindingOptions, SamplingTemperature, Timestamp};
+
+    let reviewer_info = test_model_with("reviewer", 65_536, ThinkingSupport::Switchable)
+        .with_effort_levels(vec!["low".into(), "high".into()])
+        .with_controls(ModelControls {
+            temperature: ModelControlSupport::Supported,
+            ..ModelControls::default()
+        });
+    let catalog = ModelCatalog::new([reviewer_info.clone()]).expect("valid catalog");
+    let writer_role = role("writer");
+
+    // 1. Pre-flight rejects unsupported caller `effort` before section 1 executes.
+    let preflight_src = PromptSource::new()
+        .front("models: { writer: {} }")
+        .section("Only", "error('must never execute')")
+        .build();
+    let preflight_prompt = Arc::new(
+        Prompt::parse(&|_: &str| Ok(preflight_src.clone()), "preflight.md").expect("valid prompt"),
+    );
+    let bad_selection = ModelSelection {
+        selected_model: None,
+        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
+        role_options: BTreeMap::from([(
+            writer_role.clone(),
+            ModelBindingOptions::new().with_effort("xhigh"),
+        )]),
+    };
+    let mut bad_run = Run::new(
+        preflight_prompt,
+        "{}",
+        RunParams::new(TEST_SEED, Timestamp::UNIX_EPOCH)
+            .with_models(catalog.clone(), bad_selection),
+    );
+    match bad_run.step() {
+        Step::Done {
+            result: Err(err), ..
+        } => {
+            assert_eq!(err.code, ErrorCode::RequirementsUnmet, "{err}");
+            assert!(err.message.contains("role 'writer'"), "{err}");
+            assert!(err.message.contains("effort xhigh unavailable"), "{err}");
+        }
+        other => panic!("expected pre-flight RequirementsUnmet, got {other:?}"),
+    }
+
+    // 2. Three-layer execution: caller `{ effort = "high", max_tokens = 8192 }` is visible on
+    //    `models.get("writer")`, Lua overrides `{ effort = "low", temperature = 0.25 }`,
+    //    `{ thinking = "default" }` restores caller `effort = "high"` while keeping `temperature`,
+    //    and `Run::set_models` updates `role_options` for subsequent `models.get` calls.
+    let multi_src = PromptSource::new()
+        .front("models: { writer: {} }")
+        .section(
+            "First",
+            r#"
+            local base = models.get("writer")
+            assert(base.effort == "high")
+            assert(base.max_tokens == 8192)
+            assert(base.temperature == nil)
+
+            local outline = models.get(base, { effort = "low", temperature = 0.25 })
+            assert(outline.effort == "low")
+            assert(outline.max_tokens == 8192)
+            assert(outline.temperature == 0.25)
+
+            local restored = models.get(outline, { thinking = "default" })
+            assert(restored.effort == "high")
+            assert(restored.max_tokens == 8192)
+            assert(restored.temperature == 0.25)
+
+            var.first = models.infer(restored, "draft")
+            "#,
+        )
+        .section(
+            "Second",
+            r#"
+            local updated = models.get("writer")
+            assert(updated.effort == "low")
+            assert(updated.max_tokens == 4096)
+            return var.first .. ":" .. updated.effort .. ":" .. tostring(updated.max_tokens)
+            "#,
+        )
+        .build();
+    let multi_prompt = Arc::new(
+        Prompt::parse(&|_: &str| Ok(multi_src.clone()), "multi.md").expect("valid prompt"),
+    );
+    let initial_selection = ModelSelection {
+        selected_model: None,
+        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
+        role_options: BTreeMap::from([(
+            writer_role.clone(),
+            ModelBindingOptions::new()
+                .with_effort("high")
+                .with_max_tokens(std::num::NonZeroU32::new(8192)),
+        )]),
+    };
+    let mut run = Run::new(
+        multi_prompt,
+        "{}",
+        RunParams::new(TEST_SEED, Timestamp::UNIX_EPOCH)
+            .with_models(catalog.clone(), initial_selection),
+    );
+    let Step::Pending { effects, .. } = run.step() else {
+        panic!("expected First chat effect");
+    };
+    assert_eq!(effects.len(), 1);
+    let first_id = effects[0].id;
+    let crate::execute::Effect::Chat { binding, .. } = &effects[0].effect else {
+        panic!("expected Chat effect");
+    };
+    // Lua `invocation` has only `temperature = 0.25` (no reasoning keys after reset),
+    // while `effective_options` combines caller `effort = "high", max_tokens = 8192` + `0.25`.
+    assert_eq!(binding.invocation().effort, None);
+    assert_eq!(
+        binding.invocation().temperature,
+        Some(SamplingTemperature::new(0.25).expect("valid"))
+    );
+    let eff = binding.effective_options(false).expect("effective options");
+    assert_eq!(eff.effort, Some(ThinkingEffort::from("high")));
+    assert_eq!(eff.max_tokens, std::num::NonZeroU32::new(8192));
+
+    // Swap `writer`'s `role_options` via `set_models` before Section 2 runs!
+    let next_selection = ModelSelection {
+        selected_model: None,
+        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
+        role_options: BTreeMap::from([(
+            writer_role,
+            ModelBindingOptions::new()
+                .with_effort("low")
+                .with_max_tokens(std::num::NonZeroU32::new(4096)),
+        )]),
+    };
+    run.set_models(catalog, next_selection)
+        .expect("set_models accepts updated role_options");
+    run.resume(first_id, chat_answer(&text("drafted")));
+    match run.step() {
+        Step::Done {
+            result: Ok(output), ..
+        } => assert_eq!(output, "drafted:low:4096"),
+        other => panic!("expected run completion, got {other:?}"),
+    }
 }

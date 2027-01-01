@@ -174,6 +174,7 @@ impl ToolContext {
             },
             "models" => self.models(&args).await,
             "check" => self.check(&args).await,
+            "describe" => self.describe(&args).await,
             "inspect" | "runs" | "export" => {
                 recording(op.name, &mut args, &self.runtime.redactor()).await
             }
@@ -326,6 +327,51 @@ impl ToolContext {
                 "mcp.internal",
                 "Unexpected check outcome.",
                 "Check the daemon version.",
+            ),
+        }
+    }
+
+    async fn describe(&self, args: &Args) -> ToolOutcome {
+        let origin = match workspaces::select(self, args) {
+            Ok(origin) => origin,
+            Err(error) => return error,
+        };
+        let workdir = string(args, "workdir").map(PathBuf::from);
+        let resolve = |path: &str| resolve_rel(workdir.as_deref(), Path::new(path));
+        let prompt = match origin {
+            Origin::File => string(args, "prompt").map(resolve),
+            Origin::Source(_) => Some("inline.md".into()),
+            _ => string(args, "prompt").map(PathBuf::from),
+        };
+        let include_dirs = strings(args, "include_dirs")
+            .iter()
+            .map(|s| resolve(s))
+            .collect();
+        let req = agent_host::DescribeRequest {
+            origin,
+            prompt,
+            include_dirs,
+        };
+        let Ok(res) = tokio::task::spawn_blocking(move || agent_host::describe_prompt(req)).await
+        else {
+            return ToolOutcome::err(
+                "mcp.internal",
+                "Describe worker panicked.",
+                "Retry the describe call.",
+            );
+        };
+        match res {
+            Ok(sig) => match serde_json::to_value(sig) {
+                Ok(payload) => ToolOutcome::ok(payload),
+                Err(err) => ToolOutcome::err(
+                    "mcp.internal",
+                    format!("Cannot serialize prompt signature: {err}"),
+                    "Check the daemon version.",
+                ),
+            },
+            Err(failure) => ToolOutcome::diagnostic(
+                &Diagnostic::from_host_failure(&failure),
+                failure.redactor(),
             ),
         }
     }

@@ -623,6 +623,7 @@ pub runvil_types::InferenceOptions::thinking: core::option::Option<runvil_types:
 pub runvil_types::InferenceOptions::thinking_budget: core::option::Option<core::num::nonzero::NonZeroU32>
 impl runvil_types::InferenceOptions
 pub fn runvil_types::InferenceOptions::resolve_for(&self, &runvil_types::ModelDescriptor, bool) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_types::InferenceOptions::is_empty(&self) -> bool
 pub fn runvil_types::InferenceOptions::with_effort(self, impl core::convert::Into<runvil_types::ThinkingEffort>) -> Self
 pub fn runvil_types::InferenceOptions::with_max_tokens(self, core::num::nonzero::NonZeroU32) -> Self
 pub fn runvil_types::InferenceOptions::with_temperature(self, runvil_types::SamplingTemperature) -> Self
@@ -731,6 +732,7 @@ pub fn runvil_types::ModelBinding::alias(&self) -> &str
 pub fn runvil_types::ModelBinding::anonymous(runvil_types::ModelRole, core::option::Option<bool>) -> Self
 pub fn runvil_types::ModelBinding::catalog(runvil_types::ModelDescriptor) -> Self
 pub fn runvil_types::ModelBinding::catalog_info(&self) -> core::option::Option<&alloc::sync::Arc<runvil_types::ModelDescriptor>>
+pub fn runvil_types::ModelBinding::binding_options(&self) -> &runvil_types::ModelBindingOptions
 pub fn runvil_types::ModelBinding::configure(&self, runvil_types::ModelBindingOptions, bool) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_types::ModelBinding::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelBinding::deployment(&self) -> core::option::Option<&runvil_types::ModelId>
@@ -739,6 +741,7 @@ pub fn runvil_types::ModelBinding::effective_options(&self, bool) -> core::resul
 pub fn runvil_types::ModelBinding::id(&self) -> &runvil_types::ModelId
 pub fn runvil_types::ModelBinding::invocation(&self) -> &runvil_types::ModelBindingOptions
 pub fn runvil_types::ModelBinding::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_types::ModelBinding::merged_options(&self) -> runvil_types::ModelBindingOptions
 pub fn runvil_types::ModelBinding::minimum_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelBinding::new(runvil_types::ModelTarget, impl core::convert::Into<alloc::string::String>, runvil_types::ModelId, runvil_types::ModelBindingOptions, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
 pub fn runvil_types::ModelBinding::provider(&self) -> core::option::Option<&str>
@@ -746,11 +749,13 @@ pub fn runvil_types::ModelBinding::rebind(&self, runvil_types::ModelDescriptor) 
 pub fn runvil_types::ModelBinding::render_info(&self) -> runvil_types::ModelDescriptor
 pub fn runvil_types::ModelBinding::required_thinking(&self) -> core::option::Option<bool>
 pub fn runvil_types::ModelBinding::target(&self) -> &runvil_types::ModelTarget
+pub fn runvil_types::ModelBinding::with_binding_options(self, runvil_types::ModelBindingOptions) -> Self
 pub fn runvil_types::ModelBinding::with_catalog_info(self, runvil_types::ModelDescriptor) -> Self
 pub fn runvil_types::ModelBinding::with_invocation(self, runvil_types::ModelBindingOptions) -> Self
 pub fn runvil_types::ModelBinding::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
 pub fn runvil_types::ModelBinding::with_minimum_context(self, core::option::Option<core::num::nonzero::NonZeroU32>) -> Self
 pub fn runvil_types::ModelBinding::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_types::ModelBinding::with_required_thinking(self, core::option::Option<bool>) -> Self
 impl core::clone::Clone for runvil_types::ModelBinding
 pub fn runvil_types::ModelBinding::clone(&self) -> runvil_types::ModelBinding
 impl core::cmp::Eq for runvil_types::ModelBinding
@@ -766,7 +771,9 @@ pub runvil_types::ModelBindingOptions::temperature: core::option::Option<runvil_
 pub runvil_types::ModelBindingOptions::thinking: core::option::Option<bool>
 pub runvil_types::ModelBindingOptions::thinking_budget: core::option::Option<core::num::nonzero::NonZeroU32>
 impl runvil_types::ModelBindingOptions
+pub fn runvil_types::ModelBindingOptions::is_empty(&self) -> bool
 pub fn runvil_types::ModelBindingOptions::new() -> runvil_types::ModelBindingOptions
+pub fn runvil_types::ModelBindingOptions::validate_pending(&self, core::option::Option<bool>) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelBindingOptions::with_effort(self, impl core::convert::Into<runvil_types::ThinkingEffort>) -> Self
 pub fn runvil_types::ModelBindingOptions::with_max_tokens(self, core::option::Option<core::num::nonzero::NonZeroU32>) -> runvil_types::ModelBindingOptions
 pub fn runvil_types::ModelBindingOptions::with_temperature(self, core::option::Option<runvil_types::SamplingTemperature>) -> runvil_types::ModelBindingOptions
@@ -1047,6 +1054,7 @@ impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelRole
 pub fn runvil_types::ModelRole::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub struct runvil_types::ModelSelection
 pub runvil_types::ModelSelection::role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>
+pub runvil_types::ModelSelection::role_options: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelBindingOptions>
 pub runvil_types::ModelSelection::selected_model: core::option::Option<runvil_types::ModelId>
 impl core::clone::Clone for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::clone(&self) -> runvil_types::ModelSelection

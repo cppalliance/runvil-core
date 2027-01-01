@@ -172,9 +172,7 @@ impl Driver<'_> {
             self.replay = None;
             if !self.run.is_ended() {
                 if let Some((catalog, selection)) = self.models.snapshot()
-                    && (catalog != self.active.0
-                        || selection.selected_model != self.active.1.selected_model
-                        || selection.role_models != self.active.1.role_models)
+                    && (catalog != self.active.0 || selection != self.active.1)
                 {
                     if let Err(error) = self.run.set_models(catalog.clone(), selection.clone()) {
                         return self.refuse(point, error);

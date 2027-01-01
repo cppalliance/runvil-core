@@ -96,7 +96,7 @@ fn argument(option: &OperationOption) -> Arg {
         OptionKind::Roles => arg
             .action(ArgAction::Append)
             .visible_alias("role")
-            .value_name("ROLE=MODEL")
+            .value_name("ROLE=SPEC")
             .value_parser(parse_role_spec),
         OptionKind::Strings if positional => arg.num_args(1..).value_name("TOPIC"),
         OptionKind::Strings => arg.action(ArgAction::Append),
@@ -108,6 +108,7 @@ fn argument(option: &OperationOption) -> Arg {
             .value_name("DIR"),
         "timeout_seconds" => arg.visible_alias("timeout"),
         "output" => arg.short('o'),
+        "source" | "input" => arg.allow_hyphen_values(true),
         _ => arg,
     }
 }
@@ -153,13 +154,11 @@ fn arguments(op: &Operation, args: &ArgMatches) -> Result<Map<String, Value>, St
     }
     // Reject invalid selectors before blocking on stdin or contacting the daemon.
     op.validate(&values)?;
-    if op.option("input").is_some() {
-        resolve_input(
-            &mut values,
-            args.get_one::<InputSource>("input_file"),
-            op,
-            io::stdin(),
-        )?;
+    if op.option("input").is_some() || op.option("source").is_some() {
+        let input_file = op
+            .option("input")
+            .and_then(|_| args.get_one::<InputSource>("input_file"));
+        resolve_input(&mut values, input_file, op, io::stdin())?;
     }
     resolve_paths(&mut values)?;
     Ok(values)
@@ -175,7 +174,7 @@ fn argument_value(args: &ArgMatches, option: &OperationOption) -> Result<Value, 
             .map(|items| Value::Array(items.cloned().map(Value::String).collect())),
         OptionKind::Roles => {
             let roles = args
-                .get_many::<(String, String)>(name)
+                .get_many::<(String, Value)>(name)
                 .into_iter()
                 .flatten()
                 .cloned();

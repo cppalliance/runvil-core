@@ -351,14 +351,89 @@ fn controls_survive_the_catalog_round_trip() {
 fn invalid_settings_are_rejected_on_decode() {
     for invalid in [
         json!({"temperature":2.01}),
+        json!({"temperature":-1}),
+        json!({"temperature":3}),
+        json!({"temperature":"0.5"}),
         json!({"max_tokens":0}),
         json!({"thinking_budget":0}),
         json!({"thinking_budget":-1}),
         json!({"effort":42}),
+        json!({"effort":""}),
+        json!({"effort":"off"}),
+        json!({"effort":"none"}),
+        json!({"effort":"high "}),
         json!({"model":"override"}),
     ] {
-        assert!(serde_json::from_value::<InferenceOptions>(invalid).is_err());
+        assert!(
+            serde_json::from_value::<InferenceOptions>(invalid.clone()).is_err(),
+            "expected {invalid} to fail"
+        );
     }
+    for valid_int in [0, 1, 2] {
+        let decoded: InferenceOptions =
+            serde_json::from_value(json!({"temperature": valid_int})).expect("valid int temp");
+        assert_eq!(
+            decoded.temperature.map(SamplingTemperature::get),
+            Some(f64::from(valid_int))
+        );
+    }
+}
+
+#[test]
+fn three_layer_binding_options_allow_lua_override_and_reset_to_caller_baseline() -> Result<(), Error>
+{
+    let info = profile();
+    // 1. Caller binding `{ thinking = false, max_tokens = 8192 }` does not lock `required_thinking`,
+    //    so Lua can override with `{ effort = "high", temperature = 0.2 }` and later reset back to
+    //    the caller's `thinking = false` via `thinking = "default"`.
+    let base = ModelBinding::new(
+        ModelTarget::role(ModelRole::new("writer")?),
+        info.description(),
+        info.id().clone(),
+        ModelBindingOptions::new(),
+        info.context(),
+    )
+    .with_catalog_info(info.clone())
+    .with_binding_options(
+        ModelBindingOptions::new()
+            .with_thinking(Some(false))
+            .with_max_tokens(Some(n(8192))),
+    );
+    assert_eq!(base.required_thinking(), None);
+    let base_eff = base.effective_options(false)?;
+    assert_eq!(base_eff.thinking, Some(ThinkingRequest::Disabled));
+    assert_eq!(base_eff.max_tokens, Some(n(8192)));
+
+    let lua_override = base.configure(
+        ModelBindingOptions::new()
+            .with_effort("high")
+            .with_temperature(Some(SamplingTemperature::new(0.2)?)),
+        false,
+    )?;
+    let override_eff = lua_override.effective_options(false)?;
+    assert_eq!(override_eff.thinking, Some(ThinkingRequest::Enabled));
+    assert_eq!(override_eff.effort, Some(ThinkingEffort::from("high")));
+    assert_eq!(override_eff.max_tokens, Some(n(8192)));
+    assert_eq!(
+        override_eff.temperature,
+        Some(SamplingTemperature::new(0.2)?)
+    );
+    assert_eq!(lua_override.invocation().max_tokens, None);
+    assert_eq!(lua_override.merged_options().max_tokens, Some(n(8192)));
+
+    let reset = lua_override.configure(ModelBindingOptions::new(), true)?;
+    let reset_eff = reset.effective_options(false)?;
+    assert_eq!(reset_eff.thinking, Some(ThinkingRequest::Disabled));
+    assert_eq!(reset_eff.effort, None);
+    assert_eq!(reset_eff.max_tokens, Some(n(8192)));
+    assert_eq!(reset_eff.temperature, Some(SamplingTemperature::new(0.2)?));
+
+    // 2. When prompt declares `thinking: true`, caller binding `{ thinking = false }` is rejected.
+    let conflicted = base
+        .with_required_thinking(Some(true))
+        .effective_options(false);
+    refused(conflicted, "requirement_conflict");
+    Ok(())
 }
 
 #[test]

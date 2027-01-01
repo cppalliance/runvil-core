@@ -433,6 +433,7 @@ pub fn runvil_host::client::BrokerConfig::with_model(self, choice: impl core::co
 pub fn runvil_host::client::BrokerConfig::with_model_info(self, info: runvil_types::ModelDescriptor) -> Self
 pub fn runvil_host::client::BrokerConfig::with_request_limits(self, receive_timeout: core::time::Duration, max_bytes: core::num::nonzero::NonZeroU64) -> Self
 pub fn runvil_host::client::BrokerConfig::with_role(self, role: runvil_types::ModelRole, choice: impl core::convert::Into<runvil_host::client::ModelChoice>) -> Self
+pub fn runvil_host::client::BrokerConfig::with_role_options(self, role: runvil_types::ModelRole, choice: impl core::convert::Into<runvil_host::client::ModelChoice>, options: runvil_types::ModelBindingOptions) -> Self
 pub fn runvil_host::client::BrokerPool::client(&self, endpoint: runvil_host::client::Endpoint) -> core::result::Result<runvil_host::client::Client, runvil_types::Error>
 pub fn runvil_host::client::BrokerPool::gateway(&self, config: runvil_host::client::GatewayConfig) -> core::result::Result<runvil_host::client::GatewayBroker, runvil_types::Error>
 pub fn runvil_host::client::BrokerPool::prepare(&self, config: runvil_host::client::BrokerConfig, current: core::option::Option<&alloc::sync::Arc<runvil_host::client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_host::client::Broker>, runvil_types::Error>
