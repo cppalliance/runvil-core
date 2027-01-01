@@ -394,6 +394,9 @@ pub struct Prompt {
     /// line declares, by the key's name; the Engine reaches it through
     /// [`crate::detail::key_line`].
     pub(crate) key_lines: BTreeMap<String, NonZeroU32>,
+    /// The file line of each role entry declared under `models:`; the Engine
+    /// reaches it through [`crate::detail::model_key_line`].
+    pub(crate) model_key_lines: BTreeMap<runvil_types::ModelRole, NonZeroU32>,
     /// Every other prompt the `prompts:` lists reach from this one, by the
     /// name it was found under. Only the prompt a parse returns holds any:
     /// the table of each prompt in it is empty.
@@ -641,6 +644,7 @@ impl Prompt {
             frontmatter,
             sections,
             key_lines: split.key_lines,
+            model_key_lines: split.model_key_lines,
             file: Arc::new(PromptFile {
                 name: file.to_owned(),
                 source,

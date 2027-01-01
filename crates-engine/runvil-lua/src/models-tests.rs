@@ -447,15 +447,25 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
     )
     .with_kind(Some(ModelWorkload::Speech))
     .with_provider("elevenlabs")
+    .with_images(false)
     .with_voices(vec!["aria".to_owned(), "river".to_owned()]);
 
-    let catalog = ModelCatalog::new([chat_info, tts_info]).expect("catalog");
+    let unknown_info = ModelDescriptor::new(
+        ModelId::new("local", "unannotated").expect("id"),
+        "Unannotated",
+        None,
+        None,
+    )
+    .with_kind(Some(ModelWorkload::Embedding));
+
+    let catalog = ModelCatalog::new([chat_info, tts_info, unknown_info]).expect("catalog");
     let vm = TestVm::new().catalog(catalog).shims().build();
 
     vm.assert_values(&[
-        ("return #models.available()", "2"),
+        ("return #models.available()", "3"),
         ("return #models.available('chat')", "1"),
         ("return #models.available('speech')", "1"),
+        ("return #models.available('embedding')", "1"),
         ("return #models.available('image')", "0"),
         (
             "local c = models.available('chat')[1]; \
@@ -466,6 +476,10 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
             "local s = models.available('speech')[1]; \
              return { s.name, s.kind, s.images, s.voices[1], s.voices[2] }",
             r#"["elevenlabs/eleven-v3","speech",false,"aria","river"]"#,
+        ),
+        (
+            "local u = models.available('embedding')[1]; return u.images == nil",
+            "true",
         ),
         (
             "local chosen = models.use(models.available('chat')[1], { temperature = 0.2 }); \

@@ -1,8 +1,8 @@
-//! Schema v2 `cloud-provider-models.json` loader and runtime profile lookup.
+//! Schema v3 `cloud-provider-models.json` loader and runtime profile lookup.
 //!
 //! Parses either raw UTF-8 JSON or gzip-compressed bytes with a strict
-//! decompression ceiling, ignoring unknown additive fields so newer v2
-//! sheets remain readable while gating strictly on `schema_version == 2`.
+//! decompression ceiling, ignoring unknown additive fields so newer v3
+//! sheets remain readable while gating strictly on `schema_version == 3`.
 //! Runtime lookups read from a process-wide snapshot initialized lazily from
 //! the pinned offline `.json.gz` bundled with this crate and replaceable only
 //! by a strictly newer sheet via [`install_model_sheet`].
@@ -14,14 +14,15 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use flate2::read::GzDecoder;
 use runvil_types::{
-    ContextWindowLayout, Error, ModelControlSupport, ModelControls, ModelDescriptor, ModelWorkload,
-    SamplingTemperature, ThinkingActivation, ThinkingSupport,
+    ContextWindowLayout, Error, InputModalities, ModelControlSupport, ModelControls,
+    ModelDeprecation, ModelDescriptor, ModelWorkload, OutputModalities, SamplingTemperature,
+    ThinkingActivation, ThinkingSupport,
 };
 use serde::Deserialize;
 
 use crate::{Dialect, provider_by_name};
 
-const ACCEPTED_SCHEMA_VERSION: u32 = 2;
+const ACCEPTED_SCHEMA_VERSION: u32 = 3;
 const MAX_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
 const EMBEDDED_SNAPSHOT_GZ: &[u8] = include_bytes!("../data/cloud-provider-models.json.gz");
 
@@ -32,20 +33,21 @@ const EMBEDDED_SNAPSHOT_GZ: &[u8] = include_bytes!("../data/cloud-provider-model
 static EMBEDDED_SHEET: LazyLock<Arc<ModelSheet>> = LazyLock::new(|| {
     Arc::new(
         ModelSheet::parse_gzip(EMBEDDED_SNAPSHOT_GZ)
-            .expect("embedded cloud-provider-models.json.gz must be a valid schema v2 sheet"),
+            .expect("embedded cloud-provider-models.json.gz must be a valid schema v3 sheet"),
     )
 });
 
 static ACTIVE_SHEET: LazyLock<RwLock<Arc<ModelSheet>>> =
     LazyLock::new(|| RwLock::new(Arc::clone(&EMBEDDED_SHEET)));
 
-/// Parsed schema v2 cloud provider model sheet holding chat model capabilities,
-/// limits, controls, and per-dialect deltas for offline and live lookup.
+/// Parsed schema v3 cloud provider model sheet holding model capabilities,
+/// modalities, display titles, limits, controls, deprecations, and per-dialect
+/// deltas for offline and live lookup.
 #[derive(Debug, Clone)]
 pub struct ModelSheet {
     generated_at: String,
     generated_at_key: TimestampKey,
-    providers: HashMap<String, HashMap<String, ChatProfile>>,
+    providers: HashMap<String, HashMap<String, ModelProfile>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,10 +57,14 @@ struct TimestampKey {
 }
 
 #[derive(Debug, Clone)]
-struct ChatProfile {
+struct ModelProfile {
+    kind: ModelWorkload,
+    display_name: Option<String>,
     context: Option<NonZeroU32>,
     max_output: Option<NonZeroU32>,
-    images: Option<bool>,
+    input: InputModalities,
+    output: OutputModalities,
+    tool_calling: Option<bool>,
     parallel_tool_calls: Option<bool>,
     voices: Vec<String>,
     default_temperature: Option<SamplingTemperature>,
@@ -68,6 +74,7 @@ struct ChatProfile {
     default_effort: Option<String>,
     controls: Option<ModelControls>,
     dialects: BTreeMap<String, DialectDelta>,
+    deprecation: Option<ModelDeprecation>,
 }
 
 #[derive(Debug, Clone)]
@@ -113,13 +120,19 @@ struct RawSlice {
 struct RawEntry {
     id: String,
     #[serde(default)]
-    kind: Option<String>,
+    display_name: Option<String>,
+    #[serde(default)]
+    kind: Option<ModelWorkload>,
     #[serde(default)]
     context_window: Option<u32>,
     #[serde(default)]
     max_output: Option<u32>,
     #[serde(default)]
-    images: Option<bool>,
+    input: InputModalities,
+    #[serde(default)]
+    output: OutputModalities,
+    #[serde(default)]
+    tool_calling: Option<bool>,
     #[serde(default)]
     parallel_tool_calls: Option<bool>,
     #[serde(default)]
@@ -138,6 +151,8 @@ struct RawEntry {
     controls: Option<RawControls>,
     #[serde(default)]
     dialects: BTreeMap<String, RawDialectOverride>,
+    #[serde(default)]
+    deprecation: Option<ModelDeprecation>,
 }
 
 #[derive(Default, Deserialize)]
@@ -219,10 +234,10 @@ struct RawControlsOverride {
 }
 
 impl ModelSheet {
-    /// Parses and validates a raw UTF-8 schema v2 `cloud-provider-models.json` payload.
+    /// Parses and validates a raw UTF-8 schema v3 `cloud-provider-models.json` payload.
     ///
-    /// Unknown additive fields are ignored so future v2 releases remain
-    /// compatible. Non-chat entries are skipped when indexing chat lookups.
+    /// Unknown additive fields are ignored so future v3 releases remain
+    /// compatible.
     ///
     /// # Errors
     /// Returns [`Error`] for invalid JSON, an unsupported `schema_version`, an
@@ -244,10 +259,6 @@ impl ModelSheet {
         for (provider, slice) in raw.providers {
             let mut models = HashMap::new();
             for entry in slice.models {
-                // Omitted `kind` defaults to chat in schema v2.
-                if entry.kind.as_deref().is_some_and(|k| k != "chat") {
-                    continue;
-                }
                 let profile = convert_entry(&provider, entry)?;
                 if profile.has_facts() {
                     models.insert(profile.id, profile.profile);
@@ -264,7 +275,7 @@ impl ModelSheet {
         })
     }
 
-    /// Decodes a gzip-compressed schema v2 sheet with a 16 MiB decompressed
+    /// Decodes a gzip-compressed schema v3 sheet with a 16 MiB decompressed
     /// size cap and validates it with [`Self::parse`].
     ///
     /// # Errors
@@ -305,12 +316,10 @@ impl ModelSheet {
         self.generated_at_key > other.generated_at_key
     }
 
-    /// Applies chat facts for an exact canonical provider slug, its built-in
-    /// wire dialect (plus `openai-responses` for `openai`), and exact model ID.
+    /// Applies facts for an exact canonical provider slug, its built-in
+    /// wire dialect (plus `openai-responses` for `openai`), and exact model ID
+    /// when `info.kind` is unset or matches the sheet entry's workload kind.
     pub fn apply_to(&self, provider: &str, dialect: Dialect, info: &mut ModelDescriptor) {
-        if info.kind.is_some_and(|kind| kind != ModelWorkload::Chat) {
-            return;
-        }
         let Some(spec) = provider_by_name(provider) else {
             return;
         };
@@ -329,6 +338,9 @@ impl ModelSheet {
         else {
             return;
         };
+        if info.kind.is_some_and(|kind| kind != profile.kind) {
+            return;
+        }
         profile.apply(provider, dialect, info);
     }
 
@@ -388,15 +400,19 @@ pub fn install_model_sheet(sheet: ModelSheet) -> bool {
 
 struct ConvertedEntry {
     id: String,
-    profile: ChatProfile,
+    profile: ModelProfile,
 }
 
 impl ConvertedEntry {
     fn has_facts(&self) -> bool {
         let p = &self.profile;
-        p.context.is_some()
+        p.kind != ModelWorkload::Chat
+            || p.display_name.is_some()
+            || p.context.is_some()
             || p.max_output.is_some()
-            || p.images.is_some()
+            || !p.input.is_empty()
+            || !p.output.is_empty()
+            || p.tool_calling.is_some()
             || p.parallel_tool_calls.is_some()
             || !p.voices.is_empty()
             || p.default_temperature.is_some()
@@ -406,22 +422,42 @@ impl ConvertedEntry {
             || p.default_effort.is_some()
             || p.controls.is_some()
             || !p.dialects.is_empty()
+            || p.deprecation.is_some()
     }
 }
 
-impl ChatProfile {
+fn merge_input(target: &mut InputModalities, source: InputModalities) {
+    target.text = source.text.or(target.text);
+    target.image = source.image.or(target.image);
+    target.audio = source.audio.or(target.audio);
+    target.video = source.video.or(target.video);
+    target.pdf = source.pdf.or(target.pdf);
+}
+
+fn merge_output(target: &mut OutputModalities, source: OutputModalities) {
+    target.text = source.text.or(target.text);
+    target.image = source.image.or(target.image);
+    target.audio = source.audio.or(target.audio);
+    target.video = source.video.or(target.video);
+    target.embedding = source.embedding.or(target.embedding);
+    target.file = source.file.or(target.file);
+}
+
+impl ModelProfile {
     fn apply(&self, provider: &str, dialect: Dialect, info: &mut ModelDescriptor) {
-        info.kind = Some(ModelWorkload::Chat);
+        info.kind = Some(self.kind);
         info.provider = Some(provider.to_owned());
+        if let Some(display_name) = &self.display_name {
+            info.display_name = Some(display_name.clone());
+        }
         if let Some(context) = self.context {
             info.context = Some(context);
         }
         if let Some(max_output) = self.max_output {
             info.max_output = Some(max_output);
         }
-        if let Some(images) = self.images {
-            info.images = images;
-        }
+        merge_input(&mut info.input, self.input);
+        merge_output(&mut info.output, self.output);
         if let Some(parallel) = self.parallel_tool_calls {
             info.parallel_tool_calls = parallel;
         }
@@ -449,8 +485,20 @@ impl ChatProfile {
             // Template switches must be verified on the target deployment, never from a sheet.
             info.controls.verified_template_switch = verified;
         }
+        if info.controls.tools == ModelControlSupport::Unknown
+            && let Some(tool_calling) = self.tool_calling
+        {
+            info.controls.tools = if tool_calling {
+                ModelControlSupport::Supported
+            } else {
+                ModelControlSupport::Unsupported
+            };
+        }
         if let Some(delta) = self.dialects.get(dialect.as_str()) {
             delta.apply(info);
+        }
+        if let Some(deprecation) = &self.deprecation {
+            info.deprecation = Some(Box::new(deprecation.clone()));
         }
     }
 }
@@ -538,12 +586,20 @@ fn convert_entry(provider: &str, entry: RawEntry) -> Result<ConvertedEntry, Erro
     for (slug, delta) in entry.dialects {
         dialects.insert(slug, convert_dialect(provider, model, delta)?);
     }
+    let display_name = entry
+        .display_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     Ok(ConvertedEntry {
         id: entry.id,
-        profile: ChatProfile {
+        profile: ModelProfile {
+            kind: entry.kind.unwrap_or(ModelWorkload::Chat),
+            display_name,
             context,
             max_output,
-            images: entry.images,
+            input: entry.input,
+            output: entry.output,
+            tool_calling: entry.tool_calling,
             parallel_tool_calls: entry.parallel_tool_calls,
             voices: entry.voices,
             default_temperature,
@@ -553,6 +609,7 @@ fn convert_entry(provider: &str, entry: RawEntry) -> Result<ConvertedEntry, Erro
             default_effort: entry.default_effort,
             controls,
             dialects,
+            deprecation: entry.deprecation,
         },
     })
 }

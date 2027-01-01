@@ -91,7 +91,7 @@ impl UserData for LuaModelHandle {
                 .map(|kind| lua.create_string(kind.as_str()))
                 .transpose()
         });
-        fields.add_field_method_get("images", |_, this| Ok(this.binding.render_info().images));
+        fields.add_field_method_get("images", |_, this| Ok(this.binding.render_info().images()));
         fields.add_field_method_get("voices", |lua, this| {
             let voices = this.binding.render_info().voices;
             let out = lua.create_table_with_capacity(voices.len(), 0)?;

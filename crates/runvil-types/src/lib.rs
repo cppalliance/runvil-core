@@ -76,8 +76,8 @@ pub use crate::message::{
 };
 pub use crate::model::binding::{ModelBinding, ModelBindingOptions, ModelBindings, is_alias};
 pub use crate::model::catalog::{
-    ContextWindowLayout, ModelCatalog, ModelControlSupport, ModelControls, ModelDescriptor,
-    ModelId, ModelWorkload,
+    ContextWindowLayout, InputModalities, ModelCatalog, ModelControlSupport, ModelControls,
+    ModelDeprecation, ModelDescriptor, ModelId, ModelWorkload, OutputModalities,
 };
 pub use crate::model::selection::{ModelRole, ModelSelection};
 pub use crate::secret::SecretString;

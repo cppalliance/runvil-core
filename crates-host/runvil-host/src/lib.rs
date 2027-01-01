@@ -140,6 +140,8 @@ pub mod providers {
     pub use host_providers::encode_for_provider;
     pub use host_providers::encode_request;
     pub use host_providers::ends_sse_event;
+    pub use host_providers::format_base_name;
+    pub use host_providers::format_model_label;
     pub use host_providers::gemini_address;
     pub use host_providers::install_model_sheet;
     pub use host_providers::sse_data;

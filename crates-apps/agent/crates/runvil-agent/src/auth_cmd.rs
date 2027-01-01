@@ -574,25 +574,10 @@ fn group_gateway_models(store: &CredentialStore, list: ModelsListResponse) -> Ve
                 server.to_owned()
             }
         });
-        let info = entry.runvil;
-        let model_id = info.id().name().to_owned();
-        let kind = info
-            .kind
-            .map_or_else(|| String::from("chat"), |k| k.as_str().to_owned());
         grouped
             .entry(provider_id)
             .or_default()
-            .push(DiscoveredModel {
-                slug: entry.id,
-                model_id,
-                description: info.description,
-                kind,
-                context: info.context.map(std::num::NonZeroU32::get),
-                max_output: info.max_output.map(std::num::NonZeroU32::get),
-                thinking: info.thinking,
-                effort_levels: info.effort_levels,
-                default_effort: info.default_effort,
-            });
+            .push(DiscoveredModel::from_descriptor(entry.id, &entry.runvil));
     }
 
     grouped
@@ -649,7 +634,18 @@ fn render_models_list(providers: &[ProviderModels], as_json: bool) -> String {
             let ctx = m
                 .context
                 .map_or_else(|| String::from("-"), |c| format!("{c}"));
-            let _ = writeln!(out, "  {:<44} kind={:<10} context={ctx}", m.slug, m.kind);
+            let dep = match &m.deprecation {
+                Some(dep) => match &dep.replacement {
+                    Some(rep) => format!(" [{} -> {rep}]", dep.status),
+                    None => format!(" [{}]", dep.status),
+                },
+                None => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "  {:<44} {:<28} kind={:<10} context={ctx}{dep}",
+                m.slug, m.display_name, m.kind
+            );
         }
     }
     out

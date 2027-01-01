@@ -607,8 +607,16 @@ fn trailing_yaml_errors_report_exact_file_line_and_column() {
     );
     let error = parse_err(dup_src);
     assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&error), Some(("prompt", 10, 1, 11, 1)));
     assert!(
         error.message.contains("duplicate field `uses`"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error
+            .message
+            .contains("at line 10 (first declared at line 4)"),
         "{}",
         error.message
     );
@@ -801,4 +809,96 @@ fn trailing_yaml_handles_crlf_bare_cr_bom_and_trailing_blank_lines() {
             Some(8)
         );
     }
+}
+
+#[test]
+fn duplicate_top_level_keys_in_header_or_tail_report_both_lines() {
+    // Duplicate inside the opening header (lines 4 and 5).
+    let top_dup = concat!(
+        "---\n",            // 1
+        "name: x\n",        // 2
+        "description: d\n", // 3
+        "models: {}\n",     // 4
+        "models: {}\n",     // 5
+        "---\n",            // 6
+    );
+    let err = parse_err(top_dup);
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&err), Some(("prompt", 5, 1, 6, 1)));
+    assert!(
+        err.message
+            .contains("duplicate field `models` at line 5 (first declared at line 4)"),
+        "{}",
+        err.message
+    );
+
+    // Duplicate inside the trailing yaml fence (lines 7 and 8).
+    let tail_dup = concat!(
+        "## S\n",           // 1
+        "\n",               // 2
+        "Body.\n",          // 3
+        "\n",               // 4
+        "```yaml\n",        // 5
+        "name: x\n",        // 6
+        "description: a\n", // 7
+        "description: b\n", // 8
+        "```\n",            // 9
+    );
+    let err = parse_err(tail_dup);
+    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    assert_eq!(location(&err), Some(("prompt", 8, 1, 9, 1)));
+    assert!(
+        err.message
+            .contains("duplicate field `description` at line 8 (first declared at line 7)"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn model_key_line_tracks_block_flow_quoted_and_tail_role_declarations() {
+    // Block mapping in opening header with comments, nested keys, and quoted role names.
+    let block_src = concat!(
+        "---\n",                           // 1
+        "name: x\n",                       // 2
+        "description: d\n",                // 3
+        "runvil: 0\n",                     // 4
+        "models:\n",                       // 5
+        "  # primary tier\n",              // 6
+        "  default:\n",                    // 7
+        "    min_context: 4096\n",         // 8
+        "  \"strong\":\n",                 // 9
+        "    thinking: true\n",            // 10
+        "  'fast': { thinking: false }\n", // 11
+        "---\n",                           // 12
+    );
+    let prompt = parse_ok(block_src);
+    let role_line = |role| crate::detail::model_key_line(&prompt, role).map(NonZeroU32::get);
+    assert_eq!(role_line(runvil_types::ModelRole::Default), Some(7));
+    assert_eq!(role_line(runvil_types::ModelRole::Strong), Some(9));
+    assert_eq!(role_line(runvil_types::ModelRole::Fast), Some(11));
+    assert_eq!(role_line(runvil_types::ModelRole::Creative), None);
+
+    // Multiline flow mapping inside a trailing yaml fence.
+    let flow_src = concat!(
+        "---\n",                                   // 1
+        "name: x\n",                               // 2
+        "description: d\n",                        // 3
+        "---\n",                                   // 4
+        "\n",                                      // 5
+        "## S\n",                                  // 6
+        "\n",                                      // 7
+        "```yaml\n",                               // 8
+        "runvil: 0\n",                             // 9
+        "models: {\n",                             // 10
+        "  \"strong\": { min_context: 16384 },\n", // 11
+        "  small: { thinking: false }\n",          // 12
+        "}\n",                                     // 13
+        "```\n",                                   // 14
+    );
+    let flow = parse_ok(flow_src);
+    let flow_line = |role| crate::detail::model_key_line(&flow, role).map(NonZeroU32::get);
+    assert_eq!(flow_line(runvil_types::ModelRole::Strong), Some(11));
+    assert_eq!(flow_line(runvil_types::ModelRole::Small), Some(12));
+    assert_eq!(flow_line(runvil_types::ModelRole::Default), None);
 }

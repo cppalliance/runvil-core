@@ -264,6 +264,99 @@ impl fmt::Display for ModelWorkload {
     }
 }
 
+/// Supported input modalities reported by a catalog for one model.
+///
+/// Each field distinguishes confirmed support (`Some(true)`), confirmed
+/// non-support (`Some(false)`), and unreported metadata (`None`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct InputModalities {
+    /// Accepts text input, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<bool>,
+    /// Accepts image input, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<bool>,
+    /// Accepts audio input, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    /// Accepts video input, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<bool>,
+    /// Accepts PDF document input, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<bool>,
+}
+
+impl InputModalities {
+    /// Returns whether every input modality is unknown (`None`).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.text.is_none()
+            && self.image.is_none()
+            && self.audio.is_none()
+            && self.video.is_none()
+            && self.pdf.is_none()
+    }
+}
+
+/// Supported output modalities reported by a catalog for one model.
+///
+/// Each field distinguishes confirmed support (`Some(true)`), confirmed
+/// non-support (`Some(false)`), and unreported metadata (`None`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputModalities {
+    /// Emits text output, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<bool>,
+    /// Emits image output, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<bool>,
+    /// Emits audio output, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    /// Emits video output, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<bool>,
+    /// Emits vector embeddings, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<bool>,
+    /// Emits generated files, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<bool>,
+}
+
+impl OutputModalities {
+    /// Returns whether every output modality is unknown (`None`).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.text.is_none()
+            && self.image.is_none()
+            && self.audio.is_none()
+            && self.video.is_none()
+            && self.embedding.is_none()
+            && self.file.is_none()
+    }
+}
+
+/// Deprecation or shutdown metadata reported by a catalog for one model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ModelDeprecation {
+    /// Lifecycle status reported by the catalog (for example `"deprecated"` or `"shutdown"`).
+    pub status: String,
+    /// Announced retirement or shutdown date (`YYYY-MM-DD`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// Recommended or automatic replacement model ID, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+}
+
 /// What the catalog reports about one model on one server.
 ///
 /// Check the kind of work it does, the number of tokens it can handle, and the
@@ -277,6 +370,9 @@ pub struct ModelDescriptor {
     pub id: ModelId,
     /// The workload the model serves, when the server reports one.
     pub kind: Option<ModelWorkload>,
+    /// Human-readable display title, when the catalog supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Prose describing the model.
     pub description: String,
     /// The model's context window in tokens, when the server reports one.
@@ -293,8 +389,12 @@ pub struct ModelDescriptor {
     /// The sampling temperature applied when a request omits one, when the
     /// server reports one.
     pub default_temperature: Option<SamplingTemperature>,
-    /// Whether the model accepts image inputs.
-    pub images: bool,
+    /// Supported input modalities, distinguishing unknown from unsupported.
+    #[serde(default, skip_serializing_if = "InputModalities::is_empty")]
+    pub input: InputModalities,
+    /// Supported output modalities, distinguishing unknown from unsupported.
+    #[serde(default, skip_serializing_if = "OutputModalities::is_empty")]
+    pub output: OutputModalities,
     /// Whether the model can emit parallel tool calls.
     pub parallel_tool_calls: bool,
     /// Active reasoning levels in ascending effort order, excluding off.
@@ -306,6 +406,9 @@ pub struct ModelDescriptor {
     pub adaptive_thinking: bool,
     /// The voices the model offers for speech synthesis.
     pub voices: Vec<String>,
+    /// Lifecycle deprecation or shutdown metadata, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecation: Option<Box<ModelDeprecation>>,
 }
 
 impl ModelDescriptor {
@@ -321,6 +424,7 @@ impl ModelDescriptor {
         ModelDescriptor {
             id,
             kind: None,
+            display_name: None,
             description: description.into(),
             context: context.into(),
             controls: ModelControls::default(),
@@ -328,12 +432,14 @@ impl ModelDescriptor {
             provider: None,
             max_output: None,
             default_temperature: None,
-            images: false,
+            input: InputModalities::default(),
+            output: OutputModalities::default(),
             parallel_tool_calls: false,
             effort_levels: Vec::new(),
             default_effort: None,
             adaptive_thinking: false,
             voices: Vec::new(),
+            deprecation: None,
         }
     }
 
@@ -348,6 +454,13 @@ impl ModelDescriptor {
     #[must_use]
     pub fn with_kind(mut self, kind: impl Into<Option<ModelWorkload>>) -> Self {
         self.kind = kind.into();
+        self
+    }
+
+    /// Sets the human-readable display title for this model.
+    #[must_use]
+    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.display_name = Some(display_name.into());
         self
     }
 
@@ -375,10 +488,32 @@ impl ModelDescriptor {
         self
     }
 
-    /// Sets whether the model accepts image inputs.
+    /// Sets whether the model accepts image inputs (`Some(true)`, `Some(false)`,
+    /// or `None` when unknown).
     #[must_use]
-    pub fn with_images(mut self, images: bool) -> Self {
-        self.images = images;
+    pub fn with_images(mut self, images: impl Into<Option<bool>>) -> Self {
+        self.input.image = images.into();
+        self
+    }
+
+    /// Sets the model's supported input modalities.
+    #[must_use]
+    pub fn with_input(mut self, input: InputModalities) -> Self {
+        self.input = input;
+        self
+    }
+
+    /// Sets the model's supported output modalities.
+    #[must_use]
+    pub fn with_output(mut self, output: OutputModalities) -> Self {
+        self.output = output;
+        self
+    }
+
+    /// Sets lifecycle deprecation or shutdown metadata for this model.
+    #[must_use]
+    pub fn with_deprecation(mut self, deprecation: ModelDeprecation) -> Self {
+        self.deprecation = Some(Box::new(deprecation));
         self
     }
 
@@ -429,6 +564,12 @@ impl ModelDescriptor {
         self.kind
     }
 
+    /// Returns the human-readable display title, when supplied.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
     /// Returns the prose that describes the model.
     #[must_use]
     pub fn description(&self) -> &str {
@@ -465,10 +606,28 @@ impl ModelDescriptor {
         self.default_temperature
     }
 
-    /// Returns whether the model accepts image inputs.
+    /// Returns whether the model accepts image inputs, when known.
     #[must_use]
-    pub fn images(&self) -> bool {
-        self.images
+    pub fn images(&self) -> Option<bool> {
+        self.input.image
+    }
+
+    /// Returns the model's supported input modalities.
+    #[must_use]
+    pub fn input(&self) -> InputModalities {
+        self.input
+    }
+
+    /// Returns the model's supported output modalities.
+    #[must_use]
+    pub fn output(&self) -> OutputModalities {
+        self.output
+    }
+
+    /// Returns lifecycle deprecation or shutdown metadata, when present.
+    #[must_use]
+    pub fn deprecation(&self) -> Option<&ModelDeprecation> {
+        self.deprecation.as_deref()
     }
 
     /// Returns whether the model can emit parallel tool calls.
@@ -628,23 +787,43 @@ mod tests {
             ThinkingSupport::Switchable,
         )
         .with_kind(ModelWorkload::Chat)
+        .with_display_name("Acme Analyst")
         .with_provider("acme")
         .with_max_output(max_output)
         .with_default_temperature(temp)
         .with_images(true)
+        .with_output(OutputModalities {
+            text: Some(true),
+            image: Some(false),
+            ..OutputModalities::default()
+        })
+        .with_deprecation(ModelDeprecation {
+            status: "deprecated".to_owned(),
+            date: Some("2026-12-01".to_owned()),
+            replacement: Some("analyst-v2".to_owned()),
+        })
         .with_parallel_tool_calls(true)
         .with_effort_levels(vec!["low".to_owned(), "high".to_owned()])
         .with_default_effort("low")
         .with_adaptive_thinking(true)
         .with_voices(vec!["alloy".to_owned()]);
         assert_eq!(model.kind(), Some(ModelWorkload::Chat));
+        assert_eq!(model.display_name(), Some("Acme Analyst"));
         assert_eq!(model.description(), "A careful analysis model");
         assert_eq!(model.context(), Some(context));
         assert_eq!(model.thinking(), Some(ThinkingSupport::Switchable));
         assert_eq!(model.provider(), Some("acme"));
         assert_eq!(model.max_output(), Some(max_output));
         assert_eq!(model.default_temperature(), Some(temp));
-        assert!(model.images());
+        assert_eq!(model.images(), Some(true));
+        assert_eq!(model.input().image, Some(true));
+        assert_eq!(model.input().pdf, None);
+        assert_eq!(model.output().text, Some(true));
+        assert_eq!(model.output().image, Some(false));
+        assert_eq!(
+            model.deprecation().map(|d| d.status.as_str()),
+            Some("deprecated")
+        );
         assert!(model.parallel_tool_calls());
         assert_eq!(model.effort_levels(), ["low", "high"]);
         assert_eq!(model.default_effort(), Some("low"));
@@ -658,12 +837,16 @@ mod tests {
             None,
         );
         assert_eq!(unannotated.kind(), None);
+        assert_eq!(unannotated.display_name(), None);
         assert_eq!(unannotated.context(), None);
         assert_eq!(unannotated.thinking(), None);
         assert_eq!(unannotated.provider(), None);
         assert_eq!(unannotated.max_output(), None);
         assert_eq!(unannotated.default_temperature(), None);
-        assert!(!unannotated.images());
+        assert_eq!(unannotated.images(), None);
+        assert!(unannotated.input().is_empty());
+        assert!(unannotated.output().is_empty());
+        assert_eq!(unannotated.deprecation(), None);
         assert!(!unannotated.parallel_tool_calls());
         assert!(unannotated.effort_levels().is_empty());
         assert_eq!(unannotated.default_effort(), None);

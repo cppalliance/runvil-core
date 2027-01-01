@@ -850,18 +850,60 @@ impl serde_core::ser::Serialize for runvil_types::ModelControls
 pub fn runvil_types::ModelControls::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelControls where runvil_types::ModelControls: core::default::Default
 pub fn runvil_types::ModelControls::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct runvil_types::InputModalities
+pub runvil_types::InputModalities::audio: core::option::Option<bool>
+pub runvil_types::InputModalities::image: core::option::Option<bool>
+pub runvil_types::InputModalities::pdf: core::option::Option<bool>
+pub runvil_types::InputModalities::text: core::option::Option<bool>
+pub runvil_types::InputModalities::video: core::option::Option<bool>
+impl runvil_types::InputModalities
+pub const fn runvil_types::InputModalities::is_empty(&self) -> bool
+impl core::clone::Clone for runvil_types::InputModalities
+pub fn runvil_types::InputModalities::clone(&self) -> runvil_types::InputModalities
+impl core::cmp::Eq for runvil_types::InputModalities
+impl core::cmp::PartialEq for runvil_types::InputModalities
+pub fn runvil_types::InputModalities::eq(&self, &runvil_types::InputModalities) -> bool
+impl core::default::Default for runvil_types::InputModalities
+pub fn runvil_types::InputModalities::default() -> runvil_types::InputModalities
+impl core::fmt::Debug for runvil_types::InputModalities
+pub fn runvil_types::InputModalities::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for runvil_types::InputModalities
+impl core::marker::StructuralPartialEq for runvil_types::InputModalities
+impl serde_core::ser::Serialize for runvil_types::InputModalities
+pub fn runvil_types::InputModalities::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::InputModalities where runvil_types::InputModalities: core::default::Default
+pub fn runvil_types::InputModalities::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct runvil_types::ModelDeprecation
+pub runvil_types::ModelDeprecation::date: core::option::Option<alloc::string::String>
+pub runvil_types::ModelDeprecation::replacement: core::option::Option<alloc::string::String>
+pub runvil_types::ModelDeprecation::status: alloc::string::String
+impl core::clone::Clone for runvil_types::ModelDeprecation
+pub fn runvil_types::ModelDeprecation::clone(&self) -> runvil_types::ModelDeprecation
+impl core::cmp::Eq for runvil_types::ModelDeprecation
+impl core::cmp::PartialEq for runvil_types::ModelDeprecation
+pub fn runvil_types::ModelDeprecation::eq(&self, &runvil_types::ModelDeprecation) -> bool
+impl core::fmt::Debug for runvil_types::ModelDeprecation
+pub fn runvil_types::ModelDeprecation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for runvil_types::ModelDeprecation
+impl serde_core::ser::Serialize for runvil_types::ModelDeprecation
+pub fn runvil_types::ModelDeprecation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelDeprecation
+pub fn runvil_types::ModelDeprecation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct runvil_types::ModelDescriptor
 pub runvil_types::ModelDescriptor::adaptive_thinking: bool
 pub runvil_types::ModelDescriptor::context: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil_types::ModelDescriptor::controls: runvil_types::ModelControls
 pub runvil_types::ModelDescriptor::default_effort: core::option::Option<alloc::string::String>
 pub runvil_types::ModelDescriptor::default_temperature: core::option::Option<runvil_types::SamplingTemperature>
+pub runvil_types::ModelDescriptor::deprecation: core::option::Option<alloc::boxed::Box<runvil_types::ModelDeprecation>>
 pub runvil_types::ModelDescriptor::description: alloc::string::String
+pub runvil_types::ModelDescriptor::display_name: core::option::Option<alloc::string::String>
 pub runvil_types::ModelDescriptor::effort_levels: alloc::vec::Vec<alloc::string::String>
 pub runvil_types::ModelDescriptor::id: runvil_types::ModelId
-pub runvil_types::ModelDescriptor::images: bool
+pub runvil_types::ModelDescriptor::input: runvil_types::InputModalities
 pub runvil_types::ModelDescriptor::kind: core::option::Option<runvil_types::ModelWorkload>
 pub runvil_types::ModelDescriptor::max_output: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil_types::ModelDescriptor::output: runvil_types::OutputModalities
 pub runvil_types::ModelDescriptor::parallel_tool_calls: bool
 pub runvil_types::ModelDescriptor::provider: core::option::Option<alloc::string::String>
 pub runvil_types::ModelDescriptor::thinking: core::option::Option<runvil_types::ThinkingSupport>
@@ -871,13 +913,17 @@ pub fn runvil_types::ModelDescriptor::adaptive_thinking(&self) -> bool
 pub fn runvil_types::ModelDescriptor::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelDescriptor::default_effort(&self) -> core::option::Option<&str>
 pub fn runvil_types::ModelDescriptor::default_temperature(&self) -> core::option::Option<runvil_types::SamplingTemperature>
+pub fn runvil_types::ModelDescriptor::deprecation(&self) -> core::option::Option<&runvil_types::ModelDeprecation>
 pub fn runvil_types::ModelDescriptor::description(&self) -> &str
+pub fn runvil_types::ModelDescriptor::display_name(&self) -> core::option::Option<&str>
 pub fn runvil_types::ModelDescriptor::effort_levels(&self) -> &[alloc::string::String]
 pub fn runvil_types::ModelDescriptor::id(&self) -> &runvil_types::ModelId
-pub fn runvil_types::ModelDescriptor::images(&self) -> bool
+pub fn runvil_types::ModelDescriptor::images(&self) -> core::option::Option<bool>
+pub fn runvil_types::ModelDescriptor::input(&self) -> runvil_types::InputModalities
 pub fn runvil_types::ModelDescriptor::kind(&self) -> core::option::Option<runvil_types::ModelWorkload>
 pub fn runvil_types::ModelDescriptor::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_types::ModelDescriptor::new(runvil_types::ModelId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>, impl core::convert::Into<core::option::Option<runvil_types::ThinkingSupport>>) -> runvil_types::ModelDescriptor
+pub fn runvil_types::ModelDescriptor::output(&self) -> runvil_types::OutputModalities
 pub fn runvil_types::ModelDescriptor::parallel_tool_calls(&self) -> bool
 pub fn runvil_types::ModelDescriptor::provider(&self) -> core::option::Option<&str>
 pub fn runvil_types::ModelDescriptor::thinking(&self) -> core::option::Option<runvil_types::ThinkingSupport>
@@ -886,13 +932,41 @@ pub fn runvil_types::ModelDescriptor::with_adaptive_thinking(self, bool) -> Self
 pub fn runvil_types::ModelDescriptor::with_controls(self, runvil_types::ModelControls) -> Self
 pub fn runvil_types::ModelDescriptor::with_default_effort(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_types::ModelDescriptor::with_default_temperature(self, impl core::convert::Into<core::option::Option<runvil_types::SamplingTemperature>>) -> Self
+pub fn runvil_types::ModelDescriptor::with_deprecation(self, runvil_types::ModelDeprecation) -> Self
+pub fn runvil_types::ModelDescriptor::with_display_name(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_types::ModelDescriptor::with_effort_levels(self, alloc::vec::Vec<alloc::string::String>) -> Self
-pub fn runvil_types::ModelDescriptor::with_images(self, bool) -> Self
+pub fn runvil_types::ModelDescriptor::with_images(self, impl core::convert::Into<core::option::Option<bool>>) -> Self
+pub fn runvil_types::ModelDescriptor::with_input(self, runvil_types::InputModalities) -> Self
 pub fn runvil_types::ModelDescriptor::with_kind(self, impl core::convert::Into<core::option::Option<runvil_types::ModelWorkload>>) -> Self
 pub fn runvil_types::ModelDescriptor::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
+pub fn runvil_types::ModelDescriptor::with_output(self, runvil_types::OutputModalities) -> Self
 pub fn runvil_types::ModelDescriptor::with_parallel_tool_calls(self, bool) -> Self
 pub fn runvil_types::ModelDescriptor::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_types::ModelDescriptor::with_voices(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub struct runvil_types::OutputModalities
+pub runvil_types::OutputModalities::audio: core::option::Option<bool>
+pub runvil_types::OutputModalities::embedding: core::option::Option<bool>
+pub runvil_types::OutputModalities::file: core::option::Option<bool>
+pub runvil_types::OutputModalities::image: core::option::Option<bool>
+pub runvil_types::OutputModalities::text: core::option::Option<bool>
+pub runvil_types::OutputModalities::video: core::option::Option<bool>
+impl runvil_types::OutputModalities
+pub const fn runvil_types::OutputModalities::is_empty(&self) -> bool
+impl core::clone::Clone for runvil_types::OutputModalities
+pub fn runvil_types::OutputModalities::clone(&self) -> runvil_types::OutputModalities
+impl core::cmp::Eq for runvil_types::OutputModalities
+impl core::cmp::PartialEq for runvil_types::OutputModalities
+pub fn runvil_types::OutputModalities::eq(&self, &runvil_types::OutputModalities) -> bool
+impl core::default::Default for runvil_types::OutputModalities
+pub fn runvil_types::OutputModalities::default() -> runvil_types::OutputModalities
+impl core::fmt::Debug for runvil_types::OutputModalities
+pub fn runvil_types::OutputModalities::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for runvil_types::OutputModalities
+impl core::marker::StructuralPartialEq for runvil_types::OutputModalities
+impl serde_core::ser::Serialize for runvil_types::OutputModalities
+pub fn runvil_types::OutputModalities::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::OutputModalities where runvil_types::OutputModalities: core::default::Default
+pub fn runvil_types::OutputModalities::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl runvil_types::ModelDescriptor
 pub fn runvil_types::ModelDescriptor::same_route(&self, &Self) -> bool
 pub fn runvil_types::ModelDescriptor::validate_tools(&self, &runvil_types::InferenceOptions) -> core::result::Result<(), runvil_types::Error>

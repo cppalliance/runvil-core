@@ -1363,7 +1363,12 @@ fn discovered_info(endpoint: &Endpoint, name: &str) -> Result<ModelDescriptor, E
     let id = ModelId::new(endpoint.id(), name).map_err(|error| {
         Error::malformed("model catalog entry has an invalid id").with_cause(&error)
     })?;
-    Ok(local_info(endpoint, id))
+    let provider = endpoint.provider();
+    let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
+    let mut info = ModelDescriptor::new(id, desc, None, None).with_provider(&provider.name);
+    apply_profile(&provider.name, provider.dialect, &mut info);
+    endpoint.apply_transport_defaults(&mut info);
+    Ok(info)
 }
 
 fn discovered_limit(raw: Option<u32>, name: &str) -> Result<Option<NonZeroU32>, Error> {
@@ -1436,6 +1441,9 @@ impl CompatibleModel {
         // Upstream routing metadata cannot change this endpoint's encoder.
         entry.provider = None;
         let mut info = apply_entry_metadata(info, entry)?;
+        if info.kind.is_none() {
+            info.kind = Some(ModelWorkload::Chat);
+        }
         info.controls.verified_template_switch = false;
         endpoint.apply_transport_defaults(&mut info);
         ModelLimits::default().apply(&mut info);
@@ -1467,6 +1475,17 @@ impl AnthropicModelWire {
         let mut info = discovered_info(endpoint, &self.id)?;
         info.context = discovered_limit(self.max_input_tokens, &self.id)?.or(info.context);
         info.max_output = discovered_limit(self.max_tokens, &self.id)?.or(info.max_output);
+        if info.kind.is_none() {
+            info.kind = Some(ModelWorkload::Chat);
+        }
+        if let Some(name) = self
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info.display_name = Some(name.to_owned());
+        }
         info.description = self.display_name.unwrap_or(self.id);
         let thinking = &self.capabilities["thinking"];
         let adaptive = supported(&thinking["types"]["adaptive"]);
@@ -1697,6 +1716,14 @@ fn parse_direct_models_body(
                     ModelWorkload::Chat
                 };
                 info.kind = Some(kind);
+                if let Some(name) = item
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    info.display_name = Some(name.to_owned());
+                }
                 info.description = item.display_name.unwrap_or_else(|| slug.to_owned());
                 if let Some(limit) = discovered_limit(item.input_token_limit, slug)? {
                     if info.context.is_some()

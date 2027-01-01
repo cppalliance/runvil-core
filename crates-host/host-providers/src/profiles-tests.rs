@@ -16,7 +16,7 @@ use super::*;
 use crate::{ModelSheet, encode_for_provider, install_model_sheet, provider_by_name};
 
 const PINNED_DECOMPRESSED_SHA256: &str =
-    "a6f69db730d63764c1791eec409e8e073abdf18b4f10351fc318691963dcbf4d";
+    "ace4f9161bc2146a324291ce87dadf38e15bdead31fe2c85e686500579e7a19c";
 
 fn tokens(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).expect("positive profile limit")
@@ -425,17 +425,18 @@ fn deepseek_models_report_limits_and_thinking_controls() {
 fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_switch() {
     for bad in [
         r#"{"schema_version":1,"generated_at":"2027-01-01T00:00:00Z","providers":{}}"#,
-        r#"{"schema_version":2,"generated_at":"not-a-date","providers":{}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-+1-01T00:00:00Z","providers":{}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00+-1:00","providers":{}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:60Z","providers":{}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[0,100]}}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[200,100]}}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_input":0}}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"default_max_tokens":0}}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","default_temperature":2.5}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_temperature":-0.1}}]}}}"#,
-        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","dialects":{"openai-responses":{"context_window":0}}}]}}}"#,
+        r#"{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"not-a-date","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-+1-01T00:00:00Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T02:00:00+-1:00","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T02:00:60Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[0,100]}}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"budget_range":[200,100]}}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_input":0}}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"default_max_tokens":0}}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","default_temperature":2.5}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","controls":{"max_temperature":-0.1}}]}}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","providers":{"openai":{"models":[{"id":"m","kind":"chat","dialects":{"openai-responses":{"context_window":0}}}]}}}"#,
     ] {
         assert!(
             ModelSheet::parse(bad).is_err(),
@@ -444,7 +445,7 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
     }
 
     let additive = r#"{
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": "2027-02-01T00:00:00.5Z",
         "future_top_level": true,
         "providers": {
@@ -453,38 +454,60 @@ fn sheet_parser_validates_schema_bounds_additive_fields_and_preserves_verified_s
                 "models": [
                     {
                         "id": "gpt-zero",
+                        "display_name": "GPT Zero",
                         "kind": "chat",
                         "context_window": 0,
-                        "images": true,
+                        "input": { "text": true, "image": true, "pdf": false },
+                        "output": { "text": true, "image": false },
+                        "tool_calling": true,
+                        "deprecation": { "status": "deprecated", "date": "2026-12-01", "replacement": "gpt-one" },
                         "future_model_field": 42,
-                        "controls": { "tools": "supported" }
+                        "controls": { "tools": "unknown" }
                     },
                     {
                         "id": "non-chat",
+                        "display_name": "Text Embedding",
                         "kind": "embedding",
-                        "context_window": 8192
+                        "context_window": 8192,
+                        "output": { "embedding": true }
                     }
                 ]
             }
         }
     }"#;
-    let sheet = ModelSheet::parse(additive).expect("additive v2 sheet parses");
-    assert!(!sheet.has_model("openai", "non-chat"));
+    let sheet = ModelSheet::parse(additive).expect("additive v3 sheet parses");
+    assert!(sheet.has_model("openai", "non-chat"));
     let mut info =
         ModelDescriptor::new(ModelId::new("openai", "gpt-zero").unwrap(), "", None, None);
     info.controls.verified_template_switch = true;
     sheet.apply_to("openai", Dialect::OpenAi, &mut info);
+    assert_eq!(info.display_name(), Some("GPT Zero"));
     assert_eq!(info.context, None);
-    assert!(info.images);
+    assert_eq!(info.images(), Some(true));
+    assert_eq!(info.input.pdf, Some(false));
+    assert_eq!(info.output.text, Some(true));
+    assert_eq!(info.output.image, Some(false));
+    assert_eq!(
+        info.deprecation().map(|d| d.replacement.as_deref()),
+        Some(Some("gpt-one"))
+    );
     assert!(info.controls.verified_template_switch);
     assert_eq!(info.controls.tools, Supported);
+
+    let mut embed =
+        ModelDescriptor::new(ModelId::new("openai", "non-chat").unwrap(), "", None, None);
+    sheet.apply_to("openai", Dialect::OpenAi, &mut embed);
+    assert_eq!(embed.kind(), Some(ModelWorkload::Embedding));
+    assert_eq!(embed.display_name(), Some("Text Embedding"));
+    assert_eq!(embed.context, Some(tokens(8192)));
+    assert_eq!(embed.output.embedding, Some(true));
 }
 
 #[test]
 fn sheet_gzip_rejects_corrupt_and_oversized_payloads() {
     assert!(ModelSheet::parse_gzip(b"not-gzip").is_err());
     let oversized_json = format!(
-        r#"{{"schema_version":2,"generated_at":"2027-01-01T00:00:00Z","pad":"{}","providers":{{}}}}"#,
+        r#"{{"schema_version":3,"generated_at":"2027-01-01T00:00:00Z","pad":"{}","providers":{{}}}}"#,
         "a".repeat(16 * 1024 * 1024)
     );
     let gz = gzip_bytes(oversized_json.as_bytes());
@@ -495,15 +518,15 @@ fn sheet_gzip_rejects_corrupt_and_oversized_payloads() {
 #[test]
 fn timestamp_comparison_handles_fractional_seconds_and_offsets_and_ignores_older_installs() {
     let base = ModelSheet::parse(
-        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T02:00:00Z","providers":{}}"#,
     )
     .unwrap();
     let same_offset = ModelSheet::parse(
-        r#"{"schema_version":2,"generated_at":"2027-01-01T04:00:00+02:00","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T04:00:00+02:00","providers":{}}"#,
     )
     .unwrap();
     let newer_frac = ModelSheet::parse(
-        r#"{"schema_version":2,"generated_at":"2027-01-01T02:00:00.001Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2027-01-01T02:00:00.001Z","providers":{}}"#,
     )
     .unwrap();
     assert!(!same_offset.is_newer_than(&base));
@@ -512,7 +535,7 @@ fn timestamp_comparison_handles_fractional_seconds_and_offsets_and_ignores_older
     assert!(!base.is_newer_than(&newer_frac));
 
     let older = ModelSheet::parse(
-        r#"{"schema_version":2,"generated_at":"2026-01-01T00:00:00Z","providers":{}}"#,
+        r#"{"schema_version":3,"generated_at":"2026-01-01T00:00:00Z","providers":{}}"#,
     )
     .unwrap();
     assert!(!install_model_sheet(older));

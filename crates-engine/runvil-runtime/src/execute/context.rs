@@ -668,12 +668,17 @@ impl fmt::Debug for PromptState {
     }
 }
 
+enum RequirementSite {
+    Key(&'static str),
+    Role(ModelRole),
+}
+
 /// Collects the refusal notice in display order while the prompts are
 /// visited in location order. Only the first declaration sets the location.
 #[derive(Default)]
 struct Requirements {
     minimum: BTreeMap<ModelRole, NonZeroU32>,
-    first: Option<(Arc<Prompt>, &'static str)>,
+    first: Option<(Arc<Prompt>, RequirementSite)>,
     reported: BTreeSet<PackId>,
     missing: String,
     unavailable: String,
@@ -699,7 +704,7 @@ impl Requirements {
                 continue;
             }
             self.first
-                .get_or_insert_with(|| (Arc::clone(prompt), "uses"));
+                .get_or_insert_with(|| (Arc::clone(prompt), RequirementSite::Key("uses")));
             if let Some(reason) = reason {
                 let _ = write!(
                     self.unavailable,
@@ -745,7 +750,7 @@ impl Requirements {
             .with_catalog_info(info.clone());
             let mut gap = |reason: fmt::Arguments<'_>| {
                 self.first
-                    .get_or_insert_with(|| (Arc::clone(prompt), "models"));
+                    .get_or_insert_with(|| (Arc::clone(prompt), RequirementSite::Role(role)));
                 let _ = write!(
                     self.models,
                     "\n- {prefix}role '{}': {reason}",
@@ -843,10 +848,16 @@ impl Requirements {
                 .insert(ErrorFact::Reason, "model_requirements".into());
         }
         Some(match self.first {
-            Some((prompt, key)) => place(
+            Some((prompt, RequirementSite::Key(key))) => place(
                 error,
                 prompt.file(),
                 runvil_prompt::detail::key_line(&prompt, key),
+            ),
+            Some((prompt, RequirementSite::Role(role))) => place(
+                error,
+                prompt.file(),
+                runvil_prompt::detail::model_key_line(&prompt, role)
+                    .or_else(|| runvil_prompt::detail::key_line(&prompt, "models")),
             ),
             None => error,
         })

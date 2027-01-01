@@ -87,10 +87,10 @@ async fn spawn_mock_sheet_server(
 async fn caches_exact_gzip_handles_304_failure_and_corrupt_cache() {
     let dir = tempfile::tempdir().unwrap();
     let older_json =
-        br#"{"schema_version":2,"generated_at":"2026-01-01T00:00:00Z","providers":{}}"#;
+        br#"{"schema_version":3,"generated_at":"2026-01-01T00:00:00Z","providers":{}}"#;
     let older_gz = gzip_stored(older_json);
 
-    // 1. Corrupt cache ignored cleanly on load and does not send stale ETag.
+    // 1. Corrupt cache and obsolete v2 cache are ignored cleanly without sending a stale ETag.
     fs::write(dir.path().join(CACHE_FILE_NAME), b"corrupt").unwrap();
     write_meta(
         dir.path(),
@@ -104,10 +104,17 @@ async fn caches_exact_gzip_handles_304_failure_and_corrupt_cache() {
     assert!(!load_cached(Some(dir.path())));
     assert_eq!(usable_etag(dir.path()), None);
 
+    let v2_gz = gzip_stored(
+        br#"{"schema_version":2,"generated_at":"2027-06-01T00:00:00Z","providers":{}}"#,
+    );
+    fs::write(dir.path().join(CACHE_FILE_NAME), &v2_gz).unwrap();
+    assert!(!load_cached(Some(dir.path())));
+    assert_eq!(usable_etag(dir.path()), None);
+
     // 2. Fresh 200 persists exact bytes + metadata; 304 bumps fetched_at; 500 keeps cache intact;
     // an older fetched sheet must not downgrade a newer valid on-disk cache.
     let even_older_gz = gzip_stored(
-        br#"{"schema_version":2,"generated_at":"2025-01-01T00:00:00Z","providers":{}}"#,
+        br#"{"schema_version":3,"generated_at":"2025-01-01T00:00:00Z","providers":{}}"#,
     );
     let (url, seen, _hits, task) = spawn_mock_sheet_server(vec![
         (200, Some("\"etag-1\""), older_gz.clone()),

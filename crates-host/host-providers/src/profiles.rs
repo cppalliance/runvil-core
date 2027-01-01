@@ -1,7 +1,7 @@
 //! Offline snapshot and runtime lookup backed by `cppalliance/runvil-cloud-providers`,
-//! schema 2, `cloud-provider-models.json.gz`, generated `2027-01-01T02:36:12.033436119Z`.
+//! schema 3, `cloud-provider-models.json.gz`, generated `2027-01-01T14:10:15.696406221Z`.
 //! <https://github.com/cppalliance/runvil-cloud-providers/releases/download/models/cloud-provider-models.json.gz>
-//! Decompressed SHA-256: `a6f69db730d63764c1791eec409e8e073abdf18b4f10351fc318691963dcbf4d`
+//! Decompressed SHA-256: `ace4f9161bc2146a324291ce87dadf38e15bdead31fe2c85e686500579e7a19c`
 //!
 //! To refresh the bundled fallback snapshot:
 //!
@@ -22,11 +22,12 @@ use crate::sheet::active_sheet;
 #[path = "profiles-tests.rs"]
 mod tests;
 
-/// Applies chat facts from the active schema v2 [`ModelSheet`](crate::ModelSheet)
+/// Applies facts from the active schema v3 [`ModelSheet`](crate::ModelSheet)
 /// for a canonical provider slug, its built-in API dialect (plus
 /// [`Dialect::OpenAiResponses`] for `"openai"`), and the exact upstream name in
-/// `info.id`. The local server namespace need not match the provider. Unknown
-/// routes and non-chat workloads are unchanged.
+/// `info.id` when `info.kind` is unset or matches the sheet entry's workload.
+/// The local server namespace need not match the provider. Unknown routes and
+/// mismatched workloads are unchanged.
 ///
 /// Call only for the built-in API version, before overlaying endpoint data
 /// and local limits. This function does no discovery or network I/O.

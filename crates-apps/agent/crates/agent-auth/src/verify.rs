@@ -12,7 +12,11 @@ use runvil_host::keys::{
     ModelSourceState, ProbeKind, ProviderEntry, ProviderKind, ResolvedMcpHttp, validate_http_base,
     validate_secret,
 };
-use runvil_types::{Error, ErrorCode, ModelDescriptor, SecretString, ThinkingSupport};
+use runvil_host::providers::format_model_label;
+use runvil_types::{
+    Error, ErrorCode, InputModalities, ModelControls, ModelDeprecation, ModelDescriptor,
+    OutputModalities, SecretString, ThinkingSupport,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -79,6 +83,8 @@ pub struct DiscoveredModel {
     pub slug: String,
     /// Upstream model identifier (`"claude-sonnet-4-6"`).
     pub model_id: String,
+    /// Clean human-readable display title with context badge (for example `"Gemini Carbon 1M"`).
+    pub display_name: String,
     /// Human-readable model title/description.
     pub description: String,
     /// Workload kind (`"chat"`, `"embedding"`, `"speech"`, etc.).
@@ -87,12 +93,52 @@ pub struct DiscoveredModel {
     pub context: Option<u32>,
     /// Maximum output tokens when reported.
     pub max_output: Option<u32>,
+    /// Supported input modalities, distinguishing unknown from unsupported.
+    pub input: InputModalities,
+    /// Supported output modalities, distinguishing unknown from unsupported.
+    pub output: OutputModalities,
+    /// Speech synthesis voices advertised by the model.
+    pub voices: Vec<String>,
     /// Whether the model supports thinking controls when known.
     pub thinking: Option<ThinkingSupport>,
     /// Supported reasoning effort levels when known.
     pub effort_levels: Vec<String>,
     /// Default reasoning effort level when known.
     pub default_effort: Option<String>,
+    /// Deployment limits and control combinations.
+    pub controls: ModelControls,
+    /// Lifecycle deprecation or shutdown metadata when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecation: Option<ModelDeprecation>,
+}
+
+impl DiscoveredModel {
+    /// Builds a discovered summary from a full [`ModelDescriptor`].
+    #[must_use]
+    pub fn from_descriptor(slug: String, info: &ModelDescriptor) -> Self {
+        let model_id = info.id().name().to_owned();
+        let display_name = format_model_label(info, None);
+        let kind = info
+            .kind
+            .map_or_else(|| String::from("chat"), |k| k.as_str().to_owned());
+        Self {
+            slug,
+            model_id,
+            display_name,
+            description: info.description.clone(),
+            kind,
+            context: info.context.map(std::num::NonZeroU32::get),
+            max_output: info.max_output.map(std::num::NonZeroU32::get),
+            input: info.input,
+            output: info.output,
+            voices: info.voices.clone(),
+            thinking: info.thinking,
+            effort_levels: info.effort_levels.clone(),
+            default_effort: info.default_effort.clone(),
+            controls: info.controls.clone(),
+            deprecation: info.deprecation().cloned(),
+        }
+    }
 }
 
 /// Result of enumerating `/models` for one configured provider.
@@ -333,23 +379,8 @@ fn extract_embedded_date(lower: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn to_discovered(info: ModelDescriptor) -> DiscoveredModel {
-    let provider_id = info.id().server();
-    let model_id = info.id().name().to_owned();
-    let slug = format!("{provider_id}/{model_id}");
-    let kind = info
-        .kind
-        .map_or_else(|| String::from("chat"), |k| k.as_str().to_owned());
-    DiscoveredModel {
-        slug,
-        model_id,
-        description: info.description,
-        kind,
-        context: info.context.map(std::num::NonZeroU32::get),
-        max_output: info.max_output.map(std::num::NonZeroU32::get),
-        thinking: info.thinking,
-        effort_levels: info.effort_levels,
-        default_effort: info.default_effort,
-    }
+    let slug = format!("{}/{}", info.id().server(), info.id().name());
+    DiscoveredModel::from_descriptor(slug, &info)
 }
 
 fn outcome_from_models_result(
@@ -1105,13 +1136,35 @@ mod tests {
             std::num::NonZeroU32::new(1_048_576),
             Some(super::ThinkingSupport::Switchable),
         )
+        .with_display_name("DeepSeek Flash")
         .with_max_output(std::num::NonZeroU32::new(393_216))
+        .with_input(runvil_types::InputModalities {
+            text: Some(true),
+            image: Some(false),
+            ..runvil_types::InputModalities::default()
+        })
+        .with_output(runvil_types::OutputModalities {
+            text: Some(true),
+            ..runvil_types::OutputModalities::default()
+        })
+        .with_deprecation(runvil_types::ModelDeprecation {
+            status: "deprecated".into(),
+            date: Some("2026-12-01".into()),
+            replacement: Some("deepseek-v4".into()),
+        })
         .with_effort_levels(vec!["low".into(), "high".into(), "max".into()])
         .with_default_effort("high");
         let model = super::to_discovered(info);
         let json = serde_json::to_value(&model).unwrap();
+        assert_eq!(json["display_name"], "DeepSeek Flash 1M");
         assert_eq!(json["context"], 1_048_576);
         assert_eq!(json["max_output"], 393_216);
+        assert_eq!(json["input"]["text"], true);
+        assert_eq!(json["input"]["image"], false);
+        assert!(json["input"].get("pdf").is_none());
+        assert_eq!(json["output"]["text"], true);
+        assert_eq!(json["deprecation"]["status"], "deprecated");
+        assert_eq!(json["deprecation"]["replacement"], "deepseek-v4");
         assert_eq!(json["thinking"], "switchable");
         assert_eq!(
             json["effort_levels"],

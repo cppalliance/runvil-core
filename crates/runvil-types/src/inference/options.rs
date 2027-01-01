@@ -224,7 +224,10 @@ impl ModelDescriptor {
             && self.context == other.context
             && self.max_output == other.max_output
             && self.default_temperature == other.default_temperature
-            && self.images == other.images
+            && self.display_name == other.display_name
+            && self.input == other.input
+            && self.output == other.output
+            && self.deprecation == other.deprecation
             && self.parallel_tool_calls == other.parallel_tool_calls
     }
 

@@ -684,6 +684,8 @@ pub fn runvil_host::providers::decode_reply(dialect: runvil_host::client::Dialec
 pub fn runvil_host::providers::encode_for_provider(provider: &str, dialect: runvil_host::client::Dialect, request: &runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
 pub fn runvil_host::providers::encode_request(dialect: runvil_host::client::Dialect, request: &runvil_context::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
 pub fn runvil_host::providers::ends_sse_event(bytes: &[u8]) -> bool
+pub fn runvil_host::providers::format_base_name(provider: core::option::Option<&str>, model_id: &str, display_name: core::option::Option<&str>) -> alloc::string::String
+pub fn runvil_host::providers::format_model_label(info: &runvil_types::ModelDescriptor, options: core::option::Option<&runvil_types::InferenceOptions>) -> alloc::string::String
 pub fn runvil_host::providers::gemini_address(base_url: &str, upstream: &str, stream: bool) -> core::result::Result<alloc::string::String, runvil_types::Error>
 pub fn runvil_host::providers::install_model_sheet(sheet: runvil_host::providers::ModelSheet) -> bool
 pub fn runvil_host::providers::sse_data(event: &[u8]) -> core::option::Option<alloc::string::String>

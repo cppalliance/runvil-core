@@ -949,3 +949,41 @@ fn nested_failures_keep_structured_fields_even_when_display_omits_them() {
         .is_err()
     );
 }
+
+#[test]
+fn chat_answer_round_trips_modalities_display_name_and_deprecation() {
+    let enriched = model()
+        .with_display_name("Provider Model 1K")
+        .with_input(runvil_types::InputModalities {
+            text: Some(true),
+            image: Some(true),
+            pdf: Some(false),
+            ..runvil_types::InputModalities::default()
+        })
+        .with_output(runvil_types::OutputModalities {
+            text: Some(true),
+            image: Some(false),
+            ..runvil_types::OutputModalities::default()
+        })
+        .with_deprecation(runvil_types::ModelDeprecation {
+            status: "deprecated".into(),
+            date: Some("2026-12-01".into()),
+            replacement: Some("model-v2".into()),
+        });
+    let bare = ModelDescriptor::new(
+        ModelId::new("provider", "plain").unwrap(),
+        "plain",
+        None,
+        None,
+    );
+    for expected in [enriched, bare] {
+        let reply = InferenceResponse::text("model", "ok").unwrap();
+        let ans = EffectAnswer::Chat(Ok((Box::new(reply), Box::new(expected.clone()))));
+        let row = stored(&ans, None);
+        let restored = restore(&row).expect("chat answer round-trips cleanly");
+        let EffectAnswer::Chat(Ok((_, actual))) = restored else {
+            panic!("expected Chat Ok");
+        };
+        assert_eq!(*actual, expected);
+    }
+}

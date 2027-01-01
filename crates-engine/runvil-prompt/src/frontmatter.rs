@@ -602,6 +602,13 @@ pub(crate) struct SplitSource<'a> {
     /// The file line of each top-level key that exactly one YAML line
     /// declares, by the key's name.
     pub(crate) key_lines: BTreeMap<String, NonZeroU32>,
+    /// The first and second file lines of each top-level key declared more
+    /// than once at column 0, used to report both locations on duplicate-field
+    /// decode errors.
+    duplicate_key_lines: BTreeMap<String, (NonZeroU32, NonZeroU32)>,
+    /// The file line of each role entry inside `models:`, populated after
+    /// frontmatter YAML decodes cleanly.
+    pub(crate) model_key_lines: BTreeMap<ModelRole, NonZeroU32>,
 }
 
 impl SplitSource<'_> {
@@ -647,10 +654,20 @@ fn normalize(input: &str) -> Cow<'_, str> {
 /// Splits a file into its YAML frontmatter and its markdown body, decodes
 /// [`Frontmatter`], and checks its `uses:` and `prompts:` lists.
 pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
-    let split = split_frontmatter(input)?;
+    let mut split = split_frontmatter(input)?;
     let yaml = assemble_yaml(&split)?;
-    let raw = serde_yaml_ng::from_str(&yaml)
-        .map_err(|cause| error::make_frontmatter_decode_error(&cause))?;
+    let raw: RawFrontmatter = serde_yaml_ng::from_str(&yaml).map_err(|cause| {
+        if let Some(key) = top_level_duplicate_field(&cause)
+            && let Some(&(first, second)) = split.duplicate_key_lines.get(&key)
+        {
+            error::make_duplicate_key_error(&key, first, second)
+        } else {
+            error::make_frontmatter_decode_error(&cause)
+        }
+    })?;
+    if !raw.models.is_empty() {
+        split.model_key_lines = scan_model_key_lines(&yaml, split.key_lines.get("models").copied());
+    }
     let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
     Ok((frontmatter, split))
 }
@@ -699,7 +716,7 @@ fn assemble_yaml<'a>(split: &SplitSource<'a>) -> Result<Cow<'a, str>> {
 /// the file line of each uniquely declared top-level key.
 pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
     let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut declared: BTreeMap<&str, Option<NonZeroU32>> = BTreeMap::new();
+    let mut declared: BTreeMap<&str, KeyOccurrence> = BTreeMap::new();
 
     let (top_yaml, raw_body, frontmatter_lines) = if first_line(stripped).trim() == "---" {
         let first = first_line(stripped);
@@ -762,15 +779,25 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         }
     };
 
-    let key_lines: BTreeMap<String, NonZeroU32> = declared
-        .into_iter()
-        .filter_map(|(key, line)| Some((key.to_owned(), line?)))
-        .collect();
+    let mut key_lines = BTreeMap::new();
+    let mut duplicate_key_lines = BTreeMap::new();
+    for (key, occ) in declared {
+        match occ {
+            KeyOccurrence::Once(line) => {
+                key_lines.insert(key.to_owned(), line);
+            }
+            KeyOccurrence::Duplicate { first, second } => {
+                duplicate_key_lines.insert(key.to_owned(), (first, second));
+            }
+        }
+    }
     Ok(SplitSource {
         yaml,
         body,
         frontmatter_lines,
         key_lines,
+        duplicate_key_lines,
+        model_key_lines: BTreeMap::new(),
     })
 }
 
@@ -901,23 +928,42 @@ fn skip_raw_lines(input: &str, count: usize) -> usize {
     offset
 }
 
+#[derive(Clone, Copy, Debug)]
+enum KeyOccurrence {
+    Once(NonZeroU32),
+    Duplicate {
+        first: NonZeroU32,
+        second: NonZeroU32,
+    },
+}
+
 fn record_key_line<'a>(
     line: &'a str,
     line_num: u32,
-    declared: &mut BTreeMap<&'a str, Option<NonZeroU32>>,
+    declared: &mut BTreeMap<&'a str, KeyOccurrence>,
 ) {
+    let Some(line_nz) = NonZeroU32::new(line_num) else {
+        return;
+    };
     if let Some(key) = declared_key(line) {
         declared
             .entry(key)
-            .and_modify(|first| *first = None)
-            .or_insert(NonZeroU32::new(line_num));
+            .and_modify(|occ| {
+                if let KeyOccurrence::Once(first) = *occ {
+                    *occ = KeyOccurrence::Duplicate {
+                        first,
+                        second: line_nz,
+                    };
+                }
+            })
+            .or_insert(KeyOccurrence::Once(line_nz));
     }
 }
 
 fn record_declared_keys<'a>(
     raw_yaml: &'a str,
     first_line_num: u32,
-    declared: &mut BTreeMap<&'a str, Option<NonZeroU32>>,
+    declared: &mut BTreeMap<&'a str, KeyOccurrence>,
 ) -> Result<()> {
     let mut offset = 0;
     let mut line_num = first_line_num;
@@ -931,6 +977,252 @@ fn record_declared_keys<'a>(
         }
     }
     Ok(())
+}
+
+/// Extracts the field name when `serde_yaml_ng` reports a top-level
+/// `duplicate field \`<key>\`` error (no nested path prefix).
+fn top_level_duplicate_field(cause: &serde_yaml_ng::Error) -> Option<String> {
+    let text = cause.to_string();
+    let rest = text.strip_prefix("duplicate field `")?;
+    let end = rest.find('`')?;
+    Some(rest[..end].to_owned())
+}
+
+fn parse_role_name(key: &str) -> Option<ModelRole> {
+    ModelRole::ALL.into_iter().find(|role| role.as_str() == key)
+}
+
+/// Extracts the key and remainder after `:` from a single YAML mapping entry
+/// slice (`plain`, `'single'`, or `"double"` quoted).
+fn split_mapping_entry(slice: &str) -> Option<(&str, &str)> {
+    let first = slice.chars().next()?;
+    let (key, after_key, quoted) = match first {
+        '"' | '\'' => {
+            let (k, r) = slice[1..].split_once(first)?;
+            (k, r, true)
+        }
+        _ if first.is_whitespace() || "#-?:,[]{}&*!|>%@`".contains(first) => return None,
+        _ => {
+            let ends = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+            let (colon, _) = slice
+                .match_indices(':')
+                .find(|&(at, _)| ends(&slice[at + 1..]))?;
+            (
+                slice[..colon].trim_end_matches([' ', '\t']),
+                &slice[colon..],
+                false,
+            )
+        }
+    };
+    let rest = after_key
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix(':')?;
+    if !quoted && !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some((key, rest))
+}
+
+/// Scans validated normalized YAML (whose 1-based line numbers match the
+/// prompt file) for the line declaring each role key under `models:`.
+fn scan_model_key_lines(
+    yaml: &str,
+    models_line: Option<NonZeroU32>,
+) -> BTreeMap<ModelRole, NonZeroU32> {
+    let mut out = BTreeMap::new();
+    let Some(models_line) = models_line else {
+        return out;
+    };
+    let target = models_line.get();
+    let mut offset = 0usize;
+    let mut line_num = 1u32;
+    while line_num < target && offset < yaml.len() {
+        let len = yaml[offset..]
+            .find('\n')
+            .map_or(yaml.len() - offset, |i| i + 1);
+        offset += len;
+        line_num += 1;
+    }
+    if offset >= yaml.len() {
+        return out;
+    }
+    let first_end = yaml[offset..].find('\n').map_or(yaml.len(), |i| offset + i);
+    let first_line_text = &yaml[offset..first_end];
+    let Some((_, after_colon)) = split_mapping_entry(first_line_text) else {
+        return out;
+    };
+    let mut inline = after_colon.trim_start_matches([' ', '\t']);
+    if let Some(after_anchor) = inline.strip_prefix('&') {
+        let end = after_anchor.find([' ', '\t']).unwrap_or(after_anchor.len());
+        inline = after_anchor[end..].trim_start_matches([' ', '\t']);
+    }
+    if inline.starts_with('{') {
+        let flow_start = first_end - inline.len();
+        scan_flow_model_keys(&yaml[flow_start..], target, &mut out);
+        return out;
+    }
+    if !inline.is_empty() && !inline.starts_with('#') {
+        return out;
+    }
+    // Advance into the lines following `models:`.
+    let mut pos = if first_end < yaml.len() {
+        first_end + 1
+    } else {
+        return out;
+    };
+    let mut cur_line = target.saturating_add(1);
+    let mut role_indent: Option<usize> = None;
+    while pos < yaml.len() {
+        let end = yaml[pos..].find('\n').map_or(yaml.len(), |i| pos + i);
+        let line = &yaml[pos..end];
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            pos = if end < yaml.len() {
+                end + 1
+            } else {
+                yaml.len()
+            };
+            cur_line = cur_line.saturating_add(1);
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let expected = if let Some(expected) = role_indent {
+            expected
+        } else {
+            if indent == 0 {
+                break;
+            }
+            if trimmed.starts_with('{') {
+                let flow_start = pos + indent;
+                scan_flow_model_keys(&yaml[flow_start..], cur_line, &mut out);
+                return out;
+            }
+            role_indent = Some(indent);
+            indent
+        };
+        if indent < expected {
+            break;
+        }
+        if indent == expected
+            && let Some((key, _)) = split_mapping_entry(trimmed)
+            && let Some(role) = parse_role_name(key)
+            && let Some(nz) = NonZeroU32::new(cur_line)
+        {
+            out.entry(role).or_insert(nz);
+        }
+        pos = if end < yaml.len() {
+            end + 1
+        } else {
+            yaml.len()
+        };
+        cur_line = cur_line.saturating_add(1);
+    }
+    out
+}
+
+/// Scans a flow mapping starting at `{` for top-level role keys and their
+/// 1-based file line numbers.
+fn scan_flow_model_keys(text: &str, start_line: u32, out: &mut BTreeMap<ModelRole, NonZeroU32>) {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'{') {
+        return;
+    }
+    let mut i = 1usize;
+    let mut line = start_line;
+    let mut depth = 1usize;
+    let mut expect_key = true;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'\n' => {
+                line = line.saturating_add(1);
+                i += 1;
+            }
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                expect_key = false;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                expect_key = false;
+                i += 1;
+            }
+            b',' => {
+                if depth == 1 {
+                    expect_key = true;
+                }
+                i += 1;
+            }
+            b':' => {
+                if depth == 1 {
+                    expect_key = false;
+                }
+                i += 1;
+            }
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                let key_line = line;
+                i += 1;
+                let content_start = i;
+                while i < bytes.len() {
+                    if quote == b'"' && bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if quote == b'\'' && bytes[i] == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\n' {
+                        line = line.saturating_add(1);
+                    }
+                    if bytes[i] == quote {
+                        break;
+                    }
+                    i += 1;
+                }
+                let raw = &text[content_start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                if depth == 1 && expect_key {
+                    if let Some(role) = parse_role_name(raw)
+                        && let Some(nz) = NonZeroU32::new(key_line)
+                    {
+                        out.entry(role).or_insert(nz);
+                    }
+                    expect_key = false;
+                }
+            }
+            _ => {
+                let key_line = line;
+                let start = i;
+                while i < bytes.len()
+                    && !matches!(
+                        bytes[i],
+                        b':' | b',' | b'{' | b'}' | b'[' | b']' | b'\n' | b'\r' | b'#'
+                    )
+                {
+                    i += 1;
+                }
+                if depth == 1 && expect_key {
+                    let key = text[start..i].trim();
+                    if let Some(role) = parse_role_name(key)
+                        && let Some(nz) = NonZeroU32::new(key_line)
+                    {
+                        out.entry(role).or_insert(nz);
+                    }
+                    expect_key = false;
+                }
+            }
+        }
+    }
 }
 
 /// Returns the top-level key `line` declares, as [`parse_frontmatter`] reads

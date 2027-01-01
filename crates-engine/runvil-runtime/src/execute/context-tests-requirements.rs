@@ -286,4 +286,22 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
             "{why}: {message}"
         );
     }
+
+    // Block-style `models:` places a role refusal on that exact role's line.
+    // Line 5: `models:`
+    // Line 6: `  default: { min_context: 4096 }`
+    // Line 7: `  strong: { min_context: 200000 }`
+    let block_source =
+        "models:\n  default: { min_context: 4096 }\n  strong: { min_context: 200000 }\n";
+    let small = BTreeMap::from([(
+        ModelRole::Default,
+        test_model_with("small", 32_000, ThinkingSupport::Switchable),
+    )]);
+    let message = refusal(prompt(block_source), params().with_roles(small))
+        .expect("strong min_context refusal is returned");
+    assert_eq!(
+        message.find(" (at ").map(|at| &message[at..]),
+        Some(" (at prompt:7)"),
+        "expected refusal on strong's exact line 7, got {message}"
+    );
 }

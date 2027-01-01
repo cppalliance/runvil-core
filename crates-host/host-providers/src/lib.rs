@@ -43,6 +43,7 @@
 mod anthropic;
 mod anthropic_reply;
 mod catalog;
+mod display_name;
 mod endpoint;
 mod gemini;
 mod gemini_reply;
@@ -61,6 +62,7 @@ mod writer;
 pub use self::catalog::{
     ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
 };
+pub use self::display_name::{format_base_name, format_model_label};
 pub use self::endpoint::{BaseUrl, Endpoint};
 pub use self::gemini::address as gemini_address;
 pub use self::profiles::apply_profile;

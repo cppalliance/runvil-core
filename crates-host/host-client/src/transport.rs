@@ -136,7 +136,7 @@ pub(crate) fn apply_entry_metadata(
     info.thinking = entry.thinking.or(info.thinking);
     info.max_output = max_output.or(info.max_output);
     info.default_temperature = default_temperature.or(info.default_temperature);
-    info.images = entry.images.unwrap_or(info.images);
+    info.input.image = entry.images.or(info.input.image);
     info.parallel_tool_calls = entry
         .parallel_tool_calls
         .unwrap_or(info.parallel_tool_calls);
@@ -147,7 +147,9 @@ pub(crate) fn apply_entry_metadata(
         }
     }
     info.adaptive_thinking = entry.adaptive_thinking.unwrap_or(info.adaptive_thinking);
-    info.voices = entry.voices;
+    if !entry.voices.is_empty() {
+        info.voices = entry.voices;
+    }
     if let Some(controls) = entry.controls {
         // Preserve pinned fields when a deployment advertises only one limit.
         let mut merged = serde_json::to_value(&info.controls)

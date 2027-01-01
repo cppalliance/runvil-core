@@ -69,6 +69,20 @@ pub(crate) fn make_prompts_refusal_error(
     error
 }
 
+/// Builds the failure for a duplicate top-level frontmatter key whose first
+/// and second column-0 declarations were located during splitting.
+pub(crate) fn make_duplicate_key_error(key: &str, first: NonZeroU32, second: NonZeroU32) -> Error {
+    on_line(
+        make_failure_error(
+            ErrorCode::FrontmatterInvalid,
+            format!(
+                "invalid frontmatter: duplicate field `{key}` at line {second} (first declared at line {first})"
+            ),
+        ),
+        Some(second),
+    )
+}
+
 /// Builds the failure for frontmatter that did not decode: it was not
 /// valid YAML, or a key or value broke the frontmatter schema.
 ///
