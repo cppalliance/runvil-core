@@ -3186,7 +3186,6 @@ dependencies = [
  "host-mcp-registry",
  "host-plugins",
  "host-providers",
- "host-resources",
  "runvil-context",
  "runvil-plugin",
  "runvil-types",

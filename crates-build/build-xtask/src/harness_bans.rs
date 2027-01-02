@@ -137,19 +137,27 @@ fn check_resolved_graph(
     };
     let restrict_storage =
         krate.family == Family::Harness && !krate.is(Family::Harness, JOURNAL_ADAPTER);
-    reached
-        .into_iter()
-        .filter(|dep| {
-            dep == "journal-storage"
-                || forbidden.contains(&dep.as_str())
-                || restrict_storage && matches!(dep.as_str(), JOURNAL | JOURNAL_ADAPTER)
-        })
-        .map(|dep| {
-            format!(
+    // Standalone search supplies resources without loading Plugins. Reuse
+    // the production graph so integration fixtures cannot affect this check.
+    let search = krate.is(Family::Host, "host-client");
+    let mut violations = Vec::new();
+    if search && !reached.contains("host-resources") {
+        violations.push(format!(
+            "{package}: standalone search requires host-resources in the normal/build graph"
+        ));
+    }
+    for dep in reached {
+        if dep == "journal-storage"
+            || forbidden.contains(&dep.as_str())
+            || restrict_storage && matches!(dep.as_str(), JOURNAL | JOURNAL_ADAPTER)
+            || search && matches!(dep.as_str(), "host-plugins" | "host-plugin-loader")
+        {
+            violations.push(format!(
                 "{package}: resolved normal/build graph (all features; all targets) reaches forbidden {family_label} dependency `{dep}`"
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    violations
 }
 
 #[cfg(test)]

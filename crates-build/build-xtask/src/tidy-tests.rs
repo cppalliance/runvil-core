@@ -1,4 +1,5 @@
 use super::*;
+use crate::inventory::Family;
 use crate::product::test_support::workspace_root;
 
 #[test]
@@ -11,56 +12,51 @@ fn workspace_passes_tidy() {
     );
 }
 
-/// Writes a crate under `crates/<dir>/` named `name`, with the given
-/// `lib.rs` docs.
-fn write_crate(root: &Path, dir: &str, name: &str, lib_docs: &str) {
-    let src = root.join("crates").join(dir).join("src");
-    std::fs::create_dir_all(&src).expect("the crate source directory creates");
+/// Writes a crate with the given `lib.rs` docs and returns its manifest path.
+fn write_crate(root: &Path, family: Family, name: &str, lib_docs: &str) -> PathBuf {
+    let dir = root.join(family.dir()).join(name);
+    let manifest = dir.join("Cargo.toml");
+    std::fs::create_dir_all(dir.join("src")).expect("the crate source directory creates");
     std::fs::write(
-        src.parent().expect("src has a parent").join("Cargo.toml"),
+        &manifest,
         format!("[package]\nname = \"{name}\"\n[lints]\nworkspace = true\n"),
     )
     .expect("the manifest writes");
-    std::fs::write(src.join("lib.rs"), lib_docs).expect("lib.rs writes");
+    std::fs::write(dir.join("src/lib.rs"), lib_docs).expect("lib.rs writes");
+    manifest
 }
 
 const MARKED: &str = "//! Effect loop.\n//!\n//! ## Invariants\n//!\n//! - none\n";
 const UNMARKED: &str = "//! Effect loop, with no invariants block.\n";
 
 #[test]
-fn a_harness_crate_without_the_marker_is_a_violation() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "harness/runner", "harness-runner", UNMARKED);
-    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].contains("harness-runner") && violations[0].contains(INVARIANT_MARKER),
-        "the crate and the missing marker are named: {violations:?}"
-    );
+fn harness_and_host_prefixes_require_the_marker() {
+    for (family, name) in [
+        (Family::Harness, "harness-runner"),
+        (Family::Host, "host-client"),
+    ] {
+        let root = tempfile::TempDir::new().expect("tempdir");
+        write_crate(root.path(), family, name, UNMARKED);
+        let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains(name) && violations[0].contains(INVARIANT_MARKER),
+            "the crate and the missing marker are named: {violations:?}"
+        );
+    }
 }
 
 #[test]
-fn a_plugin_crate_without_the_marker_is_a_violation() {
+fn a_plugin_prefix_does_not_require_the_marker() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "plugin-mcp", "plugin-mcp", UNMARKED);
-    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].contains("plugin-mcp") && violations[0].contains(INVARIANT_MARKER),
-        "the crate and the missing marker are named: {violations:?}"
-    );
+    write_crate(root.path(), Family::Shared, "plugin-mcp", UNMARKED);
+    assert!(marker_violations(&crate::inventory::workspace_crates(root.path())).is_empty());
 }
 
 #[test]
 fn a_harness_crate_whose_manifest_has_no_package_name_is_reported_not_skipped() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "harness/runner", "harness-runner", UNMARKED);
-    let manifest = root
-        .path()
-        .join("crates")
-        .join("harness")
-        .join("runner")
-        .join("Cargo.toml");
+    let manifest = write_crate(root.path(), Family::Harness, "harness-runner", UNMARKED);
     std::fs::write(&manifest, "[lints]\nworkspace = true\n").expect("the manifest rewrites");
     let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
@@ -92,9 +88,9 @@ fn a_manifest_read_failure_is_reported_once_across_the_checks() {
 }
 
 #[test]
-fn an_unmarked_crate_outside_the_families_is_left_alone() {
+fn an_unmarked_crate_without_a_required_prefix_is_left_alone() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
+    write_crate(root.path(), Family::Shared, "runvil-vfs", UNMARKED);
     assert!(marker_violations(&crate::inventory::workspace_crates(root.path())).is_empty());
 }
 
@@ -112,8 +108,8 @@ fn write_root_manifest(root: &Path) {
 fn crates_that_inherit_the_workspace_lints_pass_with_or_without_the_marker() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_root_manifest(root.path());
-    write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
-    write_crate(root.path(), "harness/runner", "harness-runner", MARKED);
+    write_crate(root.path(), Family::Shared, "runvil-vfs", UNMARKED);
+    write_crate(root.path(), Family::Harness, "harness-runner", MARKED);
     let violations = lint_inheritance_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(violations.is_empty(), "{violations:?}");
 }
@@ -122,13 +118,9 @@ fn crates_that_inherit_the_workspace_lints_pass_with_or_without_the_marker() {
 fn an_unmarked_crate_with_its_own_lint_table_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_root_manifest(root.path());
-    write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
+    let manifest = write_crate(root.path(), Family::Shared, "runvil-vfs", UNMARKED);
     std::fs::write(
-        root.path()
-            .join("crates")
-            .join("runvil-internal")
-            .join("vfs")
-            .join("Cargo.toml"),
+        manifest,
         "[package]\nname = \"runvil-vfs\"\n[lints.clippy]\npedantic = \"warn\"\n",
     )
     .expect("the manifest rewrites");
@@ -157,7 +149,7 @@ fn a_lint_inheritance_scan_that_finds_no_crate_fails() {
 fn a_crate_whose_manifest_does_not_parse_is_held_to_lint_inheritance_not_skipped() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_root_manifest(root.path());
-    write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
+    write_crate(root.path(), Family::Shared, "runvil-vfs", UNMARKED);
     let dir = root.path().join("crates").join("broken");
     std::fs::create_dir_all(&dir).expect("the crate directory creates");
     std::fs::write(dir.join("Cargo.toml"), "not [valid toml").expect("the manifest writes");

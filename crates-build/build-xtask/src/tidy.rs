@@ -5,9 +5,7 @@ use crate::inventory::CrateWalk;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Marker in a crate's `lib.rs` (or `main.rs`) crate docs. Mandatory for
-/// every `harness-*` and `plugin-*` crate (see [`family_requires_marker`]);
-/// optional on any other crate.
+/// Marker in `lib.rs` or `main.rs` crate docs for `harness-*` and `host-*` packages.
 const INVARIANT_MARKER: &str = "//! ## Invariants";
 
 /// Runs every check and returns all violations.
@@ -89,7 +87,7 @@ fn lint_inheritance_violations(inventory: &CrateWalk) -> Vec<String> {
     violations
 }
 
-/// Check that every crate the families bind by name has the marker.
+/// Check that every package with a required prefix has the marker.
 ///
 /// A manifest the walk could not read, parse, or find a package name in is
 /// reported as itself, not skipped: a crate with no readable name cannot be
@@ -101,10 +99,10 @@ fn marker_violations(walk: &CrateWalk) -> Vec<String> {
     let root = &walk.root;
     let mut violations = walk.violations.clone();
     for krate in walk.crates() {
-        if family_requires_marker(&krate.package) && !has_marker(&root.join(&krate.dir)) {
+        if requires_marker(&krate.package) && !has_marker(&root.join(&krate.dir)) {
             violations.push(format!(
-                "{}: src/lib.rs lacks the `{INVARIANT_MARKER}` marker required of every \
-                 harness-*, host-*, and plugin-* crate",
+                "{}: harness-* and host-* packages require `{INVARIANT_MARKER}` in \
+                 src/lib.rs or src/main.rs",
                 krate.package
             ));
         }
@@ -112,13 +110,8 @@ fn marker_violations(walk: &CrateWalk) -> Vec<String> {
     violations
 }
 
-/// Whether a package name places the crate in a family that must have the
-/// marker: `harness-*` and `plugin-*`. The `runvil-harness` facade falls outside
-/// both prefixes, so it is exempt.
-fn family_requires_marker(name: &str) -> bool {
-    ["harness-", "host-", "plugin-"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+fn requires_marker(name: &str) -> bool {
+    name.starts_with("harness-") || name.starts_with("host-")
 }
 
 /// Whether a crate's `lib.rs` or `main.rs` crate docs have the marker.

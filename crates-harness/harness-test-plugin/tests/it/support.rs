@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use host_plugins::PluginSource;
 use libloading::Library;
+use runvil_harness::harness::PluginSource;
 use runvil_types::{Error, ErrorFact};
 
 /// Tells apart the directories one process makes; nextest runs each test

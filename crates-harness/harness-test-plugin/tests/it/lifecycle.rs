@@ -4,8 +4,9 @@
 //! three, read through a second handle on the library the loader opened;
 //! the operating system's already-loaded query shows the last.
 
-use host_plugins::{HostResources, PluginSet};
 use libloading::Library;
+use runvil_harness::PluginSet;
+use runvil_harness::harness::HostResources;
 
 use crate::support::{already_loaded, copy_fixture, counter, remove, scratch};
 
@@ -31,7 +32,7 @@ fn counters(library: &Library) -> Counters {
 
 #[tokio::test]
 async fn a_dynamic_observer_restores_a_saved_receipt_without_calling_the_tool() {
-    use runvil_plugin::ReplayCall;
+    use runvil_harness::plugin::ReplayCall;
     use runvil_types::{ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
 
     let dir = scratch("a_dynamic_observer_restores_a_saved_receipt");

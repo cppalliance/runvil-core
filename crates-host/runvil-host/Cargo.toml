@@ -14,7 +14,6 @@ host-keys.workspace = true
 host-mcp-registry.workspace = true
 host-plugins.workspace = true
 host-providers.workspace = true
-host-resources.workspace = true
 runvil-plugin.workspace = true
 runvil-context.workspace = true
 runvil-types.workspace = true

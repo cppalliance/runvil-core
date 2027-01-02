@@ -1,3 +1,3 @@
 # harness-test-plugin
 
-Provides a dynamic library fixture Plugin that exercises the C contract end to end. It has no runtime dependencies and refuses to import any Runvil crate, keeping private ABI mirrors instead. The entry point never unwinds and checks exact contract version and handle ownership on every call. Each call's state is freed exactly once, and any background waking thread joins before unload.
+Exercise the C contract end to end with a dynamic library Plugin. Keep the library dependency-free with private ABI mirrors; only integration tests use the Harness facade. Check the exact contract version and handle ownership on every call without unwinding across the ABI. Free each call's state once and join waking threads before unload.

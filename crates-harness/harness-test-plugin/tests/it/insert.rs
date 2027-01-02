@@ -7,7 +7,8 @@
 use std::fs;
 use std::path::Path;
 
-use host_plugins::{PluginReport, PluginSet, PluginSetBuilder};
+use runvil_harness::harness::PluginReport;
+use runvil_harness::{PluginSet, PluginSetBuilder};
 use runvil_types::{ErrorCode, ErrorFact};
 
 use crate::support::{copy_fixture, fact, library_path, library_source, remove, scratch};

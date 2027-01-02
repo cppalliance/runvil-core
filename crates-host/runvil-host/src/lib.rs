@@ -9,6 +9,7 @@
 
 pub use host_client::provide_web_search;
 pub use host_plugins::AttachedPlugins;
+pub use host_plugins::HostResources;
 pub use host_plugins::PackCatalog;
 pub use host_plugins::Plugin;
 pub use host_plugins::PluginInfo;
@@ -17,7 +18,6 @@ pub use host_plugins::PluginRun;
 pub use host_plugins::PluginSet;
 pub use host_plugins::PluginSetBuilder;
 pub use host_plugins::PluginSource;
-pub use host_resources::HostResources;
 
 pub mod plugins {
     //! Low-level Plugin handles and standalone loaders.

@@ -757,12 +757,10 @@ dependencies = [
 name = "harness-test-plugin"
 version = "0.3.0"
 dependencies = [
- "host-plugins",
  "libc",
  "libloading",
  "runvil-context",
  "runvil-harness",
- "runvil-plugin",
  "runvil-plugin-sdk",
  "runvil-plugin-sys",
  "runvil-types",
@@ -2083,7 +2081,6 @@ dependencies = [
  "host-mcp-registry",
  "host-plugins",
  "host-providers",
- "host-resources",
  "runvil-context",
  "runvil-plugin",
  "runvil-plugin-sdk",

@@ -294,6 +294,61 @@ fn unfamiliar_members_are_checked_through_bridges_with_isolated_features() {
 }
 
 #[test]
+fn standalone_search_requires_resources_but_rejects_indirect_plugin_loading() {
+    let tmp = fake_root();
+    let root = tmp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver='3'\nmembers=['crates-host/*','crates-plugin-runtime/*','bridge']",
+    )
+    .unwrap();
+    for (path, name, deps) in [
+        ("crates-plugin-runtime/host-resources", "host-resources", ""),
+        (
+            "crates-plugin-runtime/host-plugin-loader",
+            "host-plugin-loader",
+            "",
+        ),
+        (
+            "crates-plugin-runtime/host-plugins",
+            "host-plugins",
+            "[dependencies]\nhost-plugin-loader={path='../host-plugin-loader'}",
+        ),
+        (
+            "bridge",
+            "bridge",
+            "[dependencies]\nhost-plugins={path='../crates-plugin-runtime/host-plugins'}",
+        ),
+        (
+            "crates-host/host-client",
+            "host-client",
+            "[dependencies]\nhost-resources={path='../../crates-plugin-runtime/host-resources'}\n\
+             [dev-dependencies]\nbridge={path='../../bridge'}",
+        ),
+    ] {
+        write_crate_at(root, path, name, deps);
+        let src = root.join(path).join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("lib.rs"), "").unwrap();
+    }
+    let check = || resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
+    assert_eq!(check(), Vec::<String>::new());
+
+    write_crate_at(
+        root,
+        "crates-host/host-client",
+        "host-client",
+        "[build-dependencies]\nbridge={path='../../bridge'}",
+    );
+    let issues = check();
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert!(issues.iter().any(|s| s.contains("requires host-resources")));
+    for name in ["host-plugins", "host-plugin-loader"] {
+        assert!(issues.iter().any(|s| s.ends_with(&format!("`{name}`"))));
+    }
+}
+
+#[test]
 fn a_failed_runtime_graph_is_a_finding() {
     let tmp = fake_root();
     let root = tmp.path();
