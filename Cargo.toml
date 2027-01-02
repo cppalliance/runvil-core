@@ -123,7 +123,7 @@ libloading = "0.8"
 # whether a library is still loaded; already in the tree transitively.
 libc = "0.2"
 # Benchmark framework for the executor and Lua-boundary benches; dev-only.
-criterion = "0.8.2"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support", "rayon"] }
 # The Engine's GetDynamicTools pattern search; already in the tree through
 # criterion.
 regex = "1"
