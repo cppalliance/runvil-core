@@ -419,6 +419,46 @@ async fn runpod_identity_must_be_verified_before_catalog_publication() {
 }
 
 #[tokio::test]
+async fn mixed_listing_keeps_other_models_without_publishing_unverified_runpod_ids() {
+    let safe = sample_descriptor("local", "good", "local");
+    let alias = sample_descriptor("remote", "team/m", "RunPod");
+    let catalog = ModelCatalog::new([
+        sample_descriptor("runpod", "team/m", "runpod"),
+        safe.clone(),
+        alias.clone(),
+    ])
+    .unwrap();
+    let mut selection = ModelSelection {
+        selected_model: Some(safe.id().clone()),
+        ..Default::default()
+    };
+    let payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
+    let app = Router::new().route(
+        ROUTE_MODELS,
+        get(move || async move { axum::Json(payload) }),
+    );
+    let url = spawn_mock(app).await;
+    let broker = GatewayBroker::connect(GatewayConfig::from_url(&url).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(broker.catalog().models(), &[safe]);
+    assert_eq!(broker.model_selection(), selection);
+
+    selection.selected_model = Some(alias.id().clone());
+    let payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection);
+    let app = Router::new().route(
+        ROUTE_MODELS,
+        get(move || async move { axum::Json(payload) }),
+    );
+    let url = spawn_mock(app).await;
+    let error = GatewayBroker::connect(GatewayConfig::from_url(&url).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(error.message.contains("RunPod"));
+}
+
+#[tokio::test]
 async fn gateway_broker_handles_non_streaming_streaming_models_and_redacts_token() {
     let secret_str = "super-secret-gateway-token-999";
     let query_seen = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));

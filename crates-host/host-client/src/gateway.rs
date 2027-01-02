@@ -3,6 +3,7 @@
 
 mod wire;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -11,8 +12,8 @@ use std::time::Duration;
 use reqwest::{Client as HttpClient, RequestBuilder, header};
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_types::{
-    BoxFuture, Error, ModelCatalog, ModelId, ModelSelection, RoleAssignment, SecretString,
-    StreamEventSink, classify_http_failure, escape_controls, phrase,
+    BoxFuture, Error, ModelCatalog, ModelId, ModelRole, ModelSelection, RoleAssignment,
+    SecretString, StreamEventSink, classify_http_failure, escape_controls, phrase,
 };
 use tokio::time;
 
@@ -165,23 +166,36 @@ struct CachedModels {
     selection: ModelSelection,
 }
 
-// A busy daemon can outlive a client upgrade. A truncated selector can
-// itself be a valid selector for a different deployment.
-fn includes_runpod(list: &ModelsListResponse) -> bool {
-    let runpod = |id: &ModelId| id.server().eq_ignore_ascii_case("runpod");
-    list.data.iter().any(|entry| {
-        runpod(entry.runvil.id())
-            || entry
-                .runvil
-                .provider()
-                .is_some_and(|p| p.eq_ignore_ascii_case("runpod"))
-    }) || list.selection.as_ref().is_some_and(|selection| {
-        selection.selected_model.as_ref().is_some_and(runpod)
+// A truncated selector can itself select another deployment. Omit suspect
+// descriptors, but never shorten a role list or silently change a default.
+fn filter_unconfirmed(list: &mut ModelsListResponse, require_listing: bool) -> Result<(), Error> {
+    let runpod = |name: &str| name.eq_ignore_ascii_case("runpod");
+    let mut excluded = HashSet::new();
+    list.data.retain(|entry| {
+        let id = entry.runvil.id();
+        if runpod(id.server())
+            || entry.runvil.provider().is_some_and(runpod)
+            || entry.owned_by.as_deref().is_some_and(runpod)
+        {
+            excluded.insert(id.clone());
+            return false;
+        }
+        true
+    });
+    let ambiguous = |id: &ModelId| runpod(id.server()) || excluded.contains(id);
+    let inherited = list.selection.as_ref().is_some_and(|selection| {
+        selection.selected_model.as_ref().is_some_and(ambiguous)
             || selection.roles.values().any(|assignment| match assignment {
-                RoleAssignment::Scalar(member) => runpod(&member.id),
-                RoleAssignment::List(members) => members.iter().any(|m| runpod(&m.id)),
+                RoleAssignment::Scalar(member) => ambiguous(&member.id),
+                RoleAssignment::List(members) => members.iter().any(|m| ambiguous(&m.id)),
             })
-    })
+    });
+    if inherited || (require_listing && !excluded.is_empty() && list.data.is_empty()) {
+        let message = "The gateway did not confirm complete RunPod deployment selectors. \
+                       Let active jobs finish, then restart the daemon with the matching CLI and retry.";
+        return Err(Error::malformed(message).with_prose(message));
+    }
+    Ok(())
 }
 
 /// An [`InferenceBroker`] that routes model turns over `POST /runvil/v1/infer`
@@ -267,12 +281,51 @@ impl GatewayBroker {
     /// # Errors
     /// Returns [`Error`] on an invalid `provider` filter, transport, timeout,
     /// HTTP failure, byte-cap overflow, non-JSON content type, or a malformed
-    /// models response. RunPod listings require verified deployment selectors.
+    /// models response. Mixed listings omit unconfirmed RunPod entries. A
+    /// wholly unconfirmed listing or an ambiguous assignment fails the query.
     pub async fn fetch_models(
         &self,
         provider: Option<&str>,
         discover: Option<bool>,
     ) -> Result<ModelsListResponse, Error> {
+        let (mut list, verified) = self.request_models(provider, discover).await?;
+        if !verified {
+            filter_unconfirmed(&mut list, true)?;
+        }
+        Ok(list)
+    }
+
+    /// Fetch routes for a run, keeping only the daemon roles the caller
+    /// inherits. The default role also controls the selected model. The
+    /// catalog can be empty when the caller supplies its own routes.
+    ///
+    /// # Errors
+    /// As for [`Self::fetch_models`], but only inherited assignments must
+    /// have confirmed selectors. Unconfirmed descriptors are always omitted.
+    pub async fn fetch_models_for_roles(
+        &self,
+        provider: Option<&str>,
+        discover: Option<bool>,
+        inherit: impl Fn(&ModelRole) -> bool,
+    ) -> Result<ModelsListResponse, Error> {
+        let (mut list, verified) = self.request_models(provider, discover).await?;
+        if let Some(selection) = &mut list.selection {
+            if !inherit(&ModelRole::default_role()) {
+                selection.selected_model = None;
+            }
+            selection.roles.retain(|role, _| inherit(role));
+        }
+        if !verified {
+            filter_unconfirmed(&mut list, false)?;
+        }
+        Ok(list)
+    }
+
+    async fn request_models(
+        &self,
+        provider: Option<&str>,
+        discover: Option<bool>,
+    ) -> Result<(ModelsListResponse, bool), Error> {
         if let Some(provider) = provider
             && (provider.trim().is_empty() || provider.chars().any(char::is_control))
         {
@@ -333,12 +386,7 @@ impl GatewayBroker {
             Error::malformed("gateway models response was not valid JSON").with_cause(&err)
         })?;
         list.validate()?;
-        if !verified && includes_runpod(&list) {
-            let message = "The gateway did not confirm complete RunPod deployment selectors. \
-                           Let active jobs finish, then restart the daemon with the matching CLI and retry.";
-            return Err(Error::malformed(message).with_prose(message));
-        }
-        Ok(list)
+        Ok((list, verified))
     }
 
     /// Queries `GET /v1/models` and updates this broker's in-memory

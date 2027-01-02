@@ -9,7 +9,7 @@ use runvil_harness::harness::{DiscardRecorder, HostResources};
 use runvil_harness::vfs::{AcquireContext, ExecId, RealBackend, Vfs, VfsAccess, VfsError, VfsRef};
 use runvil_harness_journal::Session;
 use runvil_host::client::WebSearchResource;
-use runvil_types::{Error, ErrorCode, ErrorFact, with_fact};
+use runvil_types::{Error, ErrorCode, ErrorFact, ModelSelection, with_fact};
 
 use super::broker::{self, BrokerResolution};
 use super::metadata::conflict;
@@ -77,12 +77,16 @@ async fn fresh_gateway(
                 broker::MODEL_RECEIVE_TIMEOUT,
                 broker::MODEL_MAX_RESPONSE_BYTES,
             ))?;
-        let (mut daemon_catalog, daemon_selection) =
-            probe.fetch_models(None, Some(false)).await?.into_parts()?;
         *options = runtime
             .resolve_options(options.clone(), redactor.clone())
             .await?;
-        let bindings = broker::gateway_bindings(options, raw_model, &daemon_selection)?;
+        let mut bindings =
+            broker::gateway_bindings(options, raw_model, &ModelSelection::default())?;
+        let (mut daemon_catalog, daemon_selection) = probe
+            .fetch_models_for_roles(None, Some(false), |role| bindings.inherits(role))
+            .await?
+            .into_parts()?;
+        bindings.inherit_daemon(&daemon_selection)?;
         let first = broker::resolve_gateway_broker(
             options,
             &bindings,
@@ -105,7 +109,9 @@ async fn fresh_gateway(
                 let missing = broker::missing_gateway_servers(options, &bindings, &daemon_catalog);
                 let mut discovered_any = false;
                 for server in missing {
-                    if let Ok(list) = probe.fetch_models(Some(&server), Some(true)).await
+                    if let Ok(list) = probe
+                        .fetch_models_for_roles(Some(&server), Some(true), |_| false)
+                        .await
                         && let Ok(extra) = list.into_catalog()
                         && !extra.models().is_empty()
                     {
@@ -328,6 +334,74 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[tokio::test]
+    async fn unconfirmed_daemon_default_only_blocks_runs_that_inherit_it() {
+        use runvil_host::client::{GatewayConfig, ModelsListResponse};
+        use runvil_types::{ModelCatalog, ModelDescriptor};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let good = ModelId::new("other", "good").unwrap();
+        let short = ModelId::new("runpod", "team/m").unwrap();
+        let catalog = ModelCatalog::new(
+            [good.clone(), short.clone()].map(|id| ModelDescriptor::new(id, "", None, None)),
+        )
+        .unwrap();
+        let listing = ModelsListResponse::from_catalog(&catalog).with_selection(ModelSelection {
+            selected_model: Some(short),
+            ..Default::default()
+        });
+        let body = serde_json::to_string(&listing).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config =
+            GatewayConfig::from_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(socket);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with("GET /v1/models?discover=false "));
+                loop {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let runtime = SharedRuntime::new()
+            .with_gateway_connector(move || Box::pin(std::future::ready(Ok(config.clone()))));
+        let resolve = async |model| {
+            fresh_gateway(
+                &runtime,
+                runtime.gateway.clone().unwrap(),
+                &mut ModelOptions {
+                    model,
+                    ..Default::default()
+                },
+                None,
+                None,
+                &mut Redactor::default(),
+                None,
+            )
+            .await
+        };
+        let broker = resolve(Some("other/good".into())).await.unwrap().broker;
+        assert_eq!(broker.model_selection().selected_model, Some(good));
+        assert_eq!(broker.catalog().models().len(), 1);
+        let error = resolve(None).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::MalformedResponse);
+        assert!(error.message.contains("RunPod"));
+        server.await.unwrap();
+    }
 
     fn defaults(key: Option<&str>) -> ModelOptions {
         let resolved = KeyStore::in_memory()

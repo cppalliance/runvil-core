@@ -269,10 +269,19 @@ pub(super) fn resolve_role_bindings(
         }
     }
     if let Some(daemon) = layers.daemon_selection {
+        resolved.inherit_daemon(daemon)?;
+    }
+    Ok(resolved)
+}
+
+impl ResolvedRoleBindings {
+    pub(super) fn inherits(&self, role: &ModelRole) -> bool {
+        !(self.role_models.contains_key(role) || role.is_default() && self.selected_model.is_some())
+    }
+
+    pub(super) fn inherit_daemon(&mut self, daemon: &ModelSelection) -> Result<(), Error> {
         for (role, assignment) in &daemon.roles {
-            if (role.is_default() && resolved.selected_model.is_some())
-                || resolved.role_models.contains_key(role)
-            {
+            if !self.inherits(role) {
                 continue;
             }
             let spec = |member: &runvil_types::ModelRoleMember| {
@@ -297,7 +306,7 @@ pub(super) fn resolve_role_bindings(
                         .collect::<Result<_, _>>()?,
                 ),
             };
-            resolved.role_models.insert(
+            self.role_models.insert(
                 role.clone(),
                 RoleBinding {
                     assignment,
@@ -305,13 +314,13 @@ pub(super) fn resolve_role_bindings(
                 },
             );
         }
-        if resolved.default_slug().is_none()
+        if self.default_slug().is_none()
             && let Some(id) = &daemon.selected_model
         {
-            resolved.selected_model = Some(format!("{}/{}", id.server(), id.name()));
+            self.selected_model = Some(format!("{}/{}", id.server(), id.name()));
         }
+        Ok(())
     }
-    Ok(resolved)
 }
 
 #[cfg(test)]
