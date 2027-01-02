@@ -577,7 +577,14 @@ fn startup_timeout(port: u16) -> DaemonError {
 #[derive(Debug)]
 #[must_use = "dropping the guard releases daemon.lock"]
 pub struct DaemonLock {
-    _file: fs::File,
+    file: fs::File,
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        // Closing the handle also releases the lock if explicit unlock fails.
+        let _ = self.file.unlock();
+    }
 }
 
 impl DaemonLock {
@@ -622,10 +629,16 @@ impl DaemonLock {
             use std::os::unix::fs::OpenOptionsExt as _;
             opts.mode(0o600);
         }
-        let file = opts.open(&lock_path)?;
+        let io_error = |operation: &str, err: std::io::Error| {
+            DaemonError::Io(std::io::Error::new(
+                err.kind(),
+                format!("{operation} {}: {err}", lock_path.display()),
+            ))
+        };
+        let file = opts.open(&lock_path).map_err(|err| io_error("open", err))?;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
                         return Err(DaemonError::Timeout(format!(
@@ -638,7 +651,7 @@ impl DaemonLock {
                     )
                     .await;
                 }
-                Err(fs::TryLockError::Error(err)) => return Err(DaemonError::Io(err)),
+                Err(fs::TryLockError::Error(err)) => return Err(io_error("lock", err)),
             }
         }
     }
