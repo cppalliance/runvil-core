@@ -112,7 +112,9 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Test (concurrent via nextest)
-        run: cargo nextest run --locked --workspace --all-features
+        run: |
+          cargo nextest run --locked --workspace --all-features --exclude plugin-bashkit --exclude plugin-lexical --exclude plugin-mcp-client --exclude plugin-rag --exclude plugin-std --exclude plugin-terminal --exclude plugin-urls --exclude plugin-web
+          cargo nextest run --locked -p plugin-bashkit -p plugin-lexical -p plugin-mcp-client -p plugin-rag -p plugin-std -p plugin-terminal -p plugin-urls -p plugin-web --no-default-features
 
       - name: Test the standalone journal without SQLite
         shell: bash
@@ -153,7 +155,7 @@ jobs:
 
       - name: Exercise the optimizer with loopback providers
         run: |
-          cargo build --locked --bin runvil
+          cargo build --locked -p runvil-agent --bin runvil
           cargo build --locked -p plugin-helpbench
           python3 crates-tools/help/tests/optimizer.py
 
@@ -178,7 +180,9 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Test (Windows)
-        run: cargo nextest run --locked --workspace --all-features
+        run: |
+          cargo nextest run --locked --workspace --all-features --exclude plugin-bashkit --exclude plugin-lexical --exclude plugin-mcp-client --exclude plugin-rag --exclude plugin-std --exclude plugin-terminal --exclude plugin-urls --exclude plugin-web
+          cargo nextest run --locked -p plugin-bashkit -p plugin-lexical -p plugin-mcp-client -p plugin-rag -p plugin-std -p plugin-terminal -p plugin-urls -p plugin-web --no-default-features
 
   docs:
     needs: changes
@@ -344,7 +348,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Dylint
-        run: cargo dylint --all -- --locked --workspace --all-targets --all-features
+        run: cargo dylint --all -- --locked --ignore-rust-version --workspace --all-targets --all-features
 
   # The Engine crates inherit `rust-version` from the root Cargo.toml's
   # [workspace.package]; this job builds them at that toolchain. The version

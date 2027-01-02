@@ -243,7 +243,14 @@ fn run_cargo_doc(
     command
         .env("CARGO_ENCODED_RUSTDOCFLAGS", RUSTDOC_FLAGS.join("\u{1f}"))
         .env_remove("RUSTDOCFLAGS")
-        .args(["doc", "--locked", "--no-deps", "--lib", "--target-dir"])
+        .args([
+            "doc",
+            "--locked",
+            "--ignore-rust-version",
+            "--no-deps",
+            "--lib",
+            "--target-dir",
+        ])
         .arg(target)
         .args(["-p", facade]);
     for package in packages {
