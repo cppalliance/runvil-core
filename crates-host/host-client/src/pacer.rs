@@ -11,8 +11,7 @@
 //!    inter-request launch gap for remote endpoints (0 seconds on loopback),
 //!    proportional token and short-horizon (`<= 300s`) request spacing, and
 //!    debounced AIMD backoff and recovery on `429`, `503`, and `529` responses.
-//! 3. A shared cooldown gate populated from retryable `429`, `503`, and `529`
-//!    responses.
+//! 3. A shared cooldown gate for rate limits, overloads and model retries.
 //! 4. Proactive header windows from OpenAI-compatible (`x-ratelimit-*`),
 //!    OpenRouter (`x-ratelimit-reset` epoch milliseconds), and Anthropic
 //!    (`anthropic-ratelimit-*`) response headers on both `200 OK` and error
@@ -35,7 +34,9 @@ use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::time::{self, Instant};
 
-use crate::retry::{MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, parse_go_duration_or_secs};
+use crate::retry::{
+    MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, RejectionHeaders, parse_go_duration_or_secs,
+};
 
 /// Default minimum inter-request launch spacing on one provider or model pacer.
 pub(crate) const DEFAULT_MIN_GAP: Duration = Duration::from_secs(1);
@@ -629,22 +630,20 @@ impl PacerState {
 
     fn note_rate_limit_locked(
         &mut self,
-        status: u16,
-        delay: Duration,
-        headers: &HeaderMap,
+        rejection: &RejectionHeaders,
+        cooldown_until: Instant,
         raw_body: &[u8],
         rejected_est_tokens: u64,
         now: Instant,
-        wall_now: SystemTime,
     ) -> bool {
         let was_unprobed = !self.probed;
         self.probed = true;
         self.next_probe_step_at = None;
 
-        self.extend_cooldown(now, delay);
-        self.note_aimd_overload(status, now);
-        let header_obs = self.apply_headers(headers, now, wall_now);
-        if status != 429 {
+        self.extend_cooldown(now, cooldown_until.saturating_duration_since(now));
+        self.note_aimd_overload(rejection.status, now);
+        let header_obs = self.apply_headers(&rejection.headers, rejection.received, rejection.wall);
+        if rejection.status != 429 {
             return was_unprobed;
         }
 
@@ -1415,13 +1414,16 @@ impl TokenRatePacer {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.prune(now);
             state.note_rate_limit_locked(
-                status,
-                delay,
-                headers,
+                &RejectionHeaders {
+                    status,
+                    headers: headers.clone(),
+                    received: now,
+                    wall: wall_now,
+                },
+                now + delay.min(MAX_MODEL_RETRY_DELAY),
                 raw_body,
                 rejected_est_tokens,
                 now,
-                wall_now,
             )
         };
         if was_unprobed {
@@ -1442,27 +1444,22 @@ impl TokenRatePacer {
 
     fn rollback_and_note_rate_limit(
         &self,
-        reservation: Option<Reservation>,
-        status: u16,
-        delay: Duration,
-        headers: &HeaderMap,
+        reservation: Reservation,
+        rejection: &RejectionHeaders,
+        cooldown_until: Instant,
         raw_body: &[u8],
-        rejected_est_tokens: u64,
     ) {
         let should_wake = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let now = Instant::now();
-            let wall_now = SystemTime::now();
             state.prune(now);
-            let freed = reservation.is_some_and(|res| state.rollback_reservation(res));
+            let freed = state.rollback_reservation(reservation);
             let was_unprobed = state.note_rate_limit_locked(
-                status,
-                delay,
-                headers,
+                rejection,
+                cooldown_until,
                 raw_body,
-                rejected_est_tokens,
+                reservation.tokens,
                 now,
-                wall_now,
             );
             freed || was_unprobed
         };
@@ -1605,12 +1602,12 @@ pub(crate) struct PacerPermit<'a> {
 impl PacerPermit<'_> {
     /// Preserve a known delay even if reading the rejection body fails or
     /// is canceled. Full quota accounting still runs once, on rejection.
-    pub(crate) fn note_retry_after(&self, delay: Duration) {
+    pub(crate) fn note_retry_after(&self, received: Instant, delay: Duration) {
         self.pacer
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_cooldown(Instant::now(), delay);
+            .extend_cooldown(received, delay);
     }
 
     /// Marks the HTTP request as accepted by the upstream server (`2xx` headers
@@ -1641,25 +1638,17 @@ impl PacerPermit<'_> {
     /// overload signal under one lock acquisition so waiting siblings observe
     /// the new cooldown before waking.
     pub(crate) fn release_with_rate_limit(
-        &mut self,
-        status: u16,
-        delay: Duration,
-        headers: &HeaderMap,
+        mut self,
+        rejection: &RejectionHeaders,
+        cooldown_until: Instant,
         raw_body: &[u8],
-        rejected_est_tokens: u64,
     ) {
         let reservation = match std::mem::replace(&mut self.state, PermitState::Finalized) {
-            PermitState::InFlight(res) | PermitState::Accepted(res) => Some(res),
-            PermitState::Finalized => None,
+            PermitState::InFlight(res) | PermitState::Accepted(res) => res,
+            PermitState::Finalized => return,
         };
-        self.pacer.rollback_and_note_rate_limit(
-            reservation,
-            status,
-            delay,
-            headers,
-            raw_body,
-            rejected_est_tokens,
-        );
+        self.pacer
+            .rollback_and_note_rate_limit(reservation, rejection, cooldown_until, raw_body);
     }
 
     /// Replaces the estimated prompt token reservation with `billed_prompt_tokens`.

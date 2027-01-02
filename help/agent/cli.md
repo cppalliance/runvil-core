@@ -190,7 +190,9 @@ The daemon saves `supported` and `unsupported` until it exits or you explicitly 
 
 Two identical checks in progress on the same daemon share one provider request. Both callers see `cached: false`. A repeat that finds a saved result returns `cached: true` and sends nothing.
 
-If the **provider** times out, everyone waiting gets `inconclusive` and `cached: false`. If **your client** times out or disconnects, the daemon can still finish and save the result. A retry with fresh consent joins the pending check, reuses a saved result or starts one new request. Only a new request can cost more. See `agent/mcp-server` for the HTTP request.
+The **provider check** has 120 seconds in total, including time waiting for quota, sending the request and reading the reply. If time runs out, everyone waiting gets `inconclusive` and `cached: false` unless the provider already rejected the request. A rejection such as a rate limit stays an error even if the error message never arrives.
+
+If **your client** times out or disconnects, the daemon can still finish and save the result. A retry with fresh consent joins the pending check, reuses a saved result or starts one new request. Only a new request can cost more. See `agent/mcp-server` for the HTTP request.
 
 ### Reasoning and token limits
 

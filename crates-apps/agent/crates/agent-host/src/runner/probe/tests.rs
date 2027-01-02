@@ -1,6 +1,7 @@
 //! Exercise the Rust caller against one local provider, including lost waiters.
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use runvil_host::keys::KeyStore;
 use runvil_types::{ModelBindingOptions, SecretString, ThinkingSupport};
@@ -234,6 +235,33 @@ async fn a_disconnected_waiter_leaves_one_attempt_until_the_provider_deadline() 
     assert!(!report.cached);
     let (next, ()) = tokio::join!(host.probe_tools(model(), CONSENT), reply(&listener, true));
     assert_eq!(next.unwrap().outcome, ToolProbeOutcome::Supported);
+}
+
+#[tokio::test]
+async fn a_shared_rate_limit_is_an_error_and_fresh_consent_can_try_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = runtime(&listener).await;
+    let reject = async {
+        let mut stream = receive(&listener).await;
+        stream
+            .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 14\r\n\r\nfixture-secret")
+            .await
+            .unwrap();
+    };
+    let (first, second, ()) = tokio::join!(
+        host.probe_tools(model(), CONSENT),
+        host.probe_tools(model(), CONSENT),
+        reject
+    );
+    for result in [first, second] {
+        let error = result.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert!(!format!("{error:?}").contains("fixture-secret"));
+    }
+    let (next, ()) = tokio::join!(host.probe_tools(model(), CONSENT), reply(&listener, true));
+    let report = next.unwrap();
+    assert_eq!(report.outcome, ToolProbeOutcome::Supported);
+    assert!(!report.cached);
 }
 
 #[tokio::test]

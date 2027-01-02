@@ -2,6 +2,136 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
+fn fixture() -> Client {
+    Model::with_endpoint(
+        "fixture",
+        Dialect::OpenAi,
+        "http://127.0.0.1:1",
+        "reviewer",
+        SecretString::new("fixture").unwrap(),
+    )
+    .unwrap()
+    .client
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_posts_age_header_waits_but_start_body_hints_when_available() {
+    for (header, reset, body, remaining) in [
+        (Some("35"), None, "", 33),
+        (Some("35"), Some("35s"), r#"{"message":"Retry in 50s"}"#, 33),
+        (None, Some("35s"), "", 33),
+        (None, None, r#"{"message":"Retry in 35s"}"#, 35),
+        (Some("1"), Some("1s"), "", 0),
+        (Some("66"), Some("66s"), "", 63),
+    ] {
+        let client = fixture();
+        let mut response = axum::http::Response::builder().status(429);
+        if let Some(hint) = header {
+            response = response.header("retry-after", hint);
+        }
+        if let Some(reset) = reset {
+            response = response
+                .header("x-ratelimit-remaining-requests", "0")
+                .header("x-ratelimit-reset-requests", reset);
+        }
+        let response = reqwest::Response::from(response.body("").unwrap());
+        let pacer = client.pacer();
+        let rejected = Rejection::new(&client, &response, pacer.acquire(1).await, None).unwrap();
+        time::advance(Duration::from_secs(2)).await;
+        let (error, retry) = rejected.finish(body.as_bytes(), None, client.dialect());
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert_eq!(retry, None);
+        let wait = Duration::from_secs(remaining);
+        assert_eq!(pacer.active_cooldown().unwrap_or_default(), wait);
+        let start = time::Instant::now();
+        let _permit = pacer.acquire(1).await;
+        assert_eq!(start.elapsed(), wait, "reset: {reset:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn inference_uses_one_jittered_wait_and_checks_eligibility_before_aging() {
+    for (hint, body, attempt, retryable) in [
+        ("35", "", 0, true),
+        ("66", "", 0, false),
+        ("35", "", 3, false),
+        ("35", "Quota limit: 0, please retry in 2 seconds.", 0, false),
+    ] {
+        let client = fixture();
+        let response = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(429)
+                .header("retry-after", hint)
+                .body("")
+                .unwrap(),
+        );
+        let pacer = client.pacer();
+        let rejected = Rejection::new(&client, &response, pacer.acquire(1).await, None).unwrap();
+        time::advance(Duration::from_secs(2)).await;
+        let (error, retry) = rejected.finish(body.as_bytes(), Some(attempt), client.dialect());
+        assert_eq!(retry.is_some(), retryable);
+        if !body.is_empty() {
+            assert_eq!(error.code, ErrorCode::QuotaExhausted);
+        }
+        let remaining = pacer.active_cooldown().unwrap();
+        if let Some(at) = retry {
+            assert_eq!(at - time::Instant::now(), remaining);
+            assert!((33_250..33_750).contains(&remaining.as_millis()));
+        } else {
+            assert_eq!(remaining.as_secs(), if hint == "66" { 63 } else { 33 });
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn canceling_a_rejection_drops_the_reservation_but_retains_the_header_wait() {
+    let client = fixture();
+    let response = reqwest::Response::from(
+        axum::http::Response::builder()
+            .status(503)
+            .header("retry-after", "35")
+            .body("")
+            .unwrap(),
+    );
+    let pacer = client.pacer();
+    let rejected = Rejection::new(&client, &response, pacer.acquire(10).await, None).unwrap();
+    assert_eq!(pacer.active_cooldown(), Some(Duration::from_secs(35)));
+    time::advance(Duration::from_secs(2)).await;
+    drop(rejected);
+    assert_eq!(pacer.rolling_tokens(), 0);
+    assert_eq!(pacer.active_cooldown(), Some(Duration::from_secs(33)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn inference_keeps_reading_a_progressing_reply_past_two_minutes() {
+    let client = fixture();
+    let mut chunks = [
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ].into_iter();
+    let start = time::Instant::now();
+    let mut permit = client.pacer().acquire(1).await;
+    permit.note_headers_received(&HeaderMap::new());
+    let reply = read_reply(
+        &client,
+        "reviewer".into(),
+        async || {
+            InferencePhase::ReplyBody
+                .receive(Duration::from_secs(90), async {
+                    time::sleep(Duration::from_secs(70)).await;
+                    Ok(chunks.next().map(Bytes::from))
+                })
+                .await
+        },
+        None,
+        Instant::now(),
+        &mut permit,
+    )
+    .await;
+    reply.unwrap();
+    assert!(start.elapsed() > Duration::from_secs(120));
+}
+
 async fn check_timeout(prefix: &str, reason: &str, detail: &str) {
     let wait = Duration::from_millis(500);
     for via_reqwest in [false, true] {

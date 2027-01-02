@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use runvil_types::{Error, ErrorCode, classify_http_failure, escape_controls, prose_retry_seconds};
 use serde_json::Value;
+use tokio::time::Instant;
 
 /// Maximum retry attempts for model completion and catalog requests (4 total attempts).
 pub(crate) const MAX_MODEL_RETRIES: u32 = 3;
@@ -38,8 +39,12 @@ pub(crate) fn has_explicit_no_retry(headers: &HeaderMap) -> bool {
 /// Reports whether `headers` includes a `retry-after-ms` or `retry-after`
 /// header within the transient 300-second horizon and permits retries.
 pub(crate) fn has_short_retry_after(headers: &HeaderMap) -> bool {
+    short_retry_after(headers, SystemTime::now())
+}
+
+fn short_retry_after(headers: &HeaderMap, wall_now: SystemTime) -> bool {
     !has_explicit_no_retry(headers)
-        && extract_explicit_retry_after(headers, SystemTime::now())
+        && extract_explicit_retry_after(headers, wall_now)
             .is_some_and(|delay| delay <= MAX_TRANSIENT_HEADER_DELAY)
 }
 
@@ -52,10 +57,19 @@ pub(crate) fn classify_model_http_failure(
     raw_body: &[u8],
     max_detail_chars: usize,
 ) -> Error {
+    classify(
+        status,
+        raw_body,
+        max_detail_chars,
+        has_short_retry_after(headers),
+    )
+}
+
+fn classify(status: u16, raw_body: &[u8], max_detail_chars: usize, short_hint: bool) -> Error {
     let bounded = &raw_body[..raw_body.len().min(MAX_RETRY_BODY_BYTES)];
     let raw_text = String::from_utf8_lossy(bounded);
     let detail = escape_controls(&raw_text, max_detail_chars);
-    classify_http_failure(status, &raw_text, &detail, has_short_retry_after(headers))
+    classify_http_failure(status, &raw_text, &detail, short_hint)
 }
 
 /// Returns whether a failed model or catalog HTTP response is eligible for a
@@ -82,10 +96,17 @@ fn model_retry_delay_seeded(
     raw_body: &[u8],
     jitter_raw: u64,
 ) -> Option<Duration> {
-    if attempt >= MAX_MODEL_RETRIES || has_explicit_no_retry(headers) {
+    if has_explicit_no_retry(headers) {
         return None;
     }
-    if let Some(hint) = extract_retry_delay(headers, raw_body) {
+    model_backoff(attempt, extract_retry_delay(headers, raw_body), jitter_raw)
+}
+
+fn model_backoff(attempt: u32, hint: Option<Duration>, jitter_raw: u64) -> Option<Duration> {
+    if attempt >= MAX_MODEL_RETRIES {
+        return None;
+    }
+    if let Some(hint) = hint {
         if hint > MAX_MODEL_RETRY_DELAY {
             return None;
         }
@@ -95,6 +116,79 @@ fn model_retry_delay_seeded(
     let base = Duration::from_secs(1_u64 << attempt);
     let jitter_ms = jitter_raw % 500;
     base.checked_add(Duration::from_millis(jitter_ms))
+}
+
+/// A rejected model POST. Keep both clocks so absolute dates and relative
+/// windows refer to the same receipt, even when the body stalls.
+pub(crate) struct RejectionHeaders {
+    pub(crate) status: u16,
+    pub(crate) headers: HeaderMap,
+    pub(crate) received: Instant,
+    pub(crate) wall: SystemTime,
+}
+
+/// The pacer and the retrying caller share one backoff calculation.
+pub(crate) struct ModelWait {
+    pub(crate) cooldown_until: Instant,
+    pub(crate) retry_at: Option<Instant>,
+}
+
+impl RejectionHeaders {
+    fn busy(&self) -> bool {
+        matches!(self.status, 429 | 503 | 529)
+    }
+
+    pub(crate) fn busy_delay(&self) -> Option<Duration> {
+        if !self.busy() {
+            return None;
+        }
+        extract_retry_delay_at(&self.headers, &[], self.wall)
+    }
+
+    pub(crate) fn classify(&self, body: &[u8], max_detail_chars: usize) -> Error {
+        classify(
+            self.status,
+            body,
+            max_detail_chars,
+            short_retry_after(&self.headers, self.wall),
+        )
+    }
+
+    pub(crate) fn wait(
+        &self,
+        code: ErrorCode,
+        body: &[u8],
+        attempt: Option<u32>,
+    ) -> Option<ModelWait> {
+        let retry = attempt.filter(|_| {
+            is_retryable_model_failure(self.status, code) && !has_explicit_no_retry(&self.headers)
+        });
+        let busy = self.busy() || matches!(code, ErrorCode::RateLimited | ErrorCode::Overloaded);
+        if !busy && retry.is_none() {
+            return None;
+        }
+
+        // Header waits start at receipt. A body hint or local backoff starts
+        // when the body is available. Test eligibility and cap the original
+        // delay before counting time already spent reading the body.
+        let now = Instant::now();
+        let (start, hint) = match retry_hint(&self.headers, body, self.wall) {
+            Some(RetryHint::Header(delay)) => (self.received, Some(delay)),
+            Some(RetryHint::Body(delay)) => (now, Some(delay)),
+            None => (now, None),
+        };
+        let backoff = retry.and_then(|n| model_backoff(n, hint, next_jitter_raw(n)));
+        if !busy && backoff.is_none() {
+            return None;
+        }
+        let delay = backoff
+            .or(hint)
+            .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.unwrap_or_default().min(6)));
+        Some(ModelWait {
+            cooldown_until: start + delay.min(MAX_MODEL_RETRY_DELAY),
+            retry_at: backoff.map(|delay| start + delay),
+        })
+    }
 }
 
 /// Returns whether Brave's `X-RateLimit-Remaining` header indicates the monthly
@@ -205,13 +299,25 @@ fn extract_retry_delay_at(
     raw_body: &[u8],
     wall_now: SystemTime,
 ) -> Option<Duration> {
+    retry_hint(headers, raw_body, wall_now).map(|hint| match hint {
+        RetryHint::Header(delay) | RetryHint::Body(delay) => delay,
+    })
+}
+
+// The source determines when the provider's wait starts.
+enum RetryHint {
+    Header(Duration),
+    Body(Duration),
+}
+
+fn retry_hint(headers: &HeaderMap, raw_body: &[u8], wall_now: SystemTime) -> Option<RetryHint> {
     if let Some(explicit) = extract_explicit_retry_after(headers, wall_now) {
-        return Some(explicit);
+        return Some(RetryHint::Header(explicit));
     }
     if let Some(from_body) = extract_json_body_retry_delay(raw_body) {
-        return Some(from_body);
+        return Some(RetryHint::Body(from_body));
     }
-    extract_ratelimit_reset_delay(headers, wall_now)
+    extract_ratelimit_reset_delay(headers, wall_now).map(RetryHint::Header)
 }
 
 fn extract_explicit_retry_after(headers: &HeaderMap, wall_now: SystemTime) -> Option<Duration> {

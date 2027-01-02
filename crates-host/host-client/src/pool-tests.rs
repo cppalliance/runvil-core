@@ -432,7 +432,7 @@ async fn check_lifetimes<T>(
                 pacer(other)
                     .acquire(10)
                     .await
-                    .note_retry_after(Duration::from_secs(35));
+                    .note_retry_after(Instant::now(), Duration::from_secs(35));
             } else {
                 pacer(other)
                     .acquire(10)

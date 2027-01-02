@@ -10,7 +10,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use host_providers::{
@@ -36,7 +36,7 @@ use crate::broker::resolve_endpoint_model;
 use crate::pacer::{PacerPermit, TokenRatePacer};
 use crate::pool::BrokerPool;
 use crate::retry::{
-    MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
+    MAX_RETRY_BODY_BYTES, RejectionHeaders, classify_model_http_failure,
     is_retryable_model_failure, model_retry_delay,
 };
 use crate::transport::{
@@ -1076,58 +1076,14 @@ pub(crate) async fn send_prepared(
                 permit.note_headers_received(response.headers());
                 break (response, started, permit);
             }
-            if matches!(status.as_u16(), 401 | 403) {
-                return Err(provider_rejection_error(
-                    status.as_u16(),
-                    &client.endpoint,
-                    selector.as_deref(),
-                ));
-            }
-
-            let headers = response.headers().clone();
-            let busy = matches!(status.as_u16(), 429 | 503 | 529);
-            if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
-                permit.note_retry_after(delay);
-            }
+            let rejection = Rejection::new(&client, &response, permit, selector.as_deref())?;
             let raw_body = read_rejection(&client, response).await?;
-            let mut error = classify_model_http_failure(
-                status.as_u16(),
-                &headers,
-                &raw_body,
-                MAX_ERROR_BODY_CHARS,
-            );
-            if client.dialect() == Dialect::OpenAiResponses {
-                error.message.clone_from(&error.prose);
-            }
-            if is_retryable_model_failure(status.as_u16(), error.code)
-                && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
-            {
-                attempt += 1;
-                permit.release_with_rate_limit(
-                    status.as_u16(),
-                    delay,
-                    &headers,
-                    &raw_body,
-                    est_prompt_tokens,
-                );
-                time::sleep(delay).await;
-                continue;
-            }
-            if busy || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded) {
-                let fallback_delay = extract_retry_delay(&headers, &raw_body)
-                    .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(6)))
-                    .min(MAX_MODEL_RETRY_DELAY);
-                permit.release_with_rate_limit(
-                    status.as_u16(),
-                    fallback_delay,
-                    &headers,
-                    &raw_body,
-                    est_prompt_tokens,
-                );
-            } else {
-                permit.release();
-            }
-            return Err(error);
+            let (error, retry_at) = rejection.finish(&raw_body, Some(attempt), client.dialect());
+            let Some(retry_at) = retry_at else {
+                return Err(error);
+            };
+            attempt += 1;
+            time::sleep_until(retry_at).await;
         }
     };
 
@@ -1149,6 +1105,65 @@ pub(crate) async fn send_prepared(
         &mut permit,
     )
     .await
+}
+
+// Publish known waits before reading the body. Cancellation rolls back the
+// reservation but leaves the header cooldown in place for sibling requests.
+struct Rejection<'a> {
+    headers: RejectionHeaders,
+    permit: PacerPermit<'a>,
+}
+
+impl<'a> Rejection<'a> {
+    fn new(
+        client: &Client,
+        response: &reqwest::Response,
+        permit: PacerPermit<'a>,
+        selector: Option<&str>,
+    ) -> Result<Self, Error> {
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(provider_rejection_error(
+                status,
+                client.endpoint(),
+                selector,
+            ));
+        }
+        let headers = RejectionHeaders {
+            status,
+            received: time::Instant::now(),
+            wall: SystemTime::now(),
+            headers: response.headers().clone(),
+        };
+        if let Some(delay) = headers.busy_delay() {
+            permit.note_retry_after(headers.received, delay);
+        }
+        Ok(Self { headers, permit })
+    }
+
+    fn finish(
+        self,
+        body: &[u8],
+        attempt: Option<u32>,
+        dialect: Dialect,
+    ) -> (Error, Option<time::Instant>) {
+        let private = attempt.is_none() || dialect == Dialect::OpenAiResponses;
+        let mut error = self
+            .headers
+            .classify(body, if private { 0 } else { MAX_ERROR_BODY_CHARS });
+        if private {
+            error.message.clone_from(&error.prose);
+        }
+        let retry_at = self
+            .headers
+            .wait(error.code, body, attempt)
+            .and_then(|wait| {
+                self.permit
+                    .release_with_rate_limit(&self.headers, wait.cooldown_until, body);
+                wait.retry_at
+            });
+        (error, retry_at)
+    }
 }
 
 async fn read_rejection(

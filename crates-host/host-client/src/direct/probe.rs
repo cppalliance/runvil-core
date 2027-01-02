@@ -3,17 +3,16 @@
 use std::time::{Duration, Instant};
 
 use host_providers::Dialect;
-use reqwest::{Client as HttpClient, Response, redirect, retry};
+use reqwest::{Client as HttpClient, redirect, retry};
 use runvil_context::{InferenceResponse, SharedItem};
 use runvil_types::{
     Error, ErrorCode, InferenceOptions, InferenceStopReason, ToolExecutor, ToolOffer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time;
 
-use super::{Client, InferencePhase, Model, provider_rejection_error, read_rejection, read_reply};
-use crate::pacer::PacerPermit;
-use crate::retry::{MAX_MODEL_RETRY_DELAY, classify_model_http_failure, extract_retry_delay};
+use super::{InferencePhase, Model, Rejection, read_rejection, read_reply};
 
 /// Records the operator's decision for one potentially billable check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +38,13 @@ impl Model {
     ///
     /// The provider may charge even on timeout or cancellation. Pass effective
     /// settings and obtain fresh consent before each attempt. This client
-    /// neither caches results nor runs the offered tool. A timeout or ambiguous
-    /// answer yields [`ToolProbeOutcome::Inconclusive`].
+    /// neither caches results nor runs the offered tool.
+    ///
+    /// The 120-second deadline includes waiting for quota, sending the request
+    /// and reading the reply. Shorter per-receive limits still apply. A timeout
+    /// or ambiguous reply yields [`ToolProbeOutcome::Inconclusive`] unless the
+    /// provider already rejected the request. Subsequent checks and inference
+    /// sharing this rate limiter automatically wait out any remaining cooldown.
     ///
     /// # Errors
     /// Returns [`Error`] for invalid settings, transport failures or request
@@ -58,6 +62,7 @@ impl Model {
         options: &InferenceOptions,
         consent: ProbeConsent,
     ) -> Result<ToolProbeOutcome, Error> {
+        let deadline = time::Instant::now() + Duration::from_secs(120);
         let ProbeConsent::AllowCharge = consent;
         let ping = ToolOffer {
             name: "ping".into(),
@@ -75,18 +80,40 @@ impl Model {
             .build()
             .map_err(|_| Error::specific(ErrorCode::Transport, "cannot initialize HTTP client"))?;
         let client = &self.client;
-        let mut permit = client.pacer.acquire(request.est_prompt_tokens).await;
+        let Ok(mut permit) =
+            time::timeout_at(deadline, client.pacer.acquire(request.est_prompt_tokens)).await
+        else {
+            return Ok(ToolProbeOutcome::Inconclusive);
+        };
         let started = Instant::now();
-        let mut response = match request.post(client, &http).await {
-            Ok(response) => response,
-            Err(error) if error.code == ErrorCode::Timeout => {
+        // Tokio polls a ready operation even at the deadline. A permit
+        // granted then must not authorize a new charge.
+        if time::Instant::now() >= deadline {
+            return Ok(ToolProbeOutcome::Inconclusive);
+        }
+        let mut response = match time::timeout_at(deadline, request.post(client, &http)).await {
+            Ok(Ok(response)) => response,
+            Err(_) => return Ok(ToolProbeOutcome::Inconclusive),
+            Ok(Err(error)) if error.code == ErrorCode::Timeout => {
                 return Ok(ToolProbeOutcome::Inconclusive);
             }
-            Err(error) => return Err(Error::phrased(error.code)),
+            Ok(Err(error)) => return Err(Error::phrased(error.code)),
         };
         drop(request.body_bytes);
         if !response.status().is_success() {
-            return rejection(client, response, &mut permit, request.est_prompt_tokens).await;
+            let rejection = Rejection::new(client, &response, permit, None)?;
+            // A missing or partial body cannot prove lack of support or
+            // erase a failure already established by the status.
+            let body = time::timeout_at(deadline, read_rejection(client, response))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            if unsupported(rejection.headers.status, client.dialect(), &body) {
+                return Ok(ToolProbeOutcome::Unsupported);
+            }
+            let (error, _) = rejection.finish(&body, None, client.dialect());
+            return Err(error);
         }
         permit.note_headers_received(response.headers());
         let timeout = client.receive_timeout;
@@ -96,18 +123,18 @@ impl Model {
                 .await
                 .map_err(|_| Error::malformed("incomplete tool check response"))
         };
-        match read_reply(
+        let reply = read_reply(
             client,
             request.model_name,
             next_chunk,
             None,
             started,
             &mut permit,
-        )
-        .await
-        {
-            Ok(reply) => Ok(outcome(&reply)),
-            Err(error) => match error.code {
+        );
+        match time::timeout_at(deadline, reply).await {
+            Err(_) => Ok(ToolProbeOutcome::Inconclusive),
+            Ok(Ok(reply)) => Ok(outcome(&reply)),
+            Ok(Err(error)) => match error.code {
                 ErrorCode::MalformedResponse
                 | ErrorCode::EmptyReply
                 | ErrorCode::InvalidParts
@@ -138,41 +165,12 @@ fn outcome(reply: &InferenceResponse) -> ToolProbeOutcome {
     }
 }
 
-async fn rejection(
-    client: &Client,
-    response: Response,
-    permit: &mut PacerPermit<'_>,
-    est_prompt_tokens: u64,
-) -> Result<ToolProbeOutcome, Error> {
-    let status = response.status().as_u16();
-    if matches!(status, 401 | 403) {
-        return Err(provider_rejection_error(status, client.endpoint(), None));
-    }
-    let headers = response.headers().clone();
-    let busy = matches!(status, 429 | 503 | 529);
-    if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
-        permit.note_retry_after(delay);
-    }
-    // The status already established a request failure. An unreadable body
-    // cannot establish a capability or erase that failure.
-    let body = read_rejection(client, response).await.unwrap_or_default();
-    if status == 400
-        && matches!(client.dialect(), Dialect::OpenAi | Dialect::OpenAiResponses)
-        && let Ok(data) = serde_json::from_slice::<Value>(&body)
-        && data["error"]["code"] == "unsupported_parameter"
-        && data["error"]["param"] == "tools"
-    {
-        return Ok(ToolProbeOutcome::Unsupported);
-    }
-    if busy {
-        let delay = extract_retry_delay(&headers, &body)
-            .unwrap_or(Duration::from_secs(1))
-            .min(MAX_MODEL_RETRY_DELAY);
-        permit.release_with_rate_limit(status, delay, &headers, &body, est_prompt_tokens);
-    }
-    let mut error = classify_model_http_failure(status, &headers, &body, 0);
-    error.message.clone_from(&error.prose);
-    Err(error)
+fn unsupported(status: u16, dialect: Dialect, body: &[u8]) -> bool {
+    status == 400
+        && matches!(dialect, Dialect::OpenAi | Dialect::OpenAiResponses)
+        && serde_json::from_slice::<Value>(body).is_ok_and(|data| {
+            data["error"]["code"] == "unsupported_parameter" && data["error"]["param"] == "tools"
+        })
 }
 
 #[cfg(test)]

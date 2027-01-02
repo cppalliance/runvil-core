@@ -1,7 +1,6 @@
 //! Shares explicitly authorized tool checks across callers of one Host.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use runvil_context::{InferenceRequest, chat_has_tools};
 use runvil_host::client::{Dialect, Model, ProbeConsent, ToolProbeOutcome};
@@ -162,12 +161,7 @@ impl ProbeCache {
         let settings = key.settings.clone();
         registry.entries.push((key, reply.clone()));
         registry.tasks.spawn(async move {
-            let result = tokio::time::timeout(
-                Duration::from_secs(120),
-                model.probe_tools(&settings, consent),
-            )
-            .await
-            .unwrap_or(Ok(ToolProbeOutcome::Inconclusive));
+            let result = model.probe_tools(&settings, consent).await;
             send.send_replace(Some(result));
         });
         Ok((reply, false))
@@ -183,7 +177,10 @@ impl SharedRuntime {
     /// same deployment, endpoint, provider API, credentials, model profile
     /// and effective settings. Success confirms basic tool calling only.
     ///
-    /// A provider timeout returns `Ok` with [`ToolProbeOutcome::Inconclusive`].
+    /// The provider check has 120 seconds, including the wait for quota.
+    /// A timeout returns `Ok` with [`ToolProbeOutcome::Inconclusive`] unless
+    /// the provider already rejected the request. Later calls sharing the
+    /// quota automatically wait out any remaining cooldown.
     /// A caller that stops waiting leaves the shared attempt running. A retry
     /// joins a pending attempt, reuses a definitive result or starts one new
     /// request. Errors and inconclusive results are never reused.
