@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use runvil_harness::harness::{Control, ControlPoint, StopAt, StopCheck};
 use runvil_journal::{ArchiveView, Attachment, Note};
 use runvil_types::{
-    ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+    ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    ModelRoleMember, ModelSelection, RoleAssignment,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -22,6 +23,8 @@ struct Snapshot {
     roles: BTreeMap<ModelRole, ModelId>,
     #[serde(default)]
     role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    #[serde(default)]
+    role_lists: BTreeMap<ModelRole, Vec<ModelRoleMember>>,
 }
 
 pub(crate) fn stops(controls: &Controls) -> Vec<StopAt> {
@@ -48,14 +51,33 @@ pub(super) fn attachment(
     catalog: &ModelCatalog,
     selection: &ModelSelection,
 ) -> Result<Attachment, JournalError> {
+    let mut roles = BTreeMap::new();
+    let mut options = BTreeMap::new();
+    let mut lists = BTreeMap::new();
+    for (role, assignment) in &selection.roles {
+        match assignment {
+            RoleAssignment::Scalar(member) => {
+                roles.insert(role, &member.id);
+                if !member.options.is_empty() {
+                    options.insert(role, &member.options);
+                }
+            }
+            RoleAssignment::List(members) => {
+                lists.insert(role, members);
+            }
+        }
+    }
     let mut body = json!({
         "version": 2,
         "descriptors": catalog.models(),
         "selected": selection.selected_model,
-        "roles": selection.role_models,
+        "roles": roles,
     });
-    if !selection.role_options.is_empty() {
-        body["role_options"] = serde_json::to_value(&selection.role_options)?;
+    if !options.is_empty() {
+        body["role_options"] = serde_json::to_value(options)?;
+    }
+    if !lists.is_empty() {
+        body["role_lists"] = serde_json::to_value(lists)?;
     }
     Ok(Attachment {
         group: "models".into(),
@@ -65,34 +87,52 @@ pub(super) fn attachment(
 }
 
 fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
-    let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let mut snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if snapshot.version != 2 {
         return Err(invalid());
     }
     let catalog = ModelCatalog::new(snapshot.descriptors).map_err(|_| invalid())?;
-    for (role, opts) in &snapshot.role_options {
-        if !snapshot.roles.contains_key(role) || opts.validate_pending(None).is_err() {
+    let mut roles = BTreeMap::new();
+    for (role, id) in snapshot.roles {
+        let options = snapshot.role_options.remove(&role).unwrap_or_default();
+        if catalog.get(&id).is_none() || options.validate_pending(None).is_err() {
             return Err(invalid());
         }
+        roles.insert(
+            role,
+            RoleAssignment::Scalar(ModelRoleMember { id, options }),
+        );
     }
-    let selection = ModelSelection {
-        selected_model: snapshot.selected,
-        role_models: snapshot.roles,
-        role_options: snapshot.role_options,
-    };
-    // The Engine consults selected_model only when default is unbound.
-    let fallback = selection
-        .selected_model
-        .as_ref()
-        .filter(|_| !selection.role_models.contains_key(ModelRole::DEFAULT));
-    if selection
-        .role_models
-        .values()
-        .chain(fallback)
-        .any(|id| catalog.get(id).is_none())
+    if !snapshot.role_options.is_empty() {
+        return Err(invalid());
+    }
+    for (role, members) in snapshot.role_lists {
+        if role.is_default() || roles.contains_key(&role) {
+            return Err(invalid());
+        }
+        for member in &members {
+            let info = catalog.get(&member.id).ok_or_else(invalid)?;
+            if !member.options.is_empty() {
+                ModelBinding::catalog(info.clone())
+                    .with_binding_options(member.options.clone())
+                    .effective_options(false)
+                    .map_err(|_| invalid())?;
+            }
+        }
+        roles.insert(role, RoleAssignment::List(members));
+    }
+    if !roles.contains_key(ModelRole::DEFAULT)
+        && snapshot
+            .selected
+            .as_ref()
+            .is_some_and(|id| catalog.get(id).is_none())
     {
         return Err(invalid());
     }
+    let selection = ModelSelection {
+        selected_model: snapshot.selected,
+        roles,
+    };
     Ok((catalog, selection))
 }
 
@@ -102,8 +142,13 @@ fn explicit_default_shadows_a_missing_fallback() {
     let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
     let mut selection = ModelSelection {
         selected_model: Some(ModelId::new("test", "missing").unwrap()),
-        role_models: BTreeMap::from([(ModelRole::default_role(), id)]),
-        ..Default::default()
+        roles: BTreeMap::from([(
+            ModelRole::default_role(),
+            RoleAssignment::Scalar(ModelRoleMember {
+                id,
+                options: ModelBindingOptions::new(),
+            }),
+        )]),
     };
     let restore = |s: &ModelSelection| {
         let file = attachment("initial".into(), &catalog, s).unwrap();
@@ -111,9 +156,41 @@ fn explicit_default_shadows_a_missing_fallback() {
     };
     let (_, saved) = restore(&selection).unwrap();
     assert_eq!(saved.selected_model, selection.selected_model);
-    assert_eq!(saved.role_models, selection.role_models);
-    selection.role_models.clear();
+    assert_eq!(saved.roles, selection.roles);
+    selection.roles.clear();
     assert!(matches!(restore(&selection), Err(JournalError::Corrupt(_))));
+}
+
+#[test]
+fn version_two_preserves_assignment_shapes_and_rejects_invalid_members() {
+    let id = ModelId::new("test", "active").unwrap();
+    let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
+    let mut fixture =
+        json!({"version":2,"descriptors":catalog.models(),"selected":null,"roles":{"writer":id}});
+    let restore = |value: &serde_json::Value| decode(&serde_json::to_vec(value).unwrap());
+    let check = |value: &serde_json::Value| {
+        let (_, selection) = restore(value).unwrap();
+        let saved = attachment("initial".into(), &catalog, &selection).unwrap();
+        assert_eq!(
+            &serde_json::from_slice::<serde_json::Value>(&saved.bytes).unwrap(),
+            value
+        );
+    };
+    check(&fixture);
+    fixture["role_lists"] = json!({"empty":[],"one":[{"id":id}],"clerks":[{"id":id},{"id":id,"options":{"max_tokens":512}}]});
+    check(&fixture);
+    for bad in [
+        json!({"writer":[]}),
+        json!({"default":[]}),
+        json!({"clerks":[{"id":{"server":"test","name":"missing"}}]}),
+        json!({"clerks":[{"id":id,"options":{"effort":"off"}}]}),
+    ] {
+        fixture["role_lists"] = bad;
+        assert!(matches!(restore(&fixture), Err(JournalError::Corrupt(_))));
+    }
+    fixture["role_lists"] = json!({"clerks":[]});
+    fixture["role_options"] = json!({"clerks":{}});
+    assert!(matches!(restore(&fixture), Err(JournalError::Corrupt(_))));
 }
 
 #[test]

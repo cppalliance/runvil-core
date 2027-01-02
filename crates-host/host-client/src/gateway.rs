@@ -55,7 +55,7 @@ impl fmt::Debug for GatewayConfig {
             .field("max_response_bytes", &self.max_response_bytes)
             .field("models", &self.catalog.models().len())
             .field("has_selection", &self.selection.selected_model.is_some())
-            .field("roles", &self.selection.role_models.len())
+            .field("roles", &self.selection.roles.len())
             .finish_non_exhaustive()
     }
 }

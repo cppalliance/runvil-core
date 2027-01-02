@@ -326,7 +326,7 @@ async fn daemon_has_configured_models(run_dir: Option<&std::path::Path>) -> bool
     };
     !catalog.models().is_empty()
         || selection.selected_model.is_some()
-        || !selection.role_models.is_empty()
+        || !selection.roles.is_empty()
 }
 
 fn derive_stdio_slug(directory: &std::path::Path) -> String {

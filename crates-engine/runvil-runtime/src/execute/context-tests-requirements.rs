@@ -266,12 +266,14 @@ fn a_short_context_does_not_mask_a_separate_caller_setting_failure() {
     let model = test_model_with("small", 4096, ThinkingSupport::Switchable)
         .with_effort_levels(vec!["low".into()]);
     let selection = ModelSelection {
-        role_models: BTreeMap::from([(role("writer"), model.id().clone())]),
-        role_options: BTreeMap::from([(
+        selected_model: None,
+        roles: BTreeMap::from([(
             role("writer"),
-            ModelBindingOptions::new().with_effort("high"),
+            runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                id: model.id().clone(),
+                options: ModelBindingOptions::new().with_effort("high"),
+            }),
         )]),
-        ..Default::default()
     };
     let message = refusal(
         prompt("models:\n  writer: { min_context: 8192 }\n"),

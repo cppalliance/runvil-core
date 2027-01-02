@@ -1,6 +1,6 @@
 # Prompt signatures
 
-Describe the merged requirements of every reachable prompt, including untaken branches. Read bounds from the merged declaration. Current assignments describe one run and cannot establish what a prompt accepts.
+Describe the merged requirements of every reachable prompt, including untaken branches. Read bounds from the merged declaration. Current assignments describe one run and cannot establish what a prompt accepts. Keep singleton lists distinct from scalars when translating daemon defaults.
 
 # Journal fields
 

@@ -1,3 +1,3 @@
 # `host-client`
 
-Runs HTTP model turns, model discovery, pooled quota pacing, and web search requests against configured endpoints. Refuses to own credential storage, Engine state, or Harness orchestration. Non-test code spawns no background tasks and keeps raw credentials out of pooled quota state, logs, and errors. Each decoder enforces its response byte cap and terminal signal before authorizing any tool call.
+Run HTTP model turns, discovery, quota pacing and web search against configured endpoints. Leave credential storage and execution to callers. Reuse brokers only for matching routes and complete assignments. Keep production work on caller tasks and raw credentials out of pooled quota state, logs and errors. Enforce response byte caps and terminal signals before authorizing tool calls.

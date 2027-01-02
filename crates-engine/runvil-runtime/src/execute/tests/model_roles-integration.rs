@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use runvil_prompt::test_support::PromptSource;
 use runvil_types::{
-    ErrorCode, ErrorFact, ModelCatalog, ModelControlSupport, ModelControls, ModelSelection,
-    ThinkingActivation, ThinkingEffort, ThinkingSupport,
+    ErrorCode, ErrorFact, ModelCatalog, ModelControlSupport, ModelControls, ModelRoleMember,
+    ModelSelection, RoleAssignment, ThinkingActivation, ThinkingEffort, ThinkingSupport,
 };
 
 use super::*;
@@ -272,11 +272,22 @@ fn declared_fallback_substitutes_only_when_unbound_and_never_bypasses_invalid_as
     let catalog = ModelCatalog::new([writer_info.clone()]).expect("valid catalog");
     let selection = ModelSelection {
         selected_model: None,
-        role_models: BTreeMap::from([
-            (role("writer"), writer_info.id().clone()),
-            (role("judge"), test_id("missing-judge")),
+        roles: BTreeMap::from([
+            (
+                role("writer"),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: writer_info.id().clone(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            ),
+            (
+                role("judge"),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: test_id("missing-judge"),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            ),
         ]),
-        ..ModelSelection::default()
     };
     let invalid_explicit_id = Scenario::new(&source)
         .params(move |params| params.with_models(catalog, selection))
@@ -408,10 +419,12 @@ fn three_layer_caller_options_apply_reset_update_across_set_models_and_validate_
     );
     let bad_selection = ModelSelection {
         selected_model: None,
-        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
-        role_options: BTreeMap::from([(
+        roles: BTreeMap::from([(
             writer_role.clone(),
-            ModelBindingOptions::new().with_effort("xhigh"),
+            RoleAssignment::Scalar(ModelRoleMember {
+                id: reviewer_info.id().clone(),
+                options: ModelBindingOptions::new().with_effort("xhigh"),
+            }),
         )]),
     };
     let mut bad_run = Run::new(
@@ -473,12 +486,14 @@ fn three_layer_caller_options_apply_reset_update_across_set_models_and_validate_
     );
     let initial_selection = ModelSelection {
         selected_model: None,
-        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
-        role_options: BTreeMap::from([(
+        roles: BTreeMap::from([(
             writer_role.clone(),
-            ModelBindingOptions::new()
-                .with_effort("high")
-                .with_max_tokens(std::num::NonZeroU32::new(8192)),
+            RoleAssignment::Scalar(ModelRoleMember {
+                id: reviewer_info.id().clone(),
+                options: ModelBindingOptions::new()
+                    .with_effort("high")
+                    .with_max_tokens(std::num::NonZeroU32::new(8192)),
+            }),
         )]),
     };
     let mut run = Run::new(
@@ -509,12 +524,14 @@ fn three_layer_caller_options_apply_reset_update_across_set_models_and_validate_
     // Swap `writer`'s `role_options` via `set_models` before Section 2 runs!
     let next_selection = ModelSelection {
         selected_model: None,
-        role_models: BTreeMap::from([(writer_role.clone(), reviewer_info.id().clone())]),
-        role_options: BTreeMap::from([(
-            writer_role,
-            ModelBindingOptions::new()
-                .with_effort("low")
-                .with_max_tokens(std::num::NonZeroU32::new(4096)),
+        roles: BTreeMap::from([(
+            writer_role.clone(),
+            RoleAssignment::Scalar(ModelRoleMember {
+                id: reviewer_info.id().clone(),
+                options: ModelBindingOptions::new()
+                    .with_effort("low")
+                    .with_max_tokens(std::num::NonZeroU32::new(4096)),
+            }),
         )]),
     };
     run.set_models(catalog, next_selection)

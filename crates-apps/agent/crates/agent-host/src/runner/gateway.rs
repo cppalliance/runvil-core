@@ -13,8 +13,8 @@ use runvil_host::client::{
 };
 use runvil_host::keys::{KeyStore, ModelSourceState, ProviderKind, ResolvedSecrets};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelSelection,
-    StreamEventSink, with_fact,
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRoleMember,
+    ModelSelection, RoleAssignment, StreamEventSink, with_fact,
 };
 
 use super::broker::{
@@ -364,7 +364,13 @@ fn build_selection_and_locals(
             if role.is_default() && selection.selected_model.is_none() {
                 selection.selected_model = Some(id.clone());
             }
-            selection.role_models.insert(role.clone(), id);
+            selection.roles.insert(
+                role.clone(),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id,
+                    options: binding.options.clone(),
+                }),
+            );
         }
     }
 

@@ -95,7 +95,7 @@ mod tests {
     fn the_offline_broker_has_an_empty_selection_and_catalog() {
         let selection = OfflineBroker.model_selection();
         assert!(selection.selected_model.is_none());
-        assert!(selection.role_models.is_empty());
+        assert!(selection.roles.is_empty());
         assert_eq!(OfflineBroker.catalog(), ModelCatalog::empty());
     }
 

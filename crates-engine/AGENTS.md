@@ -1,6 +1,6 @@
 # Engine
 
-Admit deterministic prompt work: parsing with source locations, translating Lua requests, stepping runs and reporting outcomes. Keep reusable decisions in Contracts. The Harness performs outside work. Keep I/O, async runtimes, credentials and Plugin loading out so runs replay identically across processes.
+Admit deterministic prompt work: parsing with source locations, translating Lua requests, stepping runs and reporting outcomes. Keep reusable decisions in Contracts and the timing of their failures in the Engine. The Harness performs outside work. Keep I/O, async runtimes, credentials and Plugin loading out so runs replay identically across processes.
 
 - In Engine crates, say "the caller", never Host; mention Harness only to assign responsibility.
 - Report every failure through the universal error type, with each new error code in its own hundreds family.

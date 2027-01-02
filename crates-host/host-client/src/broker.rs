@@ -9,7 +9,8 @@ use std::time::Duration;
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, ModelBindingOptions, ModelCatalog, ModelDescriptor,
-    ModelId, ModelRole, ModelSelection, StreamEventSink, with_fact,
+    ModelId, ModelRole, ModelRoleMember, ModelSelection, RoleAssignment, StreamEventSink,
+    with_fact,
 };
 
 use crate::direct::{ModelConfig, ModelLimits};
@@ -86,8 +87,7 @@ pub struct BrokerConfig {
     endpoints: Vec<Endpoint>,
     catalog: Vec<ModelChoice>,
     model: Option<ModelChoice>,
-    roles: BTreeMap<ModelRole, ModelChoice>,
-    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    roles: BTreeMap<ModelRole, (ModelChoice, ModelBindingOptions)>,
     limits: Option<(Duration, NonZeroU64)>,
     profiles: BTreeMap<ModelId, ModelDescriptor>,
     model_limits: BTreeMap<ModelId, ModelLimits>,
@@ -100,7 +100,6 @@ impl fmt::Debug for BrokerConfig {
             .field("catalog", &self.catalog.len())
             .field("has_selection", &self.model.is_some())
             .field("roles", &self.roles.keys())
-            .field("role_options", &self.role_options.keys())
             .field("limits", &self.limits)
             .field("profiles", &self.profiles.len())
             .field("model_limits", &self.model_limits.len())
@@ -151,7 +150,7 @@ impl BrokerConfig {
     /// let config = BrokerConfig::default()
     ///     .with_catalog_models(["openai/gpt-5.4-mini", "anthropic/claude-sonnet-4-6"]);
     /// let (selection, catalog) = config.local_models()?;
-    /// assert!(selection.role_models.is_empty());
+    /// assert!(selection.roles.is_empty());
     /// assert_eq!(catalog.models().len(), 2);
     /// ```
     #[must_use]
@@ -188,7 +187,7 @@ impl BrokerConfig {
     ///     ModelBindingOptions::new().with_effort("high"),
     /// );
     /// let (selection, _) = config.local_models()?;
-    /// assert!(selection.role_options.contains_key("writer"));
+    /// assert!(!selection.roles["writer"].as_scalar().unwrap().options.is_empty());
     /// ```
     #[must_use]
     pub fn with_role_options(
@@ -197,12 +196,7 @@ impl BrokerConfig {
         choice: impl Into<ModelChoice>,
         options: ModelBindingOptions,
     ) -> Self {
-        if options.is_empty() {
-            self.role_options.remove(&role);
-        } else {
-            self.role_options.insert(role.clone(), options);
-        }
-        self.roles.insert(role, choice.into());
+        self.roles.insert(role, (choice.into(), options));
         self
     }
 
@@ -596,28 +590,26 @@ impl Resolved {
             Ok(id)
         };
         let selected_model = config.model.as_ref().map(&mut register).transpose()?;
-        let role_models: BTreeMap<ModelRole, ModelId> = config
+        let roles = config
             .roles
             .iter()
-            .map(|(role, choice)| Ok((role.clone(), register(choice)?)))
+            .map(|(role, (choice, options))| {
+                let member = ModelRoleMember {
+                    id: register(choice)?,
+                    options: options.clone(),
+                };
+                Ok((role.clone(), RoleAssignment::Scalar(member)))
+            })
             .collect::<Result<_, Error>>()?;
         for choice in &config.catalog {
             let _ = register(choice)?;
         }
 
-        let role_options = config
-            .role_options
-            .iter()
-            .filter(|(role, opts)| role_models.contains_key(*role) && !opts.is_empty())
-            .map(|(role, opts)| (role.clone(), opts.clone()))
-            .collect();
-
         Ok(Self {
             targets,
             selection: ModelSelection {
                 selected_model,
-                role_models,
-                role_options,
+                roles,
             },
         })
     }

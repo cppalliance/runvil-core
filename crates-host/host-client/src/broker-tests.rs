@@ -46,8 +46,14 @@ fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
     let (selection, catalog) = config.local_models().unwrap();
     let id = ModelId::new("gemini", "gemini-2.5-pro").unwrap();
     assert!(selection.selected_model.is_none());
-    assert_eq!(selection.role_models[&ModelRole::default_role()], id);
-    assert_eq!(selection.role_models[&role("fast")], id);
+    assert_eq!(
+        selection.roles[&ModelRole::default_role()]
+            .as_scalar()
+            .unwrap()
+            .id,
+        id
+    );
+    assert_eq!(selection.roles[&role("fast")].as_scalar().unwrap().id, id);
     assert_eq!(catalog.models().len(), 1);
     assert_eq!(catalog.get(&id).unwrap().provider(), Some("gemini"));
 
@@ -65,7 +71,7 @@ fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
     let remote =
         Endpoint::from_provider(provider, Some(SecretString::new("dummy").unwrap())).unwrap();
     let broker = config.with_endpoints(vec![remote]).build().unwrap();
-    assert_eq!(broker.model_selection().role_models, selection.role_models);
+    assert_eq!(broker.model_selection().roles, selection.roles);
     assert_eq!(broker.catalog(), catalog);
     let model = broker.model(&id).unwrap();
     assert_eq!(model.catalog(), catalog);
@@ -78,7 +84,7 @@ fn local_defaults_distinguish_openai_routes_without_registering_live_endpoints()
         .with_role(role("fast"), "openai/gpt-5.4-mini");
     let (selection, catalog) = config.local_models().unwrap();
     let responses = selection.selected_model.unwrap();
-    let chat = &selection.role_models[&role("fast")];
+    let chat = &selection.roles[&role("fast")].as_scalar().unwrap().id;
     assert_eq!(responses.server(), "openai-responses");
     assert_eq!(chat.server(), "openai");
     assert_ne!(
@@ -299,12 +305,12 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
     let config = BrokerConfig::new(vec![remote, local]);
     let (empty_selection, empty_catalog) = config.local_models().unwrap();
     assert!(empty_selection.selected_model.is_none());
-    assert!(empty_selection.role_models.is_empty());
+    assert!(empty_selection.roles.is_empty());
     assert!(empty_catalog.models().is_empty());
     let empty_broker = Broker::new(config.clone()).unwrap();
     assert!(empty_broker.catalog().models().is_empty());
     assert!(empty_broker.model_selection().selected_model.is_none());
-    assert!(empty_broker.model_selection().role_models.is_empty());
+    assert!(empty_broker.model_selection().roles.is_empty());
     assert!(
         config
             .clone()
@@ -320,8 +326,22 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
     let broker = Broker::new(config.with_role(role("fast"), "unsloth-desktop/team/model")).unwrap();
     let selection = broker.model_selection();
     assert!(selection.selected_model.is_none());
-    assert_eq!(selection.role_models[&role("fast")].server(), "unsloth");
-    assert_eq!(selection.role_models[&role("fast")].name(), "team/model");
+    assert_eq!(
+        selection.roles[&role("fast")]
+            .as_scalar()
+            .unwrap()
+            .id
+            .server(),
+        "unsloth"
+    );
+    assert_eq!(
+        selection.roles[&role("fast")]
+            .as_scalar()
+            .unwrap()
+            .id
+            .name(),
+        "team/model"
+    );
 }
 
 #[test]
@@ -816,12 +836,12 @@ fn catalog_models_register_independently_of_roles_and_invalidate_pool_reuse() {
     let zero_roles = BrokerConfig::new(vec![local.clone()]).with_catalog_models(slugs.iter());
     let (local_sel, local_cat) = zero_roles.local_models().unwrap();
     assert!(local_sel.selected_model.is_none());
-    assert!(local_sel.role_models.is_empty());
+    assert!(local_sel.roles.is_empty());
     assert_eq!(local_cat.models().len(), 100);
     let broker_zero = pool.prepare(zero_roles.clone(), None).unwrap();
     assert_eq!(broker_zero.catalog().models().len(), 100);
     assert!(broker_zero.model_selection().selected_model.is_none());
-    assert!(broker_zero.model_selection().role_models.is_empty());
+    assert!(broker_zero.model_selection().roles.is_empty());
     assert!(Arc::ptr_eq(
         &broker_zero,
         &pool
@@ -842,9 +862,12 @@ fn catalog_models_register_independently_of_roles_and_invalidate_pool_reuse() {
         .with_catalog_models(slugs.iter());
     let broker_default = pool.prepare(default_only, None).unwrap();
     assert_eq!(broker_default.catalog().models().len(), 100);
-    assert_eq!(broker_default.model_selection().role_models.len(), 1);
+    assert_eq!(broker_default.model_selection().roles.len(), 1);
     assert_eq!(
-        broker_default.model_selection().role_models[&ModelRole::default_role()],
+        broker_default.model_selection().roles[&ModelRole::default_role()]
+            .as_scalar()
+            .unwrap()
+            .id,
         ModelId::new("unsloth", "model-000").unwrap()
     );
     let first_route = broker_default.routes().next().unwrap();
@@ -868,7 +891,7 @@ fn standalone_model_broker_exposes_itself_in_model_selection() {
     let model = Model::from_endpoint(ep, "solo").unwrap();
     let selection = model.model_selection();
     assert_eq!(selection.selected_model, Some(model.model_id().clone()));
-    assert!(selection.role_models.is_empty());
+    assert!(selection.roles.is_empty());
 }
 
 #[test]
@@ -880,22 +903,32 @@ fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
         .with_role(ModelRole::default_role(), "unsloth/default-14b");
     let (local_sel, local_cat) = config.local_models().unwrap();
     assert_eq!(local_cat.models().len(), 3);
-    let keys: Vec<&str> = local_sel
-        .role_models
-        .keys()
-        .map(ModelRole::as_str)
-        .collect();
+    let keys: Vec<&str> = local_sel.roles.keys().map(ModelRole::as_str).collect();
     assert_eq!(keys, ["default", "judge", "writer"]);
-    assert_eq!(local_sel.role_models["writer"].name(), "writer-7b");
-    assert_eq!(local_sel.role_models["judge"].name(), "judge-32b");
-    assert_eq!(local_sel.role_models["default"].name(), "default-14b");
-    assert!(local_sel.role_options.is_empty());
+    assert_eq!(
+        local_sel.roles["writer"].as_scalar().unwrap().id.name(),
+        "writer-7b"
+    );
+    assert_eq!(
+        local_sel.roles["judge"].as_scalar().unwrap().id.name(),
+        "judge-32b"
+    );
+    assert_eq!(
+        local_sel.roles["default"].as_scalar().unwrap().id.name(),
+        "default-14b"
+    );
+    assert!(
+        local_sel
+            .roles
+            .values()
+            .all(|a| a.as_scalar().unwrap().options.is_empty())
+    );
 
     let broker = Broker::new(config).unwrap();
     assert_eq!(broker.model_selection(), local_sel);
     assert_eq!(broker.catalog(), local_cat);
 
-    // `with_role_options` populates `selection.role_options` and invalidates
+    // `with_role_options` populates the member defaults and invalidates
     // `BrokerPool::prepare` reuse when only `role_options` changes.
     let pool = BrokerPool::default();
     let plain_cfg = BrokerConfig::new(vec![local.clone()]).with_role(role("writer"), "unsloth/m1");
@@ -916,7 +949,9 @@ fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
     let b_low = pool.prepare(low_cfg.clone(), Some(&b_plain)).unwrap();
     assert!(!Arc::ptr_eq(&b_plain, &b_low));
     assert_eq!(
-        b_low.model_selection().role_options.get("writer"),
+        b_low.model_selection().roles["writer"]
+            .as_scalar()
+            .map(|m| &m.options),
         Some(&low_opts)
     );
 
@@ -926,7 +961,9 @@ fn arbitrary_declared_roles_bind_and_preserve_lexicographic_order() {
     let b_high = pool.prepare(high_cfg, Some(&b_low)).unwrap();
     assert!(!Arc::ptr_eq(&b_low, &b_high));
     assert_eq!(
-        b_high.model_selection().role_options.get("writer"),
+        b_high.model_selection().roles["writer"]
+            .as_scalar()
+            .map(|m| &m.options),
         Some(&high_opts)
     );
 }

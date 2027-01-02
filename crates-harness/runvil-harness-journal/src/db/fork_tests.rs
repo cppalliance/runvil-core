@@ -153,8 +153,14 @@ fn equal_position_controls_keep_their_order_and_owner_across_nested_cuts() {
     .unwrap();
     let selection = ModelSelection {
         selected_model: Some(ids[1].clone()),
-        role_models: [(ModelRole::new("fast").unwrap(), ids[0].clone())].into(),
-        ..ModelSelection::default()
+        roles: [(
+            ModelRole::new("fast").unwrap(),
+            runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                id: ids[0].clone(),
+                options: runvil_types::ModelBindingOptions::new(),
+            }),
+        )]
+        .into(),
     };
     root.switch(point, &catalog, &selection).unwrap();
     root.stop(stop(1, 1, 0)).unwrap();
@@ -212,10 +218,10 @@ fn equal_position_controls_keep_their_order_and_owner_across_nested_cuts() {
     assert_eq!(last.models(), catalog.models());
     for restored in [roles, final_roles] {
         assert_eq!(restored.selected_model, selection.selected_model);
-        assert_eq!(restored.role_models, selection.role_models);
+        assert_eq!(restored.roles, selection.roles);
     }
     assert!(empty.selected_model.is_none());
-    assert!(empty.role_models.is_empty());
+    assert!(empty.roles.is_empty());
     assert!(
         db.view(third.id())
             .unwrap()

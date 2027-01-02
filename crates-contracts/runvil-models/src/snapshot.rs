@@ -7,7 +7,7 @@ use crate::{
 };
 use runvil_types::{
     Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDescriptor, ModelRole, ModelSelection, ModelTarget, ThinkingSupport,
+    ModelDescriptor, ModelRole, ModelSelection, ModelTarget, RoleAssignment, ThinkingSupport,
 };
 use std::sync::Arc;
 
@@ -84,7 +84,17 @@ impl ModelSnapshot {
         selection: ModelSelection,
     ) -> Result<Self, Error> {
         resolve_model_selection(&catalog, &selection)?;
-        if let Some((role, _)) = self.requirements.iter().find(|(_, req)| req.multiple()) {
+        if let Some(role) = self
+            .requirements
+            .iter()
+            .find(|(_, req)| req.multiple())
+            .map(|(role, _)| role)
+            .or_else(|| {
+                selection.roles.iter().find_map(|(role, value)| {
+                    matches!(value, RoleAssignment::List(_)).then_some(role)
+                })
+            })
+        {
             return Err(Error::setup(
                 "invalid_value",
                 format!("role `{role}`: {LIST_UNSUPPORTED}"),
@@ -120,7 +130,12 @@ impl ModelSnapshot {
     pub fn gaps(&self) -> Vec<ModelGap<'_>> {
         let mut gaps = Vec::new();
         for (role, req) in self.requirements.iter() {
-            if req.multiple() {
+            if req.multiple()
+                || matches!(
+                    self.selection.roles.get(role),
+                    Some(RoleAssignment::List(_))
+                )
+            {
                 gaps.push(ModelGap {
                     role: role.clone(),
                     site: Some(&req.locations()[0]),
@@ -204,6 +219,17 @@ impl ModelSnapshot {
                 && let Err(error) = settings.effective_options(false)
             {
                 gap(&req.locations()[0], format_args!("{error}"));
+            }
+        }
+        for (role, value) in &self.selection.roles {
+            if matches!(value, RoleAssignment::List(_))
+                && !self.requirements.contains(role.as_str())
+            {
+                gaps.push(ModelGap {
+                    role: role.clone(),
+                    site: None,
+                    reason: LIST_UNSUPPORTED.to_owned(),
+                });
             }
         }
         if !self.requirements.contains(ModelRole::DEFAULT)

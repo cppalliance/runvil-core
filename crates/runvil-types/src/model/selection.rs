@@ -3,6 +3,7 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -201,6 +202,15 @@ pub enum ModelTarget {
         /// The declared job name or `"default"`.
         role: ModelRole,
     },
+    /// Pins a deployment at its original position in an ordered role.
+    RoleMember {
+        /// The declared list role.
+        role: ModelRole,
+        /// The one-based position when the handle was obtained.
+        index: NonZeroU32,
+        /// The deployment to retain across catalog switches.
+        id: ModelId,
+    },
     /// A specific deployment picked from `models.available()`, pinned to its
     /// exact [`ModelId`] across catalog switches and forks.
     Catalog {
@@ -222,7 +232,7 @@ impl ModelTarget {
         Self::Catalog { id }
     }
 
-    /// Returns `true` when this target refers to a declared or default role.
+    /// Returns `true` when this target follows a scalar role assignment.
     #[must_use]
     pub fn is_role(&self) -> bool {
         matches!(self, Self::Role { .. })
@@ -233,7 +243,7 @@ impl ModelTarget {
     pub fn as_role(&self) -> Option<&ModelRole> {
         match self {
             Self::Role { role } => Some(role),
-            Self::Catalog { .. } => None,
+            Self::Catalog { .. } | Self::RoleMember { .. } => None,
         }
     }
 
@@ -242,42 +252,129 @@ impl ModelTarget {
     pub fn as_catalog(&self) -> Option<&ModelId> {
         match self {
             Self::Catalog { id } => Some(id),
-            Self::Role { .. } => None,
+            Self::Role { .. } | Self::RoleMember { .. } => None,
         }
     }
 
-    /// Formats the human-facing alias (`<role>` or `<server>/<name>`).
+    /// Formats the role, indexed member or deployment for display.
     #[must_use]
     pub fn to_alias(&self) -> String {
         match self {
             Self::Role { role } => role.as_str().to_owned(),
+            Self::RoleMember { role, index, .. } => format!("{role}[{index}]"),
             Self::Catalog { id } => format!("{}/{}", id.server(), id.name()),
         }
     }
 }
 
-/// The model IDs a broker suggests when the Harness sets up a run.
-///
-/// Use `role_models` for choices tied to specific declared roles or
-/// `"default"`. The Harness takes `"default"` from `role_models` first and
-/// then `selected_model`. When both are unset, `"default"` stays unbound and
-/// implicit model calls fail with
-/// [`ErrorCode::ModelRequired`](crate::ErrorCode::ModelRequired). An explicit
-/// choice must exist in the catalog. Declared non-default roles resolve only
-/// from their own assignment or their declared `fallback` chain.
+/// Preserves the caller's assignment shape until the prompt is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleAssignment<T> {
+    /// Assigns one scalar value.
+    Scalar(T),
+    /// Assigns an ordered list, including empty and singleton lists.
+    List(Vec<T>),
+}
+
+impl<T> RoleAssignment<T> {
+    /// Borrows a scalar assignment without treating a singleton list as a scalar.
+    #[must_use]
+    pub fn as_scalar(&self) -> Option<&T> {
+        match self {
+            Self::Scalar(value) => Some(value),
+            Self::List(_) => None,
+        }
+    }
+}
+
+/// Pairs one deployment with its caller-supplied invocation defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ModelRoleMember {
+    /// Identifies the deployment in the catalog.
+    pub id: ModelId,
+    /// Supplies defaults before Lua overrides.
+    #[serde(default, skip_serializing_if = "ModelBindingOptions::is_empty")]
+    pub options: ModelBindingOptions,
+}
+
+/// Records the broker's choices before applying declared fallbacks.
+/// An explicit `default` wins over `selected_model`. If both are omitted,
+/// implicit calls fail with [`ErrorCode::ModelRequired`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "WireSelection", into = "WireSelection")]
 pub struct ModelSelection {
-    /// The model to use when `role_models` omits `"default"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Supplies the default when `roles` omits it.
     pub selected_model: Option<ModelId>,
-    /// An exact model identity for each role the broker binds.
+    /// Keeps explicit empty assignments distinct from omitted roles.
+    pub roles: BTreeMap<ModelRole, RoleAssignment<ModelRoleMember>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+struct WireSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_model: Option<ModelId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub role_models: BTreeMap<ModelRole, ModelId>,
-    /// Caller-supplied invocation defaults per bound role, applied before Lua overrides.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    role_models: BTreeMap<ModelRole, ModelId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    role_lists: BTreeMap<ModelRole, Vec<ModelRoleMember>>,
+}
+
+impl From<ModelSelection> for WireSelection {
+    fn from(selection: ModelSelection) -> Self {
+        let mut wire = Self {
+            selected_model: selection.selected_model,
+            ..Self::default()
+        };
+        for (role, assignment) in selection.roles {
+            match assignment {
+                RoleAssignment::Scalar(member) => {
+                    if !member.options.is_empty() {
+                        wire.role_options.insert(role.clone(), member.options);
+                    }
+                    wire.role_models.insert(role, member.id);
+                }
+                RoleAssignment::List(members) => {
+                    wire.role_lists.insert(role, members);
+                }
+            }
+        }
+        wire
+    }
+}
+
+impl TryFrom<WireSelection> for ModelSelection {
+    type Error = String;
+
+    fn try_from(mut wire: WireSelection) -> Result<Self, String> {
+        let mut roles = BTreeMap::new();
+        for (role, id) in wire.role_models {
+            let options = wire.role_options.remove(&role).unwrap_or_default();
+            roles.insert(
+                role,
+                RoleAssignment::Scalar(ModelRoleMember { id, options }),
+            );
+        }
+        if let Some(role) = wire.role_options.keys().next() {
+            return Err(format!("role_options requires a scalar model for `{role}`"));
+        }
+        for (role, members) in wire.role_lists {
+            if role.is_default() || roles.contains_key(&role) {
+                return Err(format!("scalar role `{role}` cannot appear in role_lists"));
+            }
+            roles.insert(role, RoleAssignment::List(members));
+        }
+        Ok(Self {
+            selected_model: wire.selected_model,
+            roles,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +382,51 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn assignments_preserve_wire_shape_and_member_identity() {
+        let role = ModelRole::new("clerks").unwrap();
+        let id = ModelId::new("a", "m").unwrap();
+        let member = ModelRoleMember {
+            id: id.clone(),
+            options: ModelBindingOptions::new().with_effort("high"),
+        };
+        let mut selection = ModelSelection::default();
+        selection
+            .roles
+            .insert(role.clone(), RoleAssignment::Scalar(member.clone()));
+        let scalar = serde_json::json!({"role_models":{"clerks":id},"role_options":{"clerks":{"effort":"high"}}});
+        assert_eq!(serde_json::to_value(&selection).unwrap(), scalar);
+        assert_eq!(
+            serde_json::from_value::<ModelSelection>(scalar).unwrap(),
+            selection
+        );
+        for members in [vec![], vec![member.clone()], vec![member.clone(), member]] {
+            let wire = serde_json::json!({"role_lists":{"clerks":members}});
+            selection
+                .roles
+                .insert(role.clone(), RoleAssignment::List(members));
+            assert_eq!(serde_json::to_value(&selection).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<ModelSelection>(wire).unwrap(),
+                selection
+            );
+        }
+        for bad in [
+            serde_json::json!({"role_models":{"clerks":id},"role_lists":{"clerks":[]}}),
+            serde_json::json!({"role_options":{"clerks":{}},"role_lists":{"clerks":[]}}),
+            serde_json::json!({"role_lists":{"default":[]}}),
+        ] {
+            assert!(serde_json::from_value::<ModelSelection>(bad).is_err());
+        }
+        let mut wire = serde_json::json!({"kind":"role_member","role":role,"id":id,"index":2});
+        let target: ModelTarget = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(target.to_alias(), "clerks[2]");
+        assert!(target.as_role().is_none());
+        assert_eq!(serde_json::to_value(target).unwrap(), wire);
+        wire["index"] = 0.into();
+        assert!(serde_json::from_value::<ModelTarget>(wire).is_err());
+    }
 
     #[test]
     fn valid_lowercase_role_names_parse_and_round_trip() {

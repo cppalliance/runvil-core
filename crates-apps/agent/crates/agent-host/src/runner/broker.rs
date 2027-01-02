@@ -13,8 +13,8 @@ use runvil_host::client::{
     WebSearchResource,
 };
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection,
-    SecretString, with_fact,
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    ModelRoleMember, ModelSelection, RoleAssignment, SecretString, with_fact,
 };
 use url::Url;
 
@@ -300,12 +300,13 @@ fn apply_gateway_role(
             id
         }
     };
-    selection.role_models.insert(role.clone(), id);
-    if !binding.options.is_empty() {
-        selection
-            .role_options
-            .insert(role.clone(), binding.options.clone());
-    }
+    selection.roles.insert(
+        role.clone(),
+        RoleAssignment::Scalar(ModelRoleMember {
+            id,
+            options: binding.options.clone(),
+        }),
+    );
 }
 
 fn resolve_gateway_snapshot(
@@ -1016,25 +1017,30 @@ mod tests {
             None,
         )
         .unwrap();
-        let roles = resolved.broker.model_selection().role_models;
+        let roles = resolved.broker.model_selection().roles;
         assert_eq!(roles.len(), 1);
-        assert_eq!(roles["default"].server(), "unsloth");
+        assert_eq!(roles["default"].as_scalar().unwrap().id.server(), "unsloth");
         assert!(default_broker.try_lock().unwrap().is_some());
 
         // Optional non-default daemon roles with missing credentials or bad URLs are skipped.
         let daemon_selection = ModelSelection {
             selected_model: None,
-            role_models: BTreeMap::from([
+            roles: BTreeMap::from([
                 (
                     ModelRole::new("strong").unwrap(),
-                    ModelId::new("openai", "needs-key").unwrap(),
+                    RoleAssignment::Scalar(ModelRoleMember {
+                        id: ModelId::new("openai", "needs-key").unwrap(),
+                        options: runvil_types::ModelBindingOptions::new(),
+                    }),
                 ),
                 (
                     ModelRole::new("fast").unwrap(),
-                    ModelId::new("google", "bad-url").unwrap(),
+                    RoleAssignment::Scalar(ModelRoleMember {
+                        id: ModelId::new("google", "bad-url").unwrap(),
+                        options: runvil_types::ModelBindingOptions::new(),
+                    }),
                 ),
             ]),
-            ..ModelSelection::default()
         };
         let gw = resolve_gateway_broker(
             &options,
@@ -1047,9 +1053,12 @@ mod tests {
             &daemon_selection,
         )
         .unwrap();
-        let gw_roles = gw.broker.model_selection().role_models;
+        let gw_roles = gw.broker.model_selection().roles;
         assert_eq!(gw_roles.len(), 1);
-        assert_eq!(gw_roles["default"].server(), "unsloth");
+        assert_eq!(
+            gw_roles["default"].as_scalar().unwrap().id.server(),
+            "unsloth"
+        );
     }
 
     #[test]
@@ -1131,7 +1140,10 @@ mod tests {
             Some(&expected_id)
         );
         assert_eq!(
-            resolved.broker.model_selection().role_models["fast"],
+            resolved.broker.model_selection().roles["fast"]
+                .as_scalar()
+                .unwrap()
+                .id,
             expected_id
         );
         assert!(resolved.broker.catalog().get(&expected_id).is_some());

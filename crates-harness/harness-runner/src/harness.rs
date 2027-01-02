@@ -18,7 +18,8 @@ use runvil_models::resolve_model_selection;
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelBindingOptions, ModelCatalog,
-    ModelId, ModelRole, ModelSelection, StreamDelta, ToolCallOrigin, ToolId,
+    ModelId, ModelRole, ModelRoleMember, ModelSelection, RoleAssignment, StreamDelta,
+    ToolCallOrigin, ToolId,
 };
 use serde_json::Value;
 
@@ -102,8 +103,7 @@ pub struct RunSetup {
     /// The default when [`Self::role_models`] omits [`ModelRole::DEFAULT`].
     /// When both are unset, `default` stays unbound.
     pub selected_model: Option<ModelId>,
-    role_models: BTreeMap<ModelRole, ModelId>,
-    role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+    roles: BTreeMap<ModelRole, RoleAssignment<ModelRoleMember>>,
     /// The run's arguments: the text of one JSON object, which the run's
     /// first step checks against the prompt's `args` declaration.
     pub args: String,
@@ -137,7 +137,7 @@ pub struct RunSetup {
 
 impl RunSetup {
     /// A setup over `recorder`, `broker`, and `timer`. Takes `selected_model`
-    /// and `role_models` once from [`InferenceBroker::model_selection`],
+    /// and `roles` once from [`InferenceBroker::model_selection`],
     /// without listing models. The Host can replace either field for this
     /// run. The default role takes precedence over the selected model; when
     /// both are unset, `default` stays unbound.
@@ -195,8 +195,7 @@ impl RunSetup {
             file_source: FileSource::PrivateMemory,
             resources: None,
             selected_model: selection.selected_model,
-            role_models: selection.role_models,
-            role_options: selection.role_options,
+            roles: selection.roles,
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -243,16 +242,9 @@ impl RunSetup {
     }
 
     pub(crate) fn selection(&self) -> ModelSelection {
-        let role_options = self
-            .role_options
-            .iter()
-            .filter(|(role, opts)| self.role_models.contains_key(*role) && !opts.is_empty())
-            .map(|(role, opts)| (role.clone(), opts.clone()))
-            .collect();
         ModelSelection {
             selected_model: self.selected_model.clone(),
-            role_models: self.role_models.clone(),
-            role_options,
+            roles: self.roles.clone(),
         }
     }
 
@@ -307,12 +299,18 @@ impl RunSetup {
         id: ModelId,
         options: ModelBindingOptions,
     ) -> Self {
-        if options.is_empty() {
-            self.role_options.remove(&role);
-        } else {
-            self.role_options.insert(role.clone(), options);
-        }
-        self.role_models.insert(role, id);
+        self.roles.insert(
+            role,
+            RoleAssignment::Scalar(ModelRoleMember { id, options }),
+        );
+        self
+    }
+
+    /// Replaces one role with an ordered list, preserving duplicates and explicit empties.
+    /// List execution is rejected at setup until the Engine supports it.
+    #[must_use]
+    pub fn role_list(mut self, role: ModelRole, members: Vec<ModelRoleMember>) -> Self {
+        self.roles.insert(role, RoleAssignment::List(members));
         self
     }
 
@@ -320,21 +318,32 @@ impl RunSetup {
     /// roles. Omit this call to inherit the broker's roles.
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
-        self.role_models = role_models;
-        self.role_options.clear();
+        self.roles = role_models
+            .into_iter()
+            .map(|(role, id)| {
+                (
+                    role,
+                    RoleAssignment::Scalar(ModelRoleMember {
+                        id,
+                        options: ModelBindingOptions::new(),
+                    }),
+                )
+            })
+            .collect();
         self
     }
 
-    /// Replace caller-supplied [`ModelBindingOptions`] defaults across bound roles.
+    /// Replaces defaults across bound scalar roles, leaving lists intact.
     #[must_use]
     pub fn role_options(
         mut self,
-        role_options: BTreeMap<ModelRole, ModelBindingOptions>,
+        mut role_options: BTreeMap<ModelRole, ModelBindingOptions>,
     ) -> RunSetup {
-        self.role_options = role_options
-            .into_iter()
-            .filter(|(_, opts)| !opts.is_empty())
-            .collect();
+        for (role, value) in &mut self.roles {
+            if let RoleAssignment::Scalar(member) = value {
+                member.options = role_options.remove(role).unwrap_or_default();
+            }
+        }
         self
     }
 
@@ -435,8 +444,7 @@ impl fmt::Debug for RunSetup {
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
             .field("selected_model", &self.selected_model)
-            .field("role_models", &self.role_models)
-            .field("role_options", &self.role_options)
+            .field("roles", &self.roles)
             .field("args", &self.args)
             .field("limits", &self.limits)
             .field("max_tool_calls_in_flight", &self.max_tool_calls_in_flight)

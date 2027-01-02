@@ -82,6 +82,61 @@ fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
 }
 
 #[test]
+fn catalog_replay_compares_shape_order_and_options() {
+    use runvil_harness::harness::{Control, ControlPoint};
+    use runvil_types::{
+        ModelBindingOptions, ModelRole, ModelRoleMember, ModelSelection, RoleAssignment,
+    };
+
+    let point = ControlPoint {
+        after: 0,
+        check: 1,
+        at: StopCheck::BeforeStep,
+    };
+    let id = ModelId::new("test", "active").unwrap();
+    let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();
+    let member = |tokens| ModelRoleMember {
+        id: id.clone(),
+        options: ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(tokens)),
+    };
+    let selection = |value| ModelSelection {
+        selected_model: None,
+        roles: [(ModelRole::new("writer").unwrap(), value)].into(),
+    };
+    let low = member(128);
+    let high = member(512);
+    for (saved, actual) in [
+        (
+            RoleAssignment::Scalar(low.clone()),
+            RoleAssignment::Scalar(high.clone()),
+        ),
+        (
+            RoleAssignment::Scalar(low.clone()),
+            RoleAssignment::List(vec![low.clone()]),
+        ),
+        (
+            RoleAssignment::List(vec![low.clone(), high.clone()]),
+            RoleAssignment::List(vec![high, low]),
+        ),
+    ] {
+        let session = replay_session(vec![], vec![]);
+        {
+            let mut state = session.shared.state();
+            state.published = false;
+            state.controls =
+                Arc::from([(point, Control::Catalog(catalog.clone(), selection(saved)))]);
+        }
+        assert!(
+            session
+                .shared
+                .catalog_changed(point, &catalog, &selection(actual))
+                .is_err()
+        );
+        assert_eq!(session.shared.state().consumed, 0);
+    }
+}
+
+#[test]
 fn missing_terminal_stop_fails_immediately_even_with_zero_records() {
     let stop = StopAt {
         after: 0,

@@ -496,7 +496,9 @@ pub fn merge_requirements<'a>(
 mod tests {
     use super::*;
     use crate::ModelSnapshot;
-    use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelSelection};
+    use runvil_types::{
+        ModelCatalog, ModelDescriptor, ModelId, ModelRoleMember, ModelSelection, RoleAssignment,
+    };
 
     fn list(role: &ModelRole, min: Option<u32>, max: Option<u32>) -> Declaration<'_> {
         Declaration {
@@ -595,6 +597,31 @@ mod tests {
     }
 
     #[test]
+    fn singleton_list_cannot_execute_as_a_scalar() {
+        let role = ModelRole::new("writer").unwrap();
+        let reqs = merge_requirements([Declaration {
+            multiple: false,
+            ..list(&role, None, None)
+        }])
+        .unwrap();
+        let id = ModelId::new("test", "one").unwrap();
+        let catalog =
+            ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
+        let member = ModelRoleMember {
+            id,
+            options: runvil_types::ModelBindingOptions::new(),
+        };
+        let mut selection = ModelSelection::default();
+        selection
+            .roles
+            .insert(role, RoleAssignment::List(vec![member]));
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        assert!(snapshot.gaps()[0].reason.contains("cannot be executed"));
+        assert!(snapshot.get("writer").is_err());
+        assert!(snapshot.replacement(catalog, selection).is_err());
+    }
+
+    #[test]
     fn scalar_assignment_cannot_execute_a_list_declaration() {
         let role = ModelRole::new("clerks").unwrap();
         let reqs = merge_requirements([list(&role, Some(0), None)]).unwrap();
@@ -602,7 +629,13 @@ mod tests {
         let catalog =
             ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
         let mut selection = ModelSelection::default();
-        selection.role_models.insert(role, id);
+        selection.roles.insert(
+            role,
+            RoleAssignment::Scalar(ModelRoleMember {
+                id,
+                options: runvil_types::ModelBindingOptions::new(),
+            }),
+        );
         let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
         assert!(snapshot.gaps()[0].reason.contains("cannot be executed"));
         assert!(snapshot.get("clerks").is_err());

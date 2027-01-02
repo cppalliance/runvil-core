@@ -195,7 +195,7 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
     let empty = resolve(&options, None).unwrap();
     assert!(empty.broker.catalog().models().is_empty());
     assert!(empty.broker.model_selection().selected_model.is_none());
-    assert!(empty.broker.model_selection().role_models.is_empty());
+    assert!(empty.broker.model_selection().roles.is_empty());
     assert!(empty.model_origin.is_none());
 
     for raw in [Some("bare-model"), Some("unknown/model")] {
@@ -211,10 +211,10 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
         .insert("fast".into(), "unsloth/quick".into());
     let role_only = resolve(&options, None).unwrap();
     let selection = role_only.broker.model_selection();
-    let fast = &selection.role_models["fast"];
+    let fast = &selection.roles["fast"].as_scalar().unwrap().id;
     assert_eq!((fast.server(), fast.name()), ("unsloth", "quick"));
     let (roles, _) = broker::local_models(&options, None, &options.role_models).unwrap();
-    assert_eq!(roles.role_models, selection.role_models);
+    assert_eq!(roles.roles, selection.roles);
     assert_eq!(roles.selected_model, selection.selected_model);
 
     options.offline = true;
@@ -223,7 +223,7 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
     let offline = resolve(&options, Some("openai/needs-a-key")).unwrap();
     assert!(offline.model_origin.is_none());
     assert!(offline.web_search.is_none());
-    assert!(offline.broker.model_selection().role_models.is_empty());
+    assert!(offline.broker.model_selection().roles.is_empty());
 }
 
 #[tokio::test]
@@ -337,19 +337,27 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
             .unwrap();
             assert_eq!(catalog, broker.catalog());
             let live = broker.model_selection();
-            assert_eq!(roles.role_models, live.role_models);
+            assert_eq!(roles.roles, live.roles);
             assert_eq!(roles.selected_model, live.selected_model);
             assert_eq!(
                 roles
-                    .role_models
+                    .roles
                     .get("default")
+                    .and_then(|a| a.as_scalar())
+                    .map(|m| &m.id)
                     .or(roles.selected_model.as_ref())
                     .unwrap()
                     .name(),
                 expected
             );
-            assert_eq!(roles.role_models["writer"].name(), "request-writer");
-            assert_eq!(roles.role_models["judge"].name(), "workspace-judge");
+            assert_eq!(
+                roles.roles["writer"].as_scalar().unwrap().id.name(),
+                "request-writer"
+            );
+            assert_eq!(
+                roles.roles["judge"].as_scalar().unwrap().id.name(),
+                "workspace-judge"
+            );
         }
     }
 }

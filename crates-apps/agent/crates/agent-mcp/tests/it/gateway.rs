@@ -288,7 +288,10 @@ async fn gateway_broker_connect_streaming_non_streaming_and_live_credential_relo
     let (_, selection) = offline_list.into_parts().expect("valid list");
     let beta_id = ModelId::new("mock-ep2", "beta").expect("beta id");
     assert_eq!(selection.selected_model.as_ref(), Some(&beta_id));
-    assert_eq!(selection.role_models.get("default"), Some(&beta_id));
+    assert_eq!(
+        selection.roles["default"].as_scalar().map(|m| &m.id),
+        Some(&beta_id)
+    );
 
     // 3. Subsequent inference uses rotated KEY_B on mock-ep and KEY_C on mock-ep2.
     let rotated = broker
@@ -1145,7 +1148,7 @@ async fn gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_
     .expect("connect");
     assert_eq!(broker.catalog().models().len(), 100);
     assert!(broker.model_selection().selected_model.is_none());
-    assert!(broker.model_selection().role_models.is_empty());
+    assert!(broker.model_selection().roles.is_empty());
 
     let pick_id = ModelId::new("mock-hundred", "model-077").expect("model id");
     let reply = broker

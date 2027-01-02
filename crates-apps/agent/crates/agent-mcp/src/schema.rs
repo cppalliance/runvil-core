@@ -1217,6 +1217,13 @@ mod tests {
             role_models.get("properties").is_none(),
             "role_models must not hardcode fixed role properties: {role_models}"
         );
+        let lists = &schemas["ModelSelection"]["properties"]["role_lists"];
+        let members = &lists["patternProperties"]["^[a-z][a-z0-9_-]{0,63}$"];
+        assert_eq!(members["type"], "array", "{lists}");
+        assert_eq!(
+            members["items"]["$ref"],
+            "#/components/schemas/ModelRoleMember"
+        );
         let role_options = &schemas["ModelSelection"]["properties"]["role_options"];
         assert_eq!(role_options["type"], "object", "{role_options}");
         assert_eq!(

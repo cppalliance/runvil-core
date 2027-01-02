@@ -152,8 +152,13 @@ mod tests {
             catalog: ModelCatalog::new([desc(&alpha), desc(&beta)]).unwrap(),
             selection: ModelSelection {
                 selected_model: Some(alpha.clone()),
-                role_models: BTreeMap::from([(ModelRole::new("writer").unwrap(), beta.clone())]),
-                ..ModelSelection::default()
+                roles: BTreeMap::from([(
+                    ModelRole::new("writer").unwrap(),
+                    runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                        id: beta.clone(),
+                        options: runvil_types::ModelBindingOptions::new(),
+                    }),
+                )]),
             },
         });
         let setup = RunSetup::new(

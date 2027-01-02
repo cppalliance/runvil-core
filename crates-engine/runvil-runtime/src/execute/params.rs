@@ -277,7 +277,13 @@ impl RunParams {
         let mut entries = Vec::new();
         let mut selection = runvil_types::ModelSelection::default();
         for (role, info) in roles {
-            selection.role_models.insert(role, info.id().clone());
+            selection.roles.insert(
+                role,
+                runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                    id: info.id().clone(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            );
             if !entries
                 .iter()
                 .any(|v: &ModelDescriptor| v.id() == info.id())

@@ -15,8 +15,9 @@ use axum::routing::{get, post};
 use runvil_context::{Conversation, InferenceBroker, InferenceRequest, InferenceResponse, Record};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceOptions, ModelCatalog, ModelDescriptor, ModelId,
-    ModelRole, ModelSelection, SecretString, StreamBlockKind, StreamBlockPosition, StreamDelta,
-    StreamEvent, ThinkingSupport, TokenUsage, ToolOffer, ToolReply,
+    ModelRole, ModelRoleMember, ModelSelection, RoleAssignment, SecretString, StreamBlockKind,
+    StreamBlockPosition, StreamDelta, StreamEvent, ThinkingSupport, TokenUsage, ToolOffer,
+    ToolReply,
 };
 use serde_json::{Value, json};
 
@@ -126,11 +127,22 @@ fn models_list_response_round_trips_catalog_and_selection_and_validates() {
     let catalog = ModelCatalog::new([claude.clone(), flash.clone()]).expect("catalog");
     let selection = ModelSelection {
         selected_model: Some(claude.id().clone()),
-        role_models: BTreeMap::from([
-            (ModelRole::new("writer").expect("role"), claude.id().clone()),
-            (ModelRole::new("judge").expect("role"), flash.id().clone()),
+        roles: BTreeMap::from([
+            (
+                ModelRole::new("writer").expect("role"),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: claude.id().clone(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            ),
+            (
+                ModelRole::new("judge").expect("role"),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: flash.id().clone(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            ),
         ]),
-        ..ModelSelection::default()
     };
 
     let wire = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
@@ -139,11 +151,32 @@ fn models_list_response_round_trips_catalog_and_selection_and_validates() {
     assert_eq!(json_val["data"][0]["id"], "anthropic/claude-sonnet-4-5");
     assert_eq!(json_val["data"][0]["object"], "model");
     assert_eq!(json_val["data"][0]["owned_by"], "anthropic");
+    assert!(json_val["selection"].get("role_lists").is_none());
 
     let decoded: ModelsListResponse = serde_json::from_value(json_val).expect("decodes");
     let (restored_catalog, restored_selection) = decoded.into_parts().expect("valid");
     assert_eq!(restored_catalog, catalog);
     assert_eq!(restored_selection, selection);
+
+    let mut mixed = selection;
+    let members = ["low", "high"].map(|effort| ModelRoleMember {
+        id: flash.id().clone(),
+        options: runvil_types::ModelBindingOptions::new().with_effort(effort),
+    });
+    mixed.roles.insert(
+        ModelRole::new("clerks").unwrap(),
+        RoleAssignment::List(members.into()),
+    );
+    let response = ModelsListResponse::from_catalog(&catalog).with_selection(mixed.clone());
+    let mut payload = serde_json::to_value(response).unwrap();
+    assert_eq!(
+        payload["selection"]["role_lists"]["clerks"][1]["options"]["effort"],
+        "high"
+    );
+    let decoded: ModelsListResponse = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(decoded.into_parts().unwrap(), (catalog.clone(), mixed));
+    payload["selection"]["role_lists"]["writer"] = json!([]);
+    assert!(serde_json::from_value::<ModelsListResponse>(payload).is_err());
 
     // Reject wrong envelope object.
     let mut bad_envelope = ModelsListResponse::from_catalog(&catalog);
@@ -336,8 +369,13 @@ async fn gateway_broker_handles_non_streaming_streaming_models_and_redacts_token
     let catalog = ModelCatalog::new([claude.clone()]).expect("catalog");
     let selection = ModelSelection {
         selected_model: Some(claude.id().clone()),
-        role_models: BTreeMap::from([(ModelRole::default_role(), claude.id().clone())]),
-        ..ModelSelection::default()
+        roles: BTreeMap::from([(
+            ModelRole::default_role(),
+            RoleAssignment::Scalar(ModelRoleMember {
+                id: claude.id().clone(),
+                options: runvil_types::ModelBindingOptions::new(),
+            }),
+        )]),
     };
     let list_payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());
 
@@ -1387,8 +1425,13 @@ async fn gateway_broker_preserves_100_model_catalog_with_zero_or_default_selecti
         ModelSelection::default(),
         ModelSelection {
             selected_model: Some(first_id.clone()),
-            role_models: BTreeMap::from([(ModelRole::default_role(), first_id.clone())]),
-            ..ModelSelection::default()
+            roles: BTreeMap::from([(
+                ModelRole::default_role(),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: first_id.clone(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            )]),
         },
     ] {
         let payload = ModelsListResponse::from_catalog(&catalog).with_selection(selection.clone());

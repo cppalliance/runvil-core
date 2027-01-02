@@ -75,8 +75,13 @@ impl SharedBroker {
 
             selection: ModelSelection {
                 selected_model: Some(id(selected)),
-                role_models: BTreeMap::from([(ModelRole::new("fast").unwrap(), id(fast))]),
-                ..ModelSelection::default()
+                roles: BTreeMap::from([(
+                    ModelRole::new("fast").unwrap(),
+                    runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                        id: id(fast),
+                        options: runvil_types::ModelBindingOptions::new(),
+                    }),
+                )]),
             },
             selections: AtomicUsize::new(0),
             catalogs: AtomicUsize::new(0),

@@ -347,6 +347,7 @@ pub fn runvil_harness::RunSetup::offline(recorder: alloc::sync::Arc<dyn runvil_h
 pub fn runvil_harness::RunSetup::private_memory(&self) -> core::option::Option<&runvil_harness::vfs::VfsRef>
 pub fn runvil_harness::RunSetup::resources(self, resources: runvil_harness::harness::HostResources) -> Self
 pub fn runvil_harness::RunSetup::restored(recording: runvil_harness::harness::Recording, broker: core::result::Result<alloc::sync::Arc<dyn runvil_context::InferenceBroker>, runvil_types::Error>, timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>) -> Self
+pub fn runvil_harness::RunSetup::role_list(self, role: runvil_types::ModelRole, members: alloc::vec::Vec<runvil_types::ModelRoleMember>) -> Self
 pub fn runvil_harness::RunSetup::role_model(self, role: runvil_types::ModelRole, id: runvil_types::ModelId) -> Self
 pub fn runvil_harness::RunSetup::role_model_with_options(self, role: runvil_types::ModelRole, id: runvil_types::ModelId, options: runvil_types::ModelBindingOptions) -> Self
 pub fn runvil_harness::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>) -> runvil_harness::RunSetup

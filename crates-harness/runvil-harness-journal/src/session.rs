@@ -645,8 +645,7 @@ impl Shared {
             && *expected == point
             && point.after == pos
             && saved.models() == catalog.models()
-            && roles.role_models == selection.role_models
-            && roles.selected_model == selection.selected_model
+            && roles == selection
         {
             state.consumed += 1;
             return Ok(false);

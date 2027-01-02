@@ -22,11 +22,11 @@ fn current_model(
 ) -> Result<Option<ModelDescriptor>, Error> {
     let selection = ModelSelection {
         selected_model: selected.cloned(),
-        role_models: BTreeMap::new(),
         ..ModelSelection::default()
     };
-    let mut map = resolve_model_selection(&broker.catalog(), &selection)?;
-    Ok(map.remove(ModelRole::DEFAULT))
+    let catalog = broker.catalog();
+    resolve_model_selection(&catalog, &selection)?;
+    Ok(selected.and_then(|id| catalog.get(id)).cloned())
 }
 
 const INSTANT: Timestamp = Timestamp::from_unix_millis(1_700_000_000_000);
@@ -115,7 +115,7 @@ fn a_broker_without_a_selection_leaves_default_unbound() {
         Arc::new(Pinned(INSTANT)),
     );
     assert!(setup.selected_model.is_none());
-    assert!(setup.role_models.is_empty());
+    assert!(setup.roles.is_empty());
     let Ok(broker) = setup.broker else {
         panic!("new receives a ready broker")
     };
@@ -183,16 +183,18 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
         );
     }
 
-    // 4b. Absent role_models binding names the role in the error message
+    // A missing deployment names the role in the error message.
     let mut roles = std::collections::BTreeMap::new();
     roles.insert(
         ModelRole::new("strong").expect("valid"),
-        ModelId::new("test", "absent-strong").expect("valid"),
+        RoleAssignment::Scalar(ModelRoleMember {
+            id: ModelId::new("test", "absent-strong").expect("valid"),
+            options: ModelBindingOptions::new(),
+        }),
     );
     let role_selection = ModelSelection {
         selected_model: None,
-        role_models: roles,
-        ..ModelSelection::default()
+        roles,
     };
     let role_err = resolve_model_selection(&gw_broker.catalog(), &role_selection)
         .expect_err("absent role model fails");
@@ -200,5 +202,42 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
     assert_eq!(
         role_err.message,
         "the model `test/absent-strong` requested for role `strong` is absent from the fetched catalog"
+    );
+}
+
+#[test]
+fn setup_replaces_the_whole_assignment() {
+    let role = ModelRole::new("writer").unwrap();
+    let id = ModelId::new("test", "one").unwrap();
+    let member = ModelRoleMember {
+        id: id.clone(),
+        options: ModelBindingOptions::new().with_effort("low"),
+    };
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(OfflineBroker),
+        Arc::new(Pinned(INSTANT)),
+    )
+    .role_model_with_options(
+        role.clone(),
+        id.clone(),
+        ModelBindingOptions::new().with_effort("high"),
+    )
+    .role_list(role.clone(), vec![member.clone()]);
+    assert_eq!(
+        setup.selection().roles[&role],
+        RoleAssignment::List(vec![member])
+    );
+    let setup = setup.role_model(role.clone(), id);
+    assert!(
+        setup.selection().roles[&role]
+            .as_scalar()
+            .unwrap()
+            .options
+            .is_empty()
+    );
+    assert_eq!(
+        setup.role_list(role.clone(), vec![]).selection().roles[&role],
+        RoleAssignment::List(vec![])
     );
 }

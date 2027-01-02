@@ -770,8 +770,14 @@ impl InferenceBroker for RoundBroker {
         self.selections.fetch_add(1, Ordering::SeqCst);
         ModelSelection {
             selected_model: Some(model("live")),
-            role_models: [(ModelRole::new("fast").unwrap(), model("first"))].into(),
-            ..ModelSelection::default()
+            roles: [(
+                ModelRole::new("fast").unwrap(),
+                runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                    id: model("first"),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            )]
+            .into(),
         }
     }
 

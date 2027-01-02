@@ -31,9 +31,15 @@ fn outstanding_chat_budgets_the_answered_deployment_after_replacement() {
     let live = test_model_with("live", 8192, ThinkingSupport::Never);
     let caller = ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(512));
     let selection = ModelSelection {
-        role_models: [(ModelRole::default_role(), live.id().clone())].into(),
-        role_options: [(ModelRole::default_role(), caller.clone())].into(),
-        ..Default::default()
+        selected_model: None,
+        roles: [(
+            ModelRole::default_role(),
+            runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                id: live.id().clone(),
+                options: caller.clone(),
+            }),
+        )]
+        .into(),
     };
     run.set_models(ModelCatalog::new([live.clone()]).unwrap(), selection)
         .unwrap();

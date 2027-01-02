@@ -243,8 +243,14 @@ pub fn runvil_types::ModelControlSupport::serialize<__S>(&self, __S) -> core::re
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelControlSupport
 pub fn runvil_types::ModelControlSupport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum runvil_types::ModelTarget
-pub runvil_types::ModelTarget::Catalog { id: runvil_types::ModelId }
-pub runvil_types::ModelTarget::Role { role: runvil_types::ModelRole }
+pub runvil_types::ModelTarget::Catalog
+pub runvil_types::ModelTarget::Catalog::id: runvil_types::ModelId
+pub runvil_types::ModelTarget::Role
+pub runvil_types::ModelTarget::Role::role: runvil_types::ModelRole
+pub runvil_types::ModelTarget::RoleMember
+pub runvil_types::ModelTarget::RoleMember::id: runvil_types::ModelId
+pub runvil_types::ModelTarget::RoleMember::index: core::num::nonzero::NonZeroU32
+pub runvil_types::ModelTarget::RoleMember::role: runvil_types::ModelRole
 impl runvil_types::ModelTarget
 pub fn runvil_types::ModelTarget::as_catalog(&self) -> core::option::Option<&runvil_types::ModelId>
 pub fn runvil_types::ModelTarget::as_role(&self) -> core::option::Option<&runvil_types::ModelRole>
@@ -298,6 +304,19 @@ impl serde_core::ser::Serialize for runvil_types::ModelWorkload
 pub fn runvil_types::ModelWorkload::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelWorkload
 pub fn runvil_types::ModelWorkload::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub enum runvil_types::RoleAssignment<T>
+pub runvil_types::RoleAssignment::List(alloc::vec::Vec<T>)
+pub runvil_types::RoleAssignment::Scalar(T)
+impl<T> runvil_types::RoleAssignment<T>
+pub fn runvil_types::RoleAssignment<T>::as_scalar(&self) -> core::option::Option<&T>
+impl<T: core::clone::Clone> core::clone::Clone for runvil_types::RoleAssignment<T>
+pub fn runvil_types::RoleAssignment<T>::clone(&self) -> runvil_types::RoleAssignment<T>
+impl<T: core::cmp::Eq> core::cmp::Eq for runvil_types::RoleAssignment<T>
+impl<T: core::cmp::PartialEq> core::cmp::PartialEq for runvil_types::RoleAssignment<T>
+pub fn runvil_types::RoleAssignment<T>::eq(&self, &runvil_types::RoleAssignment<T>) -> bool
+impl<T: core::cmp::PartialEq> core::marker::StructuralPartialEq for runvil_types::RoleAssignment<T>
+impl<T: core::fmt::Debug> core::fmt::Debug for runvil_types::RoleAssignment<T>
+pub fn runvil_types::RoleAssignment<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum runvil_types::StreamBlockKind
 pub runvil_types::StreamBlockKind::Document
 pub runvil_types::StreamBlockKind::Image
@@ -1052,16 +1071,38 @@ impl serde_core::ser::Serialize for runvil_types::ModelRole
 pub fn runvil_types::ModelRole::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelRole
 pub fn runvil_types::ModelRole::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct runvil_types::ModelRoleMember
+pub runvil_types::ModelRoleMember::id: runvil_types::ModelId
+pub runvil_types::ModelRoleMember::options: runvil_types::ModelBindingOptions
+impl core::clone::Clone for runvil_types::ModelRoleMember
+pub fn runvil_types::ModelRoleMember::clone(&self) -> runvil_types::ModelRoleMember
+impl core::cmp::Eq for runvil_types::ModelRoleMember
+impl core::cmp::PartialEq for runvil_types::ModelRoleMember
+pub fn runvil_types::ModelRoleMember::eq(&self, &runvil_types::ModelRoleMember) -> bool
+impl core::fmt::Debug for runvil_types::ModelRoleMember
+pub fn runvil_types::ModelRoleMember::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for runvil_types::ModelRoleMember
+impl serde_core::ser::Serialize for runvil_types::ModelRoleMember
+pub fn runvil_types::ModelRoleMember::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelRoleMember
+pub fn runvil_types::ModelRoleMember::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct runvil_types::ModelSelection
-pub runvil_types::ModelSelection::role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>
-pub runvil_types::ModelSelection::role_options: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelBindingOptions>
+pub runvil_types::ModelSelection::roles: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::RoleAssignment<runvil_types::ModelRoleMember>>
 pub runvil_types::ModelSelection::selected_model: core::option::Option<runvil_types::ModelId>
 impl core::clone::Clone for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::clone(&self) -> runvil_types::ModelSelection
+impl core::cmp::Eq for runvil_types::ModelSelection
+impl core::cmp::PartialEq for runvil_types::ModelSelection
+pub fn runvil_types::ModelSelection::eq(&self, &runvil_types::ModelSelection) -> bool
 impl core::default::Default for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::default() -> runvil_types::ModelSelection
 impl core::fmt::Debug for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for runvil_types::ModelSelection
+impl serde_core::ser::Serialize for runvil_types::ModelSelection
+pub fn runvil_types::ModelSelection::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for runvil_types::ModelSelection
+pub fn runvil_types::ModelSelection::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub struct runvil_types::PackId(_)
 impl runvil_types::PackId
 pub fn runvil_types::PackId::as_str(&self) -> &str

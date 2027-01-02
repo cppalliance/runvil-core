@@ -350,18 +350,24 @@ pub(super) fn resolve_role_bindings(
     if let Some(daemon) = layers.daemon_selection {
         let has_default = resolved.selected_model.is_some()
             || resolved.role_models.contains_key(ModelRole::DEFAULT);
-        for (role, id) in &daemon.role_models {
-            if role.is_default() && has_default {
+        for (role, assignment) in &daemon.roles {
+            if (role.is_default() && has_default) || resolved.role_models.contains_key(role) {
                 continue;
             }
-            resolved
-                .role_models
-                .entry(role.clone())
-                .or_insert_with(|| RoleBinding {
-                    slug: format!("{}/{}", id.server(), id.name()),
-                    options: daemon.role_options.get(role).cloned().unwrap_or_default(),
+            let member = assignment.as_scalar().ok_or_else(|| {
+                Error::setup(
+                    "invalid_value",
+                    format!("daemon role `{role}`: ordered model lists cannot be executed yet"),
+                )
+            })?;
+            resolved.role_models.insert(
+                role.clone(),
+                RoleBinding {
+                    slug: format!("{}/{}", member.id.server(), member.id.name()),
+                    options: member.options.clone(),
                     origin: BindingOrigin::Daemon,
-                });
+                },
+            );
         }
         let has_default = resolved.selected_model.is_some()
             || resolved.role_models.contains_key(ModelRole::DEFAULT);
@@ -381,7 +387,7 @@ pub(super) fn resolve_role_bindings(
 mod tests {
     use runvil_harness::Prompt;
     use runvil_harness::harness::FindTextPrompt;
-    use runvil_types::ModelId;
+    use runvil_types::{ModelId, ModelRoleMember, RoleAssignment};
 
     use super::*;
 
@@ -397,13 +403,15 @@ mod tests {
     fn precedence_matrix_orders_request_workspace_host_default_stored_and_daemon() {
         let daemon = ModelSelection {
             selected_model: Some(id("daemon", "selected")),
-            role_models: BTreeMap::from([
-                (ModelRole::default_role(), id("daemon", "default")),
-                (role("judge"), id("daemon", "judge")),
-                (role("editor"), id("daemon", "editor")),
-                (role("writer"), id("daemon", "writer")),
-            ]),
-            ..ModelSelection::default()
+            roles: ["default", "judge", "editor", "writer"]
+                .map(|name| {
+                    let member = ModelRoleMember {
+                        id: id("daemon", name),
+                        options: ModelBindingOptions::new(),
+                    };
+                    (role(name), RoleAssignment::Scalar(member))
+                })
+                .into(),
         };
         let workspace = BTreeMap::from([
             (String::from("default"), RoleBindingSpec::from("ws/default")),
@@ -489,8 +497,13 @@ mod tests {
     fn host_default_stored_daemon_and_empty_layers_fall_back_in_order() {
         let daemon = ModelSelection {
             selected_model: Some(id("daemon", "selected")),
-            role_models: BTreeMap::from([(ModelRole::default_role(), id("daemon", "default"))]),
-            ..ModelSelection::default()
+            roles: BTreeMap::from([(
+                ModelRole::default_role(),
+                RoleAssignment::Scalar(ModelRoleMember {
+                    id: id("daemon", "default"),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
+            )]),
         };
 
         // Without request or workspace `default`, `host_default_model` beats stored and daemon.
@@ -531,8 +544,7 @@ mod tests {
         // With only daemon `selected_model`, daemon fills `selected_model`.
         let daemon_selected_only = ModelSelection {
             selected_model: Some(id("daemon", "only")),
-            role_models: BTreeMap::new(),
-            ..ModelSelection::default()
+            roles: BTreeMap::new(),
         };
         let from_daemon = resolve_role_bindings(&RoleLayers {
             daemon_selection: Some(&daemon_selected_only),

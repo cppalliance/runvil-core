@@ -79,7 +79,9 @@ pub use crate::model::catalog::{
     ContextWindowLayout, InputModalities, ModelCatalog, ModelControlSupport, ModelControls,
     ModelDeprecation, ModelDescriptor, ModelId, ModelWorkload, OutputModalities,
 };
-pub use crate::model::selection::{ModelRole, ModelSelection, ModelTarget};
+pub use crate::model::selection::{
+    ModelRole, ModelRoleMember, ModelSelection, ModelTarget, RoleAssignment,
+};
 pub use crate::secret::SecretString;
 pub use crate::thinking::{
     ThinkingActivation, ThinkingEffort, ThinkingRequest, ThinkingSupport, is_active_effort_name,

@@ -609,11 +609,29 @@ mod tests {
             .broker;
         let first = ModelId::new("local-test", "one").unwrap();
         let second = ModelId::new("local-test", "two").unwrap();
-        assert_eq!(resolved.model_selection().role_models["writer"], first);
-        assert_eq!(resolved.model_selection().role_models["default"], second);
+        assert_eq!(
+            resolved.model_selection().roles["writer"]
+                .as_scalar()
+                .unwrap()
+                .id,
+            first
+        );
+        assert_eq!(
+            resolved.model_selection().roles["default"]
+                .as_scalar()
+                .unwrap()
+                .id,
+            second
+        );
         save("second-test-key");
         store.set_default_model(Some("local-test/three")).unwrap();
-        assert_eq!(resolved.model_selection().role_models["default"], second);
+        assert_eq!(
+            resolved.model_selection().roles["default"]
+                .as_scalar()
+                .unwrap()
+                .id,
+            second
+        );
         assert_eq!(resolved.catalog().models().len(), 2);
         let snapshot = &options;
         let key = |options: &ModelOptions| {
@@ -721,7 +739,10 @@ mod tests {
         let routing = Routing::resolved(result, true, &options, Some(2.0), &mut redactor).unwrap();
         let resolved = routing.broker.unwrap();
         assert_eq!(
-            resolved.model_selection().role_models["default"],
+            resolved.model_selection().roles["default"]
+                .as_scalar()
+                .unwrap()
+                .id,
             ModelId::new("local-test", "default").unwrap()
         );
         let search = serde_json::to_value(routing.web_search.unwrap()).unwrap();

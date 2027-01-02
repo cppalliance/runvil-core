@@ -2491,11 +2491,13 @@ mod tests {
         };
         let daemon_selection = runvil_types::ModelSelection {
             selected_model: None,
-            role_models: BTreeMap::from([(
+            roles: BTreeMap::from([(
                 runvil_types::ModelRole::new("fast").unwrap(),
-                runvil_types::ModelId::new("runpod", "b/model").unwrap(),
+                runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+                    id: runvil_types::ModelId::new("runpod", "b/model").unwrap(),
+                    options: runvil_types::ModelBindingOptions::new(),
+                }),
             )]),
-            ..runvil_types::ModelSelection::default()
         };
         assert!(
             broker::resolve_gateway_broker(
