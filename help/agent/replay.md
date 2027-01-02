@@ -45,6 +45,8 @@ Repeat `workdir` for live disk access. Offline still permits writes. See `cli` f
 
 Playback uses the saved catalog and recorded answers. Today's tool calling tests cannot change them. Replaying a finished run to the end needs no replacement model.
 
+If replay stops at record 0 with a model requirement error, check the role in the named file. For example, removing `requires: [no-tools]` makes tools mandatory even if the saved model only answered text. If the role only needs text, restore that setting and pass the corrected `prompt` or `source` when replaying the **original parent** with the same cutoff. Choosing `until_record: 0` instead repeats the work, including writes.
+
 Once the saved work matches, Runvil checks each unanswered request against the live model before preparing tools or sending the request. If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match.
 
 The way you obtained a handle determines which model Runvil checks:

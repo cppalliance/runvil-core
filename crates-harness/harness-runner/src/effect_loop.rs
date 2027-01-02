@@ -578,6 +578,10 @@ impl Driver<'_> {
             }
             self.handoff(StopCheck::BeforeStep)?;
             let step_start = self.log.position();
+            // A recorded failure can decide the run before its first step.
+            let starting_replay = step_start == 0
+                && self.replay.as_ref().is_some_and(|r| r.end > 0)
+                && !self.run.is_ended();
             let step = self.run.step();
             if self.run.canceled_in_step() {
                 self.log.interrupted(step_start)?;
@@ -600,6 +604,17 @@ impl Driver<'_> {
                         self.log.position() < r.end || !r.turns.is_empty() || r.inbox.is_some()
                     }) && !self.control.cancel.is_canceled()
                     {
+                        if starting_replay
+                            && self.log.position() == 0
+                            && let Err(error) = &result
+                            && error.code == ErrorCode::RequirementsUnmet
+                            && error
+                                .facts
+                                .get(&ErrorFact::Reason)
+                                .is_some_and(|reason| reason == "model_requirements")
+                        {
+                            return Err(self.invalid_history(&error.located_message()));
+                        }
                         return Err(self.invalid_history("run ended before cutoff"));
                     }
                     // answered, so nothing is in flight.

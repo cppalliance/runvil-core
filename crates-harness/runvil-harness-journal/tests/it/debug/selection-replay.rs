@@ -285,6 +285,68 @@ impl InferenceBroker for SingleCatalog {
 }
 
 #[tokio::test]
+async fn replay_reports_the_stricter_role_and_accepts_a_corrected_header_offline() {
+    let source = "---\nname: roles\ndescription: Read text\nrunvil: 0\n\
+        models:\n  analyst: { requires: [no-tools] }\n---\n\n\
+        ## Read\n\n```lua\nreturn models.infer(models.get('analyst'), args.text)\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let mut model = ModelDescriptor::new(id(PRO), "plain", None, None);
+    model.controls.tools = ModelControlSupport::Unsupported;
+    let analyst = ModelRole::new("analyst").unwrap();
+    let setup = journal
+        .start(Launch {
+            args: json!({"text": "private-marker"}).to_string(),
+            ..launch()
+        })
+        .setup(Arc::new(SingleCatalog(model)), Arc::new(FixedTimer))
+        .role_model(analyst.clone(), id(PRO));
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "ok");
+    let saved = journal.stored_records(parent.run_id).unwrap();
+    let fork = |point| journal.fork(parent.run_id, point, None).unwrap();
+
+    let stricter = source.replace("{ requires: [no-tools] }", "{}");
+    let live = SharedBroker::new(FLASH, FLASH);
+    let child = fork(ForkPoint::PauseOrEnd);
+    let setup = child.setup(live.clone(), Arc::new(FixedTimer));
+    let error = program("roles.md", &stricter, setup)
+        .run()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    let info = journal.run_info(child.run_id().unwrap()).unwrap();
+    assert_eq!(info.status, runvil_harness_journal::RunStatus::Failed);
+    assert_eq!(info.record_count, 0);
+    for message in [&error.message, &info.result.unwrap()] {
+        for detail in [
+            "record 0",
+            "roles.md:6",
+            "role 'analyst'",
+            "tools unavailable",
+        ] {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert!(!message.contains("private-marker"));
+    }
+    assert!(live.calls.lock().unwrap().is_empty());
+
+    let corrected = source.replace("Read text", "Read without tools");
+    let setup = fork(ForkPoint::PauseOrEnd).setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
+    let replay = program("roles.md", &corrected, setup).run().await.unwrap();
+    assert_eq!(replay.result.unwrap(), "ok");
+    assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+    let usage = journal.usage_report(replay.run_id, None, None).unwrap();
+    assert_eq!((usage.replayed_calls, usage.live_calls), (1, 0));
+
+    let setup = fork(ForkPoint::Record(0))
+        .setup(live.clone(), Arc::new(FixedTimer))
+        .role_model(analyst, id(FLASH));
+    let restart = program("roles.md", &stricter, setup).run().await.unwrap();
+    assert_eq!(restart.result.unwrap(), FLASH);
+    assert_eq!(*live.calls.lock().unwrap(), [id(FLASH)]);
+}
+
+#[tokio::test]
 async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after_cutoff() {
     let source = "---\nname: snap\ndescription: Snapshot vs refresh\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
