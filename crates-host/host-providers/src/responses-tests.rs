@@ -188,10 +188,26 @@ fn invalid_terminals_never_authorize_work() {
         *data.pointer_mut(path).unwrap() = bad;
         assert!(ep.decode_reply("m", &data).is_err(), "{path}");
     }
+    for (wire_reason, expected) in [
+        ("max_output_tokens", "length"),
+        ("content_filter", "content_filter"),
+    ] {
+        let mut data = body();
+        data["status"] = json!("incomplete");
+        data["incomplete_details"] = json!({"reason": wire_reason});
+        data["output"][2]["arguments"] = json!("{");
+        let err = ep.decode_reply("m", &data).unwrap_err();
+        assert_eq!(err.code, ErrorCode::MalformedResponse, "{wire_reason}");
+        assert_eq!(err.facts[&ErrorFact::FinishReason], expected);
+    }
+    let mut malformed_call = body();
+    malformed_call["output"][2]["arguments"] = json!("{");
+    let err = ep.decode_reply("m", &malformed_call).unwrap_err();
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
+    assert_eq!(err.facts.get(&ErrorFact::FinishReason), None);
     let mut data = body();
     data["status"] = json!("incomplete");
     data["incomplete_details"] = json!({"reason":"max_output_tokens"});
-    assert!(ep.decode_reply("m", &data).is_err());
     data["output"] = json!([body()["output"][3]]);
     assert_eq!(
         ep.decode_reply("m", &data).unwrap().stop_reason(),

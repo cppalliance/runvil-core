@@ -290,3 +290,127 @@ async fn a_prompts_timed_wait_ends_on_the_callable_timer_of_its_run() {
         .expect("the timer effect is answered");
     assert_eq!(answer.payload, json!("Timer"));
 }
+
+#[tokio::test]
+async fn truncated_tool_call_batch_exposes_finish_reason_without_invoking_tools() {
+    let model = ModelId::new("office", MODEL).unwrap();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let mode = body["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let stream = if mode == "malformed_body" {
+                "data: {\"choices\":{}}\n\ndata: [DONE]\n\n".to_owned()
+            } else {
+                let finish = match mode.as_str() {
+                    "length" => Value::String("length".to_owned()),
+                    "content_filter" => Value::String("content_filter".to_owned()),
+                    "no_finish" => Value::Null,
+                    other => panic!("unexpected test mode: {other}"),
+                };
+                let calls = json!({
+                    "model": MODEL,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "first",
+                                        "arguments": "{\"value\":\"ok\"}"
+                                    }
+                                },
+                                {
+                                    "index": 1,
+                                    "id": "call_2",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "second",
+                                        "arguments": "{\"value\":\"cut"
+                                    }
+                                }
+                            ]
+                        },
+                        "finish_reason": null
+                    }]
+                });
+                let stop = json!({
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": finish
+                    }]
+                });
+                format!("data: {calls}\n\ndata: {stop}\n\ndata: [DONE]\n\n")
+            };
+            ([(header::CONTENT_TYPE, "text/event-stream")], stream)
+        }),
+    );
+    let endpoint = Endpoint::new(
+        "office",
+        provider_by_name("openrouter").unwrap(),
+        BaseUrl::new(&serve(app).await).unwrap(),
+        None,
+    )
+    .unwrap();
+    let client: Arc<dyn InferenceBroker> = Arc::new(
+        Model::from_endpoint(endpoint, MODEL)
+            .unwrap()
+            .with_context_window(NonZeroU32::new(8192).unwrap()),
+    );
+
+    for (mode, expected_reason) in [
+        ("length", "length"),
+        ("content_filter", "content_filter"),
+        ("no_finish", "nil"),
+        ("malformed_body", "nil"),
+    ] {
+        let source = format!(
+            "---\nname: truncated\ndescription: Check truncated tool batches.\nrunvil: 0\n---\n\n\
+             ## Ask\n\n```lua\n\
+             local first_calls = 0\n\
+             local first = tools.adhoc({{\n\
+               name = 'first', description = 'First tool', parameters = {{ value = 'string' }}\n\
+             }}, function(args)\n\
+               first_calls = first_calls + 1\n\
+               return args.value\n\
+             end)\n\
+             local second = tools.adhoc({{\n\
+               name = 'second', description = 'Second tool', parameters = {{ value = 'string' }}\n\
+             }}, function(args)\n\
+               return args.value\n\
+             end)\n\
+             tools.offer(first)\n\
+             tools.offer(second)\n\
+             context:user('{mode}')\n\
+             local ok, err = pcall(models.loop)\n\
+             assert(not ok, 'truncated or malformed batch must fail')\n\
+             return err.kind .. '|' .. err.code .. '|' .. tostring(err.finish_reason) .. '|' .. tostring(first_calls)\n\
+             ```\n"
+        );
+        let host = Host::builder(FindTextPrompt::new("truncated", source)).build();
+        let prompt = host.parse("truncated").unwrap();
+        let setup = RunSetup::new(
+            Arc::new(MemoryRecorder::new()),
+            Arc::clone(&client),
+            Arc::new(tokio::time::sleep),
+        )
+        .selected_model(model.clone());
+        let report = Harness::new(host, prompt, setup)
+            .run()
+            .await
+            .expect("the run completes after catching the model failure");
+        assert_eq!(
+            report.result,
+            Ok(format!(
+                "model_failure|malformed_response|{expected_reason}|0"
+            )),
+            "mode {mode}"
+        );
+    }
+}

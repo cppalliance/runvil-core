@@ -120,7 +120,9 @@ pub enum ErrorKind {
     /// empty reply, missing model, or context exhaustion (`"model_failure"`):
     /// context overflow, rate limit, quota exhaustion, overload, refusal,
     /// timeout, transport, server error, rejection, malformed response,
-    /// unavailability, or invalid parts. Carries no extra fields.
+    /// unavailability, or invalid parts. For [`ErrorCode::MalformedResponse`],
+    /// includes `finish_reason` when the error carries a string
+    /// `ErrorFact::FinishReason`; the other codes carry no extra fields.
     ModelFailure,
     /// A model round found no selected model and no prompt-wide default
     /// (`"model_required"`). Carries no extra fields.
@@ -333,7 +335,9 @@ fn string_fact(code: ErrorCode) -> Option<(&'static str, ErrorFact)> {
         ErrorCode::ContextExhausted | ErrorCode::RequirementsUnmet => {
             Some(("reason", ErrorFact::Reason))
         }
-        ErrorCode::EmptyReply => Some(("finish_reason", ErrorFact::FinishReason)),
+        ErrorCode::EmptyReply | ErrorCode::MalformedResponse => {
+            Some(("finish_reason", ErrorFact::FinishReason))
+        }
         ErrorCode::OutOfScopeTool | ErrorCode::UnboundTool | ErrorCode::ModelOnlyTool => {
             Some(("name", ErrorFact::Name))
         }
@@ -396,8 +400,9 @@ pub fn error_kind(error: &Error) -> ErrorKind {
 ///   `ErrorFact::Tasks` joined by `", "` when at least one non-empty string
 ///   entry is present (when the joined string is non-empty).
 /// - [`ErrorCode::ContextExhausted`] and [`ErrorCode::RequirementsUnmet`]
-///   emit `reason` (such as `model_absent` for a removed pin); [`ErrorCode::EmptyReply`]
-///   emits `finish_reason`; [`ErrorCode::OutOfScopeTool`],
+///   emit `reason` (such as `model_absent` for a removed pin);
+///   [`ErrorCode::EmptyReply`] and [`ErrorCode::MalformedResponse`] emit
+///   `finish_reason`; [`ErrorCode::OutOfScopeTool`],
 ///   [`ErrorCode::UnboundTool`], and [`ErrorCode::ModelOnlyTool`] emit `name`;
 ///   [`ErrorCode::TaskNotOwned`], [`ErrorCode::TaskConsumed`], and
 ///   [`ErrorCode::TaskCanceled`] emit `task`.

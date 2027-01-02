@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use runvil_context::{InferenceResponse, SharedItem};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceStopReason, LlamaCppMetrics, MessageBlock,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceStopReason, LlamaCppMetrics, MessageBlock,
     MessageRole, ProviderReplayData, TokenUsage, ToolCall, VllmMetrics, phrase,
 };
 use serde::Deserialize;
@@ -184,10 +184,14 @@ pub(super) fn normalize(
             InferenceStopReason::Length | InferenceStopReason::ContentFilter
         )
     {
-        return Err(Error::malformed(format!(
+        let mut error = Error::malformed(format!(
             "tool-call batch truncated by finish_reason {:?}: partial arguments must not execute",
             stop.as_str()
-        )));
+        ));
+        error
+            .facts
+            .insert(ErrorFact::FinishReason, Value::from(stop.as_str()));
+        return Err(error);
     }
     if tool_calls.is_empty()
         && (stop == InferenceStopReason::ToolCalls
@@ -732,7 +736,43 @@ mod tests {
                 ErrorCode::MalformedResponse,
                 "{label}: {error:?}"
             );
+            assert_eq!(finish_reason(&error), None, "{label}");
         }
+    }
+
+    #[test]
+    fn truncated_tool_call_batch_preserves_finish_reason() {
+        let partial_batch = |reason: Option<&str>| {
+            json!({
+                "choices": [{
+                    "finish_reason": reason,
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": { "name": "first", "arguments": "{\"value\":\"ok\"}" }
+                            },
+                            {
+                                "id": "call_2",
+                                "type": "function",
+                                "function": { "name": "second", "arguments": "{\"value\":\"cut" }
+                            }
+                        ]
+                    }
+                }]
+            })
+        };
+        for reason in ["length", "content_filter"] {
+            let error = normalize(&partial_batch(Some(reason))).expect_err(reason);
+            assert_eq!(error.code, ErrorCode::MalformedResponse, "{reason}");
+            assert_eq!(finish_reason(&error), Some(reason), "{reason}");
+        }
+        let control = normalize(&partial_batch(None)).expect_err("no finish_reason");
+        assert_eq!(control.code, ErrorCode::MalformedResponse);
+        assert_eq!(finish_reason(&control), None);
     }
 
     #[test]

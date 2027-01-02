@@ -74,6 +74,24 @@ fn error_codes_render_their_documented_kinds_and_fact_fields() {
             Vec::new(),
         ),
         (
+            ErrorCode::MalformedResponse,
+            vec![(ErrorFact::FinishReason, Value::from("length"))],
+            ErrorKind::ModelFailure,
+            vec![string("finish_reason", "length")],
+        ),
+        (
+            ErrorCode::MalformedResponse,
+            vec![(ErrorFact::FinishReason, Value::from("content_filter"))],
+            ErrorKind::ModelFailure,
+            vec![string("finish_reason", "content_filter")],
+        ),
+        (
+            ErrorCode::MalformedResponse,
+            Vec::new(),
+            ErrorKind::ModelFailure,
+            Vec::new(),
+        ),
+        (
             ErrorCode::Transport,
             vec![(ErrorFact::Count, Value::from(3))],
             ErrorKind::ModelFailure,

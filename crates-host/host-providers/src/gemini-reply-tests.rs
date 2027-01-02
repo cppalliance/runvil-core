@@ -1,7 +1,9 @@
 use crate::test_support::body;
 use crate::{Dialect::Gemini, decode_reply};
 use runvil_context::SharedItem;
-use runvil_types::{InferenceStopReason, TokenUsage, ToolExecutor, ToolReply};
+use runvil_types::{
+    ErrorCode, ErrorFact, InferenceStopReason, TokenUsage, ToolExecutor, ToolReply,
+};
 use serde_json::json;
 
 #[test]
@@ -100,6 +102,17 @@ fn interrupted_calls_fail_even_when_the_arguments_parse() {
         assert_eq!(response.usage(), Some(&TokenUsage::new(5, 0, 5)));
         data["candidates"][0]["content"]["parts"] =
             json!([{"functionCall":{"name":"find","args":{}}}]);
-        assert!(decode_reply(Gemini, "m", &data).is_err(), "{reason}");
+        let err = decode_reply(Gemini, "m", &data).unwrap_err();
+        assert_eq!(err.code, ErrorCode::MalformedResponse, "{reason}");
+        let expected_fact = match expected {
+            InferenceStopReason::Length => Some(json!("length")),
+            InferenceStopReason::ContentFilter => Some(json!("content_filter")),
+            _ => None,
+        };
+        assert_eq!(
+            err.facts.get(&ErrorFact::FinishReason),
+            expected_fact.as_ref(),
+            "{reason}"
+        );
     }
 }

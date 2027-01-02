@@ -174,22 +174,35 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
 
 #[test]
 fn finish_fails_a_tool_call_batch_truncated_by_length_or_content_filter() {
-    for reason in ["length", "content_filter"] {
-        let accumulator = accumulate(&[
-            serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{
-                "index": 0, "id": "c1", "type": "function",
-                "function": { "name": "t", "arguments": "{\"whole\":true}" }
-            }] } }] }),
+    let partial_batch = |reason: Option<&str>| {
+        accumulate(&[
+            serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
+                {
+                    "index": 0, "id": "c1", "type": "function",
+                    "function": { "name": "first", "arguments": "{\"whole\":true}" }
+                },
+                {
+                    "index": 1, "id": "c2", "type": "function",
+                    "function": { "name": "second", "arguments": "{\"partial\":" }
+                }
+            ] } }] }),
             serde_json::json!({
                 "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }]
             }),
-        ]);
-        let error = accumulator
+        ])
+    };
+    for reason in ["length", "content_filter"] {
+        let error = partial_batch(Some(reason))
             .finish("m".into(), None)
             .expect_err("a truncated tool-call batch must fail");
         assert_eq!(
             error.code,
             ErrorCode::MalformedResponse,
+            "finish_reason {reason:?}"
+        );
+        assert_eq!(
+            error.facts.get(&ErrorFact::FinishReason),
+            Some(&Value::from(reason)),
             "finish_reason {reason:?}"
         );
         assert!(
@@ -198,6 +211,11 @@ fn finish_fails_a_tool_call_batch_truncated_by_length_or_content_filter() {
         );
         assert_eq!(error.message, error.prose);
     }
+    let control = partial_batch(None)
+        .finish("m".into(), None)
+        .expect_err("a malformed batch without finish_reason must fail");
+    assert_eq!(control.code, ErrorCode::MalformedResponse);
+    assert_eq!(control.facts.get(&ErrorFact::FinishReason), None);
 }
 
 #[test]

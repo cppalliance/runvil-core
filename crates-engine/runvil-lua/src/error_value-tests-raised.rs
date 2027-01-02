@@ -35,6 +35,10 @@ fn located_by_their_fields() -> Vec<Error> {
             &[(ErrorFact::FinishReason, "length".into())],
         ),
         failure(
+            ErrorCode::MalformedResponse,
+            &[(ErrorFact::FinishReason, "length".into())],
+        ),
+        failure(
             ErrorCode::OutOfScopeTool,
             &[(ErrorFact::Name, "echo".into())],
         ),

@@ -114,4 +114,21 @@ fn an_engine_failure_answered_through_the_envelope_is_the_table_its_code_names()
             at_call("the model replied with no text and no tool calls")
         )
     );
+    for reason in [Some("length"), Some("content_filter"), None] {
+        let mut malformed = runvil_types::Error::malformed("truncated batch");
+        if let Some(reason) = reason {
+            malformed
+                .facts
+                .insert(ErrorFact::FinishReason, serde_json::Value::from(reason));
+        }
+        let expected_prose = malformed.prose.clone();
+        assert_eq!(
+            caught_engine_failure(malformed, &["code", "finish_reason"]),
+            format!(
+                "model_failure|malformed_response|{}|{}",
+                reason.unwrap_or("nil"),
+                at_call(&expected_prose)
+            )
+        );
+    }
 }

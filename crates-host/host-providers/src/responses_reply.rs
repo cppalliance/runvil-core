@@ -3,7 +3,7 @@ use crate::responses::{Item, Metadata, Origin};
 use crate::translate::{capture_model, count, string};
 use runvil_context::{InferenceResponse, SharedItem};
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceStopReason, MessageBlock,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceStopReason, MessageBlock,
     MessageRole, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, TextCitation,
     TokenUsage, ToolCall, classify_http_failure,
 };
@@ -53,7 +53,12 @@ fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<MessageBlock, Erro
     }))
 }
 
-fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<SharedItem, Error> {
+fn message(
+    data: &Value,
+    origin: Option<Origin>,
+    stop: &InferenceStopReason,
+) -> Result<SharedItem, Error> {
+    let complete = *stop == InferenceStopReason::Stop;
     let id = string(data, "id")?;
     if id.trim().is_empty() {
         return Err(malformed());
@@ -109,7 +114,16 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Share
         }
         "function_call" => {
             if !complete || data.get("status").is_some_and(|s| s != "completed") {
-                return Err(Error::malformed("incomplete Responses call batch"));
+                let mut error = Error::malformed("incomplete Responses call batch");
+                if matches!(
+                    stop,
+                    InferenceStopReason::Length | InferenceStopReason::ContentFilter
+                ) {
+                    error
+                        .facts
+                        .insert(ErrorFact::FinishReason, Value::from(stop.as_str()));
+                }
+                return Err(error);
             }
             let arguments = string(data, "arguments")?;
             let call = ToolCall::from_parts(
@@ -186,11 +200,7 @@ pub(crate) fn decode(
         if !seen.insert(string(item, "id")?) {
             return Err(Error::malformed("duplicate Responses item ID"));
         }
-        output.push(message(
-            item,
-            origin.cloned(),
-            stop == InferenceStopReason::Stop,
-        )?);
+        output.push(message(item, origin.cloned(), &stop)?);
     }
     if output.iter().any(|m| m.tool_calls().next().is_some()) {
         stop = InferenceStopReason::ToolCalls;

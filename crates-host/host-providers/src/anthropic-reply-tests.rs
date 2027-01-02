@@ -1,6 +1,8 @@
 use crate::test_support::body;
 use crate::{Dialect::Anthropic, decode_reply};
-use runvil_types::{BlockContent, InferenceStopReason, TokenUsage, ToolExecutor};
+use runvil_types::{
+    BlockContent, ErrorCode, ErrorFact, InferenceStopReason, TokenUsage, ToolExecutor,
+};
 use serde_json::json;
 
 #[test]
@@ -54,16 +56,25 @@ fn buffered_stops_are_explicit_and_malformed_batches_never_escape() {
         assert_eq!(result.usage(), Some(&TokenUsage::new(0, 3, 3)));
     }
     let call = json!({"type":"tool_use","id":"id","name":"f","input":{}});
+    for (stop_reason, expected) in [("max_tokens", "length"), ("refusal", "content_filter")] {
+        let err = decode_reply(
+            Anthropic,
+            "m",
+            &json!({"content":[call],"stop_reason":stop_reason}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::MalformedResponse, "{stop_reason}");
+        assert_eq!(err.facts[&ErrorFact::FinishReason], expected);
+    }
     for invalid in [
         json!({"content":text}),
         json!({"content":text,"stop_reason":"tool_use"}),
         json!({"content":[call,call],"stop_reason":"tool_use"}),
-        json!({"content":[call],"stop_reason":"max_tokens"}),
-        json!({"content":[call],"stop_reason":"refusal"}),
         json!({"content":[{"type":"tool_use","id":"id","name":"f","input":[]}],"stop_reason":"tool_use"}),
         json!({"content":[{"type":"thinking","thinking":""}],"stop_reason":"end_turn"}),
         json!({"content":[{"type":"future"}],"stop_reason":"end_turn"}),
     ] {
-        assert!(decode_reply(Anthropic, "m", &invalid).is_err(), "{invalid}");
+        let err = decode_reply(Anthropic, "m", &invalid).unwrap_err();
+        assert_eq!(err.facts.get(&ErrorFact::FinishReason), None, "{invalid}");
     }
 }

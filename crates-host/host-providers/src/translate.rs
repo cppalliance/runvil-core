@@ -9,10 +9,10 @@ use runvil_context::{
     InferenceRequest, InferenceResponse, SharedItem, validate_history, validate_tool_offers,
 };
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceStopReason,
-    MessageBlock, MessageRole, ModelDescriptor, ModelId, StreamBlockKind, StreamBlockPosition,
-    StreamDelta, StreamEvent, ThinkingRequest, TokenUsage, ToolOffer, classify_http_failure,
-    escape_controls, is_active_effort_name,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceOptions,
+    InferenceStopReason, MessageBlock, MessageRole, ModelDescriptor, ModelId, StreamBlockKind,
+    StreamBlockPosition, StreamDelta, StreamEvent, ThinkingRequest, TokenUsage, ToolOffer,
+    classify_http_failure, escape_controls, is_active_effort_name,
 };
 use serde_json::Value;
 
@@ -533,6 +533,25 @@ impl NativeStream {
                 // Only the conversation owner knows whether a tool ran.
                 Error::empty_reply_for(false, Some(stop.as_str()))
             });
+        }
+        if self
+            .turn
+            .blocks
+            .iter()
+            .any(|block| matches!(block.kind, BlockContent::ToolCall(_)))
+            && matches!(
+                stop,
+                InferenceStopReason::Length | InferenceStopReason::ContentFilter
+            )
+        {
+            let mut error = Error::malformed(format!(
+                "tool-call batch truncated by finish_reason {:?}: partial arguments must not execute",
+                stop.as_str()
+            ));
+            error
+                .facts
+                .insert(ErrorFact::FinishReason, Value::from(stop.as_str()));
+            return Err(error);
         }
         let output = vec![SharedItem::new(MessageRole::Assistant, self.turn.blocks)];
         let mut response = InferenceResponse::new(self.model, output, stop)
