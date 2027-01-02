@@ -1,0 +1,1715 @@
+{
+  "adler32furious": [
+    "std"
+  ],
+  "ahash": [
+    "default",
+    "getrandom",
+    "runtime-rng",
+    "std"
+  ],
+  "aho-corasick": [
+    "default",
+    "perf-literal",
+    "std"
+  ],
+  "allocator-api2": [
+    "alloc"
+  ],
+  "anes": [
+    "default"
+  ],
+  "anstyle": [
+    "default",
+    "std"
+  ],
+  "anyhow": [
+    "default",
+    "std"
+  ],
+  "apple-native-keyring-store": [
+    "keychain",
+    "security-framework"
+  ],
+  "async-compression": [
+    "brotli",
+    "gzip",
+    "tokio"
+  ],
+  "aws-lc-rs": [
+    "aws-lc-sys",
+    "prebuilt-nasm"
+  ],
+  "aws-lc-sys": [
+    "prebuilt-nasm"
+  ],
+  "axum": [
+    "default",
+    "form",
+    "http1",
+    "json",
+    "matched-path",
+    "original-uri",
+    "query",
+    "tokio",
+    "tower-log",
+    "tracing"
+  ],
+  "axum-core": [
+    "tracing"
+  ],
+  "base64": [
+    "alloc",
+    "default",
+    "simd-unsafe",
+    "std"
+  ],
+  "base64ct": [
+    "alloc"
+  ],
+  "bashkit": [
+    "jq"
+  ],
+  "bigdecimal": [
+    "default",
+    "std"
+  ],
+  "bit-set": [
+    "std"
+  ],
+  "bit-vec": [
+    "std"
+  ],
+  "bitflags": [
+    "default",
+    "std"
+  ],
+  "bitvec": [
+    "alloc",
+    "atomic",
+    "default",
+    "std"
+  ],
+  "blake2": [
+    "alloc",
+    "default"
+  ],
+  "borrow-or-share": [
+    "alloc"
+  ],
+  "brotli": [
+    "alloc-stdlib",
+    "default",
+    "std"
+  ],
+  "brotli-decompressor": [
+    "alloc-stdlib",
+    "std"
+  ],
+  "bstr": [
+    "alloc",
+    "serde",
+    "std",
+    "unicode"
+  ],
+  "bumpalo": [
+    "default"
+  ],
+  "bytemuck": [
+    "avx512_simd"
+  ],
+  "byteorder": [
+    "default",
+    "std"
+  ],
+  "bytes": [
+    "default",
+    "std"
+  ],
+  "bzip2": [
+    "default"
+  ],
+  "cbc": [
+    "alloc",
+    "block-padding",
+    "default"
+  ],
+  "cc": [
+    "parallel"
+  ],
+  "chacha20": [
+    "rng"
+  ],
+  "chrono": [
+    "alloc",
+    "clock",
+    "iana-time-zone",
+    "now",
+    "std",
+    "winapi",
+    "windows-link"
+  ],
+  "ciborium": [
+    "default",
+    "std"
+  ],
+  "ciborium-io": [
+    "alloc",
+    "std"
+  ],
+  "cidr": [
+    "default",
+    "std"
+  ],
+  "cipher": [
+    "alloc",
+    "block-padding"
+  ],
+  "clap": [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "string",
+    "usage"
+  ],
+  "clap_builder": [
+    "error-context",
+    "help",
+    "std",
+    "string",
+    "usage"
+  ],
+  "clap_derive": [
+    "default"
+  ],
+  "compression-codecs": [
+    "brotli",
+    "flate2",
+    "gzip",
+    "memchr"
+  ],
+  "constant_time_eq": [
+    "default",
+    "std"
+  ],
+  "core-foundation": [
+    "default",
+    "link"
+  ],
+  "core-foundation-sys": [
+    "default",
+    "link"
+  ],
+  "core_detect": [
+    "default"
+  ],
+  "crc32fast": [
+    "default",
+    "std"
+  ],
+  "criterion": [
+    "cargo_bench_support",
+    "default",
+    "plotters",
+    "rayon"
+  ],
+  "crossbeam-deque": [
+    "default",
+    "std"
+  ],
+  "crossbeam-epoch": [
+    "alloc",
+    "std"
+  ],
+  "crossbeam-utils": [
+    "default",
+    "std"
+  ],
+  "crunchy": [
+    "default",
+    "limit_128"
+  ],
+  "cssparser": [
+    "default",
+    "fast_match_byte",
+    "fast_match_color"
+  ],
+  "der": [
+    "alloc",
+    "pem",
+    "std",
+    "zeroize"
+  ],
+  "deranged": [
+    "default"
+  ],
+  "derive_more": [
+    "add",
+    "add_assign",
+    "default",
+    "std"
+  ],
+  "derive_more-impl": [
+    "add",
+    "add_assign",
+    "default"
+  ],
+  "digest": [
+    "alloc",
+    "block-api",
+    "default",
+    "mac",
+    "oid"
+  ],
+  "downcast-rs": [
+    "default",
+    "std"
+  ],
+  "either": [
+    "default",
+    "std",
+    "use_std"
+  ],
+  "encoding_rs": [
+    "alloc",
+    "default"
+  ],
+  "endi": [
+    "default",
+    "std"
+  ],
+  "erased-serde": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "errno": [
+    "default",
+    "std"
+  ],
+  "fallible-iterator": [
+    "alloc",
+    "default"
+  ],
+  "fancy-regex": [
+    "default",
+    "perf",
+    "std",
+    "unicode",
+    "variable-lookbehinds"
+  ],
+  "fastrand": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "flatbuffers": [
+    "default",
+    "std"
+  ],
+  "flate2": [
+    "any_impl",
+    "any_zlib",
+    "default",
+    "miniz_oxide",
+    "runtime_detection",
+    "rust_backend",
+    "zlib-rs"
+  ],
+  "fluent-uri": [
+    "alloc",
+    "default",
+    "impl-error",
+    "std"
+  ],
+  "form_urlencoded": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "futures": [
+    "alloc",
+    "async-await",
+    "default",
+    "executor",
+    "futures-executor",
+    "std"
+  ],
+  "futures-channel": [
+    "alloc",
+    "default",
+    "futures-sink",
+    "sink",
+    "std"
+  ],
+  "futures-core": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "futures-executor": [
+    "default",
+    "std"
+  ],
+  "futures-io": [
+    "default",
+    "std"
+  ],
+  "futures-sink": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "futures-task": [
+    "alloc",
+    "std"
+  ],
+  "futures-util": [
+    "alloc",
+    "async-await",
+    "async-await-macro",
+    "channel",
+    "default",
+    "futures-channel",
+    "futures-io",
+    "futures-macro",
+    "futures-sink",
+    "io",
+    "memchr",
+    "sink",
+    "slab",
+    "std"
+  ],
+  "getopts": [
+    "default",
+    "unicode"
+  ],
+  "getrandom": [
+    "js",
+    "js-sys",
+    "std",
+    "sys_rng",
+    "wasm-bindgen",
+    "wasm_js"
+  ],
+  "hashbrown": [
+    "allocator-api2",
+    "default",
+    "default-hasher",
+    "equivalent",
+    "inline-more",
+    "raw-entry"
+  ],
+  "hermit-abi": [
+    "default"
+  ],
+  "hex": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "hifijson": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "htmd": [
+    "default",
+    "ego-tree"
+  ],
+  "http": [
+    "default",
+    "std"
+  ],
+  "http-body-util": [
+    "default"
+  ],
+  "httparse": [
+    "default",
+    "std"
+  ],
+  "hyper": [
+    "client",
+    "default",
+    "http1",
+    "server"
+  ],
+  "hyper-rustls": [
+    "aws-lc-rs",
+    "http1",
+    "tls12"
+  ],
+  "hyper-util": [
+    "client",
+    "client-legacy",
+    "client-proxy",
+    "client-proxy-system",
+    "default",
+    "http1",
+    "server",
+    "server-graceful",
+    "service",
+    "tokio"
+  ],
+  "iana-time-zone": [
+    "fallback"
+  ],
+  "icu_locale_core": [
+    "zerovec"
+  ],
+  "icu_normalizer": [
+    "compiled_data"
+  ],
+  "icu_properties": [
+    "compiled_data"
+  ],
+  "icu_provider": [
+    "baked"
+  ],
+  "idna": [
+    "alloc",
+    "compiled_data",
+    "std"
+  ],
+  "idna_adapter": [
+    "compiled_data"
+  ],
+  "indexmap": [
+    "default",
+    "serde",
+    "std"
+  ],
+  "inout": [
+    "block-padding"
+  ],
+  "ipnet": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "itertools": [
+    "default",
+    "use_alloc",
+    "use_std"
+  ],
+  "jaq-core": [
+    "default",
+    "std"
+  ],
+  "jaq-std": [
+    "aho-corasick",
+    "base64",
+    "default",
+    "format",
+    "jiff",
+    "libm",
+    "log",
+    "math",
+    "regex",
+    "regex-bites",
+    "std",
+    "time",
+    "urlencoding"
+  ],
+  "jiff": [
+    "alloc",
+    "default",
+    "perf-inline",
+    "std",
+    "tz-fat",
+    "tz-system",
+    "tzdb-bundle-platform",
+    "tzdb-concatenated",
+    "tzdb-zoneinfo"
+  ],
+  "jiff-core": [
+    "alloc",
+    "default",
+    "std",
+    "tz-fat"
+  ],
+  "jiff-static": [
+    "default",
+    "tz-fat"
+  ],
+  "js-sys": [
+    "default",
+    "std",
+    "unsafe-eval"
+  ],
+  "libbz2-rs-sys": [
+    "rust-allocator"
+  ],
+  "libc": [
+    "default",
+    "extra_traits",
+    "std"
+  ],
+  "libloading": [
+    "default",
+    "std"
+  ],
+  "libm": [
+    "arch",
+    "default"
+  ],
+  "libsqlite3-sys": [
+    "bundled",
+    "bundled_bindings",
+    "cc",
+    "default",
+    "min_sqlite_version_3_45_3",
+    "pkg-config",
+    "vcpkg"
+  ],
+  "linux-raw-sys": [
+    "auxvec",
+    "elf",
+    "errno",
+    "general",
+    "ioctl",
+    "no_std"
+  ],
+  "lock_api": [
+    "arc_lock",
+    "atomic_usize",
+    "default"
+  ],
+  "log": [
+    "alloc",
+    "std"
+  ],
+  "markup5ever": [
+    "serde"
+  ],
+  "matchit": [
+    "default"
+  ],
+  "matrixmultiply": [
+    "cgemm",
+    "std"
+  ],
+  "maybe-dangling": [
+    "default"
+  ],
+  "md-5": [
+    "alloc",
+    "default",
+    "oid"
+  ],
+  "mem_dbg": [
+    "default",
+    "derive",
+    "mem_dbg-derive",
+    "std"
+  ],
+  "memchr": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "memoffset": [
+    "default"
+  ],
+  "minimal-lexical": [
+    "std"
+  ],
+  "miniz_oxide": [
+    "default",
+    "simd",
+    "simd-adler32",
+    "with-alloc"
+  ],
+  "mio": [
+    "net",
+    "os-ext",
+    "os-poll"
+  ],
+  "mlua": [
+    "error-send",
+    "lua55",
+    "send",
+    "serde",
+    "serialize",
+    "vendored"
+  ],
+  "mlua-sys": [
+    "lua-src",
+    "lua55",
+    "luajit-src",
+    "vendored"
+  ],
+  "mxc-sdk": [
+    "default"
+  ],
+  "nanorand": [
+    "chacha",
+    "default",
+    "pcg64",
+    "std",
+    "tls",
+    "wyrand"
+  ],
+  "native-tls": [
+    "default"
+  ],
+  "ndarray": [
+    "std"
+  ],
+  "nix": [
+    "default",
+    "feature",
+    "fs",
+    "memoffset",
+    "mount",
+    "net",
+    "poll",
+    "process",
+    "sched",
+    "signal",
+    "socket",
+    "term",
+    "uio",
+    "user"
+  ],
+  "nom": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "ntapi": [
+    "default",
+    "user"
+  ],
+  "nu-ansi-term": [
+    "default",
+    "std"
+  ],
+  "num": [
+    "default",
+    "num-bigint",
+    "std"
+  ],
+  "num-bigint": [
+    "std"
+  ],
+  "num-complex": [
+    "std"
+  ],
+  "num-integer": [
+    "i128",
+    "std"
+  ],
+  "num-iter": [
+    "i128",
+    "std"
+  ],
+  "num-rational": [
+    "num-bigint",
+    "num-bigint-std",
+    "std"
+  ],
+  "num-traits": [
+    "default",
+    "i128",
+    "std"
+  ],
+  "objc2-core-foundation": [
+    "CFArray",
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFPlugInCOM",
+    "CFRunLoop",
+    "CFString",
+    "CFURL",
+    "CFUUID",
+    "alloc",
+    "bitflags",
+    "std"
+  ],
+  "objc2-io-kit": [
+    "alloc",
+    "libc",
+    "std"
+  ],
+  "object": [
+    "archive",
+    "coff",
+    "elf",
+    "macho",
+    "pe",
+    "read",
+    "read_core",
+    "std",
+    "xcoff"
+  ],
+  "once_cell": [
+    "alloc",
+    "default",
+    "race",
+    "std"
+  ],
+  "openssl": [
+    "default"
+  ],
+  "ordered-float": [
+    "default",
+    "std"
+  ],
+  "ort": [
+    "api-17",
+    "api-18",
+    "api-19",
+    "api-20",
+    "api-21",
+    "api-22",
+    "api-23",
+    "api-24",
+    "load-dynamic",
+    "ndarray",
+    "preload-dylibs",
+    "std"
+  ],
+  "ort-sys": [
+    "api-17",
+    "api-18",
+    "api-19",
+    "api-20",
+    "api-21",
+    "api-22",
+    "api-23",
+    "api-24",
+    "disable-linking",
+    "std"
+  ],
+  "os_display": [
+    "alloc",
+    "default",
+    "native",
+    "std"
+  ],
+  "parking_lot": [
+    "arc_lock",
+    "default"
+  ],
+  "pem-rfc7468": [
+    "alloc"
+  ],
+  "percent-encoding": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "phf": [
+    "default",
+    "macros",
+    "phf_macros",
+    "std"
+  ],
+  "phf_shared": [
+    "default",
+    "std"
+  ],
+  "plotters": [
+    "area_series",
+    "line_series",
+    "plotters-svg",
+    "svg_backend"
+  ],
+  "portable-atomic": [
+    "default",
+    "fallback",
+    "require-cas"
+  ],
+  "portable-atomic-util": [
+    "alloc",
+    "default"
+  ],
+  "portable-pty": [
+    "default"
+  ],
+  "potential_utf": [
+    "zerovec"
+  ],
+  "ppv-lite86": [
+    "simd",
+    "std"
+  ],
+  "proc-macro2": [
+    "default",
+    "proc-macro",
+    "span-locations"
+  ],
+  "process-wrap": [
+    "creation-flags",
+    "default",
+    "job-object",
+    "kill-on-drop",
+    "process-group",
+    "process-session",
+    "tokio1"
+  ],
+  "quinn": [
+    "aws-lc-rs",
+    "runtime-tokio",
+    "rustls-aws-lc-rs"
+  ],
+  "quinn-proto": [
+    "aws-lc-rs",
+    "rustls-aws-lc-rs"
+  ],
+  "quinn-udp": [
+    "tracing"
+  ],
+  "quote": [
+    "default",
+    "proc-macro"
+  ],
+  "rand": [
+    "alloc",
+    "default",
+    "os_rng",
+    "small_rng",
+    "std",
+    "std_rng",
+    "sys_rng",
+    "thread_rng"
+  ],
+  "rand_chacha": [
+    "default",
+    "std"
+  ],
+  "rand_core": [
+    "os_rng",
+    "std"
+  ],
+  "redox_syscall": [
+    "default",
+    "userspace"
+  ],
+  "regex": [
+    "default",
+    "perf",
+    "perf-backtrack",
+    "perf-cache",
+    "perf-dfa",
+    "perf-inline",
+    "perf-literal",
+    "perf-onepass",
+    "std",
+    "unicode",
+    "unicode-age",
+    "unicode-bool",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+    "unicode-script",
+    "unicode-segment"
+  ],
+  "regex-automata": [
+    "alloc",
+    "dfa-onepass",
+    "dfa-search",
+    "hybrid",
+    "meta",
+    "nfa",
+    "nfa-backtrack",
+    "nfa-pikevm",
+    "nfa-thompson",
+    "perf",
+    "perf-inline",
+    "perf-literal",
+    "perf-literal-multisubstring",
+    "perf-literal-substring",
+    "std",
+    "syntax",
+    "unicode",
+    "unicode-age",
+    "unicode-bool",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+    "unicode-script",
+    "unicode-segment",
+    "unicode-word-boundary"
+  ],
+  "regex-bites": [
+    "default",
+    "std",
+    "string"
+  ],
+  "regex-syntax": [
+    "default",
+    "std",
+    "unicode",
+    "unicode-age",
+    "unicode-bool",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+    "unicode-script",
+    "unicode-segment"
+  ],
+  "reqwest": [
+    "__rustls",
+    "__rustls-aws-lc-rs",
+    "__tls",
+    "brotli",
+    "gzip",
+    "json",
+    "query",
+    "rustls",
+    "stream",
+    "system-proxy"
+  ],
+  "ring": [
+    "alloc",
+    "default",
+    "dev_urandom_fallback",
+    "wasm32_unknown_unknown_js"
+  ],
+  "rmcp": [
+    "__reqwest",
+    "base64",
+    "client",
+    "client-side-sse",
+    "reqwest",
+    "schemars",
+    "server",
+    "server-side-http",
+    "tower",
+    "transport-async-rw",
+    "transport-child-process",
+    "transport-io",
+    "transport-streamable-http-client",
+    "transport-streamable-http-client-reqwest",
+    "transport-streamable-http-server",
+    "transport-streamable-http-server-session",
+    "transport-worker",
+    "uuid"
+  ],
+  "runvil-plugin-sdk": [
+    "test-support"
+  ],
+  "rusqlite": [
+    "backup",
+    "bundled",
+    "cache",
+    "hashlink",
+    "modern_sqlite"
+  ],
+  "rustc-hash": [
+    "default",
+    "std"
+  ],
+  "rustdoc-types": [
+    "default"
+  ],
+  "rustix": [
+    "alloc",
+    "default",
+    "fs",
+    "std"
+  ],
+  "rustls": [
+    "aws-lc-rs",
+    "aws_lc_rs",
+    "std",
+    "tls12"
+  ],
+  "rustls-pki-types": [
+    "alloc",
+    "default",
+    "std",
+    "web",
+    "web-time"
+  ],
+  "rustls-webpki": [
+    "alloc",
+    "aws-lc-rs",
+    "std"
+  ],
+  "schemars": [
+    "default",
+    "derive",
+    "schemars_derive",
+    "std"
+  ],
+  "scraper": [
+    "default",
+    "errors",
+    "main"
+  ],
+  "secret-service": [
+    "crypto-rust",
+    "rt-default"
+  ],
+  "security-framework": [
+    "OSX_10_14",
+    "alpn",
+    "default",
+    "session-tickets"
+  ],
+  "security-framework-sys": [
+    "OSX_10_13",
+    "default"
+  ],
+  "semver": [
+    "default",
+    "std"
+  ],
+  "serde": [
+    "alloc",
+    "default",
+    "derive",
+    "rc",
+    "serde_derive",
+    "std"
+  ],
+  "serde_core": [
+    "alloc",
+    "default",
+    "rc",
+    "result",
+    "std"
+  ],
+  "serde_derive": [
+    "default"
+  ],
+  "serde_json": [
+    "alloc",
+    "default",
+    "float_roundtrip",
+    "raw_value",
+    "std"
+  ],
+  "serde_spanned": [
+    "alloc",
+    "serde",
+    "std"
+  ],
+  "servo_arc": [
+    "default",
+    "track_alloc_size"
+  ],
+  "sha1": [
+    "alloc",
+    "default",
+    "oid"
+  ],
+  "sha2": [
+    "alloc",
+    "default",
+    "oid"
+  ],
+  "shell-words": [
+    "default",
+    "std"
+  ],
+  "shlex": [
+    "default",
+    "std"
+  ],
+  "simd_cesu8": [
+    "default",
+    "std"
+  ],
+  "simdutf8": [
+    "aarch64_neon",
+    "public_imp",
+    "std"
+  ],
+  "siphasher": [
+    "default",
+    "std"
+  ],
+  "sirocco": [
+    "alloc",
+    "std"
+  ],
+  "slab": [
+    "default",
+    "std"
+  ],
+  "smallvec": [
+    "const_generics",
+    "const_new"
+  ],
+  "socket2": [
+    "all"
+  ],
+  "sse-stream": [
+    "default"
+  ],
+  "stable_deref_trait": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "string_cache": [
+    "serde",
+    "serde_support"
+  ],
+  "syn": [
+    "clone-impls",
+    "default",
+    "derive",
+    "extra-traits",
+    "fold",
+    "full",
+    "parsing",
+    "printing",
+    "proc-macro",
+    "visit",
+    "visit-mut"
+  ],
+  "sync_wrapper": [
+    "futures",
+    "futures-core"
+  ],
+  "synstructure": [
+    "default",
+    "proc-macro"
+  ],
+  "sysinfo": [
+    "system"
+  ],
+  "tempfile": [
+    "default",
+    "getrandom"
+  ],
+  "thiserror": [
+    "default",
+    "std"
+  ],
+  "tikv-jemalloc-sys": [
+    "background_threads_runtime_support"
+  ],
+  "tikv-jemallocator": [
+    "background_threads_runtime_support",
+    "default"
+  ],
+  "time": [
+    "alloc",
+    "default",
+    "formatting",
+    "parsing",
+    "std"
+  ],
+  "time-macros": [
+    "formatting",
+    "parsing"
+  ],
+  "tinystr": [
+    "zerovec"
+  ],
+  "tinyvec": [
+    "alloc",
+    "default"
+  ],
+  "tk-encode": [
+    "fancy-regex",
+    "normalizers",
+    "wordpiece"
+  ],
+  "tk-serialize": [
+    "deserialize",
+    "fancy-regex",
+    "normalizers",
+    "serialize",
+    "wordpiece"
+  ],
+  "tokenizers": [
+    "convert",
+    "normalizers",
+    "regex",
+    "serialize",
+    "wordpiece"
+  ],
+  "tokio": [
+    "bytes",
+    "default",
+    "fs",
+    "full",
+    "io-std",
+    "io-util",
+    "libc",
+    "macros",
+    "mio",
+    "net",
+    "process",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "signal-hook-registry",
+    "socket2",
+    "sync",
+    "test-util",
+    "time",
+    "tokio-macros"
+  ],
+  "tokio-rustls": [
+    "aws-lc-rs",
+    "aws_lc_rs",
+    "tls12"
+  ],
+  "tokio-stream": [
+    "default",
+    "time"
+  ],
+  "tokio-util": [
+    "codec",
+    "default",
+    "futures-util",
+    "io",
+    "libc",
+    "rt"
+  ],
+  "toml": [
+    "default",
+    "display",
+    "parse",
+    "serde",
+    "std"
+  ],
+  "toml_datetime": [
+    "alloc",
+    "serde",
+    "std"
+  ],
+  "toml_parser": [
+    "alloc",
+    "std"
+  ],
+  "toml_writer": [
+    "alloc",
+    "std"
+  ],
+  "tower": [
+    "futures-core",
+    "futures-util",
+    "log",
+    "make",
+    "pin-project-lite",
+    "retry",
+    "sync_wrapper",
+    "timeout",
+    "tokio",
+    "tracing",
+    "util"
+  ],
+  "tower-http": [
+    "decompression-br",
+    "decompression-gzip",
+    "follow-redirect",
+    "futures-core",
+    "futures-util",
+    "tokio-util",
+    "tower"
+  ],
+  "tracelogging": [
+    "default",
+    "etw",
+    "macros"
+  ],
+  "tracing": [
+    "attributes",
+    "default",
+    "log",
+    "std",
+    "tracing-attributes"
+  ],
+  "tracing-core": [
+    "default",
+    "std"
+  ],
+  "tracing-log": [
+    "log-tracer",
+    "std"
+  ],
+  "tracing-subscriber": [
+    "alloc",
+    "ansi",
+    "default",
+    "fmt",
+    "nu-ansi-term",
+    "registry",
+    "sharded-slab",
+    "smallvec",
+    "std",
+    "thread_local",
+    "tracing-log"
+  ],
+  "typenum": [
+    "const-generics"
+  ],
+  "unicode-width": [
+    "cjk",
+    "default"
+  ],
+  "unit-prefix": [
+    "default",
+    "std"
+  ],
+  "ureq": [
+    "_tls",
+    "native-tls",
+    "native-tls-no-default",
+    "native-tls-webpki-roots"
+  ],
+  "ureq-proto": [
+    "client"
+  ],
+  "url": [
+    "default",
+    "std"
+  ],
+  "utf8-zero": [
+    "default",
+    "std"
+  ],
+  "uuid": [
+    "default",
+    "rng",
+    "serde",
+    "std",
+    "v4"
+  ],
+  "v_escape-base": [
+    "alloc",
+    "bytes",
+    "default",
+    "fmt",
+    "std",
+    "string"
+  ],
+  "v_htmlescape": [
+    "alloc",
+    "bytes",
+    "default",
+    "fmt",
+    "std",
+    "string"
+  ],
+  "valuable": [
+    "alloc",
+    "std"
+  ],
+  "voracious_radix_sort": [
+    "rayon",
+    "voracious_multithread"
+  ],
+  "wasi": [
+    "default",
+    "std"
+  ],
+  "wasm-bindgen": [
+    "default",
+    "std"
+  ],
+  "wasm-bindgen-futures": [
+    "default",
+    "std"
+  ],
+  "web-sys": [
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "Document",
+    "DomRect",
+    "DomRectReadOnly",
+    "Element",
+    "EventTarget",
+    "File",
+    "FormData",
+    "Headers",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Node",
+    "QueuingStrategy",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamByobReader",
+    "ReadableStreamByobRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamGetReaderOptions",
+    "ReadableStreamReadResult",
+    "ReadableStreamReaderMode",
+    "ReadableStreamType",
+    "ReadableWritablePair",
+    "ReferrerPolicy",
+    "Request",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "ServiceWorkerGlobalScope",
+    "StreamPipeOptions",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "Transformer",
+    "UnderlyingSink",
+    "UnderlyingSource",
+    "Window",
+    "WorkerGlobalScope",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    "default",
+    "std"
+  ],
+  "web_atoms": [
+    "serde"
+  ],
+  "which": [
+    "default",
+    "real-sys"
+  ],
+  "wide": [
+    "default",
+    "std"
+  ],
+  "widestring": [
+    "alloc",
+    "default",
+    "std"
+  ],
+  "winapi": [
+    "cfg",
+    "consoleapi",
+    "evntrace",
+    "fileapi",
+    "handleapi",
+    "impl-debug",
+    "impl-default",
+    "in6addr",
+    "inaddr",
+    "minwinbase",
+    "minwindef",
+    "namedpipeapi",
+    "ntsecapi",
+    "processenv",
+    "processthreadsapi",
+    "synchapi",
+    "sysinfoapi",
+    "timezoneapi",
+    "windef",
+    "winerror",
+    "winioctl",
+    "winnt",
+    "winreg",
+    "winsock2",
+    "winuser"
+  ],
+  "windows": [
+    "Foundation",
+    "UI",
+    "Wdk",
+    "Wdk_System",
+    "Wdk_System_SystemInformation",
+    "Wdk_System_SystemServices",
+    "Wdk_System_Threading",
+    "Win32",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_NetworkManagement",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_Isolation",
+    "Win32_Security_WinTrust",
+    "Win32_Storage",
+    "Win32_Storage_FileSystem",
+    "Win32_System",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_EventLog",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI",
+    "Win32_UI_Shell",
+    "default",
+    "std"
+  ],
+  "windows-collections": [
+    "std"
+  ],
+  "windows-core": [
+    "default",
+    "proc-macros",
+    "std"
+  ],
+  "windows-future": [
+    "std"
+  ],
+  "windows-numerics": [
+    "std"
+  ],
+  "windows-reference": [
+    "std"
+  ],
+  "windows-registry": [
+    "default",
+    "std"
+  ],
+  "windows-result": [
+    "std"
+  ],
+  "windows-strings": [
+    "std"
+  ],
+  "windows-sys": [
+    "Wdk",
+    "Wdk_Foundation",
+    "Wdk_Storage",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System",
+    "Wdk_System_IO",
+    "Win32",
+    "Win32_Devices",
+    "Win32_Devices_Communication",
+    "Win32_Foundation",
+    "Win32_NetworkManagement",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage",
+    "Win32_Storage_FileSystem",
+    "Win32_System",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "default"
+  ],
+  "windows-time": [
+    "std"
+  ],
+  "winnow": [
+    "alloc",
+    "ascii",
+    "binary",
+    "default",
+    "parser",
+    "std"
+  ],
+  "xxhash-rust": [
+    "xxh3",
+    "xxh64"
+  ],
+  "yoke": [
+    "derive",
+    "zerofrom"
+  ],
+  "zbus": [
+    "comms",
+    "core",
+    "default-rt",
+    "proxy"
+  ],
+  "zbus-secret-service-keyring-store": [
+    "crypto-rust",
+    "default",
+    "rt-default"
+  ],
+  "zbus_macros": [
+    "comms",
+    "proxy"
+  ],
+  "zbus_utils": [
+    "codegen",
+    "default"
+  ],
+  "zcheapstr": [
+    "default",
+    "serde"
+  ],
+  "zerocopy": [
+    "derive",
+    "simd",
+    "zerocopy-derive"
+  ],
+  "zerofrom": [
+    "derive"
+  ],
+  "zeroize": [
+    "alloc",
+    "default",
+    "derive",
+    "zeroize_derive"
+  ],
+  "zerotrie": [
+    "yoke",
+    "zerofrom"
+  ],
+  "zerovec": [
+    "derive",
+    "yoke"
+  ],
+  "zip": [
+    "_deflate-any",
+    "deflate-flate2"
+  ],
+  "zlib-rs": [
+    "rust-allocator",
+    "std"
+  ],
+  "zruntime": [
+    "broadcast",
+    "default",
+    "event",
+    "helper",
+    "lock",
+    "process",
+    "runtime",
+    "tcp",
+    "tracing",
+    "unblock",
+    "unix"
+  ]
+}

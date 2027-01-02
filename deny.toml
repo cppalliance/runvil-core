@@ -29,7 +29,6 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "Zlib",
-    "MPL-2.0",
     "Unicode-3.0",
     # Mozilla root-certificate bundle (webpki-root-certs), pulled by
     # rustls-platform-verifier (reqwest's `rustls` feature) for targets with
@@ -44,6 +43,28 @@ allow = [
     "0BSD",
 ]
 confidence-threshold = 0.8
+
+# Explicit per-crate MPL-2.0 exceptions for unmodified transitive dependencies.
+# Keep this list narrow rather than restoring MPL-2.0 to [licenses].allow.
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "colored"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser-macros"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "dtoa-short"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "selectors"
 
 [bans]
 # Warn on duplicate versions of the same crate so unification regressions are
