@@ -278,28 +278,46 @@ fn metadata(stat: Stat) -> Metadata {
 #[async_trait]
 impl FileSystem for RunFiles {
     async fn read_file(&self, path: &Path) -> bashkit::Result<Vec<u8>> {
-        let path = host_path(path);
-        Ok(self.ask(|reply| FileRequest::Read(path, reply)).await?)
+        let host = host_path(path);
+        self.ask(|reply| FileRequest::Read(host, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("reading {}: {err}", path.display())).into()
+            })
     }
 
     /// The Host makes each absent directory on the way to the file, where
     /// a real shell fails the write.
     async fn write_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
-        let path = write_path(path, content)?;
+        let host = write_path(path, content).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("preparing write to {}: {err}", path.display()),
+            )
+        })?;
         let bytes = content.to_vec();
-        Ok(self
-            .ask(|reply| FileRequest::Write(path, bytes, reply))
-            .await?)
+        self.ask(|reply| FileRequest::Write(host, bytes, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("writing {}: {err}", path.display())).into()
+            })
     }
 
     /// The Host makes the file when it is absent, with each absent
     /// directory on the way to it.
     async fn append_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
-        let path = write_path(path, content)?;
+        let host = write_path(path, content).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("preparing append to {}: {err}", path.display()),
+            )
+        })?;
         let bytes = content.to_vec();
-        Ok(self
-            .ask(|reply| FileRequest::Append(path, bytes, reply))
-            .await?)
+        self.ask(|reply| FileRequest::Append(host, bytes, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("appending {}: {err}", path.display())).into()
+            })
     }
 
     /// bashkit takes a `recursive` request for a directory that is there
@@ -325,22 +343,32 @@ impl FileSystem for RunFiles {
     }
 
     async fn remove(&self, path: &Path, recursive: bool) -> bashkit::Result<()> {
-        let path = host_path(path);
-        Ok(self
-            .ask(|reply| FileRequest::Remove(path, recursive, reply))
-            .await?)
+        let host = host_path(path);
+        self.ask(|reply| FileRequest::Remove(host, recursive, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("removing {}: {err}", path.display())).into()
+            })
     }
 
     async fn stat(&self, path: &Path) -> bashkit::Result<Metadata> {
-        Ok(metadata(self.stat_of(path).await?))
+        let stat = self.stat_of(path).await.map_err(|err| {
+            io::Error::new(err.kind(), format!("statting {}: {err}", path.display()))
+        })?;
+        Ok(metadata(stat))
     }
 
     /// The directory's entries in name order. The Host promises no order,
     /// and a listing that changed from call to call would change what a
     /// model reads for the same command.
     async fn read_dir(&self, path: &Path) -> bashkit::Result<Vec<bashkit::DirEntry>> {
-        let path = host_path(path);
-        let mut entries = self.ask(|reply| FileRequest::List(path, reply)).await?;
+        let host = host_path(path);
+        let mut entries = self
+            .ask(|reply| FileRequest::List(host, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("listing {}: {err}", path.display()))
+            })?;
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(entries
             .into_iter()
@@ -370,15 +398,29 @@ impl FileSystem for RunFiles {
     }
 
     async fn rename(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
-        let (from, to) = (host_path(from), host_path(to));
-        Ok(self
-            .ask(|reply| FileRequest::Rename(from, to, reply))
-            .await?)
+        let (from_host, to_host) = (host_path(from), host_path(to));
+        self.ask(|reply| FileRequest::Rename(from_host, to_host, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("renaming {} to {}: {err}", from.display(), to.display()),
+                )
+                .into()
+            })
     }
 
     async fn copy(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
-        let (from, to) = (host_path(from), host_path(to));
-        Ok(self.ask(|reply| FileRequest::Copy(from, to, reply)).await?)
+        let (from_host, to_host) = (host_path(from), host_path(to));
+        self.ask(|reply| FileRequest::Copy(from_host, to_host, reply))
+            .await
+            .map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("copying {} to {}: {err}", from.display(), to.display()),
+                )
+                .into()
+            })
     }
 
     /// The contract has no function that makes a link.
@@ -406,7 +448,10 @@ impl FileSystem for RunFiles {
     /// a directory, and when `sed -i` writes its result beside the file
     /// it edits.
     async fn chmod(&self, path: &Path, mode: u32) -> bashkit::Result<()> {
-        if metadata(self.stat_of(path).await?).mode == mode {
+        let stat = self.stat_of(path).await.map_err(|err| {
+            io::Error::new(err.kind(), format!("statting {}: {err}", path.display()))
+        })?;
+        if metadata(stat).mode == mode {
             return Ok(());
         }
         Err(io::Error::new(io::ErrorKind::Unsupported, FIXED_MODE).into())

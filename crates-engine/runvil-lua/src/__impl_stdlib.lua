@@ -380,7 +380,7 @@ end
 function table.concat(...)
   local list, sep, i, j = ...
   if type(list) ~= "table" then
-    local got = mistyped(list, "table", "__index", "__len")
+    local got = mistyped(list, "table", "__index")
     if got ~= nil then
       if select("#", ...) == 0 then got = "no value" end
       error(argument_error(1, "table.concat", 1, "table expected, got " .. got), 2)
