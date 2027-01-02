@@ -3023,7 +3023,6 @@ dependencies = [
  "host-daemon",
  "host-keys",
  "host-mcp-registry",
- "host-plugin-loader",
  "host-plugins",
  "host-providers",
  "host-resources",

@@ -114,14 +114,15 @@ fn the_adapter_and_standalone_crates_reject_runtime_and_build_tokio() {
                 [dev-dependencies]\ntokio.workspace = true";
     for (path, name) in [
         ("crates-harness/runvil-harness-journal", JOURNAL_ADAPTER),
+        ("crates-plugin-runtime/helper", "helper"),
         ("crates/runvil-journal", JOURNAL),
         ("crates/runvil-scheduler", SCHEDULER),
     ] {
         write_crate_at(root, path, name, deps);
     }
     let violations = manifest_bans(&crate::inventory::workspace_crates(root));
-    assert_eq!(violations.len(), 6, "{violations:?}");
-    for name in [JOURNAL_ADAPTER, JOURNAL, SCHEDULER] {
+    assert_eq!(violations.len(), 8, "{violations:?}");
+    for name in [JOURNAL_ADAPTER, JOURNAL, SCHEDULER, "helper"] {
         let path = Path::new(name).join("Cargo.toml");
         for expected in [
             "cfg(unix)'.dependencies] declares tokio;",
@@ -229,10 +230,21 @@ fn resolved_graphs_isolate_storage_scheduling_and_executors() {
 fn unfamiliar_members_are_checked_through_bridges_with_isolated_features() {
     let tmp = fake_root();
     let root = tmp.path();
-    fs::write(root.join("Cargo.toml"),"[workspace]\nresolver='3'\nmembers=['crates-engine/*','crates-host/*','crates-harness/*','bridge']").expect("workspace");
+    fs::write(root.join("Cargo.toml"),"[workspace]\nresolver='3'\nmembers=['crates-engine/*','crates-host/*','crates-harness/*','crates-plugin-runtime/*','bridge','tokio']\n[workspace.dependencies]\nvia={package='bridge',path='bridge'}").expect("workspace");
     for (path, name, deps) in [
         ("crates-engine/new", "new-engine", ""),
         ("crates-host/new", "new-service", ""),
+        ("tokio", "tokio", ""),
+        (
+            "crates-plugin-runtime/helper",
+            "helper",
+            "[target.'cfg(unix)'.build-dependencies]\nvia={workspace=true,optional=true,features=['new-service','new-engine']}\n[dev-dependencies]\ntokio={path='../../tokio'}",
+        ),
+        (
+            "crates-plugin-runtime/host-plugins",
+            "host-plugins",
+            "[dependencies]\nhelper={path='../helper'}",
+        ),
         (
             "bridge",
             "bridge",
@@ -260,7 +272,15 @@ fn unfamiliar_members_are_checked_through_bridges_with_isolated_features() {
         fs::write(src.join("lib.rs"), "").expect("source");
     }
     let issues = resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
-    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues.len(), 4, "{issues:?}");
+    for dep in ["new-engine", "new-service"] {
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.starts_with("helper:") && s.ends_with(&format!("`{dep}`"))),
+            "{issues:?}"
+        );
+    }
     assert!(
         issues
             .iter()
@@ -270,6 +290,25 @@ fn unfamiliar_members_are_checked_through_bridges_with_isolated_features() {
         issues
             .iter()
             .any(|s| s.starts_with("client:") && s.ends_with("`new-engine`"))
+    );
+}
+
+#[test]
+fn a_failed_runtime_graph_is_a_finding() {
+    let tmp = fake_root();
+    let root = tmp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['crates-plugin-runtime/*']",
+    )
+    .expect("workspace");
+    write_crate_at(root, "crates-plugin-runtime/helper", "helper", "");
+    // Missing library target makes the manifest readable but unresolvable.
+    let issues = resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        issues[0].starts_with("helper: cargo tree failed:"),
+        "{issues:?}"
     );
 }
 

@@ -20,7 +20,7 @@ use syn::{Meta, Token};
 /// unsafe boundary and may relax `unsafe_code` in the module that holds it.
 const OWNED: [&str; 4] = [
     "crates-host/host-daemon",
-    "crates-host/host-plugin-loader",
+    "crates-plugin-runtime/host-plugin-loader",
     "crates-harness/harness-test-plugin",
     "crates-speech/speech-whisper-ffi",
 ];

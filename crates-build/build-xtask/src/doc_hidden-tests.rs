@@ -26,13 +26,17 @@ fn at(root: &Path, path: &str) -> PathBuf {
 const HIDDEN: &[u8] = b"#[doc(hidden)]\npub struct Seam;\n";
 /// One clean source under each directory the ban covers, so none is
 /// reported missing.
-const BANNED_DIR_LIBS: [(&str, &[u8]); 3] = [
+const BANNED_DIR_LIBS: [(&str, &[u8]); 4] = [
     ("crates-engine/runvil-engine/src/lib.rs", b"pub use x::Y;\n"),
     (
         "crates-harness/runvil-harness/src/lib.rs",
         b"pub use x::Y;\n",
     ),
-    ("crates-host/host-plugins/src/lib.rs", b"pub use x::Y;\n"),
+    ("crates-host/runvil-host/src/lib.rs", b"pub use x::Y;\n"),
+    (
+        "crates-plugin-runtime/host-plugins/src/lib.rs",
+        b"pub use x::Y;\n",
+    ),
 ];
 
 /// Asserts a hidden item in `path`, beside a clean source under every
@@ -230,6 +234,7 @@ fn every_rs_file_under_the_facade_and_the_container_is_scanned() {
         "crates-engine/runvil-lua/build.rs",
         "crates-engine/runvil-engine-types/src/nested/wire.rs",
         "crates-engine/stray.rs",
+        "crates-plugin-runtime/helper/src/lib.rs",
     ];
     let mut files = BANNED_DIR_LIBS.to_vec();
     files.extend(hidden.iter().map(|path| (*path, HIDDEN)));
@@ -273,7 +278,12 @@ fn files_outside_the_facades_and_containers_are_not_scanned() {
 
 #[test]
 fn a_missing_facade_or_container_directory_is_reported_not_skipped() {
-    for missing in ["crates-engine", "crates-harness", "crates-host"] {
+    for missing in [
+        "crates-engine",
+        "crates-harness",
+        "crates-host",
+        "crates-plugin-runtime",
+    ] {
         let present: Vec<_> = BANNED_DIR_LIBS
             .into_iter()
             .filter(|(path, _)| !path.starts_with(&format!("{missing}/")))

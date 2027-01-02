@@ -8,29 +8,29 @@
 //! from `runvil_types`.
 
 pub use host_client::provide_web_search;
-pub use host_plugin_loader::Plugin;
-pub use host_plugin_loader::PluginInfo;
-pub use host_plugin_loader::PluginReport;
-pub use host_plugin_loader::PluginSource;
 pub use host_plugins::AttachedPlugins;
 pub use host_plugins::PackCatalog;
+pub use host_plugins::Plugin;
+pub use host_plugins::PluginInfo;
+pub use host_plugins::PluginReport;
 pub use host_plugins::PluginRun;
 pub use host_plugins::PluginSet;
 pub use host_plugins::PluginSetBuilder;
+pub use host_plugins::PluginSource;
 pub use host_resources::HostResources;
 
 pub mod plugins {
     //! Low-level Plugin handles and standalone loaders.
 
-    pub use host_plugin_loader::Attachment;
-    pub use host_plugin_loader::RunHandle;
-    pub use host_plugin_loader::load_plugin;
-    pub use host_plugin_loader::load_plugin_dir;
-    pub use host_plugin_loader::load_plugin_dir_with;
-    pub use host_plugin_loader::load_plugin_file;
-    pub use host_plugin_loader::load_plugin_file_with;
-    pub use host_plugin_loader::load_plugin_with;
+    pub use host_plugins::Attachment;
+    pub use host_plugins::RunHandle;
     pub use host_plugins::await_ready;
+    pub use host_plugins::load_plugin;
+    pub use host_plugins::load_plugin_dir;
+    pub use host_plugins::load_plugin_dir_with;
+    pub use host_plugins::load_plugin_file;
+    pub use host_plugins::load_plugin_file_with;
+    pub use host_plugins::load_plugin_with;
 }
 
 pub mod plugin {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates-contracts/*", "crates-engine/*", "crates-harness/*", "crates-host/*", "crates-speech/*"]
+members = ["crates/*", "crates-contracts/*", "crates-engine/*", "crates-harness/*", "crates-host/*", "crates-plugin-runtime/*", "crates-speech/*"]
 exclude = ["crates-apps", "crates-build", "crates-plugin-api", "crates-plugins", "crates-tools"]
 
 [workspace.package]
@@ -33,9 +33,9 @@ runvil-plugin-sys = { path = "crates-plugin-api/crates/runvil-plugin-sys" }
 runvil-plugin-sdk = { path = "crates-plugin-api/crates/runvil-plugin-sdk" }
 runvil-harness = { path = "crates-harness/runvil-harness" }
 harness-runner = { path = "crates-harness/harness-runner" }
-host-resources = { path = "crates-host/host-resources" }
-host-plugin-loader = { path = "crates-host/host-plugin-loader" }
-host-plugins = { path = "crates-host/host-plugins" }
+host-resources = { path = "crates-plugin-runtime/host-resources" }
+host-plugin-loader = { path = "crates-plugin-runtime/host-plugin-loader" }
+host-plugins = { path = "crates-plugin-runtime/host-plugins" }
 host-providers = { path = "crates-host/host-providers" }
 host-client = { path = "crates-host/host-client" }
 host-daemon = { path = "crates-host/host-daemon" }

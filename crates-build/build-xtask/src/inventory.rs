@@ -10,16 +10,18 @@ pub(crate) enum Family {
     Engine,
     Harness,
     Host,
+    PluginRuntime,
     Speech,
 }
 
 impl Family {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Shared,
         Self::Contracts,
         Self::Engine,
         Self::Harness,
         Self::Host,
+        Self::PluginRuntime,
         Self::Speech,
     ];
 
@@ -30,6 +32,7 @@ impl Family {
             Self::Engine => "crates-engine",
             Self::Harness => "crates-harness",
             Self::Host => "crates-host",
+            Self::PluginRuntime => "crates-plugin-runtime",
             Self::Speech => "crates-speech",
         }
     }

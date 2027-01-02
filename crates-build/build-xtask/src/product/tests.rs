@@ -16,7 +16,7 @@ fn names_and_prefixes_cannot_grant_private_access() {
         "runvil-engine",
         "",
     );
-    write_crate_at(root, "crates-host/other", "host-plugins", "");
+    write_crate_at(root, "crates-plugin-runtime/other", "host-plugins", "");
     write_crate(root, SCHEDULER, SCHEDULER, "");
     write_crate(
         root,
@@ -394,6 +394,7 @@ fn new_contract_is_available_to_product_families_but_not_adapter_or_plugins() {
     for (path, package) in [
         ("crates-engine/runvil-lua", "runvil-lua"),
         ("crates-host/runvil-host", "runvil-host"),
+        ("crates-plugin-runtime/helper", "helper"),
         ("crates-harness/harness-runner", "harness-runner"),
         ("crates-harness/runvil-harness-journal", JOURNAL_ADAPTER),
         ("crates/outside-host", "outside-host"),
@@ -457,32 +458,70 @@ fn shared_runvil_types_must_not_depend_on_workspace_crates() {
 }
 
 #[test]
-fn host_crate_must_not_depend_on_engine_or_harness_and_harness_uses_only_host_plugins() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(
-        root.path(),
-        "crates-engine/runvil-engine",
-        "runvil-engine",
-        "",
+fn plugin_runtime_shares_installation_but_keeps_helpers_and_loading_private() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let imports =
+        "[dependencies]\nhost-plugins='1'\nhost-resources='1'\nhost-plugin-loader='1'\nhelper='1'";
+    for (dir, name, deps) in [
+        (
+            "crates-plugin-runtime",
+            "host-plugins",
+            "[dependencies]\nhost-plugin-loader='1'\nhelper='1'",
+        ),
+        ("crates-plugin-runtime", "host-plugin-loader", ""),
+        ("crates-plugin-runtime", "host-resources", ""),
+        (
+            "crates-plugin-runtime",
+            "helper",
+            "[target.'cfg(unix)'.build-dependencies]\nservice={package='new-service', version='1',optional=true}\n[dev-dependencies]\nrunvil-engine='1'\nrunvil-harness='1'\nrunvil-help-pages='1'",
+        ),
+        ("crates-engine", "runvil-engine", ""),
+        (
+            "crates-host",
+            "new-service",
+            "[dependencies]\nrunvil-engine='1'\nrunvil-harness='1'",
+        ),
+        ("crates-host", "runvil-host", imports),
+        ("crates-harness", "runvil-harness", imports),
+        ("crates", "runvil-help-pages", ""),
+        ("crates", "build-client", "[dependencies]\nhost-plugins='1'"),
+    ] {
+        write_crate_at(root, &format!("{dir}/{name}"), name, deps);
+    }
+    assert_edges(
+        root,
+        &[
+            "helper depends on new-service:",
+            "helper dev-depends on runvil-engine:",
+            "helper dev-depends on runvil-harness:",
+            "helper dev-depends on runvil-help-pages:",
+            "new-service depends on runvil-engine:",
+            "new-service depends on runvil-harness:",
+            "runvil-host depends on helper:",
+            "runvil-host depends on host-plugin-loader:",
+            "runvil-harness depends on helper:",
+            "runvil-harness depends on host-plugin-loader:",
+            "runvil-harness depends on host-resources:",
+            "build-client depends on host-plugins:",
+        ],
     );
+}
+
+#[test]
+fn abi_fixture_can_use_external_packages_only_in_tests() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
     write_crate_at(
-        root.path(),
-        "crates-host/host-resources",
-        "host-resources",
-        "",
+        tmp.path(),
+        "crates-harness/harness-test-plugin",
+        "harness-test-plugin",
+        "[dependencies]\nserde='1'\n[build-dependencies]\ncc='1'\n[dev-dependencies]\ntokio='1'",
     );
-    write_crate_at(
-        root.path(),
-        "crates-host/host-plugins",
-        "host-plugins",
-        "[dependencies]\nrunvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n",
+    assert_edges(
+        tmp.path(),
+        &[
+            "harness-test-plugin depends on serde:",
+            "harness-test-plugin depends on cc:",
+        ],
     );
-    write_crate_at(
-        root.path(),
-        "crates-harness/harness-runner",
-        "harness-runner",
-        "[dependencies]\nhost-resources = { path = \"../../crates-host/host-resources\" }\n",
-    );
-    let violations = product_boundary_violations(&crate::inventory::workspace_crates(root.path()));
-    assert_eq!(violations.len(), 2, "{violations:?}");
 }

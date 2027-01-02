@@ -1,5 +1,5 @@
-//! Every Harness crate, the standalone journal and the scheduler work
-//! without Tokio. Check both declarations and resolved normal/build edges.
+//! Host services work without prompt execution. The Harness works without
+//! services or an executor. Plugin Runtime must satisfy both constraints.
 //!
 //! Only the prompt journal adapter may reach the standalone journal in the
 //! Harness. Both standalone crates must stay independent of the workspace,
@@ -38,7 +38,7 @@ pub(crate) fn manifest_bans(inventory: &crate::inventory::CrateWalk) -> Vec<Stri
     inventory
         .crates()
         .filter(|info| {
-            info.family == Family::Harness
+            matches!(info.family, Family::Harness | Family::PluginRuntime)
                 || info.is(Family::Shared, JOURNAL)
                 || info.is(Family::Shared, SCHEDULER)
         })
@@ -97,35 +97,28 @@ pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk
             .filter(|info| matches!(info.family, Family::Engine | Family::Harness))
             .map(|info| info.package.as_str()),
     );
-    let mut harness = [
-        HTTP_CLIENTS,
-        CREDENTIALS,
-        &BANNED,
-        &[JOURNAL_ADAPTER, JOURNAL],
-    ]
-    .concat();
-    // Installation reaches the loader and resources without Host services.
-    harness.extend(
+    let mut services = [HTTP_CLIENTS, CREDENTIALS, &BANNED].concat();
+    services.extend(
         inventory
             .members(Family::Host)
-            .filter(|info| {
-                !["host-plugins", "host-plugin-loader", "host-resources"]
-                    .iter()
-                    .any(|name| info.is(Family::Host, name))
-            })
             .map(|info| info.package.as_str()),
     );
+    let runtime = [prompt.as_slice(), services.as_slice()].concat();
     let mut standalone = [prompt.as_slice(), &BANNED].concat();
     standalone.extend(inventory.crates().map(|krate| krate.package.as_str()));
 
     let mut violations = Vec::new();
     for krate in inventory.crates() {
-        let package = krate.package.as_str();
-        let (forbidden, label) = match package {
-            JOURNAL => (standalone.as_slice(), "Journal"),
-            SCHEDULER => (standalone.as_slice(), "Scheduler"),
-            _ if krate.family == Family::Harness => (harness.as_slice(), "Harness"),
-            _ if krate.family == Family::Host => (prompt.as_slice(), "Host"),
+        let (forbidden, label) = match krate.family {
+            Family::Shared if krate.is(Family::Shared, JOURNAL) => {
+                (standalone.as_slice(), "Journal")
+            }
+            Family::Shared if krate.is(Family::Shared, SCHEDULER) => {
+                (standalone.as_slice(), "Scheduler")
+            }
+            Family::Harness => (services.as_slice(), "Harness"),
+            Family::Host => (prompt.as_slice(), "Host"),
+            Family::PluginRuntime => (runtime.as_slice(), "Plugin Runtime"),
             _ => continue,
         };
         violations.extend(check_resolved_graph(
@@ -165,12 +158,17 @@ fn check_resolved_graph(
         }
     };
     let stdout = String::from_utf8_lossy(&stdout);
-    let adapter = krate.is(Family::Harness, JOURNAL_ADAPTER);
+    let restrict_storage =
+        krate.family == Family::Harness && !krate.is(Family::Harness, JOURNAL_ADAPTER);
     let reached: BTreeSet<&str> = stdout
         .lines()
         .filter_map(|line| line.split_whitespace().next())
-        .filter(|dep| *dep != package && (*dep == "journal-storage" || forbidden.contains(dep)))
-        .filter(|dep| !(adapter && *dep == JOURNAL))
+        .filter(|dep| {
+            *dep != package
+                && (*dep == "journal-storage"
+                    || forbidden.contains(dep)
+                    || restrict_storage && matches!(*dep, JOURNAL | JOURNAL_ADAPTER))
+        })
         .collect();
     reached
         .into_iter()

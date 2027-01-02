@@ -625,7 +625,7 @@ descriptors and 18 μs for 20. Declaration conversion also copied text
 before refusal: with two 65,536-byte fields, duplicate registration
 requested 131,678 bytes from a declaration or 518 from a prepared
 descriptor. Registration now lives in
-[host-plugins](../crates-host/host-plugins/src/set.rs), outside the
+[host-plugins](../crates-plugin-runtime/host-plugins/src/set.rs), outside the
 `runvil-plugin` Lean extraction set.
 
 ## Fixed — retaining discarded branch diagnostics

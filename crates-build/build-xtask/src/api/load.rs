@@ -49,7 +49,7 @@ impl Facade {
 /// Every facade the command checks, in the order it reports them: the
 /// Engine's, then the one a Host depends on. The second passes on the
 /// Engine's items, which rustdoc names by the crate that defines them, so
-/// its containers are the Harness's and the Engine's, and it passes on
+/// its containers are the Harness, Engine and Plugin Runtime, and it passes on
 /// the Plugin contract's items too. `HostBuilder::with_plugin` takes the C
 /// contract's entry point, a type of a crate in another repository.
 pub(super) const FACADES: [Facade; 3] = [
@@ -70,7 +70,7 @@ pub(super) const FACADES: [Facade; 3] = [
         dir: crate::facade_shape::FACADE_DIRS[1],
         containers: &[
             crate::inventory::Family::Harness.dir(),
-            crate::inventory::Family::Host.dir(),
+            crate::inventory::Family::PluginRuntime.dir(),
             crate::inventory::Family::Engine.dir(),
         ],
         public: &[
@@ -86,7 +86,10 @@ pub(super) const FACADES: [Facade; 3] = [
     Facade {
         package: "runvil-host",
         dir: crate::facade_shape::FACADE_DIRS[2],
-        containers: &[crate::inventory::Family::Host.dir()],
+        containers: &[
+            crate::inventory::Family::Host.dir(),
+            crate::inventory::Family::PluginRuntime.dir(),
+        ],
         public: &[
             "runvil-types",
             "runvil-context",

@@ -18,10 +18,11 @@ use regex::Regex;
 const SKIP_DIRS: [&str; 2] = [".git", "target"];
 
 use crate::inventory::Family;
-const PLUGIN_DOC_DIRS: [&str; 5] = [
+const PLUGIN_DOC_DIRS: [&str; 6] = [
     Family::Engine.dir(),
     Family::Harness.dir(),
     Family::Host.dir(),
+    Family::PluginRuntime.dir(),
     "crates/runvil-plugin",
     "crates-contracts/runvil-prelude",
 ];
@@ -307,6 +308,20 @@ fn matches_alpha_bounded(re: &Regex, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_wording_covers_plugin_runtime_helpers() {
+        let tmp = crate::product::test_support::tree(&[
+            ("AGENTS.md", b""),
+            (
+                "crates-plugin-runtime/helper/src/lib.rs",
+                b"//! Activate a Pack.",
+            ),
+        ]);
+        let issues = pack_activation_violations(tmp.path());
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].contains("crates-plugin-runtime/helper/src/lib.rs"));
+    }
 
     #[test]
     fn caller_wording_follows_unfamiliar_engine_members_and_vfs_only() {

@@ -26,7 +26,8 @@ The root workspace groups libraries by what their callers need:
 | `crates-contracts/` | Deterministic decisions over supplied inputs, including conversation projections, tool offers and native preludes. Each contract works independently of the others. |
 | `crates-engine/` | Parse prompts and advance deterministic Lua runs through `runvil-engine`. Outside work becomes effects. |
 | `crates-harness/` | Drive runs on a caller-supplied executor with optional [recording and replay](crates-harness/runvil-harness-journal/README.md). Recording runs synchronously on the thread polling the Harness. |
-| `crates-host/` | Provide model clients, credentials, service discovery and Plugin installation through `runvil-host` without prompt execution. |
+| `crates-host/` | Provide model clients, credentials, service discovery and access to Plugins through `runvil-host` without prompt execution. |
+| `crates-plugin-runtime/` | Load and install Plugins, attach them to a Host and share per-call resources with the Harness. Search can supply resources without linking the loader. |
 | `crates-speech/` | Transcribe WAV audio and stream revised hypotheses through `runvil-speech` independently of prompt execution. |
 
 ## Using `runvil-host` in an application

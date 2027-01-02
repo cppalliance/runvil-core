@@ -16,10 +16,9 @@
 //!   for tests. Runtime crates cannot import either journal, even in tests.
 //! - `runvil-journal` and `runvil-scheduler` are independent workspace leaves.
 //!   The scheduler uses only the standard library and `futures-util`.
-//! - Host crates (`crates-host/*`) may depend on `crates-host/*`,
-//!   Contracts and shared facilities, and
-//!   must never depend on Engine or Harness crates; outside crates other than
-//!   Harness (`host-plugins`) may depend on `crates-host/*` only through `runvil-host`.
+//! - Host services work without the Engine or Harness. Outside callers use `runvil-host`.
+//! - Host and Harness share Plugin installation. Host services may also
+//!   supply resources without linking installation or loading code.
 //! - Speech crates use their own family and outside libraries. They have
 //!   one entry point, `runvil-speech`, for independent applications.
 //! - `crates/runvil-types` and `crates/runvil-vfs` are shared leaf crates and
@@ -53,9 +52,7 @@ const HARNESS_FACADE: &str = "runvil-harness";
 pub(crate) const JOURNAL_ADAPTER: &str = "runvil-harness-journal";
 pub(crate) const JOURNAL: &str = "runvil-journal";
 pub(crate) const SCHEDULER: &str = "runvil-scheduler";
-/// The Host family's public facade, plus the internal Plugin bridge the Harness consumes.
 const HOST_FACADE: &str = "runvil-host";
-const HOST_HARNESS_BRIDGE: &str = "host-plugins";
 fn facility(name: &str) -> bool {
     matches!(name, "runvil-plugin" | "runvil-help-pages")
 }
@@ -70,11 +67,15 @@ fn entry_breach(caller: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option<&'s
         return None;
     }
     match dep.family {
-        Family::Host if caller.family == Family::Harness => {
-            let allowed = dep.is(Family::Host, HOST_HARNESS_BRIDGE)
-                || (is_dev && dep.is(Family::Host, HOST_FACADE));
-            (!allowed).then_some("Harness crates may depend only on host-plugins (or runvil-host in [dev-dependencies]) in crates-host/*")
+        Family::PluginRuntime => {
+            let allowed = matches!(caller.family, Family::Harness | Family::Host)
+                && dep.is(Family::PluginRuntime, "host-plugins")
+                || caller.family == Family::Host && dep.is(Family::PluginRuntime, "host-resources");
+            (!allowed).then_some("only Harness and Host may import host-plugins; only Host may also import host-resources")
         }
+        Family::Host if caller.family == Family::Harness => (!(is_dev
+            && dep.is(Family::Host, HOST_FACADE)))
+        .then_some("Harness crates may use only runvil-host in [dev-dependencies]"),
         Family::Host if !dep.is(Family::Host, HOST_FACADE) => {
             Some("outside crates may depend on crates-host/* only through runvil-host")
         }
@@ -103,6 +104,9 @@ fn boundary_breach(
     is_dev: bool,
 ) -> Option<String> {
     // These rules also cover packages outside the workspace.
+    if !is_dev && package.is(Family::Harness, "harness-test-plugin") {
+        return Some("the ABI fixture may declare only dev-dependencies".to_owned());
+    }
     if name == "journal-storage" {
         return Some("storage belongs to runvil-journal".to_owned());
     }
@@ -187,6 +191,13 @@ fn boundary_breach(
         dep.is(Family::Shared, "runvil-types") || dep.is(Family::Shared, "runvil-vfs");
     let outside = to == Family::Shared && !facility(name) && !shared_leaf;
     match (from, to) {
+        (Family::PluginRuntime, _)
+            if !(matches!(to, Family::PluginRuntime | Family::Contracts)
+                || shared_leaf
+                || dep.is(Family::Shared, "runvil-plugin")) =>
+        {
+            return Some("Plugin Runtime may use only its own family, Contracts, runvil-plugin, runvil-types and runvil-vfs".to_owned());
+        }
         (Family::Engine, Family::Harness) => {
             return Some("Engine crates must not depend on Harness crates".to_owned());
         }

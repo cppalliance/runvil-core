@@ -32,7 +32,12 @@ use crate::inventory::Family;
 #[must_use]
 pub(crate) fn doc_hidden_violations(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
-    for family in [Family::Engine, Family::Harness, Family::Host] {
+    for family in [
+        Family::Engine,
+        Family::Harness,
+        Family::Host,
+        Family::PluginRuntime,
+    ] {
         let dir = root.join(family.dir());
         if !dir.is_dir() {
             violations.push(format!(
