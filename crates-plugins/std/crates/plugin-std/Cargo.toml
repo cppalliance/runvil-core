@@ -23,6 +23,7 @@ serde_json.workspace = true
 regex.workspace = true
 # Read converts PDF files to Markdown.
 pdfmd.workspace = true
+globset = { version = "0.4.22", default-features = false }
 
 [dev-dependencies]
 # `testing`, the fake Host, and its `Files` tree, which lends the tools a

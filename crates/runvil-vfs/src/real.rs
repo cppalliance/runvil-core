@@ -793,7 +793,7 @@ fn rollback_dirs(created: &[PathBuf]) {
 
 /// The directory the walk must start from.
 fn walk_root(pattern: &str) -> &str {
-    let literal = match pattern.find('*') {
+    let literal = match pattern.find(['*', '?', '[', '{']) {
         Some(star) => &pattern[..star],
         None => pattern,
     };

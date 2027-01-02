@@ -51,6 +51,8 @@ pub(super) const PRUNE_AT: usize = 4096;
 /// latest epoch per identity, and may-create writes the same way.
 #[derive(Default)]
 pub(super) struct RegionClaims {
+    /// Present only for glob reads, released with the last reader.
+    pub(super) matcher: Option<Box<[GlobToken]>>,
     /// The last write epoch and its scope.
     pub(super) write: Option<(ScopeId, Epoch)>,
     /// Read epochs: the latest per identity, tagged by scope and ordinal.
@@ -372,11 +374,11 @@ impl Claims {
         id: ExecId,
         pattern: &VfsPath,
     ) -> Result<(), VfsError> {
-        let pattern_str = pattern.as_str();
+        let tokens = compile_pattern(pattern.as_str()).map(Vec::into_boxed_slice);
         let mut tables = self.tables();
         let view = &scope.view(id, pattern)?;
         let mut search = ConflictSearch::new(&tables, scope, view);
-        let tokens = compile_pattern(pattern_str);
+
         for (path, region) in &tables.paths {
             if tokens_match_path(tokens.as_deref(), path) {
                 search.check_epoch(region.write, ClaimKind::Write);
@@ -388,14 +390,19 @@ impl Claims {
             }
         }
         for (subtree, region) in &tables.subtrees {
-            if pattern_overlaps_subtree(pattern_str, subtree) {
+            if tokens
+                .as_deref()
+                .is_none_or(|t| crate::glob::accepts(t, subtree, true))
+            {
                 search.check_epoch(region.write, ClaimKind::Write);
             }
         }
         search.finish(pattern, ClaimKind::Read)?;
-        region_mut(&mut tables.patterns, pattern)
-            .reads
-            .insert(id, (scope.id, view.ordinal, view.own));
+        let region = region_mut(&mut tables.patterns, pattern);
+        if region.matcher.is_none() {
+            region.matcher = tokens;
+        }
+        region.reads.insert(id, (scope.id, view.ordinal, view.own));
         Self::finish_claim(scope, id, &mut tables, view.own, 1);
         Ok(())
     }
@@ -473,8 +480,8 @@ impl Claims {
                 search.check_map(&region.reads, ClaimKind::Read);
             }
         }
-        for (pattern, region) in &tables.patterns {
-            let tokens = compile_pattern(pattern);
+        for region in tables.patterns.values() {
+            let tokens = &region.matcher;
             let matches_any = tokens_match_path(tokens.as_deref(), path_str)
                 || may_create(path_str)
                     .any(|ancestor| tokens_match_path(tokens.as_deref(), ancestor));
@@ -569,8 +576,12 @@ impl Claims {
                 search.check_map(&region.reads, ClaimKind::Read);
             }
         }
-        for (pattern, region) in &tables.patterns {
-            if pattern_overlaps_subtree(pattern, path_str) {
+        for region in tables.patterns.values() {
+            if region
+                .matcher
+                .as_deref()
+                .is_none_or(|t| crate::glob::accepts(t, path_str, true))
+            {
                 search.check_map(&region.reads, ClaimKind::Read);
             }
         }
@@ -743,72 +754,4 @@ pub(crate) fn path_segments(path: &str) -> impl Iterator<Item = &str> {
         .then(|| trimmed.split('/'))
         .into_iter()
         .flatten()
-}
-
-enum PatternSegment<'a> {
-    DoubleStar,
-    Literal(&'a str),
-    Wildcard(Vec<GlobToken>),
-}
-
-/// Whether `pattern` can match `subtree` itself or any descendant under `subtree`.
-fn pattern_overlaps_subtree(pattern: &str, subtree: &str) -> bool {
-    if validate_glob_grammar(pattern).is_err() {
-        return true;
-    }
-    let pat_segs: Vec<PatternSegment<'_>> = path_segments(pattern)
-        .map(|seg| {
-            if seg == "**" {
-                PatternSegment::DoubleStar
-            } else if seg.contains('*') {
-                PatternSegment::Wildcard(compile_glob(seg.as_bytes()))
-            } else {
-                PatternSegment::Literal(seg)
-            }
-        })
-        .collect();
-    let mut sub_segs = path_segments(subtree).peekable();
-    if pat_segs.is_empty() {
-        return sub_segs.peek().is_none();
-    }
-    if sub_segs.peek().is_none() {
-        return true;
-    }
-    let m = pat_segs.len();
-    let mut reach = vec![false; m + 1];
-    let mut next = vec![false; m + 1];
-    reach[0] = true;
-    for i in 0..m {
-        if reach[i] && matches!(pat_segs[i], PatternSegment::DoubleStar) {
-            reach[i + 1] = true;
-        }
-    }
-    for sub in sub_segs {
-        next.fill(false);
-        for i in 0..m {
-            if !reach[i] {
-                continue;
-            }
-            match &pat_segs[i] {
-                PatternSegment::DoubleStar => {
-                    next[i] = true;
-                    next[i + 1] = true;
-                }
-                PatternSegment::Literal(lit) if *lit == sub => {
-                    next[i + 1] = true;
-                }
-                PatternSegment::Wildcard(tokens) if matches_tokens(tokens, sub.as_bytes()) => {
-                    next[i + 1] = true;
-                }
-                _ => {}
-            }
-        }
-        for i in 0..m {
-            if next[i] && matches!(pat_segs[i], PatternSegment::DoubleStar) {
-                next[i + 1] = true;
-            }
-        }
-        std::mem::swap(&mut reach, &mut next);
-    }
-    reach.into_iter().any(|matched| matched)
 }

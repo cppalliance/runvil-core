@@ -232,6 +232,29 @@ fn two_live_scopes_writing_one_path_conflict() -> Result<(), VfsError> {
 }
 
 #[test]
+fn glob_claim_reuses_compiled_segments_for_conflicts() -> Result<(), VfsError> {
+    let vfs = handle(TestFs::default());
+    let owner = access(&vfs)?;
+    let other = access(&vfs)?;
+    let pattern = "/{src,tests}/**/*.{rs,toml}";
+    owner.glob(pattern)?;
+    let compiled = || {
+        vfs.volume.claims.tables().patterns[pattern]
+            .matcher
+            .as_deref()
+            .map(<[_]>::as_ptr)
+    };
+    let first = compiled();
+    assert!(first.is_some());
+    other.write("/docs/a.rs", b"x")?;
+    assert!(conflict_message(other.write("/src/a.rs", b"x")).contains("read claim"));
+    assert!(conflict_message(other.write("/tests/sub/a.toml", b"x")).contains("read claim"));
+    owner.glob(pattern)?;
+    assert_eq!(first, compiled());
+    Ok(())
+}
+
+#[test]
 fn a_prune_keeps_one_ordered_glob_reader_per_scope_and_the_conflict_pick() -> Result<(), VfsError> {
     let vfs = handle(TestFs::default());
     let owner = access(&vfs)?;

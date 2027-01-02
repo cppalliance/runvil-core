@@ -22,9 +22,8 @@ pub(super) const GAP_COST: usize = GAP.len() + 1;
 const IGNORE_NOTE: &str =
     "[No ignore rules ran: .gitignore is not applied, and only entries named .git are skipped.]";
 
-/// The line that says what `{`, `[`, and `?` do in a glob.
-const GLOB_HINT: &str = "{, [ and ? in glob match themselves; there is no alternation or \
-                         character class. Call Grep once per alternative, or filter with type.";
+/// Remind callers how to match punctuation literally.
+const GLOB_HINT: &str = "Glob syntax: use [*], [?], [[] and [{] for literal punctuation. Use **/*.{rs,toml} for recursive alternatives.";
 
 /// What the body cap costs a line: its text and its newline.
 fn line_cost(text_len: usize) -> usize {

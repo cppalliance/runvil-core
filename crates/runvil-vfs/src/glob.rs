@@ -1,9 +1,4 @@
-//! Glob-pattern grammar and a bounded, recursion-free matcher.
-//!
-//! The backend validates a caller-supplied glob against one grammar and
-//! then matches stored paths with a bounded iterative dynamic program, so
-//! a hostile pattern cannot drive exponential time or blow the stack.
-
+//! Segment-aware glob matching for stores and claims.
 use crate::error::{PathReason, VfsError};
 
 /// The largest glob pattern, in bytes, a caller may supply.
@@ -41,23 +36,10 @@ pub(crate) fn validate_canonical_glob(pattern: &str) -> Result<(), VfsError> {
     })
 }
 
-/// One unit of a validated glob pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GlobToken {
-    /// A literal byte that must match exactly.
-    Literal(u8),
-    /// `*`: zero or more bytes, none of them `/` (stays within one segment).
-    Star,
-    /// `**` not bounded by a `/`: zero or more bytes of any kind.
-    DoubleStar,
-    /// `**/`: zero or more whole path segments (empty, or any run ending `/`).
-    DoubleStarSlash,
-}
-
 /// Validates the glob grammar, rejecting unsupported forms.
 ///
-/// The grammar is: literal bytes, `*` (within a segment), and `**`
-/// occupying a whole segment (`**`, `**/...`, `.../**`, `.../**/...`).
+/// Globset parses each segment independently, so braces and classes cannot
+/// span directories. Only a whole `**` segment can cross a separator.
 /// There is no escape syntax, so a backslash is unsupported and runs of
 /// three or more `*` are rejected rather than silently reinterpreted.
 pub(crate) fn validate_glob_grammar(pattern: &str) -> Result<(), &'static str> {
@@ -87,115 +69,88 @@ pub(crate) fn validate_glob_grammar(pattern: &str) -> Result<(), &'static str> {
             }
         }
     }
+    for part in pattern.split('/') {
+        segment(part).map_err(|_| "Close classes and braces within one segment; use separate patterns for different paths")?;
+    }
     Ok(())
 }
 
-/// Compiles an already-grammar-validated pattern into reusable
-/// [`GlobToken`]s. Callers that match one pattern against many paths
-/// compile once and reuse the tokens via [`matches_tokens`], so the
-/// per-path tokenization cost is not repeated for every key.
+fn segment(part: &str) -> Result<globset::Glob, globset::Error> {
+    globset::GlobBuilder::new(part)
+        .literal_separator(true)
+        .backslash_escape(false)
+        .build()
+}
+
+pub(crate) enum GlobToken {
+    Recursive,
+    Literal(Box<str>),
+    Component(globset::GlobMatcher),
+}
+
 pub(crate) fn compile_glob(pattern: &[u8]) -> Vec<GlobToken> {
+    let Ok(pattern) = std::str::from_utf8(pattern) else {
+        return Vec::new();
+    };
     debug_assert!(
-        std::str::from_utf8(pattern).is_ok_and(|text| validate_glob_grammar(text).is_ok()),
+        validate_glob_grammar(pattern).is_ok(),
         "compile_glob requires validated grammar"
     );
-    tokenize_glob(pattern)
+    crate::handle::path_segments(pattern)
+        .map(|part| {
+            if part == "**" {
+                GlobToken::Recursive
+            } else if !part.contains(['*', '?', '[', '{']) {
+                GlobToken::Literal(part.into())
+            } else {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "segments were validated before compilation"
+                )]
+                GlobToken::Component(segment(part).expect("validated segment").compile_matcher())
+            }
+        })
+        .collect()
 }
 
-/// Tokenizes an already-grammar-validated pattern into [`GlobToken`]s.
-fn tokenize_glob(pattern: &[u8]) -> Vec<GlobToken> {
-    let mut tokens = Vec::with_capacity(pattern.len());
-    let mut index = 0;
-    while index < pattern.len() {
-        match pattern[index] {
-            b'*' => {
-                if pattern.get(index + 1) == Some(&b'*') {
-                    if pattern.get(index + 2) == Some(&b'/') {
-                        tokens.push(GlobToken::DoubleStarSlash);
-                        index += 3;
-                    } else {
-                        tokens.push(GlobToken::DoubleStar);
-                        index += 2;
-                    }
-                } else {
-                    tokens.push(GlobToken::Star);
-                    index += 1;
-                }
-            }
-            byte => {
-                tokens.push(GlobToken::Literal(byte));
-                index += 1;
-            }
-        }
-    }
-    tokens
-}
-
-/// Matches `text` against already-compiled glob `tokens` (see
-/// [`compile_glob`]). Split from the one-shot matcher so one compiled
-/// pattern can be reused across many paths without re-tokenizing per path.
 pub(crate) fn matches_tokens(tokens: &[GlobToken], text: &[u8]) -> bool {
-    let len = text.len();
-    // `reachable[j]` is true when some prefix of the pattern consumed so
-    // far matches exactly `text[..j]`.
-    let mut reachable = vec![false; len + 1];
-    reachable[0] = true;
-    let mut next = vec![false; len + 1];
-
-    for &token in tokens {
-        next.fill(false);
-        match token {
-            GlobToken::Literal(byte) => {
-                for j in 0..len {
-                    if reachable[j] && text[j] == byte {
-                        next[j + 1] = true;
-                    }
-                }
-            }
-            GlobToken::Star => {
-                // Zero or more non-`/` bytes: sweep left to right, carrying
-                // reachability forward across each non-slash byte.
-                let mut carry = false;
-                for j in 0..=len {
-                    let here = reachable[j] || carry;
-                    next[j] = here;
-                    carry = here && j < len && text[j] != b'/';
-                }
-            }
-            GlobToken::DoubleStar => {
-                // Zero or more bytes of any kind: once any position is
-                // reachable, every later position is too.
-                let mut seen = false;
-                for j in 0..=len {
-                    seen |= reachable[j];
-                    next[j] = seen;
-                }
-            }
-            GlobToken::DoubleStarSlash => {
-                // Empty, or any run ending in `/` (whole path segments).
-                let mut seen = false;
-                for j in 0..=len {
-                    let mut here = reachable[j];
-                    if seen && j > 0 && text[j - 1] == b'/' {
-                        here = true;
-                    }
-                    next[j] = here;
-                    if reachable[j] {
-                        seen = true;
-                    }
-                }
-            }
-        }
-        std::mem::swap(&mut reachable, &mut next);
-    }
-    reachable[len]
+    std::str::from_utf8(text).is_ok_and(|path| accepts(tokens, path, false))
 }
 
+/// Prefix mode also accepts a reachable state with segments still to consume.
+pub(crate) fn accepts(tokens: &[GlobToken], path: &str, prefix: bool) -> bool {
+    let mut state = vec![false; tokens.len() + 1];
+    state[0] = true;
+    for (i, t) in tokens.iter().enumerate() {
+        if i + 1 < tokens.len() && matches!(t, GlobToken::Recursive) {
+            state[i + 1] = state[i];
+        }
+    }
+    for name in crate::handle::path_segments(path) {
+        let mut before = state[0];
+        state[0] = false;
+        for (i, t) in tokens.iter().enumerate() {
+            let after = match t {
+                // A final ** must consume at least one descendant.
+                GlobToken::Recursive if i + 1 == tokens.len() => before || state[i + 1],
+                GlobToken::Recursive => state[i + 1] || state[i],
+                GlobToken::Literal(literal) => before && literal.as_ref() == name,
+                GlobToken::Component(m) => before && m.is_match(name),
+            };
+            before = std::mem::replace(&mut state[i + 1], after);
+        }
+    }
+    if prefix {
+        state.into_iter().any(|x| x)
+    } else {
+        state[tokens.len()]
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_GLOB_PATTERN_BYTES, compile_glob, matches_tokens, tokenize_glob,
-        validate_canonical_glob, validate_glob_pattern,
+        MAX_GLOB_PATTERN_BYTES, compile_glob, matches_tokens, validate_canonical_glob,
+        validate_glob_pattern,
     };
     use crate::error::PathReason;
 
@@ -206,7 +161,7 @@ mod tests {
     /// matches in one shot; retained as the parity reference for
     /// [`matches_tokens`].
     fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
-        matches_tokens(&tokenize_glob(pattern), text)
+        matches_tokens(&compile_glob(pattern), text)
     }
 
     #[test]

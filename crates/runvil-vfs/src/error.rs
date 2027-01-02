@@ -375,7 +375,9 @@ impl fmt::Display for PathReason {
             PathReason::ReservedName => "path contains a reserved device name or a colon",
             PathReason::UnsafeSuffix => "path segment ends in an unsafe character",
             PathReason::TooLong => "path is too long",
-            PathReason::Wildcard => "pattern contains invalid wildcard grammar",
+            PathReason::Wildcard => {
+                "use ** as a whole segment and close classes and braces within one segment; use separate patterns for different paths"
+            }
             PathReason::IntoDescendant => {
                 "a rename cannot move a directory into its own descendant"
             }

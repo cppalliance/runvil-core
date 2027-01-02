@@ -11,7 +11,7 @@
 //! logical-path rules are the store's caller contract, not runvil policy.
 //!
 //! This crate is the permanent bottom of the dependency stack: the library
-//! depends only on `std` and `serde`, keeping JSON conversion in callers.
+//! depends on `std`, `globset` and `serde`, keeping JSON conversion in callers.
 //!
 //! ## Invariants
 //!
@@ -20,7 +20,7 @@
 //!   Claims tests must opt in with the crate-private `checking_claims` builder.
 //! - Label origins as specifically as possible: prompt for the root walk,
 //!   section for a spawned worker, tool id for a tool, fixture for a test.
-//! - May depend on: `serde` only. The library has no other normal or
+//! - May depend on: `serde` and `globset`. The library has no other normal or
 //!   build dependency, which the manifest test enforces.
 //!   `cargo test -p build-xtask` enforces the product and container
 //!   boundaries.
@@ -226,20 +226,24 @@ mod tests {
         declared
     }
 
-    /// `serde` is the sole permitted normal dependency, keeping format crates
+    /// Allow only `serde` and `globset`, keeping format crates
     /// such as `serde_json` in callers. Dev-dependencies serve only the tests.
     /// This test reads the crate's own Cargo.toml and fails if any other
     /// normal or build dependency is declared.
     #[test]
-    fn the_manifest_declares_only_serde_as_library_dependency() -> Result<(), std::io::Error> {
+    fn the_manifest_limits_library_dependencies_to_globset_and_serde() -> Result<(), std::io::Error>
+    {
         let manifest = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         )?;
         let declared = dependency_declarations(&manifest);
         assert_eq!(
             declared,
-            ["[dependencies] declares `serde.workspace = true`"],
-            "sole-serde dependency rule violated: {declared:?}"
+            [
+                r#"[dependencies] declares `globset = { version = "0.4.22", default-features = false }`"#,
+                "[dependencies] declares `serde.workspace = true`"
+            ],
+            "VFS dependency rule violated: {declared:?}"
         );
         Ok(())
     }

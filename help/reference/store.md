@@ -20,6 +20,8 @@ Use relative UTF-8 paths up to 1,024 bytes with `/` separators. Avoid leading sl
 
 `store.glob(pattern)` returns paths in lexical order. The 1,024-byte limit counts the pattern as written, including a trailing slash. Use `*` within a segment or `**` as a whole segment for zero or more levels. A trailing slash selects only directories and is omitted from results. Other patterns select only files.
 
+`*.rs` selects root files, `**/*.rs` includes nested files and `**/*.{rs,toml}` includes both extensions. Use separate patterns for paths such as `src/a` and `tests/b` instead of `{src/a,tests/b}`. Migration: `?` now matches one byte, `[ab]` matches either letter and braces select alternatives. Use `[?]`, `[[]`, `[{]` and `[*]` for literal punctuation. Use `*` instead of `?` for a name that may contain multibyte characters.
+
 ## Parallel writes
 
 Give each fanout worker a distinct path. Lua strings use concatenation or formatting for variables.

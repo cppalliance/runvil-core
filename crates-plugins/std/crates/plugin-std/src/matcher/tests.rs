@@ -56,16 +56,14 @@ fn a_trailing_double_star_matches_everything_below() {
 }
 
 #[test]
-fn every_byte_but_the_star_is_literal() {
-    assert!(matches("/a?", "/a?"));
-    assert!(!matches("/a?", "/ab"));
-    assert!(matches("/[ab]", "/[ab]"));
-    assert!(!matches("/[ab]", "/a"));
-    assert!(matches("/{a,b}", "/{a,b}"));
-    assert!(!matches("/{a,b}", "/a"));
-    assert!(matches("/!x", "/!x"));
-    assert!(matches("/a.rs", "/a.rs"));
-    assert!(!matches("/a.rs", "/aXrs"));
+fn model_patterns() {
+    assert!(matches("/a?", "/ab"));
+    assert!(!matches("/a?", "/aé"));
+    assert!(matches("/[ab]", "/a"));
+    assert!(matches("**/*.{rs,toml}", "/src/a.rs"));
+    assert!(matches("**/*.{rs,toml}", "/Cargo.toml"));
+    assert!(matches("/[*][?]", "/*?"));
+    assert!(reason_of("{a/b,c}").contains("separate patterns"));
 }
 
 #[test]

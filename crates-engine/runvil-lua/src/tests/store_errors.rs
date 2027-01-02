@@ -321,11 +321,11 @@ fn store_error_messages_use_the_operations_wording() {
     };
     assert_eq!(
         crate::store_error_message(&glob, &error),
-        "invalid glob pattern \"a**b\": pattern contains invalid wildcard grammar"
+        "invalid glob pattern \"a**b\": use ** as a whole segment and close classes and braces within one segment; use separate patterns for different paths"
     );
     assert_eq!(
         crate::store_error_message(&read, &error),
-        "invalid path \"a**b\": pattern contains invalid wildcard grammar"
+        "invalid path \"a**b\": use ** as a whole segment and close classes and braces within one segment; use separate patterns for different paths"
     );
 }
 
