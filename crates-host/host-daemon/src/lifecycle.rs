@@ -3,11 +3,10 @@
 
 use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write as _};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
@@ -19,11 +18,8 @@ use crate::error::DaemonError;
 use crate::probe::{HealthSnapshot, Shutdown, probe_health, request_reload, shutdown};
 
 const LOCK_FILE_NAME: &str = "daemon.lock";
-const LOCK_STALE_AGE: Duration = Duration::from_secs(30);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(15);
-
-static LOCK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // Windows can take over two seconds to report a refused loopback connection.
 const HEALTH_PROBE_TIMEOUT: Duration = if cfg!(windows) {
@@ -98,9 +94,7 @@ pub async fn read_live_daemon(
 /// it immediately when its `build_id` matches the target `runvil` binary, it
 /// has active jobs, or its semantic version is newer than this package.
 ///
-/// Slow path: waits up to 15 seconds for `daemon.lock` and reclaims locks
-/// at least 30 seconds old. If a recent crash left a lock, the first attempt
-/// can time out. Retry once the lock reaches 30 seconds of age.
+/// Slow path: waits up to 15 seconds for the exclusive lock on `daemon.lock`.
 ///
 /// With the lock held, re-checks the live daemon, gracefully stops an idle
 /// older build if present, spawns a detached `runvil serve` process, and polls
@@ -578,18 +572,16 @@ fn startup_timeout(port: u16) -> DaemonError {
     ))
 }
 
-/// Exclusive cross-process startup lock backed by `daemon.lock` with stale-lock
-/// reclamation.
+/// Exclusive startup lock. Keep the file in place so waiters and new callers
+/// always lock the same file, even after the previous owner exits.
 #[derive(Debug)]
 #[must_use = "dropping the guard releases daemon.lock"]
 pub struct DaemonLock {
-    path: PathBuf,
-    owner_tag: String,
+    _file: fs::File,
 }
 
 impl DaemonLock {
-    /// Acquires `dir/daemon.lock` using default stale age (30s), retry
-    /// interval (50ms), and timeout (15s).
+    /// Retries every 50 ms for up to 15 seconds.
     ///
     /// # Errors
     ///
@@ -598,15 +590,16 @@ impl DaemonLock {
     pub async fn acquire(dir: &Path) -> Result<Self, DaemonError> {
         Self::acquire_with(
             dir,
-            LOCK_STALE_AGE,
+            Duration::ZERO,
             LOCK_RETRY_INTERVAL,
             LOCK_ACQUIRE_TIMEOUT,
         )
         .await
     }
 
-    /// Acquires `dir/daemon.lock` with explicit `stale_age`, `retry_interval`,
-    /// and `timeout`.
+    /// Acquires `dir/daemon.lock` with an explicit retry interval and timeout.
+    /// `stale_age` remains for compatibility and is ignored. Only closing the
+    /// owning handle or process exit releases the lock.
     ///
     /// # Errors
     ///
@@ -618,32 +611,23 @@ impl DaemonLock {
         retry_interval: Duration,
         timeout: Duration,
     ) -> Result<Self, DaemonError> {
+        let _ = stale_age;
         ensure_private_dir(dir)?;
         let lock_path = dir.join(LOCK_FILE_NAME);
         let deadline = Instant::now() + timeout;
-        let seq = LOCK_SEQ.fetch_add(1, AtomicOrd::Relaxed);
-        let owner_tag = format!("pid={}\nseq={seq}\n", std::process::id());
-
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&lock_path)?;
         loop {
-            match try_create_lock(&lock_path, &owner_tag) {
-                Ok(()) => {
-                    return Ok(Self {
-                        path: lock_path,
-                        owner_tag,
-                    });
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    let removal_error = if is_lock_stale(&lock_path, stale_age) {
-                        fs::remove_file(&lock_path)
-                            .err()
-                            .filter(|err| err.kind() != ErrorKind::NotFound)
-                    } else {
-                        None
-                    };
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
-                        if let Some(err) = removal_error {
-                            return Err(DaemonError::Io(err));
-                        }
                         return Err(DaemonError::Timeout(format!(
                             "timed out acquiring lockfile {}",
                             lock_path.display()
@@ -654,48 +638,16 @@ impl DaemonLock {
                     )
                     .await;
                 }
-                Err(err) => return Err(DaemonError::Io(err)),
+                Err(fs::TryLockError::Error(err)) => return Err(DaemonError::Io(err)),
             }
         }
     }
 }
 
-impl Drop for DaemonLock {
-    fn drop(&mut self) {
-        if fs::read_to_string(&self.path).ok().as_deref() == Some(self.owner_tag.as_str()) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn try_create_lock(path: &Path, owner_tag: &str) -> Result<(), std::io::Error> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(owner_tag.as_bytes())?;
-    Ok(())
-}
-
-fn is_lock_stale(path: &Path, stale_age: Duration) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    let Ok(age) = SystemTime::now().duration_since(modified) else {
-        return false;
-    };
-    age >= stale_age
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
     use std::time::Duration;
@@ -770,55 +722,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_lock_removal_failure_yields_and_returns_io_at_deadline() {
+    async fn daemon_lock_reports_open_errors() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join(LOCK_FILE_NAME);
-        #[cfg(not(windows))]
-        fs::create_dir(&path).expect("unremovable lock");
-        // Windows rejects create_new on a directory before reaching stale removal.
-        #[cfg(windows)]
-        let _held = {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            fs::write(&path, "stale").expect("seed lock");
-            OpenOptions::new()
-                .read(true)
-                .share_mode(1)
-                .open(&path)
-                .expect("deny delete sharing")
-        };
-        let timeout = Duration::from_millis(100);
-        let start = Instant::now();
+        fs::create_dir(dir.path().join(LOCK_FILE_NAME)).expect("invalid lock path");
+        assert!(matches!(
+            DaemonLock::acquire(dir.path()).await,
+            Err(DaemonError::Io(_))
+        ));
+    }
+
+    async fn assert_busy(dir: &Path) {
         let result = DaemonLock::acquire_with(
-            dir.path(),
+            dir,
             Duration::ZERO,
-            Duration::from_millis(10),
-            timeout,
+            Duration::from_millis(5),
+            Duration::from_millis(30),
         )
         .await;
-        assert!(matches!(result, Err(DaemonError::Io(_))));
-        assert!((timeout..Duration::from_millis(500)).contains(&start.elapsed()));
+        assert!(matches!(result, Err(DaemonError::Timeout(_))));
     }
 
     #[tokio::test]
-    async fn daemon_lock_reclaims_stale_lock_and_enforces_mutual_exclusion() {
+    async fn daemon_lock_survives_contention_and_recovers_after_kill() {
+        const CHILD: &str = "RUNVIL_TEST_LOCK_DIR";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(path);
+            let _guard = DaemonLock::acquire(&dir).await.expect("child lock");
+            fs::write(dir.join("ready"), b"").expect("signal parent");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            return;
+        }
+        let dir = TempDir::new().expect("tempdir");
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("daemon_lock_survives_contention_and_recovers_after_kill")
+            .env(CHILD, dir.path())
+            .spawn()
+            .expect("spawn child");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !dir.path().join("ready").exists() {
+            assert!(Instant::now() < deadline && child.try_wait().expect("status").is_none());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_busy(dir.path()).await;
+        child.kill().expect("kill lock owner");
+        child.wait().expect("reap child");
+        let _guard =
+            DaemonLock::acquire_with(dir.path(), Duration::ZERO, Duration::ZERO, Duration::ZERO)
+                .await
+                .expect("immediate recovery");
+    }
+
+    #[tokio::test]
+    async fn daemon_lock_serializes_concurrent_startup() {
         let dir = TempDir::new().expect("tempdir");
         let lock_path = dir.path().join(LOCK_FILE_NAME);
-
-        // Stale lockfile reclaim.
-        fs::write(&lock_path, "pid=999999\n").expect("seed stale lock");
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        {
-            let _guard = DaemonLock::acquire_with(
-                dir.path(),
-                Duration::from_millis(30),
-                Duration::from_millis(10),
-                Duration::from_secs(1),
-            )
-            .await
-            .expect("must reclaim stale lock");
-            assert!(lock_path.exists());
-        }
-        assert!(!lock_path.exists(), "Drop must remove lockfile");
+        fs::write(&lock_path, "pid=999999").expect("legacy file");
 
         // Concurrent mutual exclusion test.
         let dir_path = dir.path().to_path_buf();
@@ -835,7 +793,7 @@ mod tests {
             handles.push(tokio::spawn(async move {
                 let _guard = DaemonLock::acquire_with(
                     &p,
-                    Duration::from_secs(10),
+                    Duration::ZERO,
                     Duration::from_millis(10),
                     Duration::from_secs(3),
                 )
@@ -854,7 +812,7 @@ mod tests {
         }
         assert_eq!(entered.load(AtomicOrdering::SeqCst), 4);
         assert_eq!(max_concurrent.load(AtomicOrdering::SeqCst), 1);
-        assert!(!lock_path.exists());
+        assert!(lock_path.exists());
     }
 
     #[tokio::test]
@@ -1072,7 +1030,7 @@ mod tests {
             let result = prepare_service_install(dir.path()).await;
             if shutdown_status == Some(200) {
                 let _lock = result.expect("idle daemon stopped");
-                assert!(dir.path().join(LOCK_FILE_NAME).exists());
+                assert_busy(dir.path()).await;
                 assert!(read_daemon_file(dir.path()).expect("read").is_none());
             } else {
                 assert!(matches!(
@@ -1080,7 +1038,9 @@ mod tests {
                     Err(DaemonError::ReplacementRefused(_) | DaemonError::Protocol(_))
                 ));
                 assert_eq!(read_daemon_file(dir.path()).expect("read"), Some(info));
-                assert!(!dir.path().join(LOCK_FILE_NAME).exists());
+                let _released = DaemonLock::acquire(dir.path())
+                    .await
+                    .expect("lock released");
             }
             tokio::time::timeout(STARTUP_WAIT_TIMEOUT, server)
                 .await
