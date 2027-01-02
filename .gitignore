@@ -2,5 +2,5 @@ target/
 /help-work/
 /lean/.lake/
 /lean/.tools/
-/lean/**/__pycache__/
+__pycache__/
 *.env
