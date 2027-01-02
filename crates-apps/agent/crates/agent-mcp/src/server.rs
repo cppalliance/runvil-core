@@ -446,7 +446,7 @@ async fn mount_catalogs(
         let published = workspace.published_prompts().map_err(|err| {
             McpError::Config(format!("catalog `{}`: {}", mount.slug, err.message))
         })?;
-        let force_offline = workspace.info().models.is_empty();
+        let force_offline = !crate::catalog::has_bindings(&workspace.info().models);
         let handler = CatalogHandler::new(
             mount.slug.clone(),
             workspace,

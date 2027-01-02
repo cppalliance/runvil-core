@@ -285,6 +285,31 @@ fn file_and_stdin_values_are_read_by_the_caller() {
 }
 
 #[test]
+fn daemon_groups_repeated_members_without_flattening_inline_arrays() {
+    let call = parse_daemon(&[
+        "run",
+        "p.md",
+        "--role",
+        " Fast = a/m",
+        "--role",
+        "empty=[]",
+        "--role",
+        r#"fast={"model":"a/m","effort":"high"}"#,
+        "--role",
+        r#"single=["b/m"]"#,
+        "--role",
+        "fast=c/m",
+    ]);
+    assert_eq!(
+        call.arguments["roles"],
+        json!({
+            "fast":["a/m",{"model":"a/m","effort":"high"},"c/m"],
+            "empty":[], "single":["b/m"]
+        })
+    );
+}
+
+#[test]
 fn invalid_controls_and_local_administration_never_dispatch() {
     for args in [
         &["get-job"][..],
@@ -294,7 +319,11 @@ fn invalid_controls_and_local_administration_never_dispatch() {
         &["run", "p.md", "--step", "section", "--stop-after", "A"],
         &["run", "p.md", "--offline=bad"],
         &["run", "p.md", "--trace", "-"],
-        &["run", "p.md", "--role", "fast=a", "--role", "FAST=b"],
+        &["run", "p.md", "--role", "default=a", "--role", "DEFAULT=b"],
+        &["run", "p.md", "--role", "default=[]"],
+        &["run", "p.md", "--role", "fast=[]", "--role", "FAST=b"],
+        &["run", "p.md", "--role", "fast=a", "--role", "FAST=[]"],
+        &["run", "p.md", "--role", "fast=[]", "--role", "FAST=[]"],
         &["run", "p.md", "--no-keyring"],
         &["check", "p.md", "--plugin", "library"],
         &["replay", "7"],

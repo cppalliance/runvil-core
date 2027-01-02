@@ -974,7 +974,7 @@ enum CliValueError {
     #[error("run id must be a positive integer, got {0}")]
     NonPositiveRunId(i64),
     #[error(
-        "expected `ROLE=MODEL` or `ROLE={{...}}` (for example `writer=anthropic/claude-opus-4-6` or `writer={{\"model\":\"anthropic/claude-opus-4-6\",\"effort\":\"high\"}}`), got {0:?}"
+        "expected ROLE=MODEL, ROLE={{...}} or ROLE=[...] (for example writer=local/model or clerks=[\"local/model\"]), got {0:?}"
     )]
     InvalidRoleSpec(String),
     #[error("invalid inline JSON for `--role {role}=...`: {detail}")]
@@ -1799,7 +1799,7 @@ struct RawCommonRunArgs {
         long = "role",
         value_name = "ROLE=SPEC",
         value_parser = parse_role_spec,
-        help = "Bind a declared model role (or `default`) to `<endpoint>/<model>` or inline JSON `{\"model\":...,\"effort\":...}` (repeatable)"
+        help = "Bind a role to endpoint/model or a JSON settings object. For lists repeat the role in order or pass a JSON array (including [] or a singleton). default takes one binding."
     )]
     roles: Vec<(String, Value)>,
     #[arg(
@@ -2098,24 +2098,18 @@ fn parse_role_spec(raw: &str) -> Result<(String, Value), CliValueError> {
     if role.is_empty() || spec.is_empty() {
         return Err(CliValueError::InvalidRoleSpec(raw.to_owned()));
     }
-    if spec.starts_with('{') {
+    if spec.starts_with(['{', '[']) {
         let parsed: Value =
             serde_json::from_str(spec).map_err(|err| CliValueError::InvalidRoleJson {
                 role: role.clone(),
                 detail: err.to_string(),
             })?;
-        if !parsed.is_object() {
-            return Err(CliValueError::InvalidRoleJson {
-                role,
-                detail: "expected a JSON object".into(),
-            });
-        }
         return Ok((role, parsed));
     }
-    if spec.starts_with(['[', '"']) {
+    if spec.starts_with('"') {
         return Err(CliValueError::InvalidRoleJson {
             role,
-            detail: "expected `endpoint/model` or a `{ \"model\": ... }` JSON object".into(),
+            detail: "expected endpoint/model, a JSON settings object or an array".into(),
         });
     }
     Ok((role, Value::String(spec.to_owned())))
@@ -2160,11 +2154,24 @@ fn parse_secret_token(raw: &str) -> Result<SecretString, CliValueError> {
 fn role_bindings(
     roles: Vec<(String, Value)>,
 ) -> Result<BTreeMap<String, agent_host::RoleAssignment>, String> {
-    let mut values = Map::new();
+    let mut grouped = BTreeMap::<String, Vec<Value>>::new();
     for (role, target) in roles {
-        if values.insert(role, target).is_some() {
-            return Err("Specify each role only once.".into());
-        }
+        grouped.entry(role).or_default().push(target);
+    }
+    let mut values = Map::new();
+    for (role, mut entries) in grouped {
+        let value = if entries.len() == 1 {
+            entries.remove(0)
+        } else if role == "default" {
+            return Err("Specify the default role only once.".into());
+        } else if entries.iter().any(Value::is_array) {
+            return Err(format!(
+                "Use one JSON array or repeat --role {role}=..., not both."
+            ));
+        } else {
+            Value::Array(entries)
+        };
+        values.insert(role, value);
     }
     agent_host::normalize_roles(&values)
 }

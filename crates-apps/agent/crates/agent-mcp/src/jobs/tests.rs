@@ -25,6 +25,26 @@ fn retry(name: &str, args: &Value) -> Retry {
     Retry::new(name, args.as_object().unwrap()).unwrap()
 }
 
+#[test]
+fn retry_identity_preserves_role_shape_and_empty_overrides() {
+    let roles = [
+        json!({}),
+        json!({"clerks":[]}),
+        json!({"clerks":"a/m"}),
+        json!({"clerks":["a/m"]}),
+        json!({"clerks":["a/m","b/m"]}),
+        json!({"clerks":["b/m","a/m"]}),
+    ];
+    for operation in ["runvil_run", "runvil_replay"] {
+        let keys = roles
+            .each_ref()
+            .map(|value| retry(operation, &json!({"retry_key": KEY, "roles":value})));
+        for (i, key) in keys.iter().enumerate() {
+            assert!(!keys[..i].contains(key), "{operation}: {}", roles[i]);
+        }
+    }
+}
+
 fn parked() -> Arc<JobRegistry> {
     Arc::new(JobRegistry {
         index: Mutex::default(),

@@ -1172,6 +1172,38 @@ async fn gateway_serves_100_models_with_zero_or_default_roles_and_routes_daemon_
         .map(|i| format!("mock-hundred/model-{i:03}"))
         .collect();
 
+    for count in [0, 1, 100] {
+        let mut request = agent_host::RunRequest::source(
+            "---\nname: panel\ndescription: Gateway choices\nrunvil: 0\nmodels:\n  clerks: {multiple: true, min: 0}\n---\n\n\
+             ## Run\n\n```lua\nlocal panel = models.get_all('clerks')\n\
+             for i, c in ipairs(panel) do assert(c.model_id == string.format('model-%03d', 100-i)) end\n\
+             if #panel == 0 then return 'empty' end\nreturn #panel .. ':' .. models.infer(panel[#panel], 'ping')\n```\n",
+        );
+        request.plugins.no_default = true;
+        let members = catalog_slugs
+            .iter()
+            .rev()
+            .take(count)
+            .cloned()
+            .map(Into::into)
+            .collect();
+        request
+            .model
+            .role_models
+            .insert("clerks".into(), agent_host::RoleAssignment::List(members));
+        let agent_host::RunOutcome::Completed { output, .. } =
+            runtime.execute(request).await.unwrap()
+        else {
+            panic!("expected gateway panel completion");
+        };
+        let expected = if count == 0 {
+            "empty".to_owned()
+        } else {
+            format!("{count}:gw:model-{:03}", 100 - count)
+        };
+        assert_eq!(output, Some(expected));
+    }
+
     let explicit_prompt = temp.path().join("explicit.md");
     std::fs::write(
         &explicit_prompt,

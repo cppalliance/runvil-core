@@ -72,7 +72,18 @@ If `reviewer` used A yesterday and uses B today, replay returns A's saved replie
 
 ## Model Routing, Role Bindings, and `runvil models`
 
-Run `runvil models --provider gemini` for live IDs. Bind `--model gemini/gemini-2.5-flash` directly or repeat `--role <ROLE=MODEL>` (or `--role <ROLE=JSON>`) for roles declared under the prompt's `models:` map (or `default`). The value after `=` is either `<endpoint>/<model>` or an inline JSON object with `"model"` and optional `"effort"`, `"thinking"`, `"thinking_budget"`, `"temperature"`, and `"max_tokens"`, for example `--role 'reviewer={"model":"gemini/gemini-helium","effort":"high","max_tokens":8192}'`. A request override replaces the workspace entry for that role in full rather than merging individual option keys. Request `--role` names outside the prompt graph fail before execution starts, and invalid per-binding options fail before any section runs (`requirements_unmet`, exit 1). Roles can mix providers and share pacing per host and key. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model.
+Run `runvil models --provider gemini` for live IDs. Use `runvil describe grade.md` to check each role in `models`. A scalar (`multiple: false`) takes one `--role <ROLE=MODEL>` or `--role <ROLE=JSON>`. A list (`multiple: true`) reports the merged `min` and, when bounded, `max`. `default` always takes a single binding.
+
+One binding is an `endpoint/model` or a JSON object with `model` and optional `effort`, `thinking`, `thinking_budget`, `temperature` and `max_tokens`. For example, `--role 'reviewer={"model":"gemini/gemini-helium","effort":"high","max_tokens":8192}'`. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model. Roles can mix providers and share pacing per host and key.
+
+For a list, repeat the flag in assignment order or supply one JSON array. Choose one form per role. The same syntax works with `runvil daemon run` and on replay. Each override replaces that entire workspace role, including its settings.
+
+```sh
+runvil grade.md --role clerks=openai/gpt-5.4 --role 'clerks={"model":"openai/gpt-5.4","effort":"high"}'
+runvil grade.md --role 'clerks=["openai/gpt-5.4",{"model":"openai/gpt-5.4","effort":"high"}]'
+```
+
+For exactly one clerk, pass `--role 'clerks=["openai/gpt-5.4"]'`. A single bare slug assigns a scalar. To clear the workspace list when `min` is 0, pass `--role 'clerks=[]'`. Unknown request roles and invalid member settings fail before the first section runs. For `clerks[2].effort`, check the second member's effort against its model's supported levels.
 
 For a fresh live run, supply `--model`, set `RUNVIL_MODEL`, or bind roles on the command line or in `runvil.toml` (`[models]`); machine-wide credential storage holds only the global `default` model. An explicit `--role default=...` takes precedence over `--model`, and `--model` takes precedence over workspace and Host defaults. Prompts that never call a model (or that pick handles from `models.available()`) can start with zero roles bound; an implicit model call with no selection fails at that call with `model_required` (exit 1). Pass `--offline` whenever a run must block all model calls, web search, and outbound MCP servers.
 

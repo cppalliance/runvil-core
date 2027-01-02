@@ -25,6 +25,22 @@ For on-demand startup, add this entry to the editor's MCP configuration, for exa
 
 Clients supporting resources can also read `runvil://docs/index`, `runvil://docs/model-card`, `runvil://docs/replay` or another exact topic under `runvil://docs/`. The tools work independently of resource support.
 
+## Compare two efforts on one model
+
+For a prompt that declares `clerks: { multiple: true }` and calls each clerk (see `reference/tasks`), submit both settings in order. Use an array even for one clerk. An empty array overrides the workspace list when the prompt permits zero clerks.
+
+```text
+runvil_run({"prompt":"grade.md","journal":"grades.db","roles":{"clerks":[{"model":"openai/gpt-5.4","effort":"low"},{"model":"openai/gpt-5.4","effort":"high"}]}})
+```
+
+Use the returned `journal` and `run_id` once the job finishes. For example, if the run ID is 7:
+
+```text
+runvil_inspect({"journal":"grades.db","run_id":7,"rounds":true})
+```
+
+Compare each round's `attribution` by `member_index` and `effective.effort` (see `agent/cli`). Changing order, settings or scalar versus array form changes the work identified by a `retry_key`. See `jobs` for recovery.
+
 ## Client integration
 
 Refresh `tools/list` and cached input schemas after an upgrade. Use the same operation names and arguments across protocol revisions. Read `structuredContent` when available or the text result otherwise. For progress supply a progress token on an active wait. Dropping the request ends that wait; to stop a job call `runvil_cancel` and check its final status.

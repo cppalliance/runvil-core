@@ -179,6 +179,136 @@ async fn check_answer_history(server: &mut Daemon, child: &Value, retry: &Value,
 }
 
 #[tokio::test]
+async fn panel_fanout_and_saved_member_forks() {
+    if std::env::var_os("RUNVIL_TEST_LLM_ORIGIN").is_none() {
+        let (mock, calls) = services();
+        let home = TempDir::new().unwrap();
+        let child = super::isolated_client(
+            "replay::panel_fanout_and_saved_member_forks",
+            &home,
+            &format!("http://{}", mock.addr),
+        )
+        .env("OPENAI_API_KEY", ORIGINAL_KEY)
+        .output()
+        .unwrap();
+        mock.stop();
+        assert!(child.status.success(), "{child:?}");
+        // Two fanout calls, two original calls and two calls per successful fork.
+        assert_eq!(calls.try_iter().count(), 8);
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let mut daemon = Daemon::start(&dir, &dir.path().join("vault"), 5.0).await;
+    let header = "---\nname: panel\ndescription: Grade\nrunvil: 0\nmodels:\n  clerks: {multiple: true}\n---\n\n## Grade\n\n```lua\n";
+    let fanout = format!(
+        "{header}local out = {{}}\n\
+        for i, c in ipairs(models.get_all('clerks')) do\n\
+        out[i] = tasks.fanout(c, '../Worker', {{c.effort}})[1].text\nend\n\
+        return table.concat(out, ':')\n```\n\n## Worker\n\n```lua\nreturn models.infer(item)\n```\n"
+    );
+    let low = json!({"model":"openai/gpt-5.4","effort":"low"});
+    let high = json!({"model":"openai/gpt-5.4","effort":"high"});
+    let mut args = json!({"source":fanout,"roles":{"clerks":[low, high]},
+        "retry_key":"add1e5ab-f974-42cc-8790-8536b07ea001"});
+    let job = daemon.call("runvil_run", args.clone()).await;
+    assert_eq!(job["output"], "gpt-5.4:gpt-5.4", "{job}");
+    let rounds = daemon.rounds(&job, json!({})).await;
+    assert_eq!(rounds["returned"], 2);
+    for (i, effort) in ["low", "high"].into_iter().enumerate() {
+        let a = &rounds["records"][i]["attribution"];
+        assert_eq!(a["role"], "clerks", "{rounds}");
+        assert_eq!(a["member_index"], i + 1);
+        assert_eq!(a["slug"], "openai/gpt-5.4");
+        assert_eq!(a["reported_model"], "served-gpt-5.4");
+        assert_eq!(a["effective"]["effort"], effort);
+        assert_eq!(a["status"], "answered");
+        assert!(
+            a["display_name"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .ends_with(&format!("1m {effort}")),
+            "{a}"
+        );
+    }
+    args["roles"] = json!({" CLERKS ":[low,high]});
+    assert_eq!(
+        daemon.call("runvil_run", args.clone()).await["job_id"],
+        job["job_id"]
+    );
+    args["roles"] = json!({"clerks":[high,low]});
+    args["journal"] = json!(daemon.journal);
+    let conflict = call_tool(
+        &daemon.client,
+        &daemon.handle,
+        &daemon.sid,
+        100,
+        "runvil_run",
+        args,
+    )
+    .await;
+    assert_eq!(
+        conflict["result"]["structuredContent"]["diagnostic"]["code"], "job.conflict",
+        "{conflict}"
+    );
+
+    let source = format!(
+        "{header}local saved = models.get_all('clerks')[2]\n\
+        local first = models.infer(saved, 'saved')\n\
+        local fresh = models.get_all('clerks')\n\
+        return first .. ':' .. models.infer(fresh[#fresh], 'fresh')\n```\n"
+    );
+    let parent = daemon
+        .call(
+            "runvil_run",
+            json!({"source":source,"roles":{"clerks":[low,high]}}),
+        )
+        .await;
+    let effects = daemon
+        .call(
+            "runvil_inspect",
+            json!({"run_id":parent["run_id"],"effects":true}),
+        )
+        .await;
+    let cut = &effects["effects"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.pointer("/payload/Chat/Ok").is_some())
+        .unwrap()["seq"];
+    for list in [json!([high, low]), json!([low])] {
+        let child = daemon
+            .call(
+                "runvil_replay",
+                json!({"run_id":parent["run_id"], "until_record":cut,
+            "roles":{"clerks":list}}),
+            )
+            .await;
+        assert_eq!(child["output"], parent["output"], "{child}");
+        let rounds = daemon.rounds(&child, json!({})).await;
+        let saved = &rounds["records"][0]["attribution"];
+        assert_eq!(saved["member_index"], 2);
+        assert_eq!(saved["effective"]["effort"], "high");
+        let fresh = &rounds["records"][1]["attribution"];
+        assert_eq!(fresh["member_index"], list.as_array().unwrap().len());
+        assert_eq!(fresh["effective"]["effort"], "low");
+    }
+    let missing = daemon
+        .call(
+            "runvil_replay",
+            json!({"run_id":parent["run_id"], "until_record":cut,
+        "roles":{"clerks":["openai/gpt-5.4-mini"]}}),
+        )
+        .await;
+    assert_eq!(missing["status"], "failed", "{missing}");
+    assert!(
+        missing["diagnostic"].to_string().contains("model_absent"),
+        "{missing}"
+    );
+    daemon.handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn only_the_unanswered_parallel_call_uses_the_current_role() {
     if !isolated("only_the_unanswered_parallel_call_uses_the_current_role") {
         return;

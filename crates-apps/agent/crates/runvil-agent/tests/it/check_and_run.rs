@@ -1833,6 +1833,133 @@ fn assert_bogus_effort_fails_preflight(dir: &Path, base_url: &str, recorded: &Mu
 }
 
 #[test]
+fn panel_flags_and_workspace_preserve_efforts_and_replace_whole_lists() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let (server, recorded) = start_recording_openai_mock();
+    fs::write(
+        dir.join("panel.md"),
+        "---\nname: panel\ndescription: Grade\nrunvil: 0\n\
+        models:\n  clerks: { multiple: true, min: 0 }\n---\n\n\
+        ## Grade\n\n```lua\nlocal grades = {}\n\
+        for i, c in ipairs(models.get_all('clerks')) do\n\
+          grades[i] = tasks.fanout(c, '../Worker', {c.effort or 'single'})[1].text\n\
+        end\nreturn #grades .. ':' .. table.concat(grades, '|')\n```\n\n\
+        ## Worker\n\n```lua\nreturn models.infer(item)\n```\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        isolated_bin(dir)
+            .current_dir(dir)
+            .env("OPENAI_API_KEY", "sk-test")
+            .env("OPENAI_BASE_URL", format!("http://{}/v1", server.addr()))
+            .args([
+                "run",
+                "panel.md",
+                "--workspace",
+                ".",
+                "--no-keyring",
+                "--no-default-plugins",
+                "--error-format",
+                "json",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = |args: &[&str], expected: &str| {
+        let result = run(args);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), expected);
+    };
+    check(&[], "0:");
+    let config = dir.join("runvil.toml");
+    let workspace = "[models]\nclerks = [{model='openai/gpt-5.4', effort='low'}, {model='openai/gpt-5.4', effort='high'}]\n";
+    fs::write(&config, workspace).unwrap();
+    for (value, code, field, hint) in [
+        (
+            "clerks=openai/gpt-5.4",
+            "requirements_unmet",
+            "fix",
+            r#"["<slug>"]"#,
+        ),
+        (
+            r#"clerks=["openai/gpt-5.4",{"model":"openai/gpt-5.4","effort":"bogus"}]"#,
+            "invalid_value",
+            "message",
+            "clerks[2].effort",
+        ),
+    ] {
+        let out = run(&["--role", value]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let diagnostic: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(diagnostic["code"], code, "{diagnostic}");
+        assert!(
+            diagnostic[field].as_str().unwrap().contains(hint),
+            "{diagnostic}"
+        );
+    }
+    check(&["--role", "clerks=[]"], "0:");
+    assert!(recorded.lock().unwrap().is_empty());
+    check(
+        &["--role", r#"clerks=["openai/mock-model"]"#],
+        "1:ok:single",
+    );
+    assert_eq!(
+        recorded.lock().unwrap().pop().unwrap()["model"],
+        "mock-model"
+    );
+    let low = r#"{"model":"openai/gpt-5.4","effort":"low"}"#;
+    let high = r#"{"model":"openai/gpt-5.4","effort":"high"}"#;
+    let record = |args: &[&str], expected| {
+        let mut flags = vec!["--journal", "roles.db"];
+        flags.extend_from_slice(args);
+        check(&flags, expected);
+    };
+    record(&[], "2:ok:low|ok:high");
+    record(
+        &[
+            "--role",
+            &format!("clerks={high}"),
+            "--role",
+            &format!("clerks={low}"),
+        ],
+        "2:ok:high|ok:low",
+    );
+    record(
+        &["--role", &format!("clerks=[{low},{high}]")],
+        "2:ok:low|ok:high",
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), workspace);
+    let requests = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_panel_rounds(dir, &requests);
+}
+
+fn assert_panel_rounds(dir: &Path, requests: &[Value]) {
+    assert_eq!(requests.len(), 6);
+    for (run, pair) in requests.as_chunks::<2>().0.iter().enumerate() {
+        let view = super::journal_and_inspect::inspect_rounds(dir, &(run + 1).to_string(), &[]);
+        let rounds = view["rounds"]["records"].as_array().unwrap();
+        assert_eq!(rounds.len(), 2);
+        for (i, request) in pair.iter().enumerate() {
+            let (effort, badge) = if (run + i) % 2 == 0 {
+                ("low", "1M Low")
+            } else {
+                ("high", "1M High")
+            };
+            assert_eq!(request["reasoning_effort"], effort);
+            let a = &rounds[i]["attribution"];
+            assert_eq!(a["role"], "clerks");
+            assert_eq!(a["member_index"], i + 1);
+            assert_eq!(a["slug"], "openai/gpt-5.4");
+            assert_eq!(a["reported_model"], "mock-model");
+            assert_eq!(a["effective"]["effort"], effort);
+            assert!(a["display_name"].as_str().unwrap().ends_with(badge), "{a}");
+        }
+    }
+}
+
+#[test]
 fn cli_inline_json_role_options_validate_preflight_and_replay_across_forks() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();

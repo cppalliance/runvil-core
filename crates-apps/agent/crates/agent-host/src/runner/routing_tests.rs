@@ -699,6 +699,37 @@ async fn direct_run_exposes_100_catalog_models_with_default_only_or_zero_roles()
         .unwrap();
     let catalog_slugs: Vec<String> = (0..100).map(|i| format!("unsloth/model-{i:03}")).collect();
 
+    for count in [0, 1, 100] {
+        let mut request = RunRequest::source(
+            "---\nname: panel\ndescription: Ordered choices\nrunvil: 0\nmodels:\n  clerks: {multiple: true, min: 0}\n---\n\n\
+             ## Run\n\n```lua\nlocal panel = models.get_all('clerks')\n\
+             for i, c in ipairs(panel) do assert(c.model_id == string.format('model-%03d', 100-i)) end\n\
+             if #panel == 0 then return 'empty' end\nreturn #panel .. ':' .. models.infer(panel[#panel], 'ping')\n```\n",
+        );
+        request.plugins.no_default = true;
+        request.model.endpoints = resolved.endpoints.clone();
+        let members = catalog_slugs
+            .iter()
+            .rev()
+            .take(count)
+            .cloned()
+            .map(Into::into)
+            .collect();
+        request
+            .model
+            .role_models
+            .insert("clerks".into(), RoleAssignment::List(members));
+        let RunOutcome::Completed { output, .. } = execute(request).await.unwrap() else {
+            panic!("expected direct panel completion");
+        };
+        let expected = if count == 0 {
+            "empty".to_owned()
+        } else {
+            format!("{count}:reply:model-{:03}", 100 - count)
+        };
+        assert_eq!(output, Some(expected));
+    }
+
     let dir = TempDir::new().unwrap();
     let explicit_prompt = dir.path().join("explicit.md");
     std::fs::write(

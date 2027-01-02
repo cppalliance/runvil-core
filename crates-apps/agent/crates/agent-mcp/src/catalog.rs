@@ -271,7 +271,7 @@ pub async fn run_stdio_catalog(options: StdioCatalogOptions) -> Result<(), McpEr
         .published_prompts()
         .map_err(|err| McpError::Config(err.message))?;
 
-    let mut force_offline = workspace.info().models.is_empty();
+    let mut force_offline = !has_bindings(&workspace.info().models);
     if force_offline
         && !options.no_daemon
         && !options.no_keyring
@@ -304,6 +304,13 @@ pub async fn run_stdio_catalog(options: StdioCatalogOptions) -> Result<(), McpEr
     Ok(())
 }
 
+pub(crate) fn has_bindings<K, T>(roles: &BTreeMap<K, runvil_types::RoleAssignment<T>>) -> bool {
+    roles.values().any(|assignment| match assignment {
+        runvil_types::RoleAssignment::Scalar(_) => true,
+        runvil_types::RoleAssignment::List(members) => !members.is_empty(),
+    })
+}
+
 async fn daemon_has_configured_models(run_dir: Option<&std::path::Path>) -> bool {
     let dir = run_dir.map_or_else(agent_service::run_dir, std::path::Path::to_path_buf);
     let Ok(Some((info, _health))) = agent_service::read_live_daemon(&dir).await else {
@@ -326,7 +333,7 @@ async fn daemon_has_configured_models(run_dir: Option<&std::path::Path>) -> bool
     };
     !catalog.models().is_empty()
         || selection.selected_model.is_some()
-        || !selection.roles.is_empty()
+        || has_bindings(&selection.roles)
 }
 
 fn derive_stdio_slug(directory: &std::path::Path) -> String {
@@ -783,6 +790,17 @@ mod tests {
             err.content[0].as_text().unwrap().text,
             "error[args.invalid]: missing declaration"
         );
+    }
+
+    #[test]
+    fn only_nonempty_lists_enable_live_catalog_calls() {
+        let mut models = BTreeMap::from([("clerks", agent_host::RoleAssignment::List(vec![]))]);
+        assert!(!has_bindings(&models));
+        models.insert(
+            "clerks",
+            agent_host::RoleAssignment::List(vec!["local/m".into()]),
+        );
+        assert!(has_bindings(&models));
     }
 
     #[tokio::test]

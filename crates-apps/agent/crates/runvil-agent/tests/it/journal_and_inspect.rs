@@ -210,7 +210,7 @@ fn only_new_inference_needs_a_current_model_and_uses_the_current_endpoint() {
     other.stop();
 }
 
-fn inspect_rounds(dir: &Path, run: &str, args: &[&str]) -> Value {
+pub(super) fn inspect_rounds(dir: &Path, run: &str, args: &[&str]) -> Value {
     let output = isolated_bin(dir)
         .current_dir(dir)
         .args([

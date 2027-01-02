@@ -6,6 +6,8 @@ Describe the merged requirements of every reachable prompt, including untaken br
 
 Resolve precedence once per gateway lookup. Keep the winning assignment and its origin together, including empty overrides. Discovery can change which endpoints are available. Retry against the enlarged catalog without changing the assignment or renumbering members. Keep machine defaults scalar.
 
+Test ordered assignments independently from catalog enumeration. Use distinct mock deployments in reverse order to catch accidental sorting, and repeated deployments with different options to catch deduplication.
+
 # Journal fields
 
 Before adding a field to `snapshot()` in `metadata.rs`, ask:

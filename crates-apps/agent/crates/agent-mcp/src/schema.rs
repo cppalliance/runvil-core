@@ -1232,6 +1232,18 @@ mod tests {
             "{role_options}"
         );
         let mcp_tools = doc["x-runvil-mcp-tools"].as_array().expect("mcp tools");
+        for name in ["runvil_run", "runvil_replay"] {
+            let tool = mcp_tools.iter().find(|t| t["name"] == name).unwrap();
+            let roles = &tool["inputSchema"]["properties"]["roles"];
+            let member = json!({"type":["string","object"]});
+            assert_eq!(roles["properties"]["default"], member);
+            assert_eq!(
+                roles["additionalProperties"],
+                json!({
+                    "type":["string","object","array"], "items":member
+                })
+            );
+        }
         assert!(
             mcp_tools.iter().any(|t| t["name"] == "runvil_describe"),
             "OpenAPI x-runvil-mcp-tools must include runvil_describe"

@@ -1,3 +1,3 @@
 # runvil-agent
 
-Provides the standalone CLI Host binary entry point. It refuses to expose a library surface or own execution, credential, daemon, or MCP logic. Render terminal summaries from the headless Host's inspection views. Results and JSON-RPC frames write to stdout, while redacted diagnostics and summaries write to stderr. Only server mode builds a multi-thread runtime so long jobs never block control requests.
+Parse commands and present results for the standalone CLI Host. Leave execution, credentials and daemon protocols to libraries. Group repeated role flags identically for local and daemon calls before shared validation. Render summaries from headless Host inspection views. Write results and JSON-RPC frames to stdout and redacted diagnostics and summaries to stderr. Only server mode builds a multithread runtime so long jobs never block control requests.

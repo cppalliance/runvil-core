@@ -471,7 +471,7 @@ fn build_runtime_fix_hint(error: &Error, offline: bool) -> String {
             let reason = error.facts.get(&ErrorFact::Reason).and_then(Value::as_str);
             if reason == Some("model_requirements") {
                 String::from(
-                    "Bind the reported role to a model that satisfies all linked prompts. Use `--role` or the workspace's `[models]` table and check the required context window.",
+                    r#"Check the role's shape, bounds and context window with `runvil describe`. For a list use --role '<role>=["<slug>"]' even for one model, or repeat --role <role>=... for several. In workspace [models] use an array."#,
                 )
             } else if reason == Some("model_absent") {
                 String::from(
