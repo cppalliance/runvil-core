@@ -16,13 +16,21 @@ use runvil_types::{Error, ErrorFact};
 /// in its own process, so the process id tells those apart.
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-/// The fixture library Cargo built beside this test executable. With
-/// `crate-type = ["cdylib", "rlib"]`, Cargo builds the library before the
-/// package's own integration tests run.
+/// The fixture library Cargo built for this package. With
+/// `crate-type = ["cdylib", "rlib"]`, Cargo builds the library in the
+/// test executable's directory under the legacy layout or in the profile
+/// directory under `target/<profile>/build/<pkg>/<hash>/out/`.
 pub(crate) fn fixture_library() -> PathBuf {
     let exe = std::env::current_exe().expect("the test executable has a path");
+    let file = format!("{DLL_PREFIX}harness_test_plugin{DLL_SUFFIX}");
+    for dir in exe.ancestors().skip(1) {
+        let candidate = dir.join(&file);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
     let dir = exe.parent().expect("the test executable has a directory");
-    dir.join(format!("{DLL_PREFIX}harness_test_plugin{DLL_SUFFIX}"))
+    dir.join(file)
 }
 
 /// Makes a fresh directory for the test named `label`, at

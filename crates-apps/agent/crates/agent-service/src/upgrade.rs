@@ -223,7 +223,12 @@ where
     F: FnOnce(ServiceConfig) -> Fut,
     Fut: Future<Output = Result<ServiceStatus, ServiceError>>,
 {
-    let raw = fs::read_to_string(state_file)?;
+    let raw = fs::read_to_string(state_file).map_err(|err| {
+        ServiceError::Io(std::io::Error::new(
+            err.kind(),
+            format!("reading upgrade state {}: {err}", state_file.display()),
+        ))
+    })?;
     let state: UpgradeState = serde_json::from_str(&raw)?;
 
     if !state.was_installed {
@@ -236,7 +241,12 @@ where
         });
     }
 
-    let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe().map_err(|err| {
+        ServiceError::Io(std::io::Error::new(
+            err.kind(),
+            format!("resolving current executable path: {err}"),
+        ))
+    })?;
     let cfg = ServiceConfig {
         port: state.port,
         idle_timeout_secs: None,
@@ -423,7 +433,15 @@ fn write_upgrade_state(path: &Path, state: &UpgradeState) -> Result<(), ServiceE
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).map_err(|err| {
+        ServiceError::Io(std::io::Error::new(
+            err.kind(),
+            format!(
+                "creating upgrade state directory {}: {err}",
+                parent.display()
+            ),
+        ))
+    })?;
 
     let mut payload = serde_json::to_vec_pretty(state)?;
     payload.push(b'\n');

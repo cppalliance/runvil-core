@@ -164,7 +164,15 @@ pub async fn uninstall_service(dir: &Path) -> Result<bool, ServiceError> {
         let stopped = host_daemon::stop_daemon(dir).await?;
         // Windows stores the task independently of its XML file.
         #[cfg(not(target_os = "windows"))]
-        if !definition.try_exists()? {
+        if !definition.try_exists().map_err(|err| {
+            ServiceError::Io(std::io::Error::new(
+                err.kind(),
+                format!(
+                    "checking service definition {}: {err}",
+                    definition.display()
+                ),
+            ))
+        })? {
             return Ok(stopped);
         }
         let unregistered = uninstall_platform_service().await?;
@@ -654,9 +662,22 @@ async fn install_platform_service(
 ) -> Result<(), ServiceError> {
     let unit_path = linux_unit_path()?;
     if let Some(parent) = unit_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|err| {
+            ServiceError::Io(std::io::Error::new(
+                err.kind(),
+                format!(
+                    "creating systemd unit directory {}: {err}",
+                    parent.display()
+                ),
+            ))
+        })?;
     }
-    std::fs::write(&unit_path, manifest)?;
+    std::fs::write(&unit_path, manifest).map_err(|err| {
+        ServiceError::Io(std::io::Error::new(
+            err.kind(),
+            format!("writing systemd unit {}: {err}", unit_path.display()),
+        ))
+    })?;
 
     run_checked_command("systemctl", &["--user", "daemon-reload"]).await?;
     run_checked_command("systemctl", &["--user", "enable", LINUX_UNIT_NAME]).await?;
