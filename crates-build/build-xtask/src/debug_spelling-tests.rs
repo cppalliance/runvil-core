@@ -22,7 +22,7 @@ fn violation_at(lib: &str, line: usize) -> String {
 fn assert_reported_at(lib: &str, lines: &[usize]) {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(root.path(), "fixture", &[("lib.rs", lib)]);
-    let violations = debug_spelling_violations(root.path());
+    let violations = debug_spelling_violations(&crate::inventory::workspace_crates(root.path()));
     let expected: Vec<String> = lines.iter().map(|&line| violation_at(lib, line)).collect();
     assert_eq!(violations, expected, "{lib}");
     assert!(
@@ -35,7 +35,8 @@ fn assert_reported_at(lib: &str, lines: &[usize]) {
 
 #[test]
 fn the_workspace_spells_the_debug_trait_only_as_fmt_debug() {
-    let violations = debug_spelling_violations(&workspace_root());
+    let violations =
+        debug_spelling_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "Debug spelling violations:\n{}",
@@ -130,7 +131,7 @@ fn a_crate_whose_manifest_does_not_parse_is_still_scanned() {
         "not [valid toml",
     )
     .expect("the manifest rewrites");
-    let violations = debug_spelling_violations(root.path());
+    let violations = debug_spelling_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].starts_with(&format!(
@@ -146,7 +147,7 @@ fn an_unreadable_source_is_reported_not_skipped() {
     write_crate(root.path(), "fixture", &[("lib.rs", "pub struct Plain;\n")]);
     let src = root.path().join("crates").join("fixture").join("src");
     std::fs::write(src.join("broken.rs"), [0xff, 0xfe, 0xfd]).expect("the source file writes");
-    let violations = debug_spelling_violations(root.path());
+    let violations = debug_spelling_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].starts_with("crates/fixture/src/broken.rs: unreadable source: "),
@@ -161,7 +162,8 @@ fn a_scan_that_finds_no_rust_source_fails() {
     let sourceless = tempfile::TempDir::new().expect("tempdir");
     write_crate(sourceless.path(), "tool", &[("notes.md", "# Notes\n")]);
     for root in [&empty, &sourceless] {
-        let violations = debug_spelling_violations(root.path());
+        let violations =
+            debug_spelling_violations(&crate::inventory::workspace_crates(root.path()));
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
             violations[0].contains("scanned nothing"),

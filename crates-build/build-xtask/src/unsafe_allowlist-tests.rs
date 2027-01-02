@@ -10,7 +10,8 @@ const RELAXES: &str = "#![expect(unsafe_code, reason = \"raw FFI\")]\n\
 
 #[test]
 fn the_workspace_relaxes_unsafe_code_only_in_its_owned_crates() {
-    let violations = unsafe_allowlist_violations(&workspace_root());
+    let violations =
+        unsafe_allowlist_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "unsafe allowlist violations:\n{}",
@@ -49,7 +50,7 @@ fn the_owned_crates_may_relax_unsafe_code_and_text_that_spells_it_passes() {
              #[allow(dead_code)]\nfn unused() {}\n",
         )],
     );
-    let violations = unsafe_allowlist_violations(root.path());
+    let violations = unsafe_allowlist_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(violations.is_empty(), "{violations:?}");
 }
 
@@ -72,7 +73,7 @@ fn each_way_of_relaxing_unsafe_code_outside_the_owned_crates_is_reported_at_its_
              fn body() {\n    #[allow(unsafe_code)]\n    let _x = 1;\n}\n",
         )],
     );
-    let violations = unsafe_allowlist_violations(root.path());
+    let violations = unsafe_allowlist_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 5, "{violations:?}");
     for (violation, line) in violations.iter().zip(["2", "3", "5", "7", "10"]) {
         assert!(
@@ -90,7 +91,7 @@ fn a_source_file_that_does_not_parse_is_reported() {
         "runvil-internal/lua",
         &[("lib.rs", "fn broken( {\n")],
     );
-    let violations = unsafe_allowlist_violations(root.path());
+    let violations = unsafe_allowlist_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("lib.rs") && violations[0].contains("unparseable"),
@@ -115,7 +116,7 @@ fn a_crate_whose_manifest_does_not_parse_is_still_scanned() {
         "not [valid toml",
     )
     .expect("the manifest rewrites");
-    let violations = unsafe_allowlist_violations(root.path());
+    let violations = unsafe_allowlist_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("lib.rs:1: ") && violations[0].contains("relaxes `unsafe_code`"),
@@ -127,7 +128,7 @@ fn a_crate_whose_manifest_does_not_parse_is_still_scanned() {
 fn an_unsafe_allowlist_scan_that_finds_no_source_fails() {
     let root = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(root.path().join("crates")).expect("the crates directory creates");
-    let violations = unsafe_allowlist_violations(root.path());
+    let violations = unsafe_allowlist_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("scanned nothing"),

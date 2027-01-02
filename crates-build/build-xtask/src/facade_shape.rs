@@ -14,6 +14,7 @@
 //! so a `pub use` whose target is a module passes here; `cargo xtask api`
 //! rejects it from the item kinds in rustdoc JSON.
 
+use crate::inventory::{CrateWalk, Family};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -25,13 +26,13 @@ use syn::{UseTree, Visibility};
 
 /// The `runvil-engine` facade's crate directory, relative to the
 /// workspace root.
-pub(crate) const FACADE_DIR: [&str; 2] = ["crates-engine", "runvil-engine"];
+pub(crate) const FACADE_DIR: [&str; 2] = [Family::Engine.dir(), "runvil-engine"];
 
 /// Every facade the shape check covers, relative to the workspace root.
 pub(crate) const FACADE_DIRS: [[&str; 2]; 3] = [
     FACADE_DIR,
-    ["crates-harness", "runvil-harness"],
-    ["crates-host", "runvil-host"],
+    [Family::Harness.dir(), "runvil-harness"],
+    [Family::Host.dir(), "runvil-host"],
 ];
 
 const REEXPORT: &str = "a single-item re-export `pub use internal_crate::path::Item;`";
@@ -40,16 +41,10 @@ const FACADE_ATTRIBUTES: &str = "only doc attributes";
 
 /// Runs the shape check over every facade in [`FACADE_DIRS`], in order.
 #[must_use]
-pub(crate) fn facade_shape_violations(root: &Path) -> Vec<String> {
+pub(crate) fn facade_shape_violations(walk: &CrateWalk) -> Vec<String> {
     FACADE_DIRS
-        .iter()
-        .flat_map(|parts| {
-            facade_violations(
-                &parts
-                    .iter()
-                    .fold(root.to_path_buf(), |dir, part| dir.join(part)),
-            )
-        })
+        .into_iter()
+        .flat_map(|[family, name]| facade_violations(walk, &Path::new(family).join(name)))
         .collect()
 }
 
@@ -57,7 +52,8 @@ pub(crate) fn facade_shape_violations(root: &Path) -> Vec<String> {
 /// `dir`'s `src/`. A missing crate root, an unreadable manifest, or an
 /// unreadable file is reported, not skipped: a file that was never parsed
 /// cannot be shown clean.
-fn facade_violations(dir: &Path) -> Vec<String> {
+fn facade_violations(walk: &CrateWalk, rel: &Path) -> Vec<String> {
+    let dir = walk.root.join(rel);
     let src = dir.join("src");
     let lib = src.join("lib.rs");
     if !lib.is_file() {
@@ -66,10 +62,17 @@ fn facade_violations(dir: &Path) -> Vec<String> {
             lib.display()
         )];
     }
-    let crates = match dependency_crates(&dir.join("Cargo.toml")) {
-        Ok(crates) => crates,
-        Err(violation) => return vec![violation],
+    let Some((_, _, manifest)) = walk.directories().find(|(_, path, _)| *path == rel) else {
+        return vec![format!(
+            "{}: unreadable facade manifest: missing Cargo.toml",
+            dir.join("Cargo.toml").display()
+        )];
     };
+    // Discovery already diagnosed malformed manifests.
+    let Some(manifest) = manifest else {
+        return Vec::new();
+    };
+    let crates = dependency_crates(manifest);
     let mut files = crate::tidy::rust_files(&src);
     files.sort();
     let mut violations = Vec::new();
@@ -89,26 +92,12 @@ fn facade_violations(dir: &Path) -> Vec<String> {
 /// manifest's `[dependencies]` tables, plain and target-specific, with `-`
 /// spelled `_` as in code. A key is the crate's name in code even when a
 /// `package` rename points it at another package.
-fn dependency_crates(manifest: &Path) -> Result<BTreeSet<String>, String> {
-    let text = fs::read_to_string(manifest).map_err(|error| {
-        format!(
-            "{}: unreadable facade manifest: {error}",
-            manifest.display()
-        )
-    })?;
-    let value: toml::Value = toml::from_str(&text).map_err(|error| {
-        format!(
-            "{}: unparseable facade manifest: {error}",
-            manifest.display()
-        )
-    })?;
-    Ok(
-        crate::manifest::dependency_tables(&value, &["dependencies"])
-            .into_iter()
-            .flat_map(|(_, table)| table.keys())
-            .map(|key| key.replace('-', "_"))
-            .collect(),
-    )
+fn dependency_crates(value: &toml::Value) -> BTreeSet<String> {
+    crate::manifest::dependency_tables(value, &["dependencies"])
+        .into_iter()
+        .flat_map(|(_, table)| table.keys())
+        .map(|key| key.replace('-', "_"))
+        .collect()
 }
 
 /// The shape violations in one facade source file, labeled with `file`;

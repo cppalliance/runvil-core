@@ -19,6 +19,7 @@ mod engine_guards;
 mod facade_shape;
 mod harness_bans;
 mod install_service;
+mod inventory;
 mod manifest;
 mod no_doctests;
 mod plugin_isolation;

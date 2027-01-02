@@ -74,7 +74,8 @@ fn guarded_root() -> tempfile::TempDir {
 
 #[test]
 fn no_non_dev_table_in_the_workspace_enables_an_engine_test_support_feature() {
-    let violations = test_support_leak_violations(&workspace_root());
+    let violations =
+        test_support_leak_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "test-support leaks:\n{}",
@@ -92,7 +93,7 @@ fn a_dependencies_table_enabling_an_engine_test_support_feature_is_reported() {
         "[dependencies]\n\
          runvil-runtime = { workspace = true, features = [\"test-support\"] }\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("[dependencies]")
@@ -115,7 +116,7 @@ fn a_dev_dependencies_table_enabling_an_engine_test_support_feature_passes() {
          [target.'cfg(unix)'.dev-dependencies]\n\
          runvil-lua = { workspace = true, features = [\"test-support\"] }\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(
         violations.is_empty(),
         "dev-dependencies may enable test-support: {violations:?}"
@@ -137,7 +138,7 @@ fn build_and_target_tables_are_scanned_renames_resolved_and_non_engine_features_
          runvil-types = { workspace = true, features = [\"serde\"] }\n\
          harness-plugins = { workspace = true, features = [\"test-support\"] }\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(
         violations.iter().any(
@@ -163,7 +164,7 @@ fn a_workspace_dependencies_entry_enabling_an_engine_test_support_feature_is_rep
          runvil-lua = { path = \"crates/runvil-internal/lua\" }\n",
     )
     .expect("the root manifest writes");
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("[workspace.dependencies]")
@@ -175,13 +176,18 @@ fn a_workspace_dependencies_entry_enabling_an_engine_test_support_feature_is_rep
 #[test]
 fn a_features_value_enabling_an_engine_test_support_feature_is_reported() {
     let root = engine_root();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace.dependencies]\nrt-types = { package = 'runvil-types', version = '1' }",
+    )
+    .expect("workspace rename");
     write_crate(
         root.path(),
         "outside-tool",
         "outside-tool",
         "[dependencies]\n\
          runvil-runtime = { workspace = true }\n\
-         rt-types = { package = \"runvil-types\", workspace = true, optional = true }\n\
+         rt-types = { workspace = true, optional = true }\n\
          runvil-lua = { workspace = true, optional = true }\n\
          harness-plugins = { workspace = true }\n\
          [features]\n\
@@ -189,7 +195,7 @@ fn a_features_value_enabling_an_engine_test_support_feature_is_reported() {
          types = [\"rt-types?/test-support\"]\n\
          fixtures = [\"dep:runvil-lua\", \"harness-plugins/test-support\", \"runvil-lua/serialize\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(
         violations.iter().any(|v| v.contains("[features] default")
@@ -216,7 +222,7 @@ fn an_engine_crate_forwarding_its_own_test_support_feature_passes() {
          [features]\ntest-support = [\"runvil-lua/test-support\"]\n\
          other = [\"runvil-lua/serialize\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(
         violations.is_empty(),
         "an engine crate's own test-support forwarding is gated by the guarded feature: {violations:?}"
@@ -233,7 +239,7 @@ fn the_facade_forwarding_the_engine_test_support_feature_passes() {
         "[dependencies]\nrunvil-runtime = { workspace = true }\n\
          [features]\ntest-support = [\"runvil-runtime/test-support\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(
         violations.is_empty(),
         "the facade is an engine crate, so forwarding its own test-support is gated: {violations:?}"
@@ -250,7 +256,7 @@ fn an_engine_crate_enabling_a_sibling_test_support_feature_outside_dev_is_report
         "[dependencies]\nrunvil-lua = { workspace = true, features = [\"test-support\"] }\n\
          [features]\ntest-support = []\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("runvil-lua/test-support"),
@@ -268,7 +274,7 @@ fn a_dependencies_table_enabling_a_harness_test_support_feature_is_reported() {
         "[dependencies]\n\
          harness-runner = { workspace = true, features = [\"test-support\"] }\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("[dependencies]")
@@ -289,7 +295,7 @@ fn a_dev_dependencies_table_enabling_a_harness_test_support_feature_passes() {
          [dev-dependencies]\n\
          harness-runner = { workspace = true, features = [\"test-support\"] }\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(
         violations.is_empty(),
         "dev-dependencies may enable a harness crate's test-support: {violations:?}"
@@ -306,7 +312,7 @@ fn a_harness_crate_forwarding_its_own_test_support_feature_passes() {
         "[dependencies]\nharness-runner = { workspace = true }\n\
          [features]\ntest-support = [\"harness-runner/test-support\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(
         violations.is_empty(),
         "a harness crate's own test-support forwarding a harness sibling's is gated: {violations:?}"
@@ -324,7 +330,7 @@ fn a_harness_crate_default_feature_enabling_a_sibling_test_support_is_reported()
          [features]\ndefault = [\"harness-runner/test-support\"]\n\
          test-support = [\"harness-runner/test-support\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("[features] default")
@@ -351,7 +357,7 @@ fn a_test_support_feature_forwarding_into_the_other_family_is_reported() {
         "[dependencies]\nharness-runner = { workspace = true }\n\
          [features]\ntest-support = [\"harness-runner/test-support\"]\n",
     );
-    let violations = test_support_leak_violations(root.path());
+    let violations = test_support_leak_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(
         violations

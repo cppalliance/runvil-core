@@ -6,16 +6,11 @@
 //! differs only in the kinds it asks for.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// A member inheriting a dependency uses the workspace key, which can
 /// differ from the actual package. Root read errors belong to tidy.
-pub(crate) fn workspace_aliases(root: &Path) -> BTreeMap<String, String> {
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok());
+pub(crate) fn workspace_aliases(manifest: Option<&toml::Value>) -> BTreeMap<String, String> {
     manifest
-        .as_ref()
         .and_then(|value| value.get("workspace")?.get("dependencies")?.as_table())
         .into_iter()
         .flatten()

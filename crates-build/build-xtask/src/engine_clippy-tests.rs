@@ -66,7 +66,7 @@ fn an_engine_crate_resolving_to_another_clippy_toml_is_reported() {
         "crates-engine/runvil-vfs/clippy.toml",
         &test_support::engine_clippy_toml(None),
     );
-    let found = engine_clippy_violations(root.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(root.path()));
     let lua_toml = at(root.path(), "crates-engine/runvil-lua/clippy.toml");
     let vfs_toml = at(root.path(), "crates-engine/runvil-vfs/.clippy.toml");
     assert_findings(
@@ -92,7 +92,7 @@ fn an_engine_crate_resolving_to_another_clippy_toml_is_reported() {
     std::fs::remove_file(at(bare.path(), "clippy.toml")).expect("the root clippy.toml removes");
     std::fs::remove_file(at(bare.path(), "crates-engine/clippy.toml"))
         .expect("the engine clippy.toml removes");
-    let found = engine_clippy_violations(bare.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(bare.path()));
     assert!(
         found.iter().any(|f| f.starts_with(
             &at(bare.path(), "crates-engine/runvil-prompt/Cargo.toml")
@@ -114,7 +114,7 @@ fn a_clippy_toml_missing_a_root_entry_is_reported() {
             "allow-unwrap-in-tests = false",
         ),
     );
-    let found = engine_clippy_violations(root.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(root.path()));
     assert_findings(
         root.path(),
         &found,
@@ -140,7 +140,7 @@ fn a_clippy_toml_missing_a_root_entry_is_reported() {
     let rootless = clean_root();
     std::fs::write(at(rootless.path(), "clippy.toml"), "not [valid toml")
         .expect("the root clippy.toml writes");
-    let found = engine_clippy_violations(rootless.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(rootless.path()));
     assert_findings(
         rootless.path(),
         &found,
@@ -159,7 +159,7 @@ fn a_clippy_toml_missing_a_determinism_ban_is_reported() {
             "\"std::thread::sleep\"",
         ),
     );
-    let found = engine_clippy_violations(root.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(root.path()));
     assert_findings(
         root.path(),
         &found,
@@ -181,7 +181,7 @@ fn a_clippy_toml_missing_a_determinism_ban_is_reported() {
     let missing = clean_root();
     std::fs::remove_file(at(missing.path(), "crates-engine/clippy.toml"))
         .expect("the engine clippy.toml removes");
-    let found = engine_clippy_violations(missing.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(missing.path()));
     let engine_toml = at(missing.path(), "crates-engine/clippy.toml");
     assert!(
         found
@@ -234,7 +234,7 @@ fn an_engine_source_suppressing_disallowed_methods_is_reported() {
         "crates-harness/runvil-harness/src/main.rs",
         "#[expect(clippy::disallowed_methods, reason = \"entry point\")]\nfn main() {}\n",
     );
-    let found = engine_clippy_violations(root.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(root.path()));
     let required = "required: no allow or expect of clippy::disallowed_methods";
     assert_findings(
         root.path(),
@@ -269,10 +269,10 @@ fn an_engine_source_suppressing_disallowed_methods_is_reported() {
 
 #[test]
 fn the_engine_clippy_tomls_pass() {
-    let found = engine_clippy_violations(&workspace_root());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(found.is_empty(), "{}", found.join("\n"));
     let clean = clean_root();
-    let found = engine_clippy_violations(clean.path());
+    let found = engine_clippy_violations(&crate::inventory::workspace_crates(clean.path()));
     assert!(
         found.is_empty(),
         "the fixture every failure case starts from passes: {found:#?}"

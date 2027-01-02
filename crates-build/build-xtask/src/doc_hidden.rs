@@ -15,7 +15,7 @@
 //! that applies either are all rejected.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
@@ -23,20 +23,7 @@ const RULE: &str = "doc(hidden) attribute";
 const REQUIRED: &str = "no hidden item in a facade or its container: document it, or make it \
     private or a `detail` function";
 
-/// The top-level Harness family directory, relative to the workspace root.
-pub(crate) const HARNESS_DIR: &str = "crates-harness";
-/// The top-level Host family directory, relative to the workspace root.
-pub(crate) const HOST_DIR: &str = "crates-host";
-
-/// The directories the ban covers: the Engine, Harness, and Host family
-/// directories, whether or not they exist.
-fn banned_dirs(root: &Path) -> Vec<PathBuf> {
-    vec![
-        root.join(crate::engine_guards::ENGINE_DIR),
-        root.join(HARNESS_DIR),
-        root.join(HOST_DIR),
-    ]
-}
+use crate::inventory::Family;
 
 /// Runs the ban over every `.rs` file under the facades and their
 /// containers. A missing directory, an unreadable file, or an unparseable
@@ -45,7 +32,8 @@ fn banned_dirs(root: &Path) -> Vec<PathBuf> {
 #[must_use]
 pub(crate) fn doc_hidden_violations(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
-    for dir in banned_dirs(root) {
+    for family in [Family::Engine, Family::Harness, Family::Host] {
+        let dir = root.join(family.dir());
         if !dir.is_dir() {
             violations.push(format!(
                 "{}: the facade or container directory is missing, so its sources cannot be \

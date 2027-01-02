@@ -1,13 +1,6 @@
-//! Engine clippy guard: every Engine crate lints under one of the three
-//! Engine `clippy.toml` files, each of them holds every root entry and
-//! every determinism ban, and no Engine source suppresses the bans.
-//!
-//! Clippy reads the nearest `.clippy.toml` or `clippy.toml` walking up from
-//! a crate's manifest directory and never merges it with the root file. So
-//! `crates/runvil-internal/clippy.toml` binds the seven internal crates,
-//! `crates/runvil-engine/clippy.toml` and
-//! `crates/runvil-plugin/clippy.toml` bind the two root crates, and each
-//! repeats the root file's settings and
+//! Every Engine member resolves to its family Clippy configuration.
+//! Clippy uses the nearest config without merging settings, so the
+//! family file repeats the root file's settings and
 //! `disallowed-methods` entries before banning the std calls that sleep,
 //! read the clock, wait with a timeout, or seed a hasher from the OS. The
 //! gate's clippy runs `--all-targets`, so the bans bind tests, benches, and
@@ -17,7 +10,7 @@
 //!
 //! - An Engine crate resolves, from its manifest directory up to the
 //!   workspace root, to another file or to none.
-//! - One of the three files is unreadable, or lacks a root setting with
+//! - The Engine file is unreadable, or lacks a root setting with
 //!   its value, a root `disallowed-methods` entry with its reason, or a
 //!   determinism ban with a reason.
 //! - A `.rs` file under an Engine crate's `src`, `tests`, `benches`, or
@@ -29,9 +22,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenStream;
-
-/// The Engine `clippy.toml` file, relative to the workspace root.
-const ENGINE_CLIPPY_TOMLS: [&str; 1] = ["crates-engine/clippy.toml"];
 
 /// The file names clippy looks for in each directory, in its order.
 const CONFIG_NAMES: [&str; 2] = [".clippy.toml", "clippy.toml"];
@@ -60,11 +50,16 @@ const SUPPRESSING_LINTS: [&str; 3] = ["disallowed_methods", "style", "all"];
 const SOURCE_DIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
 
 /// Runs the guard over every Engine crate: where each crate's clippy
-/// config resolves, what the three Engine files hold, and every source
+/// config resolves, what the Engine file holds, and every source
 /// under the scanned directories.
 #[must_use]
-pub(crate) fn engine_clippy_violations(root: &Path) -> Vec<String> {
-    let crates = crate::engine_guards::engine_crates(root);
+pub(crate) fn engine_clippy_violations(inventory: &crate::inventory::CrateWalk) -> Vec<String> {
+    let root = inventory.root.as_path();
+    let crates: Vec<_> = inventory
+        .directories()
+        .filter(|(family, _, _)| *family == crate::inventory::Family::Engine)
+        .map(|(_, dir, _)| root.join(dir))
+        .collect();
     let mut violations = Vec::new();
     let root_file = root.join("clippy.toml");
     let root_config = match read_config(&root_file) {
@@ -77,26 +72,23 @@ pub(crate) fn engine_clippy_violations(root: &Path) -> Vec<String> {
             None
         }
     };
-    let required: Vec<PathBuf> = ENGINE_CLIPPY_TOMLS
-        .iter()
-        .map(|path| at(root, path))
-        .collect();
+    let required = root
+        .join(crate::inventory::Family::Engine.dir())
+        .join("clippy.toml");
     for dir in &crates {
         violations.extend(resolution_violation(root, dir, &required));
     }
-    for file in &required {
-        match read_config(file) {
-            Ok(config) => {
-                if let Some(root_config) = &root_config {
-                    violations.extend(root_entry_violations(file, root_config, &config));
-                }
-                violations.extend(ban_violations(file, &config));
+    match read_config(&required) {
+        Ok(config) => {
+            if let Some(root_config) = &root_config {
+                violations.extend(root_entry_violations(&required, root_config, &config));
             }
-            Err(error) => violations.push(format!(
-                "{}: required: an Engine clippy.toml holding every root entry and determinism ban; found: {error}",
-                file.display()
-            )),
+            violations.extend(ban_violations(&required, &config));
         }
+        Err(error) => violations.push(format!(
+            "{}: required: an Engine clippy.toml holding every root entry and determinism ban; found: {error}",
+            required.display()
+        )),
     }
     let mut files: Vec<PathBuf> = crates
         .iter()
@@ -116,10 +108,7 @@ pub(crate) fn engine_clippy_violations(root: &Path) -> Vec<String> {
     violations
 }
 
-/// The finding for an Engine crate whose nearest clippy config is not one
-/// of `required`. A directory without a manifest is left to the dependency
-/// guard, which reports it.
-fn resolution_violation(root: &Path, dir: &Path, required: &[PathBuf]) -> Option<String> {
+fn resolution_violation(root: &Path, dir: &Path, required: &Path) -> Option<String> {
     let manifest = dir.join("Cargo.toml");
     if !manifest.is_file() {
         return None;
@@ -129,10 +118,7 @@ fn resolution_violation(root: &Path, dir: &Path, required: &[PathBuf]) -> Option
         .take_while(|ancestor| ancestor.starts_with(root))
         .flat_map(|ancestor| CONFIG_NAMES.iter().map(move |name| ancestor.join(name)))
         .find(|candidate| candidate.is_file());
-    if resolved
-        .as_ref()
-        .is_some_and(|file| required.contains(file))
-    {
+    if resolved.as_deref() == Some(required) {
         return None;
     }
     let found = resolved.map_or_else(
@@ -142,7 +128,7 @@ fn resolution_violation(root: &Path, dir: &Path, required: &[PathBuf]) -> Option
     Some(format!(
         "{}: clippy reads only the nearest clippy.toml above a crate; required: the nearest clippy.toml is one of {}; found: {found}",
         manifest.display(),
-        ENGINE_CLIPPY_TOMLS.join(", ")
+        crate::tidy::slash_path(root, required)
     ))
 }
 
@@ -236,6 +222,7 @@ fn read_config(file: &Path) -> Result<toml::Table, String> {
 }
 
 /// `path`, written with `/`, under `root` with the platform's separators.
+#[cfg(test)]
 fn at(root: &Path, path: &str) -> PathBuf {
     path.split('/')
         .fold(root.to_path_buf(), |dir, part| dir.join(part))

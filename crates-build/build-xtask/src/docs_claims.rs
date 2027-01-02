@@ -17,29 +17,21 @@ use regex::Regex;
 
 const SKIP_DIRS: [&str; 2] = [".git", "target"];
 
-const ENGINE_ROOTS: [&str; 7] = [
-    "crates-engine/runvil-engine",
-    "crates-engine/runvil-engine-types",
-    "crates-engine/runvil-lua",
-    "crates-engine/runvil-markdown",
-    "crates-engine/runvil-prompt",
-    "crates-engine/runvil-runtime",
-    "crates/runvil-vfs",
-];
-
+use crate::inventory::Family;
 const PLUGIN_DOC_DIRS: [&str; 5] = [
-    "crates-engine",
-    "crates-harness",
-    "crates-host",
+    Family::Engine.dir(),
+    Family::Harness.dir(),
+    Family::Host.dir(),
     "crates/runvil-plugin",
     "crates/runvil-prelude",
 ];
 
 /// Runs all three wording checks against `root`.
 #[must_use]
-pub(crate) fn docs_claims_violations(root: &Path) -> Vec<String> {
+pub(crate) fn docs_claims_violations(inventory: &crate::inventory::CrateWalk) -> Vec<String> {
+    let root = inventory.root.as_path();
     let mut violations = rulebook_violations(root);
-    violations.extend(engine_naming_violations(root));
+    violations.extend(engine_naming_violations(inventory));
     violations.extend(pack_activation_violations(root));
     violations
 }
@@ -83,7 +75,8 @@ fn rulebook_violations(root: &Path) -> Vec<String> {
     offenders
 }
 
-fn engine_naming_violations(root: &Path) -> Vec<String> {
+fn engine_naming_violations(inventory: &crate::inventory::CrateWalk) -> Vec<String> {
+    let root = inventory.root.as_path();
     let Ok(allowed_re) = Regex::new(r"harness = false|test harness|host_unreachable") else {
         return vec!["docs_claims: failed to compile ENGINE_HARNESS_ALLOWED regex".to_owned()];
     };
@@ -95,7 +88,9 @@ fn engine_naming_violations(root: &Path) -> Vec<String> {
     };
 
     let mut offenders = Vec::new();
-    for rel_root in ENGINE_ROOTS {
+    for (_, rel_root, _) in inventory.directories().filter(|(family, dir, _)| {
+        *family == Family::Engine || *dir == Path::new("crates/runvil-vfs")
+    }) {
         let dir = root.join(rel_root);
         if !dir.is_dir() {
             continue;
@@ -314,9 +309,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn caller_wording_follows_unfamiliar_engine_members_and_vfs_only() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        for (dir, name) in [
+            ("crates-engine/new", "new"),
+            ("crates/runvil-vfs", "runvil-vfs"),
+            ("crates-host/other", "other"),
+        ] {
+            crate::product::test_support::write_crate_at(tmp.path(), dir, name, "");
+            fs::write(tmp.path().join(dir).join("lib.rs"), "// the Host").expect("source");
+        }
+        let issues = engine_naming_violations(&crate::inventory::workspace_crates(tmp.path()));
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("crates-engine/new/lib.rs"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("crates/runvil-vfs/lib.rs"))
+        );
+    }
+
+    #[test]
     fn repo_satisfies_docs_claims() {
         let root = crate::product::test_support::workspace_root();
-        let violations = docs_claims_violations(&root);
+        let violations = docs_claims_violations(&crate::inventory::workspace_crates(&root));
         assert!(
             violations.is_empty(),
             "docs_claims violations:\n{}",

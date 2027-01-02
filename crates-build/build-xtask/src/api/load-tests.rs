@@ -3,6 +3,13 @@
 use super::*;
 
 #[test]
+fn a_missing_container_is_an_error() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    let error = internal_packages(root.path(), "missing").expect_err("missing container");
+    assert!(error.contains("missing"), "{error}");
+}
+
+#[test]
 fn internal_packages_are_every_container_crate_by_package_name_sorted() {
     let root = tempfile::TempDir::new().expect("tempdir");
     crate::product::test_support::write_crate(

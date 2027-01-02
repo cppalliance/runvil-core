@@ -1,5 +1,6 @@
 //! Fixtures and live checks for executor and product isolation.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -10,7 +11,7 @@ fn fake_root() -> tempfile::TempDir {
 }
 
 fn harness_dir(root: &Path) -> PathBuf {
-    root.join(crate::doc_hidden::HARNESS_DIR)
+    root.join(crate::inventory::Family::Harness.dir())
 }
 
 fn write_crate(dir: &Path, tables: &str) {
@@ -25,9 +26,9 @@ fn write_crate(dir: &Path, tables: &str) {
 #[test]
 fn an_absent_or_empty_harness_dir_is_vacuously_clean() {
     let root = fake_root();
-    assert!(manifest_bans(root.path()).is_empty());
+    assert!(manifest_bans(&crate::inventory::workspace_crates(root.path())).is_empty());
     std::fs::create_dir_all(harness_dir(root.path())).expect("harness dir creates");
-    assert!(manifest_bans(root.path()).is_empty());
+    assert!(manifest_bans(&crate::inventory::workspace_crates(root.path())).is_empty());
 }
 
 #[test]
@@ -37,7 +38,7 @@ fn tokio_as_a_normal_dependency_is_reported() {
         &harness_dir(root.path()).join("harness-runner"),
         "[dependencies]\ntokio = { workspace = true, features = [\"rt\"] }\n",
     );
-    let violations = manifest_bans(root.path());
+    let violations = manifest_bans(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("harness-runner")
@@ -56,7 +57,7 @@ fn tokio_as_a_dev_dependency_passes() {
          [dev-dependencies]\ntokio = { workspace = true, features = [\"macros\", \"rt\"] }\n\
          tokio-util.workspace = true\n",
     );
-    assert!(manifest_bans(root.path()).is_empty());
+    assert!(manifest_bans(&crate::inventory::workspace_crates(root.path())).is_empty());
 }
 
 #[test]
@@ -66,7 +67,7 @@ fn a_renamed_tokio_util_in_a_target_table_is_reported() {
         &harness_dir(root.path()).join("harness-plugin-loader"),
         "[target.'cfg(windows)'.dependencies]\ntu = { package = \"tokio-util\", version = \"0.7\" }\n",
     );
-    let violations = manifest_bans(root.path());
+    let violations = manifest_bans(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("cfg(windows)") && violations[0].contains("tokio-util"),
@@ -81,30 +82,22 @@ fn an_unparseable_manifest_is_reported() {
         &harness_dir(root.path()).join("harness-runner"),
         "[dependencies\n",
     );
-    let violations = manifest_bans(root.path());
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(violations[0].contains("unparseable"), "{violations:?}");
+    let violations = crate::inventory::workspace_crates(root.path()).violations;
+    assert_eq!(violations.len(), 1);
+    assert!(violations[0].contains("unparseable"));
 }
 
 #[test]
-fn harness_checks_cover_execution_and_the_journal_adapter() {
-    let root = crate::product::test_support::workspace_root();
-    let dir = harness_dir(&root);
-    let covered = harness_crates(&dir);
-    let expected = [
-        dir.join("harness-runner"),
-        dir.join("harness-test-plugin"),
-        dir.join("runvil-harness"),
-        dir.join("runvil-harness-journal"),
-    ];
-    assert_eq!(covered.len(), expected.len(), "covered: {covered:?}");
-    for expected_dir in &expected {
-        assert!(
-            covered.contains(expected_dir),
-            "{} is a harness crate; covered: {covered:?}",
-            expected_dir.display()
-        );
-    }
+fn new_harness_members_are_checked_inside_containers() {
+    let root = fake_root();
+    write_crate(
+        &harness_dir(root.path()).join("nested/new"),
+        "[dependencies]\ntokio='1'",
+    );
+    assert_eq!(
+        manifest_bans(&crate::inventory::workspace_crates(root.path())).len(),
+        1
+    );
 }
 
 #[test]
@@ -126,7 +119,7 @@ fn the_adapter_and_standalone_crates_reject_runtime_and_build_tokio() {
     ] {
         write_crate_at(root, path, name, deps);
     }
-    let violations = manifest_bans(root);
+    let violations = manifest_bans(&crate::inventory::workspace_crates(root));
     assert_eq!(violations.len(), 6, "{violations:?}");
     for name in [JOURNAL_ADAPTER, JOURNAL, SCHEDULER] {
         let path = Path::new(name).join("Cargo.toml");
@@ -156,7 +149,7 @@ fn journal_requires_sqlite_to_be_optional_in_every_production_table() {
          [dev-dependencies]\nrusqlite.workspace = true\n\
          [target.'cfg(windows)'.build-dependencies]\nsql = { package = 'rusqlite', version = '0.44' }",
     );
-    let violations = manifest_bans(root);
+    let violations = manifest_bans(&crate::inventory::workspace_crates(root));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(violations[0].contains("cfg(windows)") && violations[0].contains("optional"));
 }
@@ -217,7 +210,7 @@ fn resolved_graphs_isolate_storage_scheduling_and_executors() {
         fs::create_dir_all(&src).expect("src");
         fs::write(src.join("lib.rs"), "").expect("lib");
     }
-    let violations = resolved_family_graph_bans(root);
+    let violations = resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
     assert_eq!(violations.len(), 10, "{violations:?}");
     for (package, deps) in [
         (JOURNAL, &["tokio"][..]),
@@ -239,9 +232,57 @@ fn resolved_graphs_isolate_storage_scheduling_and_executors() {
 }
 
 #[test]
+fn unfamiliar_members_are_checked_through_bridges_with_isolated_features() {
+    let tmp = fake_root();
+    let root = tmp.path();
+    fs::write(root.join("Cargo.toml"),"[workspace]\nresolver='3'\nmembers=['crates-engine/*','crates-host/*','crates-harness/*','bridge']").expect("workspace");
+    for (path, name, deps) in [
+        ("crates-engine/new", "new-engine", ""),
+        ("crates-host/new", "new-service", ""),
+        (
+            "bridge",
+            "bridge",
+            "[dependencies]\nnew-engine={path='../crates-engine/new',optional=true}\nnew-service={path='../crates-host/new',optional=true}",
+        ),
+        (
+            "crates-host/client",
+            "client",
+            "[build-dependencies]\nbridge={path='../../bridge',features=['new-engine']}",
+        ),
+        (
+            "crates-harness/runner",
+            "runner",
+            "[dependencies]\nbridge={path='../../bridge',features=['new-service']}",
+        ),
+        (
+            "crates-harness/clean",
+            "clean",
+            "[dependencies]\nbridge={path='../../bridge'}",
+        ),
+    ] {
+        write_crate_at(root, path, name, deps);
+        let src = root.join(path).join("src");
+        fs::create_dir_all(&src).expect("source directory");
+        fs::write(src.join("lib.rs"), "").expect("source");
+    }
+    let issues = resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(
+        issues
+            .iter()
+            .any(|s| s.starts_with("runner:") && s.ends_with("`new-service`"))
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|s| s.starts_with("client:") && s.ends_with("`new-engine`"))
+    );
+}
+
+#[test]
 fn workspace_obeys_executor_and_sqlite_manifest_rules() {
     let root = crate::product::test_support::workspace_root();
-    let violations = manifest_bans(&root);
+    let violations = manifest_bans(&crate::inventory::workspace_crates(&root));
     assert!(
         violations.is_empty(),
         "executor and SQLite manifest violations:\n{}",
@@ -252,7 +293,7 @@ fn workspace_obeys_executor_and_sqlite_manifest_rules() {
 #[test]
 fn resolved_family_graphs_exclude_forbidden_dependencies_across_all_targets() {
     let root = crate::product::test_support::workspace_root();
-    let violations = resolved_family_graph_bans(&root);
+    let violations = resolved_family_graph_bans(&crate::inventory::workspace_crates(&root));
     assert!(
         violations.is_empty(),
         "resolved family graph violations:\n{}",

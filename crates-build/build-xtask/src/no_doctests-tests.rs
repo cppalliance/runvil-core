@@ -33,7 +33,7 @@ const DOCTEST: &[u8] = b"/// Runs.\n///\n/// ```\n/// run();\n/// ```\npub fn ru
 
 #[test]
 fn the_workspace_has_no_doctests() {
-    let violations = no_doctests_violations(&workspace_root());
+    let violations = no_doctests_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "doctest violations:\n{}",
@@ -217,7 +217,7 @@ fn every_rs_file_in_every_workspace_crate_is_scanned() {
     ];
     files.extend(doctests.iter().map(|path| (*path, DOCTEST)));
     let root = tree(&files);
-    let violations = no_doctests_violations(root.path());
+    let violations = no_doctests_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), doctests.len(), "{violations:?}");
     for path in doctests {
         let file = at(root.path(), path);
@@ -236,7 +236,7 @@ fn a_crate_whose_manifest_does_not_parse_is_still_scanned() {
         ("crates/tool/Cargo.toml", b"[package\n"),
         ("crates/tool/src/lib.rs", DOCTEST),
     ]);
-    let violations = no_doctests_violations(root.path());
+    let violations = no_doctests_violations(&crate::inventory::workspace_crates(root.path()));
     let file = at(root.path(), "crates/tool/src/lib.rs");
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
@@ -254,7 +254,7 @@ fn sources_outside_every_crate_are_not_scanned() {
         ("crates/container/stray.rs", DOCTEST),
         ("crates/tool/src/notes.md", DOCTEST),
     ]);
-    let violations = no_doctests_violations(root.path());
+    let violations = no_doctests_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(violations.is_empty(), "{violations:?}");
 }
 
@@ -269,7 +269,7 @@ fn a_workspace_with_no_rust_source_fails() {
         ][..],
     ] {
         let root = tree(files);
-        let violations = no_doctests_violations(root.path());
+        let violations = no_doctests_violations(&crate::inventory::workspace_crates(root.path()));
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(violations[0].contains("scanned nothing"), "{violations:?}");
     }
@@ -289,7 +289,7 @@ fn an_unreadable_or_unparseable_source_is_reported_not_skipped() {
         let path = "crates/tool/src/broken.rs";
         let root = tree(&[("crates/tool/Cargo.toml", MANIFEST), (path, text)]);
         let file = at(root.path(), path);
-        let violations = no_doctests_violations(root.path());
+        let violations = no_doctests_violations(&crate::inventory::workspace_crates(root.path()));
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
             violations[0].starts_with(&file.display().to_string())

@@ -47,7 +47,8 @@ fn clean_engine_root() -> tempfile::TempDir {
 
 #[test]
 fn engine_crates_declare_no_forbidden_dependencies() {
-    let violations = engine_dependency_violations(&workspace_root());
+    let violations =
+        engine_dependency_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "engine manifest violations:\n{}",
@@ -79,16 +80,17 @@ fn engine_crates_covers_only_crates_engine_members() {
         "",
         "pub struct Client;\n",
     );
-    let mut names: Vec<String> = engine_crates(root.path())
-        .iter()
-        .map(|dir| {
-            dir.strip_prefix(root.path().join(ENGINE_DIR))
-                .expect("under crates-engine/")
-                .to_string_lossy()
-                .replace('\\', "/")
+    let inventory = crate::inventory::workspace_crates(root.path());
+    let names: Vec<_> = inventory
+        .members(Family::Engine)
+        .map(|info| {
+            info.dir
+                .file_name()
+                .expect("member")
+                .to_str()
+                .expect("name")
         })
         .collect();
-    names.sort();
     assert_eq!(names, ["runvil-engine", "runvil-lua", "runvil-plugin"]);
 }
 
@@ -102,7 +104,7 @@ fn a_forbidden_dependency_in_an_engine_crate_fails_the_guard() {
         "[dependencies]\ntokio = { version = \"1\", features = [\"rt\"] }\n",
         "pub struct Store;\n",
     );
-    let violations = engine_guard_violations(root.path());
+    let violations = engine_guard_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("tokio") && violations[0].contains("runvil-store"),
@@ -133,6 +135,6 @@ fn facade_forwarding_engine_test_support_feature_passes_every_engine_guard() {
         "runvil-plugin",
         "",
     );
-    let violations = engine_guard_violations(root.path());
+    let violations = engine_guard_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(violations.is_empty(), "{violations:?}");
 }

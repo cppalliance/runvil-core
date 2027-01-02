@@ -1,8 +1,6 @@
 //! `test-support` leak guard: no non-dev dependency table anywhere in the
 //! workspace enables an Engine or Harness crate's `test-support`
-//! feature. The Engine family is its two root crates plus every
-//! `crates-engine/` member; the Harness family is the
-//! `crates-harness/runvil-harness` facade plus every `crates-harness/` member.
+//! feature. The Rust Pack contract is a separate forwarding group.
 //!
 //! An Engine crate may keep test drivers behind its `test-support` feature
 //! (`runvil-runtime`'s serial driver and scripted model, for its
@@ -31,14 +29,10 @@
 //! Forwarding into the other family is reported.
 //!
 //! The check reads declared dependencies, not the resolved graph.
-//! Manifests that cannot be read or parsed are skipped here; the
-//! product-boundary check and the Engine dependency guard already report
-//! them.
-
-use std::fs;
-use std::path::{Path, PathBuf};
-
+//! Discovery owns manifest diagnostics.
 use crate::harness_bans::CHECKED_KINDS;
+use crate::inventory::{CrateWalk, Family};
+use std::path::Path;
 
 /// The feature that gates test drivers and fixtures, which no non-dev
 /// table may enable on a guarded crate.
@@ -48,14 +42,11 @@ const EXEMPTING_FEATURE: &str = "test-support";
 /// values, that enable an Engine or Harness crate's `test-support`
 /// feature.
 #[must_use]
-pub(crate) fn test_support_leak_violations(root: &Path) -> Vec<String> {
-    let families = guarded_families(root);
-    if families.iter().all(Vec::is_empty) {
-        return Vec::new();
-    }
+pub(crate) fn test_support_leak_violations(inventory: &CrateWalk) -> Vec<String> {
     let mut violations = Vec::new();
+    let root = inventory.root.as_path();
     let root_manifest = root.join("Cargo.toml");
-    if let Some(manifest) = parse_manifest(&root_manifest)
+    if let Ok(manifest) = &inventory.workspace
         && let Some(table) = manifest
             .get("workspace")
             .and_then(|w| w.get("dependencies"))
@@ -65,28 +56,22 @@ pub(crate) fn test_support_leak_violations(root: &Path) -> Vec<String> {
             &root_manifest,
             "workspace.dependencies",
             table,
-            &families,
+            inventory,
             &mut violations,
         );
     }
-    let mut crates = Vec::new();
-    for dir_name in crate::product::WORKSPACE_CRATE_DIRS {
-        crate::engine_guards::collect_crates(&root.join(dir_name), &mut crates);
-    }
-    for dir in crates {
-        let manifest_path = dir.join("Cargo.toml");
-        let Some(manifest) = parse_manifest(&manifest_path) else {
-            continue;
-        };
-        let tables = crate::manifest::dependency_tables(&manifest, &CHECKED_KINDS);
+    for (_, dir, manifest) in inventory.directories() {
+        let Some(manifest) = manifest else { continue };
+        let manifest_path = root.join(dir).join("Cargo.toml");
+        let tables = crate::manifest::dependency_tables(manifest, &CHECKED_KINDS);
         for (table, entries) in &tables {
-            scan_table(&manifest_path, table, entries, &families, &mut violations);
+            scan_table(&manifest_path, table, entries, inventory, &mut violations);
         }
         scan_features(
             &manifest_path,
-            &manifest,
+            manifest,
             &tables,
-            &families,
+            inventory,
             &mut violations,
         );
     }
@@ -99,7 +84,7 @@ fn scan_features(
     manifest_path: &Path,
     manifest: &toml::Value,
     tables: &[(String, &toml::map::Map<String, toml::Value>)],
-    families: &[Vec<String>],
+    inventory: &CrateWalk,
     violations: &mut Vec<String>,
 ) {
     let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
@@ -109,7 +94,7 @@ fn scan_features(
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str)
-        .and_then(|name| family_of(name, families));
+        .and_then(|name| family_of(name, inventory));
     for (feature, values) in features {
         let Some(values) = values.as_array() else {
             continue;
@@ -119,8 +104,8 @@ fn scan_features(
             .filter_map(toml::Value::as_str)
             .filter_map(guarded_dependency_reference)
         {
-            let package = resolve_package(dep, tables);
-            let Some(family) = family_of(package, families) else {
+            let package = resolve_package(dep, tables, inventory);
+            let Some(family) = family_of(package, inventory) else {
                 continue;
             };
             // A crate's own `test-support` forwarding to a family sibling's
@@ -151,12 +136,14 @@ fn guarded_dependency_reference(value: &str) -> Option<&str> {
 fn resolve_package<'a>(
     key: &'a str,
     tables: &[(String, &'a toml::map::Map<String, toml::Value>)],
+    inventory: &'a CrateWalk,
 ) -> &'a str {
     tables
         .iter()
         .find_map(|(_, entries)| entries.get(key))
-        .and_then(|entry| entry.get("package").and_then(toml::Value::as_str))
-        .unwrap_or(key)
+        .map_or(key, |entry| {
+            crate::manifest::dependency_name(key, entry, &inventory.aliases)
+        })
 }
 
 /// Reports every entry in `table` that names a guarded crate and lists the
@@ -165,15 +152,12 @@ fn scan_table(
     manifest: &Path,
     table: &str,
     entries: &toml::map::Map<String, toml::Value>,
-    families: &[Vec<String>],
+    inventory: &CrateWalk,
     violations: &mut Vec<String>,
 ) {
     for (key, entry) in entries {
-        let package = entry
-            .get("package")
-            .and_then(toml::Value::as_str)
-            .unwrap_or(key);
-        if family_of(package, families).is_none() {
+        let package = crate::manifest::dependency_name(key, entry, &inventory.aliases);
+        if family_of(package, inventory).is_none() {
             continue;
         }
         let enables = entry
@@ -194,47 +178,12 @@ fn scan_table(
     }
 }
 
-/// The index of the family in `families` that names `package`, or `None`
-/// when no guarded family does.
-fn family_of(package: &str, families: &[Vec<String>]) -> Option<usize> {
-    families
-        .iter()
-        .position(|names| names.iter().any(|name| name == package))
+fn family_of(package: &str, inventory: &CrateWalk) -> Option<Family> {
+    let info = inventory.package(package)?;
+    (matches!(info.family, Family::Engine | Family::Harness)
+        || info.is(Family::Shared, "runvil-plugin"))
+    .then_some(info.family)
 }
-
-/// The package names of each guarded family's crates whose manifests
-/// parse: the Engine crates, the Harness crates, and the Plugin contract.
-fn guarded_families(root: &Path) -> [Vec<String>; 3] {
-    [
-        package_names(&crate::engine_guards::engine_crates(root)),
-        package_names(&crate::harness_bans::harness_crates(
-            &root.join(crate::doc_hidden::HARNESS_DIR),
-        )),
-        package_names(&[root.join("crates/runvil-plugin")]),
-    ]
-}
-
-/// The package names of every crate in `dirs` whose manifest parses.
-fn package_names(dirs: &[PathBuf]) -> Vec<String> {
-    dirs.iter()
-        .filter_map(|dir| parse_manifest(&dir.join("Cargo.toml")))
-        .filter_map(|manifest| {
-            manifest
-                .get("package")
-                .and_then(|p| p.get("name"))
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned)
-        })
-        .collect()
-}
-
-/// Reads and parses one manifest, or `None` when it cannot be read or parsed.
-fn parse_manifest(path: &Path) -> Option<toml::Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-}
-
 #[cfg(test)]
 #[path = "test_support_leak-tests.rs"]
 mod tests;

@@ -31,13 +31,11 @@ const OWNED: [&str; 4] = [
 /// skipped, and a scan that found no source at all fails: a file that was
 /// never scanned cannot be shown clean.
 #[must_use]
-pub(crate) fn unsafe_allowlist_violations(root: &Path) -> Vec<String> {
-    let walk = crate::product::workspace_crates(root);
-    let mut files: Vec<PathBuf> = walk
-        .crates
-        .iter()
-        .map(|krate| &krate.dir)
-        .chain(&walk.unread)
+pub(crate) fn unsafe_allowlist_violations(inventory: &crate::inventory::CrateWalk) -> Vec<String> {
+    let root = inventory.root.as_path();
+    let mut files: Vec<PathBuf> = inventory
+        .directories()
+        .map(|(_, dir, _)| dir)
         .filter(|dir| !is_owned(dir))
         .flat_map(|dir| crate::tidy::rust_files(&root.join(dir)))
         .collect();

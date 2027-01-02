@@ -40,6 +40,13 @@ fn assert_one(text: &str, line: usize, rule: &str) {
     );
 }
 
+fn check_engine_facade(root: &Path) -> Vec<String> {
+    let walk = crate::inventory::workspace_crates(root);
+    let mut issues = facade_violations(&walk, &facade_dir(Path::new("")));
+    issues.extend(walk.violations);
+    issues
+}
+
 fn facade_dir(root: &Path) -> PathBuf {
     root.join("crates-engine").join("runvil-engine")
 }
@@ -70,7 +77,8 @@ fn facade_root(manifest: Option<&str>, files: &[(&str, &str)]) -> tempfile::Temp
 
 #[test]
 fn the_real_facades_pass_the_shape_check() {
-    let violations = facade_shape_violations(&workspace_root());
+    let violations =
+        facade_shape_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "facade shape violations:\n{}",
@@ -106,7 +114,7 @@ fn the_harness_facade_is_held_to_the_same_shape() {
         ),
         &[("lib.rs", "pub use host_plugins::PluginSet;\n")],
     );
-    let violations = facade_shape_violations(root.path());
+    let violations = facade_shape_violations(&crate::inventory::workspace_crates(root.path()));
     let lib = harness.join("src").join("lib.rs");
     assert_eq!(
         violations,
@@ -216,7 +224,7 @@ fn the_dependency_crates_are_the_manifest_dependency_keys() {
         pub use serde_json::Value;\n\
         pub use runvil_types::ids::RunId;\n";
     let root = facade_root(Some(manifest), &[("lib.rs", lib)]);
-    let violations = facade_violations(&facade_dir(root.path()));
+    let violations = check_engine_facade(root.path());
     assert_eq!(violations.len(), 2, "{violations:?}");
     for (violation, line) in violations.iter().zip([4, 5]) {
         assert!(
@@ -322,7 +330,7 @@ fn every_source_file_under_the_facade_src_is_checked() {
             ("nested/stray.rs", "pub struct Stray;\n"),
         ],
     );
-    let violations = facade_violations(&facade_dir(root.path()));
+    let violations = check_engine_facade(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("stray.rs:1: item definition (struct)"),
@@ -333,7 +341,7 @@ fn every_source_file_under_the_facade_src_is_checked() {
 #[test]
 fn a_missing_facade_crate_root_is_reported_not_skipped() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    let violations = facade_shape_violations(root.path());
+    let violations = facade_shape_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 3, "{violations:?}");
     for (violation, parts) in violations.iter().zip(FACADE_DIRS) {
         let lib = parts
@@ -356,7 +364,7 @@ fn an_unreadable_facade_source_is_reported_not_skipped() {
     );
     let event = facade_dir(root.path()).join("src").join("event.rs");
     std::fs::write(&event, [0xff, 0xfe, 0xfd]).expect("the non-UTF-8 source writes");
-    let violations = facade_violations(&facade_dir(root.path()));
+    let violations = check_engine_facade(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].starts_with(&format!("{}: unreadable facade source: ", event.display())),
@@ -368,11 +376,11 @@ fn an_unreadable_facade_source_is_reported_not_skipped() {
 fn a_missing_or_unparseable_facade_manifest_is_reported_not_skipped() {
     for (manifest, problem) in [
         (None, "unreadable facade manifest"),
-        (Some("[dependencies\n"), "unparseable facade manifest"),
+        (Some("[dependencies\n"), "unparseable manifest"),
     ] {
         let root = facade_root(manifest, &[("lib.rs", "pub struct Stray;\n")]);
         let path = facade_dir(root.path()).join("Cargo.toml");
-        let violations = facade_violations(&facade_dir(root.path()));
+        let violations = check_engine_facade(root.path());
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
             violations[0].starts_with(&format!("{}: {problem}: ", path.display())),

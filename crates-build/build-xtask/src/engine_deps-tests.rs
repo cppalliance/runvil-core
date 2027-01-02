@@ -162,43 +162,13 @@ fn build_and_target_specific_tables_are_scanned_and_renames_resolved() {
     );
 }
 
-#[test]
-fn an_unreadable_or_unparseable_manifest_is_reported() {
-    let (dir, path) = manifest("not [valid toml");
-    let violations = forbidden_engine_dependencies(&path);
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].to_string().contains("unparseable manifest"),
-        "{violations:?}"
-    );
-    let missing = forbidden_engine_dependencies(&dir.path().join("absent").join("Cargo.toml"));
-    assert_eq!(missing.len(), 1, "{missing:?}");
-    assert!(
-        missing[0].to_string().contains("unreadable manifest"),
-        "{missing:?}"
-    );
-    for crate_dir in [dir.path().to_path_buf(), dir.path().join("absent")] {
-        let graph = forbidden_engine_graph(dir.path(), &crate_dir);
-        assert!(
-            graph.is_empty(),
-            "the manifest scan alone reports an unreadable manifest: {graph:?}"
-        );
-    }
-    let unnamed = dir.path().join("unnamed");
-    std::fs::create_dir_all(&unnamed).expect("the crate directory creates");
-    std::fs::write(
-        unnamed.join("Cargo.toml"),
-        "[dependencies]\nserde = \"1\"\n",
+fn forbidden_engine_dependencies(path: &Path) -> Vec<Violation> {
+    let text = std::fs::read_to_string(path).expect("fixture");
+    declared(
+        path,
+        &toml::from_str(&text).expect("valid manifest"),
+        &std::collections::BTreeMap::new(),
     )
-    .expect("the manifest writes");
-    let declared = forbidden_engine_dependencies(&unnamed.join("Cargo.toml"));
-    assert!(declared.is_empty(), "{declared:?}");
-    let unchecked = forbidden_engine_graph(dir.path(), &unnamed);
-    assert_eq!(unchecked.len(), 1, "{unchecked:?}");
-    assert!(
-        unchecked[0].to_string().contains("names no package"),
-        "a manifest that names no package leaves its graph unchecked, so it is reported: {unchecked:?}"
-    );
 }
 
 /// One local crate in a graph fixture: its directory under the fixture
@@ -250,7 +220,9 @@ fn graph_workspace(crates: &[LocalCrate<'_>]) -> tempfile::TempDir {
 
 /// The rendered graph findings for the fixture crate at `dir`.
 fn graph_findings(root: &Path, dir: &str) -> Vec<String> {
-    forbidden_engine_graph(root, &root.join(dir))
+    let text = std::fs::read_to_string(root.join(dir).join("Cargo.toml")).expect("fixture");
+    let value: toml::Value = toml::from_str(&text).expect("manifest");
+    forbidden_engine_graph(root, value["package"]["name"].as_str().expect("package"))
         .iter()
         .map(ToString::to_string)
         .collect()

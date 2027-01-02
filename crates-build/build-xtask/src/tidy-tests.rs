@@ -10,7 +10,8 @@ fn workspace_root() -> PathBuf {
 
 #[test]
 fn every_workspace_crate_inherits_workspace_lints() {
-    let violations = lint_inheritance_violations(&workspace_root());
+    let violations =
+        lint_inheritance_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "lint violations:\n{}",
@@ -20,7 +21,7 @@ fn every_workspace_crate_inherits_workspace_lints() {
 
 #[test]
 fn family_crates_have_the_invariants_marker() {
-    let violations = marker_violations(&workspace_root());
+    let violations = marker_violations(&crate::inventory::workspace_crates(&workspace_root()));
     assert!(
         violations.is_empty(),
         "marker violations:\n{}",
@@ -48,7 +49,7 @@ const UNMARKED: &str = "//! Effect loop, with no invariants block.\n";
 fn a_harness_crate_without_the_marker_is_a_violation() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(root.path(), "harness/runner", "harness-runner", UNMARKED);
-    let violations = marker_violations(root.path());
+    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("harness-runner") && violations[0].contains(INVARIANT_MARKER),
@@ -60,7 +61,7 @@ fn a_harness_crate_without_the_marker_is_a_violation() {
 fn a_plugin_crate_without_the_marker_is_a_violation() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(root.path(), "plugin-mcp", "plugin-mcp", UNMARKED);
-    let violations = marker_violations(root.path());
+    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("plugin-mcp") && violations[0].contains(INVARIANT_MARKER),
@@ -79,7 +80,7 @@ fn a_harness_crate_whose_manifest_has_no_package_name_is_reported_not_skipped() 
         .join("runner")
         .join("Cargo.toml");
     std::fs::write(&manifest, "[lints]\nworkspace = true\n").expect("the manifest rewrites");
-    let violations = marker_violations(root.path());
+    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("runner") && violations[0].contains("no package name"),
@@ -93,14 +94,17 @@ fn a_manifest_read_failure_is_reported_once_across_the_checks() {
     let dir = root.path().join("crates").join("broken");
     std::fs::create_dir_all(&dir).expect("the crate directory creates");
     std::fs::write(dir.join("Cargo.toml"), "not [valid toml").expect("the manifest writes");
-    let violations = marker_violations(root.path());
+    let violations = marker_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("unparseable manifest"),
         "the marker check owns the walk's read failures: {violations:?}"
     );
     assert!(
-        crate::product::product_boundary_violations(root.path()).is_empty(),
+        crate::product::product_boundary_violations(&crate::inventory::workspace_crates(
+            root.path()
+        ))
+        .is_empty(),
         "the two checks share one walk and report its read failures once"
     );
 }
@@ -109,7 +113,7 @@ fn a_manifest_read_failure_is_reported_once_across_the_checks() {
 fn an_unmarked_crate_outside_the_families_is_left_alone() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
-    assert!(marker_violations(root.path()).is_empty());
+    assert!(marker_violations(&crate::inventory::workspace_crates(root.path())).is_empty());
 }
 
 /// Writes a workspace root manifest that sets `unreachable_pub`, the one
@@ -128,7 +132,7 @@ fn crates_that_inherit_the_workspace_lints_pass_with_or_without_the_marker() {
     write_root_manifest(root.path());
     write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", UNMARKED);
     write_crate(root.path(), "harness/runner", "harness-runner", MARKED);
-    let violations = lint_inheritance_violations(root.path());
+    let violations = lint_inheritance_violations(&crate::inventory::workspace_crates(root.path()));
     assert!(violations.is_empty(), "{violations:?}");
 }
 
@@ -146,7 +150,7 @@ fn an_unmarked_crate_with_its_own_lint_table_is_reported() {
         "[package]\nname = \"runvil-vfs\"\n[lints.clippy]\npedantic = \"warn\"\n",
     )
     .expect("the manifest rewrites");
-    let violations = lint_inheritance_violations(root.path());
+    let violations = lint_inheritance_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("vfs") && violations[0].contains("[lints] workspace = true"),
@@ -159,7 +163,7 @@ fn a_lint_inheritance_scan_that_finds_no_crate_fails() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_root_manifest(root.path());
     std::fs::create_dir_all(root.path().join("crates")).expect("the crates directory creates");
-    let violations = lint_inheritance_violations(root.path());
+    let violations = lint_inheritance_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("scanned nothing"),
@@ -175,7 +179,7 @@ fn a_crate_whose_manifest_does_not_parse_is_held_to_lint_inheritance_not_skipped
     let dir = root.path().join("crates").join("broken");
     std::fs::create_dir_all(&dir).expect("the crate directory creates");
     std::fs::write(dir.join("Cargo.toml"), "not [valid toml").expect("the manifest writes");
-    let violations = lint_inheritance_violations(root.path());
+    let violations = lint_inheritance_violations(&crate::inventory::workspace_crates(root.path()));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("broken") && violations[0].contains("[lints] workspace = true"),

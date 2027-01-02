@@ -11,9 +11,8 @@
 //! wrappers assert the lists are empty, so `cargo test -p build-xtask`
 //! enforces the architecture; `cargo xtask tidy` prints the same report
 //! on demand. The lint inheritance check binds every workspace crate. The
-//! shared walk's read failures are reported by `marker_violations`, their
-//! one owner.
-
+//! marker check reports discovery failures once.
+use crate::inventory::CrateWalk;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,18 +24,22 @@ const INVARIANT_MARKER: &str = "//! ## Invariants";
 /// Runs every check and returns all violations.
 #[must_use]
 pub(crate) fn all_violations(root: &Path) -> Vec<String> {
-    let mut violations = marker_violations(root);
-    violations.extend(lint_inheritance_violations(root));
-    violations.extend(crate::unsafe_allowlist::unsafe_allowlist_violations(root));
-    violations.extend(crate::product::product_boundary_violations(root));
-    violations.extend(crate::harness_bans::manifest_bans(root));
-    violations.extend(crate::harness_bans::resolved_family_graph_bans(root));
-    violations.extend(crate::engine_guards::engine_guard_violations(root));
-    violations.extend(crate::facade_shape::facade_shape_violations(root));
+    let inventory = crate::inventory::workspace_crates(root);
+    let mut violations = inventory.root_violations();
+    violations.extend(marker_violations(&inventory));
+    violations.extend(lint_inheritance_violations(&inventory));
+    violations.extend(crate::unsafe_allowlist::unsafe_allowlist_violations(
+        &inventory,
+    ));
+    violations.extend(crate::product::product_boundary_violations(&inventory));
+    violations.extend(crate::harness_bans::manifest_bans(&inventory));
+    violations.extend(crate::harness_bans::resolved_family_graph_bans(&inventory));
+    violations.extend(crate::engine_guards::engine_guard_violations(&inventory));
+    violations.extend(crate::facade_shape::facade_shape_violations(&inventory));
     violations.extend(crate::doc_hidden::doc_hidden_violations(root));
-    violations.extend(crate::no_doctests::no_doctests_violations(root));
-    violations.extend(crate::debug_spelling::debug_spelling_violations(root));
-    violations.extend(crate::docs_claims::docs_claims_violations(root));
+    violations.extend(crate::no_doctests::no_doctests_violations(&inventory));
+    violations.extend(crate::debug_spelling::debug_spelling_violations(&inventory));
+    violations.extend(crate::docs_claims::docs_claims_violations(&inventory));
     violations.extend(crate::plugin_isolation::plugin_isolation_violations(root));
     violations.extend(crate::tool_info_sync::tool_info_sync_violations(root));
     violations
@@ -47,67 +50,40 @@ pub(crate) fn all_violations(root: &Path) -> Vec<String> {
 /// the workspace root sets it. A walk that found no crate fails: a crate
 /// that was never read cannot be shown to inherit.
 #[must_use]
-fn lint_inheritance_violations(root: &Path) -> Vec<String> {
+fn lint_inheritance_violations(inventory: &CrateWalk) -> Vec<String> {
+    let root = &inventory.root;
     let mut violations = Vec::new();
-    let root_manifest = root.join("Cargo.toml");
-    match fs::read_to_string(&root_manifest) {
-        Ok(text) => match toml::from_str::<toml::Value>(&text) {
-            Ok(manifest) => {
-                let set = manifest
-                    .get("workspace")
-                    .and_then(|w| w.get("lints"))
-                    .and_then(|l| l.get("rust"))
-                    .and_then(|r| r.get("unreachable_pub"));
-                if set.is_none() {
-                    violations.push(
-                        "workspace root does not set `unreachable_pub` in [workspace.lints.rust]"
-                            .to_owned(),
-                    );
-                }
+    match &inventory.workspace {
+        Ok(manifest) => {
+            let set = manifest
+                .get("workspace")
+                .and_then(|w| w.get("lints"))
+                .and_then(|l| l.get("rust"))
+                .and_then(|r| r.get("unreachable_pub"));
+            if set.is_none() {
+                violations.push(
+                    "workspace root does not set `unreachable_pub` in [workspace.lints.rust]"
+                        .to_owned(),
+                );
             }
-            Err(err) => {
-                violations.push(format!("{}: {err}", root_manifest.display()));
-            }
-        },
-        Err(err) => {
-            violations.push(format!("{}: {err}", root_manifest.display()));
         }
+        Err(error) => violations.push(error.clone()),
     }
-    let walk = crate::product::workspace_crates(root);
-    let dirs: Vec<&PathBuf> = walk
-        .crates
-        .iter()
-        .map(|krate| &krate.dir)
-        .chain(&walk.unread)
-        .collect();
-    if dirs.is_empty() {
+    if inventory.directories().next().is_none() {
         violations.push(format!(
             "{}: the lint inheritance check scanned nothing: no workspace crate was found, \
              so none can be shown to inherit `[lints] workspace = true`",
             root.join("crates").display()
         ));
     }
-    for dir in dirs {
+    for (_, dir, manifest) in inventory.directories() {
         let manifest_path = root.join(dir).join("Cargo.toml");
-        let text = match fs::read_to_string(&manifest_path) {
-            Ok(text) => text,
-            Err(err) => {
-                violations.push(format!(
-                    "{} could not be read (cannot verify `[lints] workspace = true`): {err}",
-                    manifest_path.display()
-                ));
-                continue;
-            }
-        };
-        let manifest = match toml::from_str::<toml::Value>(&text) {
-            Ok(manifest) => manifest,
-            Err(err) => {
-                violations.push(format!(
-                    "{} could not be parsed (cannot verify `[lints] workspace = true`): {err}",
-                    manifest_path.display()
-                ));
-                continue;
-            }
+        let Some(manifest) = manifest else {
+            violations.push(format!(
+                "{}: cannot verify `[lints] workspace = true`",
+                manifest_path.display()
+            ));
+            continue;
         };
         let inherits = manifest
             .get("lints")
@@ -132,10 +108,10 @@ fn lint_inheritance_violations(root: &Path) -> Vec<String> {
 /// walk's read failures; the product-boundary check shares the walk and
 /// leaves them here.
 #[must_use]
-fn marker_violations(root: &Path) -> Vec<String> {
-    let walk = crate::product::workspace_crates(root);
-    let mut violations = walk.violations;
-    for krate in &walk.crates {
+fn marker_violations(walk: &CrateWalk) -> Vec<String> {
+    let root = &walk.root;
+    let mut violations = walk.violations.clone();
+    for krate in walk.crates() {
         if family_requires_marker(&krate.package) && !has_marker(&root.join(&krate.dir)) {
             violations.push(format!(
                 "{}: src/lib.rs lacks the `{INVARIANT_MARKER}` marker required of every \

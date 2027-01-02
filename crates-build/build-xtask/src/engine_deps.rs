@@ -30,7 +30,6 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,18 +70,8 @@ pub(crate) enum Violation {
         /// The forbidden package reached.
         package: String,
     },
-    /// The manifest could not be read or parsed.
-    Unreadable {
-        /// The manifest scanned.
-        manifest: PathBuf,
-        /// What went wrong.
-        error: String,
-    },
-    /// `cargo tree` could not resolve an Engine crate's graph, or the
-    /// crate's manifest names no package to resolve.
+    /// Cargo could not resolve this package's graph.
     Unresolved {
-        /// The Engine crate's package name, or its manifest path when the
-        /// manifest names none.
         engine_crate: String,
         /// What went wrong.
         error: String,
@@ -112,9 +101,6 @@ impl fmt::Display for Violation {
                 f,
                 "{engine_crate}: the resolved graph (all features; all targets; {GRAPH_EDGES} edges) reaches {package}; {rule}"
             ),
-            Self::Unreadable { manifest, error } => {
-                write!(f, "{}: {error}", manifest.display())
-            }
             Self::Unresolved {
                 engine_crate,
                 error,
@@ -126,26 +112,15 @@ impl fmt::Display for Violation {
     }
 }
 
-/// Scans one Engine manifest for forbidden dependencies. A manifest that
-/// cannot be read or parsed yields one [`Violation::Unreadable`].
-#[must_use]
-pub(crate) fn forbidden_engine_dependencies(manifest: &Path) -> Vec<Violation> {
-    let value = match read_manifest(manifest) {
-        Ok(value) => value,
-        Err(error) => {
-            return vec![Violation::Unreadable {
-                manifest: manifest.to_path_buf(),
-                error,
-            }];
-        }
-    };
+pub(crate) fn declared(
+    manifest: &Path,
+    value: &toml::Value,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Vec<Violation> {
     let mut violations = Vec::new();
-    for (table, entries) in crate::manifest::dependency_tables(&value, &CHECKED_KINDS) {
+    for (table, entries) in crate::manifest::dependency_tables(value, &CHECKED_KINDS) {
         for (key, entry) in entries {
-            let package = entry
-                .get("package")
-                .and_then(toml::Value::as_str)
-                .unwrap_or(key);
+            let package = crate::manifest::dependency_name(key, entry, aliases);
             if FORBIDDEN.contains(&package) {
                 violations.push(Violation::Forbidden {
                     manifest: manifest.to_path_buf(),
@@ -158,34 +133,17 @@ pub(crate) fn forbidden_engine_dependencies(manifest: &Path) -> Vec<Violation> {
     violations
 }
 
-/// Resolves the graph of the Engine crate in `crate_dir` for all targets with
-/// `cargo tree`, run in the workspace at `root` by the cargo running this
-/// process, and reports each forbidden package it reaches once. A root without a
-/// `Cargo.toml` has no workspace to resolve, a crate whose manifest cannot
-/// be read or parsed is left to the manifest scan, which reports it, and a
-/// manifest that names no package yields one [`Violation::Unresolved`].
-#[must_use]
-pub(crate) fn forbidden_engine_graph(root: &Path, crate_dir: &Path) -> Vec<Violation> {
+pub(crate) fn forbidden_engine_graph(root: &Path, engine_crate: &str) -> Vec<Violation> {
     let workspace = root.join("Cargo.toml");
     if !workspace.is_file() {
         return Vec::new();
     }
-    let manifest = crate_dir.join("Cargo.toml");
-    let Ok(value) = read_manifest(&manifest) else {
-        return Vec::new();
-    };
-    let Some(engine_crate) = package_name(&value) else {
-        return vec![Violation::Unresolved {
-            engine_crate: manifest.display().to_string(),
-            error: "the manifest names no package, so cargo tree has none to resolve".to_owned(),
-        }];
-    };
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let output = Command::new(cargo)
         .current_dir(root)
         .args(["tree", "--quiet", "--manifest-path"])
         .arg(&workspace)
-        .args(["--package", &engine_crate, "--all-features"])
+        .args(["--package", engine_crate, "--all-features"])
         .args(["--target", "all", "--edges", GRAPH_EDGES])
         .args(["--prefix", "none"])
         .output();
@@ -193,7 +151,7 @@ pub(crate) fn forbidden_engine_graph(root: &Path, crate_dir: &Path) -> Vec<Viola
         Ok(output) if output.status.success() => output.stdout,
         Ok(output) => {
             return vec![Violation::Unresolved {
-                engine_crate,
+                engine_crate: engine_crate.to_owned(),
                 error: format!(
                     "cargo tree failed: {}",
                     String::from_utf8_lossy(&output.stderr).trim()
@@ -202,7 +160,7 @@ pub(crate) fn forbidden_engine_graph(root: &Path, crate_dir: &Path) -> Vec<Viola
         }
         Err(error) => {
             return vec![Violation::Unresolved {
-                engine_crate,
+                engine_crate: engine_crate.to_owned(),
                 error: format!("cargo did not start: {error}"),
             }];
         }
@@ -216,26 +174,10 @@ pub(crate) fn forbidden_engine_graph(root: &Path, crate_dir: &Path) -> Vec<Viola
     reached
         .into_iter()
         .map(|package| Violation::Reached {
-            engine_crate: engine_crate.clone(),
+            engine_crate: engine_crate.to_owned(),
             package: package.to_owned(),
         })
         .collect()
-}
-
-/// The package name a parsed manifest declares, if it names one.
-fn package_name(manifest: &toml::Value) -> Option<String> {
-    manifest
-        .get("package")?
-        .get("name")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// Reads and parses one manifest, or says why it could not.
-fn read_manifest(manifest: &Path) -> Result<toml::Value, String> {
-    let text =
-        fs::read_to_string(manifest).map_err(|error| format!("unreadable manifest: {error}"))?;
-    toml::from_str(&text).map_err(|error| format!("unparseable manifest: {error}"))
 }
 
 #[cfg(test)]
