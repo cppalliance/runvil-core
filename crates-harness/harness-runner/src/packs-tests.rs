@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
 use runvil_engine::cancel::CancelHandle;
+use runvil_engine::effect::ToolCallRequest;
 use runvil_engine::packs::RosterEntry;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
@@ -520,18 +521,15 @@ async fn call_with(
     tool: &str,
     files: Arc<dyn ToolFiles>,
 ) -> Result<ToolOutput, Error> {
-    let origin = ToolCallOrigin::new("Only", ToolCaller::Script);
-    let tool = ToolId::parse(tool).unwrap();
-    run.call(
-        tool,
-        "alias".to_owned(),
-        origin,
-        None,
-        json!({}),
-        files,
-        None,
-    )
-    .await
+    let call = ToolCallRequest {
+        tool: ToolId::parse(tool).unwrap(),
+        alias: "alias".to_owned(),
+        args: json!({}),
+        origin: ToolCallOrigin::new("Only", ToolCaller::Script),
+        model: None,
+        survives_stop: false,
+    };
+    run.call(call, files, None).await
 }
 
 #[tokio::test]

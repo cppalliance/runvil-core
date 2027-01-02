@@ -103,7 +103,7 @@ fn a_three_arm_fanout_fed_its_answers_in_reverse_order_packs_results_in_collecti
         other @ Step::Done { .. } => panic!("the fanout parks on its arms' rounds: {other:?}"),
     };
     assert!(
-        matches!(&effects[0].effect, Effect::Vfs { .. }),
+        matches!(&effects[0].effect, Effect::Vfs(_)),
         "the parent's store write is issued first: {effects:?}"
     );
     let store = effects.remove(0);

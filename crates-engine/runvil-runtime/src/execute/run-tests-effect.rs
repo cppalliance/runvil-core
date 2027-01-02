@@ -431,15 +431,15 @@ fn every_kinds_public_record_is_json_that_round_trips_exactly() {
             binding: test_binding("writer", "A general model for tests", "test-model"),
             offered: tools_pack("Echo the value.", "echo"),
         },
-        Effect::ToolCall {
+        Effect::ToolCall(ToolCallRequest {
             tool: ToolId::parse("tools/echo").expect("a fixture tool id"),
             alias: "echo".to_owned(),
             args: json!({ "value": 0.1, "nested": { "b": 1, "a": [true, null] } }),
             origin: ToolCallOrigin::new("Only", ToolCaller::Model).with_entry("0.0"),
             model: None,
             survives_stop: false,
-        },
-        Effect::Vfs {
+        }),
+        Effect::Vfs(VfsRequest {
             asker: VfsAsker::Lua {
                 store: ChainId::root().child(3),
             },
@@ -448,15 +448,15 @@ fn every_kinds_public_record_is_json_that_round_trips_exactly() {
                 path: "note.md".to_owned(),
                 contents: b"hello".to_vec(),
             },
-        },
-        Effect::Vfs {
+        }),
+        Effect::Vfs(VfsRequest {
             asker: VfsAsker::Tool { call: EffectId(7) },
             access: access(),
             op: VfsOp::Write {
                 path: "/blob.bin".to_owned(),
                 contents: vec![0xff, 0x00],
             },
-        },
+        }),
         Effect::Timer {
             duration: Duration::from_millis(500),
         },

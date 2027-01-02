@@ -62,8 +62,6 @@ pub(crate) enum AnswerRecord {
     Chat(std::result::Result<ChatAnswerRecord, FailureRecord>),
     /// Each Pack's rendered tools per set, in the order asked.
     Render(Vec<PackToolSets<ToolDescriptor>>),
-    /// A capability conflict that the waiting section can catch.
-    RenderRefused(FailureRecord),
     /// A terminal preparation or binding failure.
     RenderFailed(FailureRecord),
     /// The tool call's outcome.
@@ -460,7 +458,7 @@ impl StepRig {
     pub(crate) fn answer_store(&mut self, effects: &[IssuedEffect], outcome: VfsOutcome) {
         let id = only_effect_id(effects);
         assert!(
-            matches!(effects[0].effect, Effect::Vfs { .. }),
+            matches!(effects[0].effect, Effect::Vfs(_)),
             "the one effect is a store call: {effects:?}"
         );
         self.run.resume(id, EffectAnswer::Vfs(Ok(outcome)));

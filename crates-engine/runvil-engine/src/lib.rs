@@ -208,8 +208,7 @@ pub mod effect {
     //!   Return the rendered [`PackToolSets`] in the order offered.
     //! - [`LiveWork::Answer`] supplies a local answer. Pass it unchanged to
     //!   [`Run::resume`](super::Run::resume) without performing outside work.
-    //!   The waiting section can catch [`EffectAnswer::RenderRefused`] only
-    //!   for `capability_changed`. [`EffectAnswer::RenderFailed`] ends the run.
+    //!   Lua can catch a rejected Chat. [`EffectAnswer::RenderFailed`] ends the run.
     //! - For [`LiveWork::ToolCall`], report file operations through
     //!   [`Run::request_file`](super::Run::request_file) before returning
     //!   [`EffectAnswer::ToolCall`].
@@ -232,8 +231,10 @@ pub mod effect {
     pub use runvil_runtime::LiveWork;
     pub use runvil_runtime::PackToolSets;
     pub use runvil_runtime::PreparedEffect;
+    pub use runvil_runtime::ToolCallRequest;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;
+    pub use runvil_runtime::VfsRequest;
 }
 
 pub mod event {

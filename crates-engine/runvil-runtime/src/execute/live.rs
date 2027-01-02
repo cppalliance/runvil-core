@@ -1,17 +1,12 @@
 //! Work prepared for a single live attempt, separate from the issued record.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_context::InferenceRequest;
 use runvil_engine_types::ids::Provenance;
-use runvil_types::{
-    InferenceRound, ModelBinding, ModelDescriptor, ToolCallOrigin, ToolDescriptor, ToolId,
-};
-use runvil_vfs::{Access, VfsOp};
-use serde_json::Value;
+use runvil_types::{InferenceRound, ModelBinding, ModelDescriptor, ToolDescriptor};
 
-use super::{EffectAnswer, EffectId, PackToolSets, VfsAsker};
+use super::{EffectAnswer, EffectId, PackToolSets, ToolCallRequest, VfsRequest};
 
 /// A request prepared by [`Run::prepare_live`](super::Run::prepare_live).
 /// Its id and provenance are those of the original request.
@@ -56,29 +51,9 @@ pub enum LiveWork {
     /// Deliver this answer without performing outside work.
     Answer(EffectAnswer),
     /// Execute a tool call with its original context.
-    ToolCall {
-        /// Identity of the tool to invoke.
-        tool: ToolId,
-        /// Name the caller used.
-        alias: String,
-        /// Arguments supplied to the tool.
-        args: Value,
-        /// Section and source of the call.
-        origin: ToolCallOrigin,
-        /// Actual model that requested the tool, if a model made the call.
-        model: Option<ModelDescriptor>,
-        /// Whether a cooperative stop lets the tool finish.
-        survives_stop: bool,
-    },
+    ToolCall(ToolCallRequest),
     /// Perform a file operation using only its issued access view.
-    Vfs {
-        /// Determines whether the operation needs a full answer or a receipt.
-        asker: VfsAsker,
-        /// File access scoped to this operation.
-        access: Arc<Access>,
-        /// Operation to perform.
-        op: VfsOp,
-    },
+    Vfs(VfsRequest),
     /// Wait for a timer and answer with [`EffectAnswer::Timer`].
     Timer {
         /// Length of the wait.

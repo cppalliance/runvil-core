@@ -256,9 +256,7 @@ fn matches_request(request: &Record, answer: &Record) -> bool {
         Some(tag) => answer.payload.as_object().is_some_and(|fields| {
             fields.len() == 1
                 && (fields.contains_key(tag)
-                    || (tag == "Render"
-                        && (fields.contains_key("RenderFailed")
-                            || fields.contains_key("RenderRefused"))))
+                    || (tag == "Render" && fields.contains_key("RenderFailed")))
         }),
         None => false,
     }

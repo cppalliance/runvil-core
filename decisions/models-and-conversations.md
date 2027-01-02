@@ -16,15 +16,15 @@ The Host binds specific roles with `RunSetup::role_models`. An explicit `default
 
 Replay starts with the archived catalog and selection. Only a recorded replacement changes them during playback. Sections, chains and fanout share the snapshot. A held handle keeps its original metadata and rendered prose keeps its text. Fresh reads through `models.current()`, `models.get(handle)` and the live `sys.model` reflect the active snapshot.
 
-Model queries are local. Adding an unused lookup leaves replay unchanged. If a lookup changes a branch, replay checks the resulting requests. A role follows its assignment, while a catalog handle targets the full server and model ID. Removing that ID fails the round with `model_absent` instead of redirecting it.
+Scalar handles follow reassignment. A saved list member keeps its deployment, original index and caller settings, even in a singleton list. A catalog handle pins the full server and model ID. A missing pinned deployment gives `model_absent` instead of redirecting the request.
 
-### A section's observations constrain its live attempts
+### Check the request Lua built
 
-The [Harness releases unanswered work](harness-and-host.md#bind-live-requests-at-dispatch) at a verified checkpoint between Engine steps. An `AfterSection` cut selects recorded history. A single step can already have entered the next section and read the original window. Waiting for all sections to exit would strand a parent waiting for a child that needs a live answer.
+Reading a capability adds no requirement. Two sections can send the same short request to an 8K model even if one logged a 128K window. A declared `min_context: 32768` rules out that model. Lookups are local. Replay checks what Lua did with the result, including log events and requests.
 
-The Engine compares the live target with the capabilities that section actually read. For example, two sections can issue identical writer requests. If only one read the old window, only that section depends on it. Keep the reads in the section VM, keyed by the full model target. A join preserves them, a fresh lookup cannot erase them, and section exit releases them. Replay reconstructs them by executing Lua. A recorded answer always wins.
+The [Harness releases unanswered work](harness-and-host.md#bind-live-requests-at-dispatch) at a verified checkpoint between Engine steps. An `AfterSection` cut selects history, but one step can already have entered the next section. Waiting for every section to exit could strand a parent waiting for a child that needs a live answer.
 
-Labels and invocation settings describe a choice. Relative effort such as `highest` resolves on the active deployment. A changed capability that the section observed instead gives `capability_changed` before dispatch. Lua can catch it and try another role.
+The Engine resolves each live request against the active snapshot. It checks the role, requested settings, actual tools and history. Relative effort such as `highest` resolves on the active deployment. If Lua chose a longer prompt based on the saved window, the Engine can check that prompt but cannot infer what Lua would have written for a smaller model.
 
 ## Selection belongs to a chain
 
@@ -48,7 +48,7 @@ A stop tool commits its batch before returning. Otherwise the next request could
 
 ### The loop judges each answer in a fixed order
 
-The loop handles overflow by compacting. Pending client calls take priority over any text in the same reply. Otherwise, visible text or a provider-executed call finishes the reply, subject to the stop tool and inbox rules.
+The loop handles provider overflow by compacting. Pending client calls take priority over any text in the same reply. Otherwise, visible text or a provider-executed call finishes the reply, subject to the stop tool and inbox rules.
 
 Calls require a complete turn ending in `stop` or `tool_calls`. Some models finish complete calls with `stop`. A length limit, filter or unknown ending can interrupt a batch even when the arguments already parse, so the entire batch fails.
 
@@ -100,7 +100,7 @@ An accepted stop returns its scalar or `nil` for a bare return after the batch c
 
 ### A Chat record logs the messages that are new since the list's previous send
 
-When the Engine issues a round, it compares the request with the list's previous one, including ordered blocks and replay data. The effect's record names the earlier round as `after`, counts the equal leading messages as `keep`, and logs the messages that follow them ([The Engine](engine.md)). The Engine does this after the check against the context window passes, so the log contains only rounds that passed that check.
+When the Engine issues a round, it compares the request with the list's previous one, including ordered blocks and replay data. The effect's record names the earlier round as `after`, counts the equal leading messages as `keep`, and logs the messages that follow them ([The Engine](engine.md)). This records the request as issued, even if the live model cannot accept it.
 
 A record of the whole list for every round would make the run log grow with the square of the number of turns. The form with `after` and `keep` is less complex than exact deltas, and its price is a little extra log at each compaction.
 
@@ -108,21 +108,27 @@ A record of the whole list for every round would make the run log grow with the 
 
 `max_tokens` limits generation on each round, including reasoning where the provider counts it. A cap above `max_output` or one that would fill a shared window fails instead of shrinking silently. A shared window reserves the explicit cap or required transport cap once. When the provider chooses the cap, the reserve is an estimate. Independent windows keep the full input allowance. Any separate input ceiling applies after this calculation.
 
-Before each loop round the Engine compares estimated input with the known allowance. Above 85 percent and up to an exact fit, compactable history can trigger early compaction. Only an estimate above the allowance counts as a failed turn at this check. A request with nothing older to compact passes up to and including the limit. A `models.infer` request validates its settings but skips the conversation precheck. A provider rejection for excessive input then raises `model_failure`.
+Before issuing a loop round the Engine compares input with the known allowance. Above 85 percent and up to an exact fit, compactable history can trigger early compaction. Only input above the allowance counts as overflow. A `models.infer` request validates its settings but sends input as written. A provider rejection for excessive input then raises `model_failure`.
 
-The estimate includes reasoning and private replay data. Cached input still counts. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
+### When a token count applies to the next round
+
+When a live or recorded reply arrives, the Engine compares the actual server and model ID with the ID saved at issuance. On a mismatch it keeps the reply and its actual attribution but discards that round's measurement. A display label can be the same on two servers.
+
+The issuing chain can reuse a measurement for the same deployment when the next projection starts with the exact previous request and original reply. The Engine estimates the rest, or the whole input if the prefix differs. Reasoning and private replay data count because two replies with identical visible text can occupy different amounts of context. Tool schemas and image token costs fall outside the estimate.
+
+Installing a catalog clears both measured and pending usage, even for the same ID, because the deployment can change in place. A failed replacement preserves both. A handoff to the same snapshot skips installation, so valid playback measurements remain usable.
 
 Context occupancy, rate accounting and journal totals answer different questions. Cached input can reduce the rate charge while still occupying the window. The journal counts each completed call once, subtracting cached input within that call. Adding successive prompt counts would count a shared prefix repeatedly and overstate the space needed for the next round.
 
-### Replay derives admission and compaction budgets from the active snapshot
+### A live loop request must fit as issued
 
-Before each loop round the Engine uses the active descriptor and conversation records to compute the input allowance. A replacement can change limits even under the same ID. An existing compaction plan keeps its input and budget. The next round checks the new limits.
+Playback runs the compactor with the saved allowance and reuses recorded summary replies. Rewriting a pending request at handoff would change the input the journal already matched.
 
-The Engine runs the same compactor with the saved input allowance. It can reproduce pruning alone or build the same summary prompt and splice in the saved summary reply, even when today's window would fit the whole conversation. A new round in the same loop uses current limits and ignores usage from replayed replies. A loop request already issued at the cutoff must fit the current deployment as issued. If it exceeds the known allowance, the Harness returns `context_exhausted` before sending it.
+For every live loop round, `Run::prepare_live` checks the issued projection against the active deployment's input allowance after resolving `max_tokens`. An exact fit or unknown limit passes. If the input exceeds a known limit, the Engine returns `context_exhausted` with reason `precheck` without compacting again or calling the provider. A new round uses current limits.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 
-When the precheck or the near-limit gate triggers, or when the provider rejects a request as too large, the loop takes a snapshot and runs the built-in Rust compactor. It keeps the leading system block and recent history and treats tool calls and their results as one unit. On older completed batches it first elides oversized string arguments while keeping file paths and identifiers, then clips oversized tool results to head and tail excerpts at UTF-8 boundaries. If a step frees at least 15 percent of the usable input budget and brings the estimate to 75 percent or less (or leaves nothing summarizable before the kept tail), the Engine retries without a summary call.
+When input is too large or near the limit before issuance, or when the provider rejects a request as too large, the loop takes a snapshot and runs the built-in Rust compactor. It keeps the leading system block and recent history and treats tool calls and their results as one unit. On older completed batches it first elides oversized string arguments while keeping file paths and identifiers, then clips oversized tool results to head and tail excerpts at UTF-8 boundaries. If a step frees at least 15 percent of the usable input budget and brings the estimate to 75 percent or less (or leaves nothing summarizable before the kept tail), the Engine retries without a summary call.
 
 An exchange with provider replay data or opaque blocks stays intact until the compactor summarizes or discards the whole unit. Trimming an argument or result inside it could invalidate a signature.
 
@@ -132,7 +138,7 @@ Deterministic pruning runs first on both small and large models because avoiding
 
 After compaction, the Engine checks that the projected list's token estimate is below the snapshot's. When nothing in the window can be pruned or summarized, when the summary reply is blank after stripping reasoning tags, or when the compacted list did not shrink, the Engine restores the snapshot and raises an error of kind `context_exhausted` with `reason` set to `precheck` or `provider` (or raises the `infer` failure if the `infer` round failed). An uncaught `context_exhausted` error ends the run with the code `ContextExhausted`.
 
-### An overflowed round compacts once, and its retry is outside the round cap
+### A compaction retry is outside the round cap
 
 After a compaction the loop sends the round again and leaves the round count as it was. When the retry overflows as well, the Engine restores the snapshot and raises `context_exhausted`. A retry that fails another way, such as a provider error or a stop, leaves the compacted records in the list.
 

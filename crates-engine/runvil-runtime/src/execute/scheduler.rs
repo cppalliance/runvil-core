@@ -33,7 +33,7 @@ use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
 
 use crate::execute::context::{ChainState, chain_args, empty_args};
-use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker};
+use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker, VfsRequest};
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
 use crate::{Result, error};
@@ -511,11 +511,11 @@ impl Scheduler {
                         reason: "tool does not declare changes_files".to_owned(),
                     });
                 }
-                let effect = Effect::Vfs {
+                let effect = Effect::Vfs(VfsRequest {
                     asker: VfsAsker::Tool { call },
                     access,
                     op,
-                };
+                });
                 if let Some(id) = self.issue(chain, effect, Continuation::ToolVfs) {
                     Ok(Some(id))
                 } else {
@@ -974,13 +974,13 @@ impl Scheduler {
             .stamp_effect()
             .ok_or_else(error::make_stamp_limit_error)?;
         let kind = StoreOp::from_op(&op);
-        let effect = Effect::Vfs {
+        let effect = Effect::Vfs(VfsRequest {
             asker: VfsAsker::Lua {
                 store: held.made_for.clone(),
             },
             access: Arc::new(view),
             op,
-        };
+        });
         self.effects
             .issue(id, provenance, effect, Continuation::Vfs(kind));
         Ok(())
@@ -1009,6 +1009,10 @@ impl Scheduler {
             (Continuation::ToolVfs, EffectAnswer::VfsReceipt(_) | EffectAnswer::Dropped) => {
                 return Ok(());
             }
+            (Continuation::Chat { .. }, EffectAnswer::Dropped) => {
+                self.chains[chain].anchor.discard();
+                Err(Error::canceled())
+            }
             (_, EffectAnswer::Dropped) => Err(Error::canceled()),
             (
                 Continuation::Infer {
@@ -1035,7 +1039,6 @@ impl Scheduler {
                 },
                 EffectAnswer::Chat(result),
             ) => self.accept_chat(chain, round, debug_request, input_limit, result)?,
-            (Continuation::Render(_), EffectAnswer::RenderRefused(error)) => Err(error),
             (Continuation::Render(_), EffectAnswer::RenderFailed(error)) => return Err(error),
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {
@@ -1066,7 +1069,6 @@ impl Scheduler {
                 | Continuation::Timer(_),
                 EffectAnswer::Chat(_)
                 | EffectAnswer::Render(_)
-                | EffectAnswer::RenderRefused(_)
                 | EffectAnswer::RenderFailed(_)
                 | EffectAnswer::ToolCall(_)
                 | EffectAnswer::Vfs(_)

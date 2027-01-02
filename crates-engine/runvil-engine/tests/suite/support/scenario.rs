@@ -305,15 +305,15 @@ impl Driver {
                 provenance,
                 effect,
             };
-            if let LiveWork::ToolCall { tool, args, .. } = &work
+            if let LiveWork::ToolCall(call) = &work
                 && let Some(registered) = &self.tool
-                && tool.to_string() == registered.id
+                && call.tool.to_string() == registered.id
                 && !registered.ops.is_empty()
             {
                 for op in &registered.ops {
                     let _ = self.run.request_file(id, op.clone())?;
                 }
-                let answer = EffectAnswer::ToolCall((registered.handler)(args));
+                let answer = EffectAnswer::ToolCall((registered.handler)(&call.args));
                 self.pending_tool = Some((record, answer));
             } else {
                 let answer = self.answer(work)?;
@@ -388,9 +388,9 @@ impl Driver {
     fn answer(&mut self, work: LiveWork) -> TestResult<EffectAnswer> {
         Ok(match work {
             LiveWork::Answer(answer) => answer,
-            LiveWork::Vfs { asker, access, op } => {
-                let outcome = access.perform(&op);
-                match asker {
+            LiveWork::Vfs(file) => {
+                let outcome = file.access.perform(&file.op);
+                match file.asker {
                     VfsAsker::Tool { .. } => {
                         EffectAnswer::VfsReceipt(outcome.map(|outcome| VfsReceipt::of(&outcome)))
                     }
@@ -415,13 +415,14 @@ impl Driver {
                     completion.map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
                 )
             }
-            LiveWork::ToolCall { tool, args, .. } => match &self.tool {
-                Some(registered) if tool.to_string() == registered.id => {
-                    EffectAnswer::ToolCall((registered.handler)(&args))
+            LiveWork::ToolCall(call) => match &self.tool {
+                Some(registered) if call.tool.to_string() == registered.id => {
+                    EffectAnswer::ToolCall((registered.handler)(&call.args))
                 }
                 _ => {
                     let error = format!(
-                        "the run called {tool}, and the scenario registers no handler for it"
+                        "the run called {}, and the scenario registers no handler for it",
+                        call.tool
                     );
                     return Err(error.into());
                 }

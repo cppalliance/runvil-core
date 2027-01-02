@@ -18,8 +18,6 @@ use crate::proxy::{Unsealed, unseal};
 
 mod reads;
 
-pub(crate) use reads::ModelReads;
-
 /// One model handle over a frozen `ModelBinding`, the inspectable value
 /// `models.use`, `models.get`, `models.current`, and `models.available`
 /// return: it exposes the binding's fields to Lua and nothing else. Its

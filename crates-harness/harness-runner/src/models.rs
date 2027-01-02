@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use runvil_context::{InferenceBroker, InferenceRequest};
-use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelSelection};
+use runvil_context::InferenceBroker;
+use runvil_types::{Error, ModelCatalog, ModelSelection};
 
 use crate::harness::RunSetup;
 
@@ -34,31 +34,6 @@ impl LiveRouting {
             Self::Unavailable(error) => Some(error),
         }
     }
-}
-
-/// A loop request already issued at the cutoff must fit as issued. A
-/// provider overflow would start a new compaction, changing that request.
-pub(crate) fn check_context(
-    binding: &ModelBinding,
-    request: &InferenceRequest,
-) -> Result<(), Error> {
-    let Some(limit) =
-        runvil_context::input_limit(&binding.render_info(), request.options().max_tokens)
-    else {
-        return Ok(());
-    };
-    let tokens = runvil_context::estimate_tokens(request.messages());
-    if tokens > u64::from(limit) {
-        let mut error = Error::from_text(
-            ErrorCode::ContextExhausted,
-            format!(
-                "the issued round needs about {tokens} input tokens; the current model allows {limit}"
-            ),
-        );
-        error.facts.insert(ErrorFact::Reason, "precheck".into());
-        return Err(error);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

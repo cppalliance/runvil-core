@@ -2,19 +2,20 @@
 //! follow reassignment. Saved list members keep their deployment and settings.
 //! Catalog handles pin the exact deployment.
 //!
-//! The Host supplies assignments, routes and services. The Harness records
-//! requests, verifies replay and releases unanswered work. The Engine prepares
-//! each live request against the active snapshot and the issuing section's
-//! capability reads. The Harness calls Packs and brokers and records actual
-//! attempts separately.
+//! Keep the source of each merged bound so a failed check can point to the
+//! declaration that imposed it. Preserve list shape even for a single member:
+//! reordering a list must not redirect a saved handle.
 //!
-//! A request issued under A can survive a recorded switch to B. Even when the
-//! live catalog is B, that request still needs checking. Recorded answers win.
-//! Waiting for section exit can strand a child whose parent is waiting to join.
+//! Reading a capability does not make it a requirement. Logging a 128K window
+//! leaves a short request eligible on an 8K model. An explicit 32K minimum
+//! rules it out.
 //!
-//! If two sections issue the same writer request but only one read a 128K
-//! window, a switch to 8K blocks only that section's dispatch. A binding alone
-//! cannot tell those sections apart. Keep observations in the Engine.
+//! The Host supplies assignments and routes. The Harness verifies replay and
+//! applies due controls before releasing unanswered work. A request issued
+//! under A can outlive a switch to B, even if the live catalog is also B.
+//! The Engine uses [`ModelSnapshot::rebind`] to check the binding against
+//! the active catalog, then checks the request Lua built. Recorded answers
+//! go straight to the Engine.
 
 mod requirements;
 mod resolution;

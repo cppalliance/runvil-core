@@ -111,13 +111,13 @@ fn a_store_view_error_precedes_a_refused_stamp() {
     };
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].provenance.seq, u32::MAX - 1);
-    let Effect::Vfs { op, asker, .. } = &effects[0].effect else {
+    let Effect::Vfs(file) = &effects[0].effect else {
         panic!("expected a store effect");
     };
-    assert!(matches!(asker, VfsAsker::Lua { store } if *store == ChainId::root()));
+    assert!(matches!(&file.asker, VfsAsker::Lua { store } if *store == ChainId::root()));
     let error = run
         .scheduler_for_test()
-        .dispatch_store_past_the_scopes_end_for_test(op.clone())
+        .dispatch_store_past_the_scopes_end_for_test(file.op.clone())
         .expect_err("the view must fail before another stamp is requested");
     assert_eq!(error.code, ErrorCode::ScopeEnded);
     assert!(!cancel.is_canceled());

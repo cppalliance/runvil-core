@@ -147,10 +147,10 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
                     )
                 }
                 LiveWork::Render { offered, .. } => EffectAnswer::Render(offered),
-                LiveWork::ToolCall { .. } => {
+                LiveWork::ToolCall(_) => {
                     EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed: one")))
                 }
-                LiveWork::Vfs { .. } | LiveWork::Timer { .. } => EffectAnswer::Dropped,
+                LiveWork::Vfs(_) | LiveWork::Timer { .. } => EffectAnswer::Dropped,
             };
             run.resume(id, answer);
         }

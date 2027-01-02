@@ -262,6 +262,25 @@ fn pauses_cancellation_and_interrupted_rounds_allow_pending_retriable_work() {
 }
 
 #[test]
+fn a_retired_render_answer_is_rejected_only_when_the_cut_includes_it() {
+    let (request, failed, retired) = crate::history_codec::tests::render_failure_records();
+    let journal = Journal::from_db(Db::memory());
+    let run = interrupted(&journal.db, &[request.clone(), retired]);
+    let before = journal.fork(run, ForkPoint::Record(1), None).unwrap();
+    assert_eq!(before.replayed_prefix_len(), 1);
+    assert!(matches!(
+        journal.prepare_fork(run, ForkPoint::Record(2)),
+        Err(JournalError::Corrupt(reason)) if reason.contains("answer differs from its issued effect")
+    ));
+    assert_eq!(journal.runs().unwrap().len(), 1);
+
+    let journal = Journal::from_db(Db::memory());
+    let control = interrupted(&journal.db, &[request, failed]);
+    let after = journal.fork(control, ForkPoint::Record(2), None).unwrap();
+    assert_eq!(after.replayed_prefix_len(), 2);
+}
+
+#[test]
 fn malformed_pairings_fail_before_creating_a_session() {
     let tick = || answer(1, json!("Timer"));
     let mut wrong_task = tick();
@@ -282,10 +301,6 @@ fn malformed_pairings_fail_before_creating_a_session() {
         vec![timer(1), missing_id],
         vec![timer(1), answer(2, json!("Dropped"))],
         vec![timer(1), answer(1, json!({"Render":[]}))],
-        vec![
-            effect(1, json!({"Chat":{}})),
-            answer(1, json!({"RenderRefused":{"kind":"requirements_unmet"}})),
-        ],
         vec![
             effect(1, json!({"Chat":{}})),
             answer(1, json!({"Chat":{"Ok":{}}})),

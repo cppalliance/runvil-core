@@ -281,9 +281,9 @@ fn a_model_tool_call_effect_carries_its_rounds_model_info_and_a_script_call_carr
                 .answer()
                 .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
         ),
-        Effect::ToolCall { model, args, .. } => {
-            seen_models.push(model.clone());
-            let value = args["value"].as_str().unwrap_or_default();
+        Effect::ToolCall(call) => {
+            seen_models.push(call.model.clone());
+            let value = call.args["value"].as_str().unwrap_or_default();
             EffectAnswer::ToolCall(Ok(ToolOutput::trusted(format!("echoed: {value}"))))
         }
         other => panic!("unexpected effect: {other:?}"),
@@ -363,8 +363,8 @@ fn two_clerks_keep_actual_dispatch_across_a_role_switch() {
                             .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
                     )
                 }
-                Effect::ToolCall { model, .. } => {
-                    tools.push(model.unwrap().id().name().to_owned());
+                Effect::ToolCall(call) => {
+                    tools.push(call.model.unwrap().id().name().to_owned());
                     EffectAnswer::ToolCall(Ok(ToolOutput::trusted("done")))
                 }
                 other => panic!("unexpected effect {other:?}"),

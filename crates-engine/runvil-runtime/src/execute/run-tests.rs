@@ -220,14 +220,14 @@ fn model_origin() -> ToolCallOrigin {
 
 #[test]
 fn a_tool_call_record_keeps_the_identity_alias_args_and_origin_but_no_stop_flag() {
-    let effect = Effect::ToolCall {
+    let effect = Effect::ToolCall(ToolCallRequest {
         tool: ToolId::parse("tools/echo").expect("a valid id"),
         alias: "echo".to_owned(),
         args: json!({ "value": "hi" }),
         origin: model_origin(),
         model: None,
         survives_stop: true,
-    };
+    });
     let record = effect.to_record();
     assert_eq!(
         record,
@@ -269,7 +269,7 @@ fn a_store_effect_records_its_store_and_operation_and_drops_the_access_handle() 
             .acquire(runvil_vfs::Origin::new("run test fixture"))
             .expect("the stock backend acquires"),
     );
-    let effect = Effect::Vfs {
+    let effect = Effect::Vfs(VfsRequest {
         asker: VfsAsker::Lua {
             store: ChainId::root().child(2),
         },
@@ -279,7 +279,7 @@ fn a_store_effect_records_its_store_and_operation_and_drops_the_access_handle() 
             start: Some(1),
             end: None,
         },
-    };
+    });
     let record = effect.to_record();
     assert_eq!(
         record,
@@ -334,7 +334,7 @@ fn done_is_withheld_while_a_store_effect_is_outstanding_and_delivered_after_drop
     let (id, effect) = only_effect(run.step());
     assert!(!run.canceled_in_step());
     assert!(
-        matches!(effect, Effect::Vfs { .. }),
+        matches!(effect, Effect::Vfs(_)),
         "the store call is one store effect: {effect:?}"
     );
     cancel.cancel();
@@ -367,7 +367,7 @@ fn done_is_withheld_while_a_store_effect_is_outstanding_and_delivered_after_drop
 fn a_dropped_answer_resumes_a_waiting_chain_with_the_canceled_error() {
     let mut run = run_of("return store.exists('x')", run_params());
     let (id, effect) = only_effect(run.step());
-    assert!(matches!(effect, Effect::Vfs { .. }));
+    assert!(matches!(effect, Effect::Vfs(_)));
     run.resume(id, EffectAnswer::Dropped);
     let step = run.step();
     assert!(!run.canceled_in_step());

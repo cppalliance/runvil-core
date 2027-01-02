@@ -53,8 +53,7 @@ fn a_store_view_failure_is_placed_on_the_store_calls_line() {
         "local ready = true
          store.write('a.txt', 'x')",
     );
-    let mut rig =
-        Rig::start(Scenario::new(source).hold(|effect| matches!(effect, Effect::Vfs { .. })));
+    let mut rig = Rig::start(Scenario::new(source).hold(|effect| matches!(effect, Effect::Vfs(_))));
     rig.settle();
     let error = rig
         .scheduler_for_test()

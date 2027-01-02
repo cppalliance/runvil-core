@@ -46,7 +46,7 @@ fn slow_tool() -> FnTool {
 
 /// Whether `effect` is a call to the slow tool, which a scenario holds.
 fn calls_slow_tool(effect: &Effect) -> bool {
-    matches!(effect, Effect::ToolCall { tool, .. } if tool.to_string() == "test/tools/slow")
+    matches!(effect, Effect::ToolCall(call) if call.tool.to_string() == "test/tools/slow")
 }
 
 #[test]

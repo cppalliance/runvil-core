@@ -114,7 +114,7 @@ During replay the Harness holds outstanding requests as data, keyed by effect ID
 
 For a tool that requested files, the Harness reports each operation through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. An opted-in Pack receives the accepted historical outcome once before the Engine resumes. Lua store operations run again so later Lua sees their effects.
 
-One `Run::step` can produce records on both sides of the cutoff. Suppose it issues A at 29 and B at 30. A fork at `Record(30)` matches A, publishes the prefix and records B from the same step. If A still needs an answer, the Harness admits it for live work under its original ID. Repeating the step or recording A again would change the history.
+One `Run::step` can produce records on both sides of the cutoff. Suppose it issues A at 29 and B at 30. A fork at `Record(30)` matches A, publishes the prefix and records B from the same step. If A still needs an answer, the Harness keeps it under its original ID. Repeating the step or recording A again would change the history.
 
 The adapter publishes the inherited range once all selected records and stops match, even on full replay. A mismatch fails the child. A mismatch or publication failure prevents live dispatch. If verification was interrupted, inspect or abandon the child and retry from the parent.
 
@@ -132,7 +132,7 @@ The loop answers file operations inline because storage is synchronous. Replay r
 
 The loop catches a panic from a broker, a Pack, or a timer and logs it with the effect id. A panicked model round or tool call is answered with an `Internal` error with a fixed message that excludes the panic payload, so Lua sees the `internal` error kind and an uncaught panic ends the run as `Internal`. A panicked Pack render or timer is answered `Dropped`; a Pack's render that returns an error gets the same answer, logged with its cause.
 
-The Engine checks the live render target before Pack preparation. A conflict with a capability the section read yields `RenderRefused`, which resumes that section. For an admitted render the Harness checks cancellation and asks the Host whether the offered Packs can continue. A binding failure, a Host refusal or a guard panic (reported as `Internal`) ends the run with a recorded `RenderFailed` answer. This prevents Lua from continuing with missing private state. Playback delivers either recorded answer directly.
+The Engine resolves the live render target before Pack preparation. The Harness checks cancellation and asks the Host whether the offered Packs can continue. A binding failure, a Host refusal or a guard panic (reported as `Internal`) ends the run with a recorded `RenderFailed` answer. This prevents Lua from continuing with missing private state.
 
 ### A pending run whose effects are all answered ends with an `Internal` error, unless its main chain waits for a message
 
@@ -148,15 +148,17 @@ For fresh runs and zero-record forks the Harness reads `InferenceBroker::catalog
 
 Replay starts from archived inputs. Stops, cancellation and catalog replacements share an ordered control stream. Each checkpoint identifies the accepted record count, checks since that record and phase. Order breaks ties even when steps emit zero records. A cut excludes notes at the cut. Only stops split drop groups. The adapter resolves snapshot attachments through the ancestor that owns them. Historical replacements update the Engine without releasing work.
 
+The Harness checks which controls can still occur before releasing work. At `Waiting`, an `AfterStep` catalog switch at the same record and check is overdue. Cancellation can still reach `AfterStep` at those counts: a tool can ask for a file while waiting and the next step can skip both stop checks. Comparing counts alone would either allow a late switch or reject a valid cancellation.
+
 ### Bind live requests at dispatch
 
-A step can cross the cut. Publish the verified prefix and commit the remaining records once with their original IDs. Hold unanswered requests as `IssuedEffect` values until replay verifies all inherited answers and controls. At handoff, install a changed catalog and selection together and record the switch before releasing work. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` and stops dispatch. Offline work retains the last snapshot. Completed playback ends without replacement.
+The Harness delivers recorded answers directly to the Engine. It holds unanswered requests as `IssuedEffect` values until it has matched the prefix and applied the controls due before dispatch. At handoff the Harness installs a changed catalog and selection together and records the switch before releasing work. Offline work keeps the last saved snapshot. A mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` before dispatch.
 
-A recorded answer always wins. Otherwise the Harness passes each issuance to `Run::prepare_live` after the controls due before dispatch. A request issued under A can survive a recorded switch to B even when the live broker also supplies B. The Engine finds the waiting section and checks its [observed capabilities](models-and-conversations.md#a-sections-observations-constrain-its-live-attempts) against the active target. A `LiveWork::Answer` takes the normal answer path without calling outside services. Unavailable routing instead ends the run outside `pcall` with the supplied error in `RunReport::result`. The Harness drops outstanding work and records `Dropped` answers.
+The Harness passes remaining requests to `Run::prepare_live` in issue order. Even when the broker supplies the last recorded catalog B, a request issued under A can still be waiting. The Engine [checks the request against B](models-and-conversations.md#check-the-request-lua-built). The Harness performs the prepared work or delivers `LiveWork::Answer` through the ordinary answer path. Unavailable routing ends the run outside `pcall` with the supplied error in `RunReport::result`. The Harness drops outstanding work and records `Dropped` answers.
 
 If scalar `fast` now selects a different model, that model is the target for the next `fast` request, including one left unanswered at the cutoff. Catalog handles keep their exact ID. Saved list members also keep their original index and caller settings. Only a fresh lookup sees a reordered list. Prefix comparison checks the member's role and index and Lua's requested settings, ignoring deployment metadata. Live preparation requires the pinned ID in the replacement catalog. The Engine checks the role's requirements, settings and offers on the current deployment. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
 
-Fresh loop admission can use measured usage. The Harness checks that a held loop request still fits as issued. It checks cancellation and reports the actual binding and effective options immediately before calling `broker.infer`. The journal attaches this attempt to the answer and preserves the original request. A refused round has an answer but never starts a provider attempt.
+The Engine checks the loop's input limit because it knows the issuing conversation and its measured usage. The Harness checks cancellation and reports the actual binding and effective options immediately before calling `broker.infer`. The journal attaches the attempt to the answer and preserves the original request. A refusal during preparation answers the request without a provider attempt.
 
 ### A Host streams through a callback on its setup, and each Host owns its queue
 

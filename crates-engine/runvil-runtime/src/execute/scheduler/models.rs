@@ -10,13 +10,6 @@ use runvil_types::{
 use super::{ChainIndex, Phase, Scheduler};
 use crate::Result;
 
-/// Only a conflict with the section's own observations can resume a
-/// refused render. A failure resolving its live target remains terminal.
-pub(super) enum LiveModelError {
-    Binding(Error),
-    Observation(Error),
-}
-
 impl Scheduler {
     pub(in crate::execute) fn models(&self) -> Result<&ModelSnapshot> {
         self.models.as_ref().ok_or_else(|| {
@@ -24,25 +17,6 @@ impl Scheduler {
                 crate::error::make_internal_error("a runnable prompt requires prepared models")
             })
         })
-    }
-
-    pub(super) fn live_model(
-        &self,
-        id: ChainIndex,
-        issued: &ModelBinding,
-    ) -> std::result::Result<ModelBinding, LiveModelError> {
-        let live = self
-            .models()
-            .and_then(|models| models.rebind(issued))
-            .map_err(LiveModelError::Binding)?;
-        let frame = self.chains[id].frame().map_err(LiveModelError::Binding)?;
-        if let Err(error) = frame.vm().check_model_reads(&live) {
-            return Err(match error.code {
-                ErrorCode::RequirementsUnmet => LiveModelError::Observation(error),
-                _ => LiveModelError::Binding(error),
-            });
-        }
-        Ok(live)
     }
 
     /// The caller's terminal refusal applies both before and after a render.

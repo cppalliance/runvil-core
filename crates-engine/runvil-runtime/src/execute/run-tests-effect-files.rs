@@ -25,22 +25,22 @@ fn a_tools_file_effect_records_its_call_where_a_store_call_records_its_store() {
         path: "note.md".to_owned(),
         contents: b"hello".to_vec(),
     };
-    let asked_by_a_tool = Effect::Vfs {
+    let asked_by_a_tool = Effect::Vfs(VfsRequest {
         asker: VfsAsker::Tool { call: EffectId(7) },
         access: access(),
         op: op(),
-    };
+    });
     assert_eq!(
         serde_json::to_string(&asked_by_a_tool.record()).expect("a record serializes"),
         r#"{"Vfs":{"call":7,"op":{"Write":{"contents":"hello","path":"note.md"}}}}"#
     );
-    let asked_by_lua = Effect::Vfs {
+    let asked_by_lua = Effect::Vfs(VfsRequest {
         asker: VfsAsker::Lua {
             store: ChainId::root(),
         },
         access: access(),
         op: op(),
-    };
+    });
     assert_eq!(
         asked_by_lua.record(),
         json!({

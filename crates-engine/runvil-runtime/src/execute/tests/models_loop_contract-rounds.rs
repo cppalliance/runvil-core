@@ -103,11 +103,9 @@ fn a_dropped_model_issued_call_raises_canceled_at_the_loop_call_site() {
     );
     let (mut effects, _, _) = run.pending();
     assert_eq!(effects.len(), 1);
-    let IssuedEffect {
-        id: call, effect, ..
-    } = effects.remove(0);
-    assert!(matches!(&effect, Effect::ToolCall { alias, .. } if alias == "echo"));
-    run.resume(call, EffectAnswer::Dropped);
+    let IssuedEffect { id, effect, .. } = effects.remove(0);
+    assert!(matches!(&effect, Effect::ToolCall(call) if call.alias == "echo"));
+    run.resume(id, EffectAnswer::Dropped);
     let result = match run.step() {
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => panic!("the caught drop ends the section: {other:?}"),

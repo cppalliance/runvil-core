@@ -6,7 +6,7 @@ use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
 use runvil_types::Error;
 
-use super::{DriveError, RunControl, differs, differs_error, place};
+use super::{DriveError, Flights, RunControl, differs, differs_error, place};
 use crate::harness::{RunReport, RunSetup};
 use crate::recorder::{
     Control, ControlPoint, FileObservation, Record, RecordDetail, RecordKind, RunId, RunMeta,
@@ -179,7 +179,7 @@ impl<'a> CommitLog<'a> {
         }
     }
 
-    pub(super) fn next_stop(&self) -> Option<StopAt> {
+    fn next_stop(&self) -> Option<StopAt> {
         let (point, Control::Stop(reached)) = self.controls.first()? else {
             return None;
         };
@@ -237,12 +237,36 @@ impl<'a> CommitLog<'a> {
         !self.controls.is_empty()
     }
 
-    /// A standalone control can change the target between issue and the
-    /// first poll, even when this setup has no replay history.
-    pub(super) fn catalog_pending(&self) -> bool {
-        self.controls
-            .iter()
-            .any(|(_, control)| matches!(control, Control::Catalog(..)))
+    /// Waiting controls have been consumed. Check the next opportunity
+    /// before a live poll can start work or wait indefinitely for input.
+    pub(super) fn validate_wait(&self, here: StopAt, flights: &Flights) -> Result<(), DriveError> {
+        let Some((next, action)) = self.controls.first() else {
+            return Ok(());
+        };
+        if next.after > here.after {
+            return Ok(());
+        }
+        if let Some(stop) = self.next_stop() {
+            return Err(differs(stop, &place(here)));
+        }
+        if (next.after, next.check) > (here.after, here.check) {
+            return Ok(());
+        }
+        if (next.after, next.check) == (here.after, here.check) {
+            // A send can observe cancellation before delivery. A tool's
+            // file step skips both stop checks, but still checks controls
+            // before the step and cancellation again after it.
+            match (next.at, action) {
+                (StopCheck::BeforeStep, Control::Cancel) => return Ok(()),
+                (StopCheck::BeforeStep, _) | (StopCheck::AfterStep, Control::Cancel)
+                    if flights.can_request_file() =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        Err(self.missed())
     }
 
     pub(crate) fn take_cancel(&mut self, p: ControlPoint) -> bool {

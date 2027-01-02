@@ -91,7 +91,7 @@ fn two_echoes() -> EffectAnswer {
 fn tool_call_ids(effects: &[(EffectId, Effect)]) -> Vec<EffectId> {
     effects
         .iter()
-        .filter(|(_, effect)| matches!(effect, Effect::ToolCall { .. }))
+        .filter(|(_, effect)| matches!(effect, Effect::ToolCall(_)))
         .map(|(id, _)| *id)
         .collect()
 }
@@ -179,7 +179,7 @@ fn a_call_issued_and_withdrawn_in_one_step_is_listed_twice() {
     assert_eq!(withdrawn, calls, "the same step withdraws both calls");
     for (id, effect) in &issued {
         let answer = match effect {
-            Effect::ToolCall { .. } => EffectAnswer::Dropped,
+            Effect::ToolCall(_) => EffectAnswer::Dropped,
             _ => chat_answer(&text("done")),
         };
         run.resume(*id, answer);
@@ -329,8 +329,8 @@ fn the_step_that_decides_the_run_withdraws_the_effects_it_issued_of_every_kind()
         .iter()
         .map(|(_, effect)| match effect {
             Effect::Timer { .. } => "timer",
-            Effect::Vfs { .. } => "store",
-            Effect::ToolCall { .. } => "tool call",
+            Effect::Vfs(_) => "store",
+            Effect::ToolCall(_) => "tool call",
             other => panic!("only the timer, the write, and the call: {other:?}"),
         })
         .collect();

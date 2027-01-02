@@ -28,8 +28,8 @@
 
 use runvil_engine_types::event::Event;
 use runvil_types::{Error, ErrorCode};
-use runvil_vfs::{Access, VfsOp};
 
+use crate::VfsRequest;
 use crate::execute::{
     Effect, EffectAnswer, EffectId, IssuedEffect, Run, Step, VfsAsker, VfsReceipt,
 };
@@ -116,22 +116,20 @@ pub fn perform_locally(
     match effect {
         Effect::Chat { .. } => chat(effect),
         Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
-        Effect::ToolCall { alias, .. } => EffectAnswer::ToolCall(Err(Error::from_text(
+        Effect::ToolCall(call) => EffectAnswer::ToolCall(Err(Error::from_text(
             ErrorCode::ToolOther,
-            format!("no tool is bound as {alias} in this test"),
+            format!("no tool is bound as {} in this test", call.alias),
         ))),
-        Effect::Vfs { asker, access, op } => answer_vfs(asker, access, op),
+        Effect::Vfs(file) => answer_vfs(file),
         Effect::Timer { .. } => EffectAnswer::Timer,
     }
 }
 
-/// Performs `op`, the operation of a `Vfs` effect, on `access`, and
-/// returns the answer the effect takes: the whole outcome for an
-/// operation the prompt's Lua asked for, and the receipt of the outcome
-/// for one a tool call asked for.
-pub(crate) fn answer_vfs(asker: &VfsAsker, access: &Access, op: &VfsOp) -> EffectAnswer {
-    let outcome = access.perform(op);
-    match asker {
+/// Performs the file request on its scoped access. Lua receives the full
+/// outcome and a tool call receives its receipt.
+pub(crate) fn answer_vfs(file: &VfsRequest) -> EffectAnswer {
+    let outcome = file.access.perform(&file.op);
+    match &file.asker {
         VfsAsker::Lua { .. } => EffectAnswer::Vfs(outcome),
         VfsAsker::Tool { .. } => {
             EffectAnswer::VfsReceipt(outcome.map(|outcome| VfsReceipt::of(&outcome)))

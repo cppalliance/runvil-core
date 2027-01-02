@@ -39,8 +39,10 @@ auto runvil_harness::SharedHostBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpi
 auto runvil_harness::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::ToolCallRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::VfsRequest: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::harness::AttachedPlugins: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::harness::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -132,8 +134,10 @@ derives runvil_harness::SharedHostBuilder: Debug
 derives runvil_harness::effect::Effect: Debug
 derives runvil_harness::effect::EffectAnswer: Debug
 derives runvil_harness::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::effect::ToolCallRequest: Debug
 derives runvil_harness::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_harness::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
+derives runvil_harness::effect::VfsRequest: Debug
 derives runvil_harness::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil_harness::harness::AttachedPlugins: Clone, Debug
 derives runvil_harness::harness::Attachment: Debug
@@ -646,17 +650,10 @@ pub runvil_harness::effect::Effect::Render::entry: alloc::string::String
 pub runvil_harness::effect::Effect::Render::offered: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_harness::effect::Effect::Timer { .. }
 pub runvil_harness::effect::Effect::Timer::duration: core::time::Duration
-pub runvil_harness::effect::Effect::ToolCall { .. }
-pub runvil_harness::effect::Effect::ToolCall::alias: alloc::string::String
-pub runvil_harness::effect::Effect::ToolCall::args: serde_json::value::Value
-pub runvil_harness::effect::Effect::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
-pub runvil_harness::effect::Effect::ToolCall::origin: runvil_types::ToolCallOrigin
-pub runvil_harness::effect::Effect::ToolCall::survives_stop: bool
-pub runvil_harness::effect::Effect::ToolCall::tool: runvil_types::ToolId
-pub runvil_harness::effect::Effect::Vfs { .. }
-pub runvil_harness::effect::Effect::Vfs::access: alloc::sync::Arc<runvil_harness::vfs::Access>
-pub runvil_harness::effect::Effect::Vfs::asker: runvil_harness::effect::VfsAsker
-pub runvil_harness::effect::Effect::Vfs::op: runvil_harness::vfs::VfsOp
+pub runvil_harness::effect::Effect::ToolCall(..)
+pub runvil_harness::effect::Effect::ToolCall::0: runvil_harness::effect::ToolCallRequest
+pub runvil_harness::effect::Effect::Vfs(..)
+pub runvil_harness::effect::Effect::Vfs::0: runvil_harness::effect::VfsRequest
 pub runvil_harness::effect::EffectAnswer::Chat(..)
 pub runvil_harness::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::boxed::Box<runvil_context::InferenceResponse>, alloc::boxed::Box<runvil_types::ModelDescriptor>), runvil_types::Error>
 pub runvil_harness::effect::EffectAnswer::Dropped
@@ -664,8 +661,6 @@ pub runvil_harness::effect::EffectAnswer::Render(..)
 pub runvil_harness::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_harness::effect::EffectAnswer::RenderFailed(..)
 pub runvil_harness::effect::EffectAnswer::RenderFailed::0: runvil_types::Error
-pub runvil_harness::effect::EffectAnswer::RenderRefused(..)
-pub runvil_harness::effect::EffectAnswer::RenderRefused::0: runvil_types::Error
 pub runvil_harness::effect::EffectAnswer::Timer
 pub runvil_harness::effect::EffectAnswer::ToolCall(..)
 pub runvil_harness::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>
@@ -676,6 +671,12 @@ pub runvil_harness::effect::EffectAnswer::VfsReceipt::0: core::result::Result<ru
 pub runvil_harness::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_harness::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_harness::effect::PackToolSets::static_set: alloc::vec::Vec<T>
+pub runvil_harness::effect::ToolCallRequest::alias: alloc::string::String
+pub runvil_harness::effect::ToolCallRequest::args: serde_json::value::Value
+pub runvil_harness::effect::ToolCallRequest::model: core::option::Option<runvil_types::ModelDescriptor>
+pub runvil_harness::effect::ToolCallRequest::origin: runvil_types::ToolCallOrigin
+pub runvil_harness::effect::ToolCallRequest::survives_stop: bool
+pub runvil_harness::effect::ToolCallRequest::tool: runvil_types::ToolId
 pub runvil_harness::effect::VfsAsker::Lua { .. }
 pub runvil_harness::effect::VfsAsker::Lua::store: runvil_harness::ids::ChainId
 pub runvil_harness::effect::VfsAsker::Tool { .. }
@@ -689,6 +690,9 @@ pub runvil_harness::effect::VfsReceipt::Count::0: u64
 pub runvil_harness::effect::VfsReceipt::Done
 pub runvil_harness::effect::VfsReceipt::Stat(..)
 pub runvil_harness::effect::VfsReceipt::Stat::0: runvil_harness::vfs::Stat
+pub runvil_harness::effect::VfsRequest::access: alloc::sync::Arc<runvil_harness::vfs::Access>
+pub runvil_harness::effect::VfsRequest::asker: runvil_harness::effect::VfsAsker
+pub runvil_harness::effect::VfsRequest::op: runvil_harness::vfs::VfsOp
 pub runvil_harness::event::Event::AssistantReply { .. }
 pub runvil_harness::event::Event::AssistantReply::finish_reason: core::option::Option<alloc::string::String>
 pub runvil_harness::event::Event::AssistantReply::metrics: core::option::Option<runvil_types::InferenceMetrics>
@@ -1155,6 +1159,8 @@ pub struct runvil_harness::RunSeed(/* private fields */)
 pub struct runvil_harness::RunSetup { /* private fields */ }
 pub struct runvil_harness::SharedHostBuilder { /* private fields */ }
 pub struct runvil_harness::effect::EffectId(/* private fields */)
+pub struct runvil_harness::effect::ToolCallRequest { .. }
+pub struct runvil_harness::effect::VfsRequest { .. }
 pub struct runvil_harness::harness::AttachedPlugins { /* private fields */ }
 pub struct runvil_harness::harness::Attachment { /* private fields */ }
 pub struct runvil_harness::harness::ControlPoint { .. }

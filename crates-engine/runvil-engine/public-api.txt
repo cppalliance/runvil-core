@@ -34,8 +34,10 @@ auto runvil_engine::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, 
 auto runvil_engine::effect::IssuedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::effect::LiveWork: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::effect::PreparedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_engine::effect::ToolCallRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::effect::VfsRequest: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::ids::AbandonReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::ids::ChainId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -92,8 +94,10 @@ derives runvil_engine::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, Part
 derives runvil_engine::effect::IssuedEffect: Debug
 derives runvil_engine::effect::LiveWork: Debug
 derives runvil_engine::effect::PreparedEffect: Debug
+derives runvil_engine::effect::ToolCallRequest: Debug
 derives runvil_engine::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_engine::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
+derives runvil_engine::effect::VfsRequest: Debug
 derives runvil_engine::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil_engine::ids::AbandonReason: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil_engine::ids::ChainId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
@@ -399,17 +403,10 @@ pub runvil_engine::effect::Effect::Render::entry: alloc::string::String
 pub runvil_engine::effect::Effect::Render::offered: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_engine::effect::Effect::Timer { .. }
 pub runvil_engine::effect::Effect::Timer::duration: core::time::Duration
-pub runvil_engine::effect::Effect::ToolCall { .. }
-pub runvil_engine::effect::Effect::ToolCall::alias: alloc::string::String
-pub runvil_engine::effect::Effect::ToolCall::args: serde_json::value::Value
-pub runvil_engine::effect::Effect::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
-pub runvil_engine::effect::Effect::ToolCall::origin: runvil_types::ToolCallOrigin
-pub runvil_engine::effect::Effect::ToolCall::survives_stop: bool
-pub runvil_engine::effect::Effect::ToolCall::tool: runvil_types::ToolId
-pub runvil_engine::effect::Effect::Vfs { .. }
-pub runvil_engine::effect::Effect::Vfs::access: alloc::sync::Arc<runvil_engine::vfs::Access>
-pub runvil_engine::effect::Effect::Vfs::asker: runvil_engine::effect::VfsAsker
-pub runvil_engine::effect::Effect::Vfs::op: runvil_engine::vfs::VfsOp
+pub runvil_engine::effect::Effect::ToolCall(..)
+pub runvil_engine::effect::Effect::ToolCall::0: runvil_engine::effect::ToolCallRequest
+pub runvil_engine::effect::Effect::Vfs(..)
+pub runvil_engine::effect::Effect::Vfs::0: runvil_engine::effect::VfsRequest
 pub runvil_engine::effect::EffectAnswer::Chat(..)
 pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<(alloc::boxed::Box<runvil_context::InferenceResponse>, alloc::boxed::Box<runvil_types::ModelDescriptor>), runvil_types::Error>
 pub runvil_engine::effect::EffectAnswer::Dropped
@@ -417,8 +414,6 @@ pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_engine::effect::EffectAnswer::RenderFailed(..)
 pub runvil_engine::effect::EffectAnswer::RenderFailed::0: runvil_types::Error
-pub runvil_engine::effect::EffectAnswer::RenderRefused(..)
-pub runvil_engine::effect::EffectAnswer::RenderRefused::0: runvil_types::Error
 pub runvil_engine::effect::EffectAnswer::Timer
 pub runvil_engine::effect::EffectAnswer::ToolCall(..)
 pub runvil_engine::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>
@@ -438,20 +433,19 @@ pub runvil_engine::effect::LiveWork::Render::model: runvil_types::ModelDescripto
 pub runvil_engine::effect::LiveWork::Render::offered: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_engine::effect::LiveWork::Timer { .. }
 pub runvil_engine::effect::LiveWork::Timer::duration: core::time::Duration
-pub runvil_engine::effect::LiveWork::ToolCall { .. }
-pub runvil_engine::effect::LiveWork::ToolCall::alias: alloc::string::String
-pub runvil_engine::effect::LiveWork::ToolCall::args: serde_json::value::Value
-pub runvil_engine::effect::LiveWork::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
-pub runvil_engine::effect::LiveWork::ToolCall::origin: runvil_types::ToolCallOrigin
-pub runvil_engine::effect::LiveWork::ToolCall::survives_stop: bool
-pub runvil_engine::effect::LiveWork::ToolCall::tool: runvil_types::ToolId
-pub runvil_engine::effect::LiveWork::Vfs { .. }
-pub runvil_engine::effect::LiveWork::Vfs::access: alloc::sync::Arc<runvil_engine::vfs::Access>
-pub runvil_engine::effect::LiveWork::Vfs::asker: runvil_engine::effect::VfsAsker
-pub runvil_engine::effect::LiveWork::Vfs::op: runvil_engine::vfs::VfsOp
+pub runvil_engine::effect::LiveWork::ToolCall(..)
+pub runvil_engine::effect::LiveWork::ToolCall::0: runvil_engine::effect::ToolCallRequest
+pub runvil_engine::effect::LiveWork::Vfs(..)
+pub runvil_engine::effect::LiveWork::Vfs::0: runvil_engine::effect::VfsRequest
 pub runvil_engine::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_engine::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_engine::effect::PackToolSets::static_set: alloc::vec::Vec<T>
+pub runvil_engine::effect::ToolCallRequest::alias: alloc::string::String
+pub runvil_engine::effect::ToolCallRequest::args: serde_json::value::Value
+pub runvil_engine::effect::ToolCallRequest::model: core::option::Option<runvil_types::ModelDescriptor>
+pub runvil_engine::effect::ToolCallRequest::origin: runvil_types::ToolCallOrigin
+pub runvil_engine::effect::ToolCallRequest::survives_stop: bool
+pub runvil_engine::effect::ToolCallRequest::tool: runvil_types::ToolId
 pub runvil_engine::effect::VfsAsker::Lua { .. }
 pub runvil_engine::effect::VfsAsker::Lua::store: runvil_engine::ids::ChainId
 pub runvil_engine::effect::VfsAsker::Tool { .. }
@@ -465,6 +459,9 @@ pub runvil_engine::effect::VfsReceipt::Count::0: u64
 pub runvil_engine::effect::VfsReceipt::Done
 pub runvil_engine::effect::VfsReceipt::Stat(..)
 pub runvil_engine::effect::VfsReceipt::Stat::0: runvil_engine::vfs::Stat
+pub runvil_engine::effect::VfsRequest::access: alloc::sync::Arc<runvil_engine::vfs::Access>
+pub runvil_engine::effect::VfsRequest::asker: runvil_engine::effect::VfsAsker
+pub runvil_engine::effect::VfsRequest::op: runvil_engine::vfs::VfsOp
 pub runvil_engine::event::Event::AssistantReply { .. }
 pub runvil_engine::event::Event::AssistantReply::finish_reason: core::option::Option<alloc::string::String>
 pub runvil_engine::event::Event::AssistantReply::metrics: core::option::Option<runvil_types::InferenceMetrics>
@@ -859,6 +856,8 @@ pub struct runvil_engine::cancel::CancelHandle { /* private fields */ }
 pub struct runvil_engine::cancel::Canceled { /* private fields */ }
 pub struct runvil_engine::effect::EffectId(/* private fields */)
 pub struct runvil_engine::effect::PreparedEffect { /* private fields */ }
+pub struct runvil_engine::effect::ToolCallRequest { .. }
+pub struct runvil_engine::effect::VfsRequest { .. }
 pub struct runvil_engine::ids::ChainId(/* private fields */)
 pub struct runvil_engine::ids::TaskId(/* private fields */)
 pub struct runvil_engine::packs::NativePrelude(/* private fields */)

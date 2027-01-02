@@ -49,14 +49,14 @@ use host_plugins::{
 use runvil_engine::Prompt;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::PackToolSets;
+use runvil_engine::effect::{PackToolSets, ToolCallRequest};
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_plugin::detail::BuiltinPack;
 use runvil_plugin::{Pack, PackDescriptor, RenderContext, ToolContext, ToolFiles};
 use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, ModelDescriptor, PackId, ToolCallOrigin,
-    ToolDescriptor, ToolId, ToolOutput, with_fact,
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelDescriptor, PackId, ToolDescriptor, ToolId,
+    ToolOutput, with_fact,
 };
 use serde_json::{Value, json};
 
@@ -742,18 +742,21 @@ impl RunPacks {
         self.usable.get(&tool.pack()).cloned()
     }
 
-    /// Calls `tool` on its Pack instance with `args`, lending it `origin`,
-    /// `model`, and `files`.
+    /// Routes the prepared call to its Pack instance with the call's own files.
     pub(crate) fn call(
         &self,
-        tool: ToolId,
-        alias: String,
-        origin: ToolCallOrigin,
-        model: Option<ModelDescriptor>,
-        args: Value,
+        call: ToolCallRequest,
         files: Arc<dyn ToolFiles>,
         callbacks: Option<(runvil_engine::effect::EffectId, &crate::RunSetup)>,
     ) -> impl Future<Output = Result<ToolOutput, Error>> + Send + 'static {
+        let ToolCallRequest {
+            tool,
+            alias,
+            args,
+            origin,
+            model,
+            ..
+        } = call;
         let callbacks = callbacks
             .map(|(id, setup)| (id, setup.tool_output.clone(), setup.tool_approval.clone()));
         let pack = self.usable.get(&tool.pack()).cloned();

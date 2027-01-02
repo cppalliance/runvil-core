@@ -100,7 +100,9 @@ fn tool_text(text: &str) -> EffectAnswer {
 /// these tests.
 fn call_value(effect: &Effect) -> &str {
     match effect {
-        Effect::ToolCall { args, .. } => args["value"].as_str().expect("the call names its value"),
+        Effect::ToolCall(call) => call.args["value"]
+            .as_str()
+            .expect("the call names its value"),
         other => panic!("a tool call: {other:?}"),
     }
 }

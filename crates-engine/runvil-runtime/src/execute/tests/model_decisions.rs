@@ -11,7 +11,7 @@ use runvil_types::{
 };
 
 #[track_caller]
-fn next_issued(run: &mut StepRig) -> IssuedEffect {
+pub(super) fn next_issued(run: &mut StepRig) -> IssuedEffect {
     let (effects, _, withdrawn) = run.stepped();
     assert!(
         withdrawn.is_empty(),
@@ -142,87 +142,115 @@ fn a_recorded_change_before_the_first_step_seeds_the_root_and_its_fallback() {
 }
 
 #[test]
-fn reading_a_saved_handle_after_replacement_blocks_only_live_dispatch_under_the_same_id() {
+fn a_saved_handle_keeps_its_window_while_lookups_and_dispatch_refresh() {
     let model = |window| test_model_with("same", window, ThinkingSupport::Never);
     let mut run = Scenario::one(
         "local saved = models.current()
-         models.infer('pause')
+         assert(models.infer('pause') == 'recorded')
          assert(saved.context == 8192)
-         assert(models.infer(saved, 'playback') == 'recorded')
-         local ok, err = pcall(models.infer, saved, 'live')
-         assert(not ok and err.code == 'requirements_unmet', tostring(err))
-         return err.reason",
+         assert(models.current().context == 4096)
+         assert(models.get(saved).context == 4096)
+         return models.infer(saved, 'live')",
     )
     .current_model(model(8192))
     .into_rig();
     let pause = next_issued(&mut run);
     replace_default(&mut run, model(4096));
-    let (id, _, work) = run.prepare_live(pause).unwrap().into_parts();
-    assert!(
-        matches!(work, LiveWork::Chat { .. }),
-        "the handle is unread"
-    );
-    run.resume(id, chat_answer(&text("ready")));
+    run.resume(pause.id(), chat_answer(&text("recorded")));
 
-    let recorded = next_issued(&mut run);
-    run.resume(recorded.id(), chat_answer(&text("recorded")));
     let issued = next_issued(&mut run);
-    let Effect::Chat { binding, .. } = issued.effect() else {
-        panic!("the live check belongs at preparation, after issue");
-    };
-    assert_eq!(binding.id().name(), "same");
-    assert_eq!(binding.context(), NonZeroU32::new(4096));
     let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
-    let LiveWork::Answer(EffectAnswer::Chat(Err(error))) = work else {
-        panic!("the saved handle reported a different context window");
+    let LiveWork::Chat { binding, .. } = work else {
+        panic!("reading the old window must leave the request eligible");
     };
-    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
-    assert_eq!(error.facts[&ErrorFact::Reason], "capability_changed");
-    run.resume(id, EffectAnswer::Chat(Err(error)));
-    assert_eq!(run.finished().unwrap(), "capability_changed");
+    assert_eq!(binding.render_info(), model(4096));
+    run.resume(id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "done");
 }
 
 #[test]
-fn a_render_conflict_is_catchable_and_the_next_section_starts_with_fresh_reads() {
-    let source = PromptSource::new()
-        .front("uses: [tools]")
-        .section(
-            "First",
-            "assert(models.current().context == 8192)
-             tools.offer('tools/echo')
-             context:user('go')
-             local ok, err = pcall(models.loop)
-             assert(not ok and err.reason == 'capability_changed', tostring(err))",
-        )
-        .section(
-            "Next",
-            "assert(models.current().context == 4096)
-             return models.infer('fresh')",
-        )
-        .build();
-    let model = |window| test_model_with("same", window, ThinkingSupport::Never);
-    let mut run = Scenario::new(source)
-        .current_model(model(8192))
-        .offer("echo", super::fixtures::echo_tool())
-        .into_rig();
+fn a_declared_minimum_refuses_the_pending_chat_inside_pcall() {
+    let mut run = Scenario::declaring(
+        "models: { writer: { fallback: default, min_context: 32768 } }",
+        "local writer = models.get('writer')
+         local ok, err = pcall(models.infer, writer, 'Write one sentence.')
+         assert(not ok and err.code == 'requirements_unmet', tostring(err))
+         return err.reason",
+    )
+    .current_model(test_model("same"))
+    .into_rig();
     let issued = next_issued(&mut run);
-    assert!(matches!(issued.effect(), Effect::Render { .. }));
-    replace_default(&mut run, model(4096));
+    replace_default(
+        &mut run,
+        test_model_with("same", 8192, ThinkingSupport::Switchable),
+    );
     let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
-    let LiveWork::Answer(EffectAnswer::RenderRefused(error)) = work else {
-        panic!("the observed conflict must prevent rendering");
+    let LiveWork::Answer(EffectAnswer::Chat(Err(error))) = work else {
+        panic!("the writer requires a larger context");
     };
-    assert_eq!(error.facts[&ErrorFact::Reason], "capability_changed");
-    run.resume(id, EffectAnswer::RenderRefused(error));
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    run.resume(id, EffectAnswer::Chat(Err(error)));
+    assert_eq!(run.finished().unwrap(), "model_requirements");
+}
 
-    let fresh = next_issued(&mut run);
-    let (id, _, work) = run.prepare_live(fresh).unwrap().into_parts();
-    let LiveWork::Chat { binding, .. } = work else {
-        panic!("only the first section read the old context window");
+#[test]
+fn reading_effort_order_allows_render_and_chat_when_the_requested_level_still_exists() {
+    let mut run = Scenario::declaring(
+        "uses: [tools]",
+        "local saved = models.get('default', {effort='high'})
+         assert(saved.effort_levels[1] == 'low')
+         tools.offer('tools/echo')
+         context:user('go')
+         local reply = models.loop(saved)
+         assert(saved.effort_levels[1] == 'low')
+         assert(models.get(saved).effort_levels[1] == 'high')
+         return reply",
+    )
+    .current_model(test_model("same").with_effort_levels(vec!["low".into(), "high".into()]))
+    .offer("echo", super::fixtures::echo_tool())
+    .into_rig();
+    let issued = next_issued(&mut run);
+    let live = test_model("same").with_effort_levels(vec!["high".into(), "low".into()]);
+    replace_default(&mut run, live.clone());
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Render { model, offered, .. } = work else {
+        panic!("expected a live render");
     };
-    assert_eq!(binding.context(), NonZeroU32::new(4096));
+    assert_eq!(model, live);
+    run.resume(id, EffectAnswer::Render(offered));
+
+    let chat = next_issued(&mut run);
+    let (id, _, work) = run.prepare_live(chat).unwrap().into_parts();
+    let LiveWork::Chat { request, .. } = work else {
+        panic!("expected the rendered chat");
+    };
+    assert_eq!(request.options().effort, Some("high".into()));
     run.resume(id, chat_answer(&text("done")));
     assert_eq!(run.finished().unwrap(), "done");
+}
+
+#[test]
+fn a_missing_catalog_pin_fails_render_outside_pcall() {
+    let mut run = Scenario::declaring(
+        "uses: [tools]",
+        "local pinned = models.available()[1]
+         tools.offer('tools/echo')
+         context:user('go')
+         pcall(models.loop, pinned)
+         return 'caught'",
+    )
+    .current_model(test_model("old"))
+    .offer("echo", super::fixtures::echo_tool())
+    .into_rig();
+    let issued = next_issued(&mut run);
+    replace_default(&mut run, test_model("new"));
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(EffectAnswer::RenderFailed(error)) = work else {
+        panic!("a pinned model must still exist at render time");
+    };
+    run.resume(id, EffectAnswer::RenderFailed(error));
+    let error = run.finished().unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
 }
 
 #[test]
@@ -277,7 +305,8 @@ fn an_incompatible_override_can_be_cleared_before_rebinding() {
     let mut run = Scenario::one(
         "
         local saved = models.get('default', {effort='high'})
-        models.infer('pause')
+        local ok, err = pcall(models.infer, saved, 'pause')
+        assert(not ok and err.reason == 'unsupported_setting', tostring(err))
         assert(not pcall(models.use, saved))
         assert(models.current().effort == nil)
         assert(models.current().model_id == 'same')
@@ -286,15 +315,14 @@ fn an_incompatible_override_can_be_cleared_before_rebinding() {
     )
     .current_model(test_model("same").with_effort_levels(vec!["high".into()]))
     .into_rig();
-    let (effects, _, _) = run.pending();
+    let issued = next_issued(&mut run);
     let next = test_model("same").with_effort_levels(vec!["low".into()]);
-    let selection = ModelSelection {
-        selected_model: Some(next.id().clone()),
-        ..Default::default()
+    replace_default(&mut run, next);
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(answer) = work else {
+        panic!("high effort is unavailable");
     };
-    run.set_models(ModelCatalog::new([next]).unwrap(), selection)
-        .unwrap();
-    run.resume(effects[0].id, chat_answer(&text("done")));
+    run.resume(id, answer);
     assert_eq!(run.finished().unwrap(), "same");
 }
 
@@ -448,7 +476,7 @@ fn installed_sys_changes_without_rewriting_prose() {
     assert_eq!(run.finished().unwrap(), "old:new");
 }
 
-fn replace_default(run: &mut Run, model: ModelDescriptor) {
+pub(super) fn replace_default(run: &mut Run, model: ModelDescriptor) {
     let selection = ModelSelection {
         selected_model: Some(model.id().clone()),
         ..Default::default()
@@ -476,20 +504,30 @@ fn redirected_overflow_compacts_with_the_issued_limit_and_rebinds_each_request()
     replace_default(&mut run, issued.clone());
     run.resume(pause, chat_answer(&text("ready")));
 
-    let (id, effect) = only_effect(run.step());
+    let chat = next_issued(&mut run);
     let Effect::Chat {
         binding,
         messages: sent,
         round,
         ..
-    } = effect
+    } = chat.effect()
     else {
         panic!("expected the original chat");
     };
     assert_eq!(round.origin, InferenceRoundOrigin::Chat);
     assert_eq!(binding.render_info(), issued);
+    // The issued window reserves generation once, even after redirection.
+    let Compaction::Summarize(plan) = sent.compact(TokenBudget::from_input_limit(Some(1024)))
+    else {
+        panic!("expected a summarizable conversation");
+    };
     let redirected = test_model("redirected");
     replace_default(&mut run, redirected.clone());
+    let (id, _, work) = run.prepare_live(chat).unwrap().into_parts();
+    let LiveWork::Chat { binding, .. } = work else {
+        panic!("expected to reach the provider");
+    };
+    assert_eq!(binding.render_info(), redirected);
     let overflow = make_context_overflow_error(None, None, "provider overflow");
     run.resume(id, EffectAnswer::Chat(Err(overflow)));
     assert_eq!(run.turns_for_test(), 1, "only the pause was served");
@@ -507,12 +545,6 @@ fn redirected_overflow_compacts_with_the_issued_limit_and_rebinds_each_request()
     assert_eq!(round.origin, InferenceRoundOrigin::Infer);
     assert_eq!(binding.render_info(), redirected);
     assert_eq!(binding.invocation().max_tokens, NonZeroU32::new(1024));
-    // The issued window reserves generation once. Neither the saved handle
-    // nor the redirected deployment uses this smaller summary budget.
-    let Compaction::Summarize(plan) = sent.compact(TokenBudget::from_input_limit(Some(1024)))
-    else {
-        panic!("expected a summarizable conversation");
-    };
     assert_eq!(messages[0].content(), plan.prompt());
     assert!(plan.prompt().ends_with("- Open items"));
 

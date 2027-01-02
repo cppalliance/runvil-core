@@ -43,20 +43,26 @@ Repeat `workdir` for live disk access. Offline still permits writes. See `cli` f
 
 ## Which model answers after the cutoff?
 
-Playback uses the saved catalog and recorded answers. Today's tool calling tests cannot change them. Replaying a finished run to the end needs no replacement model.
+Playback starts with the saved catalog, applies each recorded switch and uses the saved answers. Runvil compares the settings Lua requested, so changing a scalar role's assignment or caller options affects only live work. Offline continuation keeps the last saved catalog for inspection. A new inference needs a live connection.
 
 If replay stops at record 0 with a model requirement error, check the role in the named file. For example, removing `requires: [no-tools]` makes tools mandatory even if the saved model only answered text. If the role only needs text, restore that setting and pass the corrected `prompt` or `source` when replaying the **original parent** with the same cutoff. Choosing `until_record: 0` instead repeats the work, including writes.
 
-The cutoff selects how much history to keep. The live catalog takes effect once Runvil has matched that history and its recorded controls. One Engine step can already have entered the next section. For example, a fork after Draft can reach Review's first model request with a window size that Review read from the saved catalog.
+The live catalog takes effect once Runvil matches the selected history and its recorded controls. A fork after Draft can already have reached Review's first request. If the cutoff includes Review's rendered tool list, Runvil reuses it. Otherwise it prepares the list for the live model. Either way, the live model handles the unanswered request.
 
-Runvil checks each unanswered request against the live model before preparing tools or sending the request. If Review read a 128K window and the replacement offers 8K, that request raises `requirements_unmet` with reason `capability_changed` even if it fits. Lua can catch the conflict and use another role. A child that never read the window can finish its own request and wake its parent. See `reference/models` for the guarded fields and a recovery example.
+Suppose Review logged `writer.context` as 128K and the replacement offers 8K. A one-sentence request can still run. Declaring `writer: { min_context: 32768 }` rules out that replacement before sending. If Lua chose a longer prompt based on the saved window, Runvil checks that prompt as written. To change the choice, edit the prompt and cut before the first changed event or request.
+
+A pending `models.loop` round must fit the live input allowance as written. If it exceeds the limit, Lua can catch `context_exhausted` with `err.reason == "precheck"`. Runvil skips further compaction and the provider call for that round. See `reference/messages` for how new rounds fit the window.
 
 If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match. If Runvil cannot resolve the live model for a pending tool list or the Host cannot prepare those tools, the run ends outside `pcall`. Inspect the child run before retrying, since other work after the cutoff may already have finished.
 
+A saved handle keeps its original metadata, even across a join. Fresh lookups and the live `sys.model` reflect the switch. Already rendered text stays as written. See `reference/models` for how to inspect the current values.
+
 The way you obtained a handle determines which model Runvil checks:
 
-- A scalar such as `models.get_all("writer")[1]` follows the child's assignment and settings.
-- A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Reordering or shortening the list cannot redirect it. Even `models.get("clerks")` pins member 1 of a singleton list. If the saved deployment is missing from the child's catalog, `model_absent` identifies the original member, such as `clerks[2]`, before dispatch.
+- A scalar such as `models.get_all("writer")[1]` follows the child's assignment and caller settings. Runvil checks the replacement's capabilities on use.
+- A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Even `models.get("clerks")` pins member 1 of a singleton list. Runvil checks every replacement member before installing the list. A failed replacement leaves the list and selection intact.
 - A handle from `models.available()` keeps its exact deployment. Listing a model in the saved catalog does not guarantee that today's provider still serves it or supports the request.
 
 For example, reverse a list of low and high effort clerks. The saved second handle still uses high effort. A fresh `models.get_all("clerks")` during live work now returns the high effort clerk first. Use the rounds view in `cli` to check what actually ran.
+
+If a pinned deployment is missing, using that handle raises `requirements_unmet` with `err.reason == "model_absent"`. For a list member the error names its original position, such as `clerks[2]`. The live model must also support the requested settings, tools and conversation. Incompatible signed history fails before sending.

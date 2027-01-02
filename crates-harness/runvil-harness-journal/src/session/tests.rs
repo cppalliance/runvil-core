@@ -12,7 +12,7 @@ use crate::history_codec;
 use crate::inspect::RunStatus;
 use crate::journal::{ForkPoint, Journal, Launch};
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
-use runvil_harness::effect::{Effect, EffectAnswer, VfsReceipt};
+use runvil_harness::effect::{Effect, EffectAnswer, ToolCallRequest, VfsReceipt};
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
     FindTextPrompt, MemoryRecorder, Record, RecordKind, Replay, RunHistory, RunId, RunMeta,
@@ -237,14 +237,14 @@ fn cancellation_survives_without_a_following_record_and_reads_legacy_zero_checks
 
 #[test]
 fn identical_calls_replay_their_own_typed_answers_in_completion_order() {
-    let call = Effect::ToolCall {
+    let call = Effect::ToolCall(ToolCallRequest {
         tool: ToolId::parse("demo/ask").unwrap(),
         alias: "ask".into(),
         args: json!({}),
         origin: ToolCallOrigin::new("Ask", ToolCaller::Model),
         model: None,
         survives_stop: false,
-    };
+    });
     let live = replay_session(vec![], vec![]);
     let mut rows = Vec::new();
     let mut append = |record: Record, detail| {

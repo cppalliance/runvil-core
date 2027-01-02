@@ -61,7 +61,7 @@ use crate::globals::{
 };
 use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_function};
 use crate::messages::{MessageList, install_messages};
-use crate::models::{ModelReads, SELECTION_POISONED, install_models};
+use crate::models::{SELECTION_POISONED, install_models};
 use crate::models_loop::LoopGeneration;
 use crate::packs::{ADHOC_ID, is_adhoc};
 use crate::program::{LuaProgram, ran_off_marker};
@@ -217,7 +217,6 @@ impl SectionVm<Uninjected> {
         lua.set_memory_limit(DEFAULT_LUA_MEMORY_BYTES)
             .map_err(error::make_lua_error)?;
         lua.set_app_data(HeapCeiling(DEFAULT_LUA_MEMORY_BYTES));
-        lua.set_app_data(ModelReads::default());
         let _held: [_; HELD_AT_ONCE] = std::array::from_fn(|_| lua.globals());
         let loop_running = Arc::new(AtomicBool::new(false));
         let messages = MessageList::new(Arc::clone(&loop_running));
@@ -1040,17 +1039,6 @@ impl SectionVm {
             .lock()
             .map(|selection| selection.clone())
             .map_err(|_| error::make_internal_error(SELECTION_POISONED))
-    }
-
-    /// Checks a rebound model against the capabilities Lua read for its
-    /// target in this section. Reads survive selection changes and checks.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::RequirementsUnmet`] with reason `capability_changed`
-    /// if a read disagrees with the rebound binding, or [`ErrorCode::Internal`]
-    /// if the section's observations are unavailable.
-    pub fn check_model_reads(&self, binding: &ModelBinding) -> Result<()> {
-        ModelReads::check(&self.lua, binding)
     }
 
     /// Expands the section's `OfferMode::Static` offers without mutating them,

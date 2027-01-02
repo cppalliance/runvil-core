@@ -62,10 +62,10 @@ fn a_script_calls_effect_record_and_result_name_the_tool_by_its_id() {
     let source = one_section("return tools.call('tools/echo', { value = 'hi' })");
     let mut run = loop_scenario(source).tool(echo_tool()).into_run();
     let (id, effect) = only_effect(run.step());
-    let Effect::ToolCall { alias, .. } = &effect else {
+    let Effect::ToolCall(call) = &effect else {
         panic!("the script's call is the one effect: {effect:?}");
     };
-    assert_eq!(alias, ECHO_ID, "the effect names the id as its alias");
+    assert_eq!(call.alias, ECHO_ID, "the effect names the id as its alias");
     assert_eq!(
         effect.to_record(),
         EffectRecord::ToolCall {

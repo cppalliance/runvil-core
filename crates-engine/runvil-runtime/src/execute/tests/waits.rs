@@ -14,6 +14,7 @@ use super::context::task;
 use super::scheduler::{asks, is_timer, scheduler_scenario};
 use super::tasks::assert_aborted_with_its_owner;
 use super::*;
+use crate::VfsRequest;
 use crate::execute::scheduler::test_hooks::TaskState;
 use crate::test_support::rig::Rig;
 
@@ -289,7 +290,13 @@ fn waiting_on_a_delivered_task_raises_task_consumed() {
 
 #[test]
 fn cancel_ends_a_parked_task_idempotently_and_reports_task_canceled_once() {
-    let parked_write = |effect: &Effect| matches!(effect, Effect::Vfs { op: VfsOp::Write { path, .. }, .. } if path == "child-park" || path == "grandchild-park");
+    let parked_write = |effect: &Effect| {
+        matches!(
+            effect,
+            Effect::Vfs(VfsRequest { op: VfsOp::Write { path, .. }, .. })
+                if path == "child-park" || path == "grandchild-park"
+        )
+    };
     let scenario = main_with_tasks(
         "local t = tasks.spawn('../Child')\n\
          store.exists('park')\n\

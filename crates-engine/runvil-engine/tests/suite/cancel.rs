@@ -40,7 +40,7 @@ fn one_parent_cancel_ends_every_run_holding_one_of_its_children() -> TestResult 
     for _ in 0..2 {
         let parent = parent.clone();
         let mut driver = Scenario::default()
-            .hold(|effect| matches!(effect, Effect::Vfs { .. }))
+            .hold(|effect| matches!(effect, Effect::Vfs(_)))
             .params(move |ctx| ctx.with_cancel(parent.child()))
             .start(&source)?;
         driver.pump_until_held()?;

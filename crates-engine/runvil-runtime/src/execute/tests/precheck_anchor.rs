@@ -1,22 +1,18 @@
-//! Tests for the `chat` arm's context precheck beyond the bare estimate:
-//! the room it keeps for the reply (the binding's `max_tokens`, else an
-//! eighth of the window) and the anchor it takes from the provider's usage
-//! after a served round, for the model that served it. Each case drives two
-//! or three rounds on one chain and one 4096-token window, so the last
-//! round's count decides whether the request leaves. The chat arm's overflow flag is in `chat_arm`; the
-//! compactor that receives it in `models_loop_compactors`. What a refused
-//! send leaves in the run log is in `resend`.
+//! Context checks at issuance and live preparation. Scripted runs exercise
+//! issuance; a StepRig can replay a reply or prepare the pending request.
 
 use runvil_prompt::test_support::{one_section, prompt};
 use runvil_types::{
-    ContextWindowLayout, InferenceMetrics, ModelBinding, ModelBindingOptions, ModelCatalog,
-    ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelSelection,
-    ModelTarget, ThinkingEffort, ThinkingRequest, ThinkingSupport, TokenUsage,
+    ContextWindowLayout, ErrorFact, InferenceMetrics, InferenceRoundOrigin, ModelBinding,
+    ModelBindingOptions, ModelCatalog, ModelControlSupport, ModelControls, ModelDescriptor,
+    ModelId, ModelRole, ModelSelection, ModelTarget, ThinkingEffort, ThinkingRequest,
+    ThinkingSupport, TokenUsage,
 };
 
+use super::model_decisions::{next_issued, replace_default};
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
-use crate::test_support::scenario::only_effect;
+use crate::test_support::scenario::{StepRig, chat_answer, only_effect};
 
 #[path = "precheck_anchor-resend.rs"]
 mod resend;
@@ -110,20 +106,110 @@ fn an_anchored_count_refuses_a_second_round_the_estimate_would_pass() {
 }
 
 #[test]
-fn an_anchored_count_admits_a_second_round_the_estimate_would_refuse() {
-    // The estimate of the second request is about 3762 tokens, over the
-    // 3584 that fit beside the reserve. The provider counted 105 tokens
-    // for the first round and its reply, so the anchored count is about
-    // 1109 and the request leaves.
-    let (out, scripted) = run_rounds(
-        &two_rounds(11_000, 4000),
-        vec![
-            reply_with_usage("ok", 100, 5, None),
-            reply_with_usage("done", 1200, 5, None),
-        ],
-    );
-    assert_eq!(out, "sent");
-    assert_eq!(scripted.call_count(), 2, "both rounds left");
+fn a_replayed_tool_call_keeps_its_dispatch_server_but_only_matching_usage_applies() {
+    let issued = deployment(Some(4096), ModelControls::default());
+    let mut other = issued.clone();
+    other.id = ModelId::new("other", issued.id().name()).unwrap();
+    for dispatch in [other, issued.clone()] {
+        let mut run = Scenario::declaring(
+            "uses: [tools]",
+            "tools.offer('tools/echo')
+             context:user(string.rep('x', 11000))
+             local ok, result = pcall(models.loop)
+             if ok then return result end
+             return result.kind .. ':' .. result.reason",
+        )
+        .current_model(issued.clone())
+        .offer("echo", super::fixtures::echo_tool())
+        .into_rig();
+        let first = run.step_past_renders();
+        let (id, Effect::Chat { binding, .. }) = first.only_round() else {
+            panic!("expected the recorded chat");
+        };
+        assert_eq!(binding.id(), issued.id());
+        // Replay supplies the descriptor directly, without a catalog install.
+        let reply = calls(&[("call_1", "echo", r#"{"value":"hi"}"#)])
+            .answer()
+            .unwrap()
+            .with_metrics(InferenceMetrics::new().with_usage(Some(TokenUsage::new(100, 5, 105))));
+        run.resume(
+            id,
+            EffectAnswer::Chat(Ok((Box::new(reply), Box::new(dispatch.clone())))),
+        );
+        let tool = next_issued(&mut run);
+        let Effect::ToolCall(call) = tool.effect() else {
+            panic!("expected the answered model's tool call");
+        };
+        assert_eq!(call.model.as_ref(), Some(&dispatch));
+        run.resume(
+            tool.id(),
+            EffectAnswer::ToolCall(Ok(ToolOutput::trusted("y".repeat(4000)))),
+        );
+
+        if dispatch.id() == issued.id() {
+            let next = next_issued(&mut run);
+            let (id, _, work) = run.prepare_live(next).unwrap().into_parts();
+            let LiveWork::Chat { request, .. } = work else {
+                panic!("the matching measurement fits");
+            };
+            assert_eq!(request.model(), issued.id());
+            assert!(request.projection().estimate_tokens() > 3584);
+            run.resume(id, chat_answer(&text("done")));
+            assert_eq!(run.finished().unwrap(), "done");
+        } else {
+            assert_eq!(run.finished().unwrap(), "context_exhausted:precheck");
+        }
+    }
+}
+
+#[track_caller]
+fn assert_live_precheck(run: &mut StepRig, issued: IssuedEffect) {
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(EffectAnswer::Chat(Err(error))) = work else {
+        panic!("expected a local refusal, got {work:?}");
+    };
+    assert_eq!(error.code, ErrorCode::ContextExhausted);
+    assert_eq!(error.facts[&ErrorFact::Reason], "precheck");
+    run.resume(id, EffectAnswer::Chat(Err(error)));
+    assert_eq!(run.finished().unwrap(), "context_exhausted:precheck");
+}
+
+#[test]
+fn failed_installs_preserve_pending_and_measured_usage_but_a_same_id_shrink_clears_it() {
+    // About 3762 tokens by estimate, 1109 with the first round's measurement.
+    let model = deployment(Some(4096), ModelControls::default());
+    let reject_install = |run: &mut Run| {
+        let missing = ModelSelection {
+            selected_model: Some(ModelId::new("test", "missing").unwrap()),
+            ..Default::default()
+        };
+        let catalog = ModelCatalog::new([model.clone()]).unwrap();
+        let error = run.set_models(catalog, missing).unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    };
+    for shrink in [false, true] {
+        let mut run = Scenario::one(&two_rounds(11_000, 4000))
+            .current_model(model.clone())
+            .into_rig();
+        let first = next_issued(&mut run);
+        reject_install(&mut run);
+        let reply = reply_with_usage("ok", 100, 5, None).answer().unwrap();
+        run.resume(
+            first.id(),
+            EffectAnswer::Chat(Ok((Box::new(reply), Box::new(model.clone())))),
+        );
+        let next = next_issued(&mut run);
+        if shrink {
+            replace_default(&mut run, deployment(Some(3584), ModelControls::default()));
+            assert_live_precheck(&mut run, next);
+        } else {
+            reject_install(&mut run);
+            let (id, _, work) = run.prepare_live(next).unwrap().into_parts();
+            assert!(matches!(work, LiveWork::Chat { .. }));
+            run.resume(id, chat_answer(&text("done")));
+            assert_eq!(run.finished().unwrap(), "sent");
+        }
+    }
 }
 
 #[test]
@@ -350,7 +436,7 @@ fn invalid_caps_are_refused_before_loop_or_infer_dispatch() {
             .current_model(model(8192))
             .into_run();
         let (id, effect) = only_effect(run.step());
-        assert!(matches!(effect, Effect::ToolCall { .. }));
+        assert!(matches!(effect, Effect::ToolCall(_)));
         let shrunk = model(4096);
         let selection = ModelSelection {
             selected_model: Some(shrunk.id().clone()),
@@ -378,6 +464,64 @@ fn deployment(context: Option<u32>, controls: ModelControls) -> ModelDescriptor 
     )
     .with_controls(controls)
     .with_effort_levels(vec!["low".into(), "high".into()])
+}
+
+#[test]
+fn live_preparation_applies_only_the_hard_limit_with_the_rebound_reply_reserve() {
+    // Five messages total 1024 tokens. Even though the first exchange can
+    // be summarized, preparation must neither compact nor ask Lua to retry.
+    let lua = "context:user(string.rep('x', 4000))
+               context:assistant('aaaa')
+               context:user('bbbb')
+               context:assistant('cccc')
+               context:user('dddd')
+               local ok, result = pcall(models.loop)
+               if ok then return result end
+               return result.kind .. ':' .. result.reason";
+    for window in [Some(4095), Some(4096), None] {
+        let mut run = Scenario::one(lua)
+            .current_model(deployment(Some(8192), ModelControls::default()))
+            .into_rig();
+        let issued = next_issued(&mut run);
+        let reserve = NonZeroU32::new(3072);
+        let live = deployment(
+            window,
+            ModelControls {
+                default_max_tokens: reserve,
+                ..ModelControls::default()
+            },
+        );
+        replace_default(&mut run, live);
+        if window == Some(4095) {
+            assert_live_precheck(&mut run, issued);
+            continue;
+        }
+        let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+        let LiveWork::Chat { request, round, .. } = work else {
+            panic!("an exact fit or unknown limit permits dispatch");
+        };
+        assert_eq!(round.origin, InferenceRoundOrigin::Chat);
+        assert_eq!(request.projection().estimate_tokens(), 1024);
+        assert_eq!(request.options().max_tokens, reserve);
+        run.resume(id, chat_answer(&text("done")));
+        assert_eq!(run.finished().unwrap(), "done");
+    }
+}
+
+#[test]
+fn live_standalone_inference_leaves_oversized_input_to_the_provider() {
+    let mut run = Scenario::one("return models.infer(string.rep('x', 20000))")
+        .current_model(deployment(Some(4096), ModelControls::default()))
+        .into_rig();
+    let issued = next_issued(&mut run);
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Chat { request, round, .. } = work else {
+        panic!("standalone inference skips the loop limit");
+    };
+    assert_eq!(round.origin, InferenceRoundOrigin::Infer);
+    assert_eq!(request.messages()[0].content().len(), 20_000);
+    run.resume(id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "done");
 }
 
 #[test]

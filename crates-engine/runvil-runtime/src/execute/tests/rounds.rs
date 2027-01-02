@@ -113,7 +113,7 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
             answers.next().expect("the script covers every round")
         }
         Effect::Render { .. } => pass_through(effect),
-        Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
+        Effect::ToolCall(_) => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
         other => panic!("only rounds, the loop's render, and the echo call are issued: {other:?}"),
     });
     assert_eq!(text_of(result), "a|b");
@@ -208,7 +208,7 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
             answers.next().expect("scripted round")
         }
         Effect::Render { .. } => pass_through(effect),
-        Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
+        Effect::ToolCall(_) => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
         other => panic!("unexpected effect: {other:?}"),
     });
     assert_eq!(text_of(result), "done");

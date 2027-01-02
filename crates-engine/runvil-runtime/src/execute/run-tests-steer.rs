@@ -277,7 +277,7 @@ fn a_message_while_tool_calls_have_no_answer_withdraws_nothing_and_is_appended_b
     let (round, _) = first.only_round();
     run.resume(round, one_call());
     let calls = run.step_past_renders();
-    let [(call, Effect::ToolCall { .. })] = calls.effects.as_slice() else {
+    let [(call, Effect::ToolCall(_))] = calls.effects.as_slice() else {
         panic!("the round's one call is in flight: {:?}", calls.effects);
     };
     let call = *call;
@@ -387,7 +387,7 @@ fn on_a_task_the_arrival_line_is_the_tasks() {
     let (store, _) = first
         .effects
         .iter()
-        .find(|(_, effect)| matches!(effect, Effect::Vfs { .. }))
+        .find(|(_, effect)| matches!(effect, Effect::Vfs(_)))
         .expect("Main waits on its store call");
     run.resume(*store, EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))));
     let second = run.step_past_renders();
@@ -449,7 +449,7 @@ fn a_message_to_one_task_does_not_withdraw_another_chains_request() {
     let (store, _) = first
         .effects
         .iter()
-        .find(|(_, effect)| matches!(effect, Effect::Vfs { .. }))
+        .find(|(_, effect)| matches!(effect, Effect::Vfs(_)))
         .expect("Main waits on its store call");
     let _ = run.deliver("for main".to_owned());
     run.resume(*store, EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))));
@@ -489,7 +489,7 @@ fn a_tool_call_answered_dropped_raises_canceled_and_leaves_the_queued_message_in
     let (round, _) = first.only_round();
     run.resume(round, one_call());
     let calls = run.step_past_renders();
-    let [(call, Effect::ToolCall { .. })] = calls.effects.as_slice() else {
+    let [(call, Effect::ToolCall(_))] = calls.effects.as_slice() else {
         panic!("the round's one call is in flight: {:?}", calls.effects);
     };
     let _ = run.deliver("kept".to_owned());

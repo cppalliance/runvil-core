@@ -3,9 +3,8 @@
 use std::num::NonZeroU32;
 
 use runvil_types::{
-    ContextWindowLayout, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings,
-    ModelControls, ModelDescriptor, ModelId, ModelRole, ModelTarget, SamplingTemperature,
-    ThinkingSupport,
+    ContextWindowLayout, ModelBinding, ModelBindingOptions, ModelBindings, ModelControls,
+    ModelDescriptor, ModelId, ModelRole, ModelTarget, SamplingTemperature, ThinkingSupport,
 };
 
 use crate::test_vm::{BuiltVm, TestVm};
@@ -488,11 +487,13 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
         ),
         (
             "local s = models.available('speech')[1]; \
-             return { s.name, s.kind, s.images, s.voices[1], s.voices[2] }",
-            r#"["elevenlabs/eleven-v3","speech",false,"aria","river"]"#,
+             local voices = s.voices; voices[1] = 'custom'; \
+             return { s.name, s.kind, s.images, voices[1], s.voices[1], s.voices[2] }",
+            r#"["elevenlabs/eleven-v3","speech",false,"custom","aria","river"]"#,
         ),
         (
-            "local u = models.available('embedding')[1]; return u.images == nil",
+            "local u = models.available('embedding')[1]; \
+             return u.images == nil and u.context == nil and u.context_kind == nil",
             "true",
         ),
         (
@@ -582,222 +583,26 @@ fn model_capabilities_are_read_only_and_distinct_from_selections() {
     );
 }
 
-#[track_caller]
-fn assert_changed(vm: &BuiltVm, live: &ModelBinding, detail: &str) {
-    let error = vm.check_model_reads(live).expect_err("capability changed");
-    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
-    assert_eq!(error.facts[&ErrorFact::Reason], "capability_changed");
-    for text in [&error.message, &error.prose] {
-        assert!(
-            text.contains(live.alias()) && text.contains(detail),
-            "{text}"
-        );
-    }
-}
-
 #[test]
-fn each_capability_check_compares_what_its_lua_getter_returned() {
-    use runvil_types::ModelWorkload;
-
-    let info = ModelDescriptor::new(
-        ModelId::new("test", "review").unwrap(),
-        "",
-        NonZeroU32::new(8192),
-        ThinkingSupport::Switchable,
-    )
-    .with_max_output(NonZeroU32::new(4096))
-    .with_kind(ModelWorkload::Chat)
-    .with_images(false)
-    .with_voices(vec!["alto".into(), "bass".into()])
-    .with_effort_levels(vec!["low".into(), "high".into()])
-    .with_default_effort("low")
-    .with_controls(ModelControls {
-        budget_range: Some(NonZeroU32::MIN..=NonZeroU32::new(512).unwrap()),
-        ..ModelControls::default()
-    });
-    let frozen = ModelBinding::catalog(info);
-    let mut next = frozen.render_info();
-    next.context = NonZeroU32::new(16384);
-    next.controls.context_kind = ContextWindowLayout::Independent;
-    next.max_output = NonZeroU32::new(2048);
-    next.kind = Some(ModelWorkload::Speech);
-    next.input.image = Some(true);
-    next.voices.reverse();
-    next.thinking = Some(ThinkingSupport::Always);
-    next.effort_levels.reverse();
-    next.default_effort = Some("high".into());
-    next.controls.budget_range = Some(NonZeroU32::new(2).unwrap()..=NonZeroU32::new(256).unwrap());
-    let live = ModelBinding::catalog(next);
-
-    for (field, assertion, values) in [
-        ("context", "v == 8192", "8192, live 16384"),
-        (
-            "context_kind",
-            "v == 'shared'",
-            r#""shared", live "independent""#,
-        ),
-        ("max_output", "v == 4096", "4096, live 2048"),
-        ("kind", "v == 'chat'", r#""chat", live "speech""#),
-        ("images", "v == false", "false, live true"),
-        (
-            "voices",
-            "table.concat(v, ',') == 'alto,bass'",
-            r#"["alto", "bass"], live ["bass", "alto"]"#,
-        ),
-        (
-            "thinking_mode",
-            "v == 'switchable'",
-            r#""switchable", live "always""#,
-        ),
-        (
-            "effort_levels",
-            "table.concat(v, ',') == 'low,high'",
-            r#"["low", "high"], live ["high", "low"]"#,
-        ),
-        ("default_effort", "v == 'low'", r#""low", live "high""#),
-        (
-            "budget_range",
-            "v.min == 1 and v.max == 512",
-            "{min=1, max=512}, live {min=2, max=256}",
-        ),
-    ] {
-        let vm = TestVm::new().shims().build();
-        vm.set_current_model(frozen.clone()).unwrap();
-        vm.exec(&format!(
-            "local v = models.current().{field}; assert({assertion})"
-        ));
-        vm.check_model_reads(&frozen).unwrap();
-        assert_changed(&vm, &live, &format!("'{field}' changed: observed {values}"));
-    }
-}
-
-#[test]
-fn identity_options_and_unread_capabilities_do_not_constrain_a_rebind() {
-    let vm = models_vm();
-    vm.exec(
-        r#"
-        local h = models.use("default", {temperature = 0.25, max_tokens = 32})
-        assert(h.label == h.name and h.model_id == "m1")
-        assert(h.description ~= nil and h.provider == nil)
-        assert(h.temperature == 0.25 and h.max_tokens == 32)
-        assert(h.thinking == nil and h.effort == nil and h.thinking_budget == nil)
-    "#,
-    );
-    let unresolved = ModelBinding::anonymous(ModelRole::default_role(), None);
-    vm.check_model_reads(&unresolved).unwrap();
-    vm.exec("assert(models.current().context == 8192); models.use('strong')");
-    let replacement = bound_role("default", "new")
-        .with_provider("other")
-        .with_max_output(NonZeroU32::new(512));
-    vm.check_model_reads(&replacement).unwrap();
-    assert_changed(
-        &vm,
-        &unresolved,
-        "'context' changed: observed 8192, live nil",
-    );
-}
-
-#[test]
-fn nil_differs_from_empty_and_false_in_fixed_field_order() {
+fn saved_handles_keep_false_and_empty_capabilities_when_reselection_returns_nil() {
     let vm = models_vm();
     let base = bound_role("default", "m1");
     let mut info = base.render_info().with_images(false);
     info.thinking = Some(ThinkingSupport::Never);
-    let live = base.with_catalog_info(info);
-    vm.exec("local h = models.current(); assert(h.effort_levels == nil and #h.voices == 0)");
-    assert_changed(&vm, &live, "'effort_levels' changed: observed nil, live []");
-    vm.exec("assert(models.current().images == nil)");
-    assert_changed(&vm, &live, "'images' changed: observed nil, live false");
-}
-
-#[test]
-fn a_join_switch_and_rereads_keep_the_first_conflict_only_in_this_section() {
-    use crate::CoroStep;
-    use crate::test_vm::block;
-
-    let vm = models_vm();
-    vm.exec("assert(models.current().max_output == nil)");
-    let join = block("assert(tasks.join({'0.1'})[1].ok)");
-    let CoroStep::Yielded(thread, _) = vm.start_block_coro(&join).unwrap() else {
-        panic!("join should suspend")
-    };
-    let switched = bound_role("default", "m2").with_max_output(NonZeroU32::new(1024));
-    vm.set_current_model(switched.clone()).unwrap();
-    let step = vm
-        .resume_block_coro(&join, &thread, (true, "0.1", true, "done"))
-        .unwrap();
-    assert!(matches!(step, CoroStep::Done(_)));
-    assert_changed(
-        &vm,
-        &switched,
-        "'max_output' changed: observed nil, live 1024",
+    vm.set_current_model(base.with_catalog_info(info)).unwrap();
+    vm.exec(
+        r#"
+        local saved = models.current()
+        local fresh = models.use("default")
+        assert(saved.model_id == fresh.model_id)
+        assert(fresh.images == nil and fresh.effort_levels == nil)
+        assert(fresh.kind == nil and fresh.context_kind == "shared")
+        assert(fresh.max_output == nil and #fresh.voices == 0)
+        assert(saved.images == false and saved.thinking_mode == "never")
+        assert(#saved.effort_levels == 0)
+        assert(not pcall(function() saved.effort_levels[1] = "low" end))
+    "#,
     );
-    vm.exec("assert(models.current().max_output == 1024)");
-    vm.set_current_model(switched.clone().with_max_output(NonZeroU32::new(2048)))
-        .unwrap();
-    vm.exec("assert(models.current().max_output == 2048); assert(models.use('default').max_output == nil)");
-    let original = bound_role("default", "m1");
-    assert_changed(&vm, &original, "observed nil and 1024, live nil");
-    assert_changed(&vm, &switched, "observed nil and 1024, live 1024");
-
-    let fresh = models_vm();
-    fresh.check_model_reads(&switched).unwrap();
-    fresh.exec("assert(models.current().max_output == nil)");
-    fresh.check_model_reads(&original).unwrap();
-    assert_changed(&vm, &original, "observed nil and 1024, live nil");
-}
-
-#[test]
-fn a_member_read_distinguishes_same_label_and_same_deployment_targets() {
-    let member = |index, name| {
-        let id = ModelId::new("test", name).unwrap();
-        ModelBinding::new(
-            ModelTarget::RoleMember {
-                role: ModelRole::new("reviewers").unwrap(),
-                index: NonZeroU32::new(index).unwrap(),
-                id: id.clone(),
-            },
-            "",
-            id,
-            ModelBindingOptions::new(),
-            None,
-        )
-    };
-    let vm = models_vm();
-    let selected = member(1, "a");
-    vm.set_current_model(selected.clone()).unwrap();
-    vm.exec("assert(models.current().max_output == nil)");
-    for other in [
-        member(1, "b"),
-        member(2, "a"),
-        bound_role("reviewers", "a"),
-        ModelBinding::catalog(selected.render_info()),
-    ] {
-        vm.check_model_reads(&other.with_max_output(NonZeroU32::new(512)))
-            .unwrap();
-    }
-    let live = selected.with_max_output(NonZeroU32::new(512));
-    assert_changed(&vm, &live, "reviewers[1] (test/a)");
-}
-
-#[test]
-fn detached_handles_work_and_borrow_failures_do_not_record_reads() {
-    let binding = bound_role("default", "m1");
-    let handle = super::LuaModelHandle::from_binding(binding.clone());
-    let getter = "local h = ...; return h.context";
-    let lua = mlua::Lua::new();
-    assert_eq!(lua.load(getter).call::<u32>(handle.clone()).unwrap(), 8192);
-
-    let vm = models_vm();
-    let held = vm.lua().app_data_mut::<super::ModelReads>().unwrap();
-    assert_eq!(
-        vm.check_model_reads(&binding).unwrap_err().code,
-        ErrorCode::Internal
-    );
-    vm.lua().load(getter).call::<u32>(handle).unwrap_err();
-    drop(held);
-    vm.check_model_reads(&ModelBinding::anonymous(ModelRole::default_role(), None))
-        .unwrap();
 }
 
 #[test]

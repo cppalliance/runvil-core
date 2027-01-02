@@ -421,68 +421,55 @@ impl Scheduler {
             Some(None) => return Err(invalid("was withdrawn")),
             None => return Err(invalid("is not outstanding")),
         };
-        let work = match (issued.effect, &pending.resume) {
-            (
-                Effect::Chat {
-                    binding,
-                    messages,
-                    tools,
-                    round,
-                    ..
-                },
-                continuation,
-            ) if matches!((round.origin, continuation),
-                (InferenceRoundOrigin::Infer, Continuation::Infer { round: expected, .. })
-                | (InferenceRoundOrigin::Chat, Continuation::Chat { round: expected, .. })
-                if *expected == round.id
-            ) =>
-            {
+        let mismatch = || invalid("does not match its waiting continuation");
+        let work = match issued.effect {
+            Effect::Chat {
+                binding,
+                messages,
+                tools,
+                round,
+                ..
+            } => {
+                if !matches!((round.origin, &pending.resume),
+                    (InferenceRoundOrigin::Infer, Continuation::Infer { round: expected, .. })
+                    | (InferenceRoundOrigin::Chat, Continuation::Chat { round: expected, .. })
+                    if *expected == round.id
+                ) {
+                    return Err(mismatch());
+                }
                 self.live_chat(pending.chain, &binding, messages, &tools, round)
             }
-            (
-                Effect::Render {
-                    binding,
-                    entry,
-                    offered,
-                },
-                Continuation::Render(_),
-            ) => self.live_render(pending.chain, &binding, entry, offered),
-            (
-                Effect::ToolCall {
-                    tool,
-                    alias,
-                    args,
-                    origin,
-                    model,
-                    survives_stop,
-                },
-                Continuation::ToolCall(_),
-            ) => LiveWork::ToolCall {
-                tool,
-                alias,
-                args,
-                origin,
-                model,
-                survives_stop,
-            },
-            (
-                Effect::Vfs {
-                    asker: asker @ VfsAsker::Lua { .. },
-                    access,
-                    op,
-                },
-                Continuation::Vfs(_),
-            )
-            | (
-                Effect::Vfs {
-                    asker: asker @ VfsAsker::Tool { .. },
-                    access,
-                    op,
-                },
-                Continuation::ToolVfs,
-            ) => LiveWork::Vfs { asker, access, op },
-            (Effect::Timer { duration }, Continuation::Timer(_)) => LiveWork::Timer { duration },
-            _ => return Err(invalid("does not match its waiting continuation")),
+            Effect::Render {
+                binding,
+                entry,
+                offered,
+            } => {
+                if !matches!(pending.resume, Continuation::Render(_)) {
+                    return Err(mismatch());
+                }
+                self.live_render(&binding, entry, offered)
+            }
+            Effect::ToolCall(call) => {
+                if !matches!(pending.resume, Continuation::ToolCall(_)) {
+                    return Err(mismatch());
+                }
+                LiveWork::ToolCall(call)
+            }
+            Effect::Vfs(file) => {
+                match (&file.asker, &pending.resume) {
+                    (VfsAsker::Lua { .. }, Continuation::Vfs(op))
+                        if *op == StoreOp::from_op(&file.op) => {}
+                    (VfsAsker::Tool { .. }, Continuation::ToolVfs) => {}
+                    _ => return Err(mismatch()),
+                }
+                LiveWork::Vfs(file)
+            }
+            Effect::Timer { duration } => {
+                if !matches!(pending.resume, Continuation::Timer(_)) {
+                    return Err(mismatch());
+                }
+                LiveWork::Timer { duration }
+            }
         };
         Ok(PreparedEffect {
             id,

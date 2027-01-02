@@ -8,6 +8,7 @@ use runvil_types::ToolOutput;
 use runvil_vfs::{Access, Origin, VfsError, VfsRef};
 
 use super::*;
+use crate::execute::LiveWork;
 
 #[track_caller]
 fn files_run(sections: &[(&str, &str)], vfs: &VfsRef) -> StepRig {
@@ -46,7 +47,7 @@ fn tool_call(effects: &[IssuedEffect]) -> (EffectId, Provenance) {
     effects
         .iter()
         .find_map(|issued| match &issued.effect {
-            Effect::ToolCall { .. } => Some((issued.id, issued.provenance.clone())),
+            Effect::ToolCall(_) => Some((issued.id, issued.provenance.clone())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("the step issued a tool call: {effects:?}"))
@@ -55,13 +56,27 @@ fn tool_call(effects: &[IssuedEffect]) -> (EffectId, Provenance) {
 #[track_caller]
 fn file_access(issued: &IssuedEffect) -> &Arc<Access> {
     match &issued.effect {
-        Effect::Vfs {
-            asker: VfsAsker::Tool { .. },
-            access,
-            ..
-        } => access,
+        Effect::Vfs(file) if matches!(file.asker, VfsAsker::Tool { .. }) => &file.access,
         other => panic!("the effect is a tool's file effect: {other:?}"),
     }
+}
+
+#[track_caller]
+fn prepare_file(run: &Run, issued: IssuedEffect) -> (EffectId, VfsRequest) {
+    let Effect::Vfs(file) = &issued.effect else {
+        panic!("expected a file request: {issued:?}");
+    };
+    let asker = file.asker.clone();
+    let op = file.op.clone();
+    let access = Arc::clone(&file.access);
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Vfs(file) = work else {
+        panic!("expected live file work: {work:?}");
+    };
+    assert_eq!(file.asker, asker);
+    assert_eq!(file.op, op);
+    assert!(Arc::ptr_eq(&file.access, &access));
+    (id, file)
 }
 
 #[track_caller]
@@ -69,10 +84,7 @@ fn store_call(effects: &[IssuedEffect]) -> EffectId {
     effects
         .iter()
         .find_map(|issued| match &issued.effect {
-            Effect::Vfs {
-                asker: VfsAsker::Lua { .. },
-                ..
-            } => Some(issued.id),
+            Effect::Vfs(file) if matches!(file.asker, VfsAsker::Lua { .. }) => Some(issued.id),
             _ => None,
         })
         .unwrap_or_else(|| panic!("the step issued a store call: {effects:?}"))
@@ -91,6 +103,28 @@ fn assert_internal(error: &Error, phrase: &str) {
     assert_eq!(error.code, ErrorCode::Internal, "{error:?}");
     let message = error.located_message();
     assert!(message.contains(phrase), "{message}");
+}
+
+#[test]
+fn preparing_a_store_request_rejects_a_tool_asker_or_a_different_operation_kind() {
+    for change_asker in [true, false] {
+        let mut run = rig_of("return store.exists('x')");
+        let [mut issued]: [_; 1] = run.stepped().0.try_into().unwrap();
+        let id = issued.id;
+        let Effect::Vfs(file) = &mut issued.effect else {
+            panic!("expected a store request");
+        };
+        if change_asker {
+            file.asker = VfsAsker::Tool { call: id };
+        } else {
+            file.op = write("x", "changed");
+        }
+        let error = run.prepare_live(issued).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidValue, "{error}");
+        run.assert_still_waiting();
+        run.resume(id, EffectAnswer::Dropped);
+        assert!(run.finished().unwrap_err().is_canceled());
+    }
 }
 
 #[test]
@@ -128,14 +162,12 @@ fn undeclared_mutations_leave_the_same_tool_call_open_for_reading() {
         .request_file(call, read.clone())
         .expect("a read needs no changes_files declaration")
         .expect("an open call issues a file effect");
-    let (file, effect) = only_effect(run.step());
-    assert_eq!(file, issued_id);
-    assert!(matches!(
-        effect,
-        Effect::Vfs { asker: VfsAsker::Tool { call: owner }, op, .. }
-            if owner == call && op == read
-    ));
-    run.resume(file, EffectAnswer::Dropped);
+    let [issued]: [_; 1] = run.stepped().0.try_into().unwrap();
+    let (id, file) = prepare_file(&run, issued);
+    assert_eq!(id, issued_id);
+    assert_eq!(file.asker, VfsAsker::Tool { call });
+    assert_eq!(file.op, read);
+    run.resume(id, EffectAnswer::Dropped);
     run.assert_still_waiting();
     run.resume(call, echoed("ok"));
     assert_eq!(run.finished().as_deref(), Ok("ok"));
@@ -155,20 +187,7 @@ fn a_file_request_is_issued_as_a_vfs_effect_that_names_the_call_and_the_call_sta
         .expect("request accepted")
         .expect("open call returns its file effect id");
     let (effects, events, withdrawn) = run.stepped();
-    let [issued] = effects.as_slice() else {
-        panic!("the request is the step's one effect: {effects:?}");
-    };
-    assert_eq!(issued.id, issued_id);
-    let Effect::Vfs {
-        asker,
-        access,
-        op: issued_op,
-    } = &issued.effect
-    else {
-        panic!("the request is a Vfs effect: {issued:?}");
-    };
-    assert_eq!(*asker, VfsAsker::Tool { call });
-    assert_eq!(*issued_op, op);
+    let [issued]: [_; 1] = effects.try_into().unwrap();
     assert_eq!(
         issued.provenance.task, made_by.task,
         "the effect is stamped under the task that made the call"
@@ -176,12 +195,13 @@ fn a_file_request_is_issued_as_a_vfs_effect_that_names_the_call_and_the_call_sta
     assert!(issued.provenance.seq > made_by.seq, "{issued:?}");
     assert!(events.is_empty() && withdrawn.is_empty());
 
-    let outcome = access.perform(issued_op)?;
+    let (id, file) = prepare_file(&run, issued);
+    assert_eq!(id, issued_id);
+    assert_eq!(file.asker, VfsAsker::Tool { call });
+    assert_eq!(file.op, op);
+    let outcome = file.access.perform(&file.op)?;
     assert_eq!(outcome, VfsOutcome::Unit);
-    run.resume(
-        issued.id,
-        EffectAnswer::VfsReceipt(Ok(VfsReceipt::of(&outcome))),
-    );
+    run.resume(id, EffectAnswer::VfsReceipt(Ok(VfsReceipt::of(&outcome))));
     run.assert_still_waiting();
 
     run.resume(call, echoed("echoed"));
@@ -247,25 +267,16 @@ fn a_file_effect_goes_out_ahead_of_the_effects_its_step_issues() {
         .expect("request accepted");
     run.resume(first_store, absent());
     let (effects, ..) = run.stepped();
-    let [file, store] = effects.as_slice() else {
-        panic!("the file effect, then the main chain's next store call: {effects:?}");
-    };
-    assert!(
-        matches!(&file.effect, Effect::Vfs { asker: VfsAsker::Tool { call: asked }, .. } if *asked == call),
-        "{file:?}"
-    );
+    let [file, store]: [_; 2] = effects.try_into().unwrap();
     assert_eq!(file.provenance.task, made_by.task);
     assert_ne!(file.provenance.task, store.provenance.task);
-    assert!(matches!(
-        &store.effect,
-        Effect::Vfs {
-            asker: VfsAsker::Lua { .. },
-            ..
-        }
-    ));
+    let (file_id, file) = prepare_file(&run, file);
+    let (store_id, store) = prepare_file(&run, store);
+    assert_eq!(file.asker, VfsAsker::Tool { call });
+    assert!(matches!(store.asker, VfsAsker::Lua { .. }));
 
-    run.resume(file.id, EffectAnswer::VfsReceipt(Ok(VfsReceipt::Done)));
-    run.resume(store.id, absent());
+    run.resume(file_id, EffectAnswer::VfsReceipt(Ok(VfsReceipt::Done)));
+    run.resume(store_id, absent());
     let (effects, _, withdrawn) = run.stepped();
     assert!(effects.is_empty() && withdrawn.is_empty());
     run.resume(call, echoed("echoed"));
@@ -472,17 +483,17 @@ fn a_call_answered_before_its_file_effect_ends_its_access_and_leaves_the_effect_
     let mut run = one_call_run(&VfsRef::default());
     let (effects, ..) = run.stepped();
     let (call, ..) = tool_call(&effects);
-    let op = write("/late.md", "x");
-    run.request_file(call, op.clone())
+    run.request_file(call, write("/late.md", "x"))
         .expect("request accepted");
-    let (file, effect) = only_effect(run.step());
-    let Effect::Vfs { access, .. } = effect else {
-        panic!("the request is a Vfs effect: {effect:?}");
-    };
+    let [issued]: [_; 1] = run.stepped().0.try_into().unwrap();
+    let (file, request) = prepare_file(&run, issued);
 
     run.resume(call, echoed("echoed"));
     assert!(
-        matches!(access.perform(&op), Err(VfsError::ScopeEnded { .. })),
+        matches!(
+            request.access.perform(&request.op),
+            Err(VfsError::ScopeEnded { .. })
+        ),
         "the call's access refuses the late operation"
     );
     let (effects, events, withdrawn) = run.stepped();

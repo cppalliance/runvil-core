@@ -21,7 +21,6 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use super::chain::Chain;
-use super::models::LiveModelError;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
@@ -253,8 +252,8 @@ impl Chain {
 }
 
 impl Scheduler {
-    /// Issuance fixes the conversation and offers. The active snapshot and
-    /// the waiting section determine whether this attempt can leave the run.
+    /// Issuance fixes the conversation and offers. A replacement must fit
+    /// that request as issued, even if it kept the same deployment ID.
     pub(super) fn live_chat(
         &self,
         id: ChainIndex,
@@ -263,38 +262,36 @@ impl Scheduler {
         tools: &[Arc<ToolDescriptor>],
         round: InferenceRound,
     ) -> LiveWork {
-        let binding = match self.live_model(id, issued) {
-            Ok(binding) => binding,
-            Err(LiveModelError::Binding(error) | LiveModelError::Observation(error)) => {
-                return LiveWork::Answer(EffectAnswer::Chat(Err(error)));
+        let prepare = || -> Result<LiveWork> {
+            let binding = self.models()?.rebind(issued)?;
+            let request = InferenceRequest::from_binding(&binding, messages, tools)?;
+            if round.origin == InferenceRoundOrigin::Chat {
+                let budget = TokenBudget::new(&binding.render_info(), request.options().max_tokens);
+                let anchor = self.chains[id].anchor.measured(request.model());
+                request
+                    .projection()
+                    .precheck(request.model(), budget, anchor)
+                    .map_err(|reason| runvil_lua::make_context_exhausted_error(reason.tag()))?;
             }
-        };
-        match InferenceRequest::from_binding(&binding, messages, tools) {
-            Ok(request) => LiveWork::Chat {
+            Ok(LiveWork::Chat {
                 binding,
                 request,
                 round,
-            },
-            Err(error) => LiveWork::Answer(EffectAnswer::Chat(Err(error))),
-        }
+            })
+        };
+        prepare().unwrap_or_else(|error| LiveWork::Answer(EffectAnswer::Chat(Err(error))))
     }
 
     /// Check the actual target before any Pack sees this render.
     pub(super) fn live_render(
         &self,
-        id: ChainIndex,
         issued: &ModelBinding,
         entry: String,
         offered: Vec<PackToolSets<ToolDescriptor>>,
     ) -> LiveWork {
-        let binding = match self.live_model(id, issued) {
+        let binding = match self.models().and_then(|models| models.rebind(issued)) {
             Ok(binding) => binding,
-            Err(LiveModelError::Observation(error)) => {
-                return LiveWork::Answer(EffectAnswer::RenderRefused(error));
-            }
-            Err(LiveModelError::Binding(error)) => {
-                return LiveWork::Answer(EffectAnswer::RenderFailed(error));
-            }
+            Err(error) => return LiveWork::Answer(EffectAnswer::RenderFailed(error)),
         };
         let model = binding.render_info();
         match binding
@@ -558,18 +555,15 @@ impl Scheduler {
                         }
                     }
                 };
-                self.chains[id].anchor.settle(None, None);
+                self.chains[id].anchor.discard();
                 return Ok(failure.map(Answer::Chat));
             }
         };
+        let mut invalid_call = None;
         let turn = {
             let chain = &self.chains[id];
             let section = chain.section_name();
             let frame = chain.frame()?;
-            frame
-                .vm()
-                .messages()
-                .set_round_model(round, *dispatch_model);
             let reporting = frame.reporting_handles();
             let turn = advance_turn(&reporting.turns);
             report_model_turn(
@@ -637,26 +631,34 @@ impl Scheduler {
                         .tools()
                         .iter()
                         .any(|(_, info)| info.effective_wire_name() == rogue.name());
-                    let error = error::make_out_of_scope_tool_error(
+                    invalid_call = Some(error::make_out_of_scope_tool_error(
                         rogue.name(),
                         global_exists,
                         &static_aliases,
                         !frozen.dynamic_set().is_empty(),
-                    );
-                    self.chains[id].anchor.settle(None, None);
-                    return Ok(Err(error));
+                    ));
                 }
             }
             turn
         };
-        self.chains[id]
-            .anchor
-            .settle(Some(completion.output()), completion.usage());
-        Ok(Ok(Answer::Chat(Box::new(ChatResult {
-            finish_reason: Some(completion.stop_reason().as_str().to_owned()),
-            outcome: ChatOutcome::Reply(completion),
-            turn,
-        }))))
+        let chain = &mut self.chains[id];
+        let answer = if let Some(error) = invalid_call {
+            chain.anchor.discard();
+            Err(error)
+        } else {
+            chain.anchor.settle(dispatch_model.id(), &completion);
+            Ok(Answer::Chat(Box::new(ChatResult {
+                finish_reason: Some(completion.stop_reason().as_str().to_owned()),
+                outcome: ChatOutcome::Reply(completion),
+                turn,
+            })))
+        };
+        chain
+            .frame()?
+            .vm()
+            .messages()
+            .set_round_model(round, *dispatch_model);
+        Ok(answer)
     }
 }
 

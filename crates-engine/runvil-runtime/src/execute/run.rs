@@ -603,6 +603,37 @@ impl VfsReceipt {
     }
 }
 
+/// A tool call passed unchanged from issuance to execution.
+#[derive(Debug)]
+pub struct ToolCallRequest {
+    /// Stable identity of the tool to invoke.
+    pub tool: ToolId,
+    /// Wire name for a model call, or tool ID for a script call.
+    pub alias: String,
+    /// Arguments supplied to the tool.
+    pub args: Value,
+    /// Section, entry and caller that requested the call.
+    pub origin: ToolCallOrigin,
+    /// Actual deployment that requested the tool, or `None` for a script call.
+    pub model: Option<ModelDescriptor>,
+    /// Whether a cooperative stop lets the call finish. Cancellation always
+    /// withdraws the call, regardless of the resolved binding's stop policy.
+    pub survives_stop: bool,
+}
+
+/// A file operation and the access view scoped to that operation.
+#[derive(Debug)]
+pub struct VfsRequest {
+    /// Answer Lua with [`EffectAnswer::Vfs`] and an open tool call with
+    /// [`EffectAnswer::VfsReceipt`].
+    pub asker: VfsAsker,
+    /// The chain's isolated store view or the tool call's forked view.
+    /// Use it only for this operation, without widening or retaining it.
+    pub access: Arc<Access>,
+    /// Validated operation to pass to [`Access::perform`].
+    pub op: VfsOp,
+}
+
 /// One piece of external work the Engine asks the caller to perform outside
 /// the state machine.
 ///
@@ -651,8 +682,7 @@ pub enum Effect {
     /// once at the entry's first loop round before that round's request is
     /// built.
     ///
-    /// Answer with [`EffectAnswer::Render`] on success, forward
-    /// [`EffectAnswer::RenderRefused`] for a catchable capability conflict,
+    /// Answer with [`EffectAnswer::Render`] on success,
     /// [`EffectAnswer::RenderFailed`] when preparation or model binding failed
     /// before rendering (which ends the run without resuming Lua), or
     /// [`EffectAnswer::Dropped`] when a Pack declines the render (which
@@ -673,44 +703,9 @@ pub enum Effect {
     ///
     /// Report any file operations the tool needs while open through
     /// `Run::request_file`, then answer with [`EffectAnswer::ToolCall`].
-    ToolCall {
-        /// Stable live identity of the tool being called.
-        tool: ToolId,
-        /// Wire name for a model-issued call, or tool id for a script call.
-        alias: String,
-        /// JSON arguments passed to the tool.
-        args: Value,
-        /// Caller origin naming the section, entry, whether script or model
-        /// requested the call, and (for model calls) the model name.
-        origin: ToolCallOrigin,
-        /// Model descriptor of the round that requested the call, or `None` for
-        /// a script call.
-        model: Option<ModelDescriptor>,
-        /// Whether a caller-driven cooperative stop lets this call finish in
-        /// flight.
-        ///
-        /// Comes from the resolved binding: the run catalog's flag for catalog
-        /// tools, or the render's flag for model-only tools. Canceling through
-        /// the run's cancel handle (`CancelHandle::cancel`) tears down every
-        /// chain and withdraws all outstanding effects regardless of this flag.
-        survives_stop: bool,
-    },
-    /// One file operation to execute via [`Access::perform`] using only the
-    /// supplied `access` view, without widening or retaining it.
-    ///
-    /// Check `asker` to tell both the target files and the required answer
-    /// variant: answer [`VfsAsker::Lua`] with [`EffectAnswer::Vfs`] and
-    /// [`VfsAsker::Tool`] with [`EffectAnswer::VfsReceipt`].
-    Vfs {
-        /// Identifies whether Lua `store` or an open tool call asked for `op`.
-        asker: VfsAsker,
-        /// Scoped access handle for this operation: the chain's view of its
-        /// isolated store for [`VfsAsker::Lua`], or the tool call's forked
-        /// access on the caller-supplied filesystem for [`VfsAsker::Tool`].
-        access: Arc<Access>,
-        /// Validated filesystem operation to perform.
-        op: VfsOp,
-    },
+    ToolCall(ToolCallRequest),
+    /// One file operation. [`VfsRequest::asker`] determines the answer variant.
+    Vfs(VfsRequest),
     /// One sleep of `duration` backing an Engine timed wait. Answer with
     /// [`EffectAnswer::Timer`] when the duration elapses, or
     /// [`EffectAnswer::Dropped`] if withdrawn or abandoned.
@@ -824,21 +819,15 @@ impl Effect {
                     }
                 })
             }
-            Effect::ToolCall {
-                tool,
-                alias,
-                args,
-                origin,
-                ..
-            } => json!({
+            Effect::ToolCall(call) => json!({
                 "ToolCall": {
-                    "tool": tool,
-                    "alias": alias,
-                    "args": args,
-                    "origin": wire_value(origin),
+                    "tool": call.tool,
+                    "alias": call.alias,
+                    "args": call.args,
+                    "origin": wire_value(&call.origin),
                 }
             }),
-            Effect::Vfs { asker, op, .. } => match asker {
+            Effect::Vfs(VfsRequest { asker, op, .. }) => match asker {
                 VfsAsker::Lua { store } => json!({
                     "Vfs": {
                         "store": store.to_string(),
@@ -920,21 +909,15 @@ impl Effect {
                     })
                     .collect(),
             },
-            Effect::ToolCall {
-                tool,
-                alias,
-                args,
-                origin,
-                ..
-            } => EffectRecord::ToolCall {
-                tool: tool.clone(),
-                alias: alias.clone(),
-                args: args.clone(),
-                origin: origin.clone(),
+            Effect::ToolCall(call) => EffectRecord::ToolCall {
+                tool: call.tool.clone(),
+                alias: call.alias.clone(),
+                args: call.args.clone(),
+                origin: call.origin.clone(),
             },
-            Effect::Vfs { asker, op, .. } => EffectRecord::Vfs {
-                asker: asker.clone(),
-                op: op.clone(),
+            Effect::Vfs(file) => EffectRecord::Vfs {
+                asker: file.asker.clone(),
+                op: file.op.clone(),
             },
             Effect::Timer { duration } => EffectRecord::Timer {
                 seconds: duration.as_secs_f64(),
@@ -959,9 +942,6 @@ pub enum EffectAnswer {
     /// Rendered tools returned for an [`Effect::Render`], one entry per
     /// offered Pack in the exact order requested.
     Render(Vec<PackToolSets<ToolDescriptor>>),
-    /// A capability the section read conflicts with the live render target.
-    /// The waiting call resumes with this error so Lua can try another role.
-    RenderRefused(runvil_types::Error),
     /// Fatal preparation or model-binding failure before an [`Effect::Render`]
     /// could run. Ends the run immediately with this error without resuming
     /// Lua. Choose [`EffectAnswer::Dropped`] instead when a Pack declines a
@@ -1025,9 +1005,6 @@ impl EffectAnswer {
                 }
             }),
             EffectAnswer::Render(rendered) => json!({ "Render": wire_value(rendered) }),
-            EffectAnswer::RenderRefused(error) => json!({
-                "RenderRefused": { "kind": error.code.tag(), "message": error.prose }
-            }),
             EffectAnswer::RenderFailed(error) => json!({
                 "RenderFailed": { "kind": error.code.tag(), "message": error.prose }
             }),
@@ -1083,10 +1060,6 @@ impl EffectAnswer {
                 Err(error) => Err(FailureRecord::new(error.code.tag(), error.prose.clone())),
             }),
             EffectAnswer::Render(rendered) => AnswerRecord::Render(rendered.clone()),
-            EffectAnswer::RenderRefused(error) => AnswerRecord::RenderRefused(FailureRecord::new(
-                error.code.tag(),
-                error.prose.clone(),
-            )),
             EffectAnswer::RenderFailed(error) => AnswerRecord::RenderFailed(FailureRecord::new(
                 error.code.tag(),
                 error.prose.clone(),
@@ -1212,7 +1185,6 @@ impl AnswerRecord {
             }),
             AnswerRecord::Chat(Err(err)) => json!({ "Chat": { "Err": err_val(err) } }),
             AnswerRecord::Render(rendered) => json!({ "Render": wire_value(rendered) }),
-            AnswerRecord::RenderRefused(err) => json!({ "RenderRefused": err_val(err) }),
             AnswerRecord::RenderFailed(err) => json!({ "RenderFailed": err_val(err) }),
             AnswerRecord::ToolCall(Ok(tool)) => json!({
                 "ToolCall": {

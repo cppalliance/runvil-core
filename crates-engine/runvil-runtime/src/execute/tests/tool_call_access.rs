@@ -10,6 +10,7 @@ use runvil_vfs::{ExecId, Origin, Store, VfsRef};
 
 use super::models_loop::loop_models;
 use super::*;
+use crate::VfsRequest;
 use crate::test_support::perform_locally;
 use crate::test_support::scenario::{sections_prompt, text_of};
 
@@ -125,24 +126,24 @@ fn drive_files(mut run: Run, mut perform: impl FnMut(Asked<'_>) -> Performed) ->
         );
         for IssuedEffect { id, effect, .. } in effects {
             match &effect {
-                Effect::ToolCall { args, .. } => {
+                Effect::ToolCall(call) => {
                     let _ = run
-                        .request_file(id, asked_op(args))
+                        .request_file(id, asked_op(&call.args))
                         .expect("fixture tool declares changes_files")
                         .expect("fixture tool call is open");
                 }
-                Effect::Vfs {
+                Effect::Vfs(VfsRequest {
                     asker: VfsAsker::Tool { call },
                     access,
                     op,
-                } => {
+                }) => {
                     let (outcome, answer) = perform(Asked { access, op });
                     run.resume(id, receipt(outcome));
                     run.resume(*call, answer);
                 }
                 other => {
-                    if let Effect::Vfs { access, .. } = other {
-                        stores.push(access.id());
+                    if let Effect::Vfs(file) = other {
+                        stores.push(file.access.id());
                     }
                     run.resume(id, perform_store(other));
                 }
@@ -490,17 +491,17 @@ fn a_canceled_tasks_tool_call_is_joined_and_its_access_refuses_every_later_opera
         }
         for IssuedEffect { id, effect, .. } in effects {
             match &effect {
-                Effect::ToolCall { args, .. } => {
+                Effect::ToolCall(call) => {
                     let _ = run
-                        .request_file(id, asked_op(args))
+                        .request_file(id, asked_op(&call.args))
                         .expect("fixture tool declares changes_files")
                         .expect("fixture tool call is open");
                 }
-                Effect::Vfs {
+                Effect::Vfs(VfsRequest {
                     asker: VfsAsker::Tool { call },
                     access,
                     op,
-                } => {
+                }) => {
                     let (outcome, answer) = use_noted(&ledger, &Asked { access, op });
                     run.resume(id, receipt(outcome));
                     if matches!(op, VfsOp::Write { .. }) {

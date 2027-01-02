@@ -46,9 +46,9 @@ pub fn answer(work: LiveWork) -> EffectAnswer {
         // asked settles the answer. A tool call that asked gets the whole
         // outcome from its caller, and the run takes the receipt. The
         // shout tool asks for no file, so no effect here takes that arm.
-        LiveWork::Vfs { asker, access, op } => {
-            let outcome = access.perform(&op);
-            match asker {
+        LiveWork::Vfs(file) => {
+            let outcome = file.access.perform(&file.op);
+            match file.asker {
                 VfsAsker::Tool { .. } => {
                     EffectAnswer::VfsReceipt(outcome.map(|outcome| VfsReceipt::of(&outcome)))
                 }
@@ -64,7 +64,7 @@ pub fn answer(work: LiveWork) -> EffectAnswer {
                 .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
         ),
         LiveWork::Render { offered, .. } => EffectAnswer::Render(offered),
-        LiveWork::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
+        LiveWork::ToolCall(_) => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
         LiveWork::Timer { .. } => EffectAnswer::Timer,
     }
 }

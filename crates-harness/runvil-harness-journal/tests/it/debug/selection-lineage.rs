@@ -52,8 +52,8 @@ async fn live_forks_replay_model_switches_in_lineage_order() {
            ## Review\n\n```lua\n\
            local revision = models.infer('revise')\n\
            local window = models.current().context\n\
-           local ok, check = pcall(models.infer, 'check')\n\
-           var.review = window .. ':' .. revision .. ':' .. (ok and check or check.reason)\n```\n\n\
+           local check = models.infer('check')\n\
+           var.review = window .. ':' .. revision .. ':' .. check\n```\n\n\
            ## Finish\n\n```lua\n\
            local last = models.current().context .. ':' .. models.infer('finish')\n\
            return var.draft .. '|' .. var.review .. '|' .. last\n```\n";
@@ -71,6 +71,7 @@ async fn live_forks_replay_model_switches_in_lineage_order() {
             let attempt = attempts.next().unwrap();
             assert_eq!(attempt["role"], "default");
             assert_eq!(attempt["requested_model"], name);
+            assert_eq!(attempt["status"], "answered");
             assert_eq!(attempt["effective"]["effort"], effort);
         }
         assert!(attempts.next().is_none());
@@ -91,7 +92,7 @@ async fn live_forks_replay_model_switches_in_lineage_order() {
     let (root, original) = run(setup, initial, (0, 4), &[A; 4]).await;
     assert_eq!(alpha.dispatched.load(Ordering::SeqCst), 4);
 
-    // Draft's read ended with its section. B can answer A's pending revision.
+    // A issued the revision. B answers it and supplies the window read in Review.
     let revise = answer(&original, 1);
     let (setup, bravo) = live(&fork(root, revise), B);
     assert!(setup.controls.is_empty());
@@ -100,26 +101,30 @@ async fn live_forks_replay_model_switches_in_lineage_order() {
     assert_eq!(revised[..revise], original[..revise]);
     assert_eq!(bravo.dispatched.load(Ordering::SeqCst), 3);
 
-    // Review saw B's window before suspending. Only Finish may dispatch to C.
+    // Review keeps B's window even though C answers both the check and Finish.
     let check = answer(&revised, 2);
+    assert!(revise < check);
     let (setup, charlie) = live(&fork(child, check), C);
     assert_switches(&setup, &[(revise, B)]);
-    let result = "8192:low|16384:medium:capability_changed|32768:high";
-    let (grandchild, finished) = run(setup, result, (2, 1), &[A, B, C]).await;
+    let result = "8192:low|16384:medium:high|32768:high";
+    let (grandchild, finished) = run(setup, result, (2, 2), &[A, B, C, C]).await;
     assert_eq!(finished[..check], revised[..check]);
-    assert_eq!(charlie.dispatched.load(Ordering::SeqCst), 1);
-    let refusal = finished[check].answer.as_ref().unwrap();
-    assert!(refusal.get("Err").is_some());
-    assert!(refusal.get("attribution").is_none());
+    assert_eq!(answer(&finished, 2), check);
+    assert_eq!(
+        finished[check].record.effect_id,
+        revised[check].record.effect_id
+    );
+    assert_eq!(charlie.dispatched.load(Ordering::SeqCst), 2);
 
     let offline = journal
         .fork(grandchild, ForkPoint::PauseOrEnd, None)
         .unwrap();
     let setup = offline.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
     assert_switches(&setup, &[(revise, B), (check, C)]);
-    let (_, replayed) = run(setup, result, (3, 0), &[A, B, C]).await;
+    let (_, replayed) = run(setup, result, (4, 0), &[A, B, C, C]).await;
     assert_eq!(replayed, finished);
 
+    // A cut exactly at B's switch excludes that switch and every later one.
     let (setup, retry) = live(&fork(grandchild, revise), A);
     assert!(setup.controls.is_empty());
     let (_, recut) = run(setup, initial, (1, 3), &[A; 4]).await;

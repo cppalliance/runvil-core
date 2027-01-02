@@ -20,7 +20,7 @@ use crate::inspect::StoredRecord;
 
 mod projection;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use projection::{matches_detail, matches_payload, semantic_detail};
 
@@ -142,25 +142,18 @@ pub(crate) fn request(effect: &Effect, payload: &Value) -> Result<Value, Error> 
             binding: Binding::new(binding, binding.effective_options(false).ok()),
             offered,
         },
-        Effect::ToolCall {
-            tool,
-            alias,
-            args,
-            origin,
-            model,
-            survives_stop,
-        } => Request::ToolCall {
-            tool,
-            alias,
-            args,
-            origin,
-            model: model.as_ref(),
-            survives_stop: *survives_stop,
+        Effect::ToolCall(call) => Request::ToolCall {
+            tool: &call.tool,
+            alias: &call.alias,
+            args: &call.args,
+            origin: &call.origin,
+            model: call.model.as_ref(),
+            survives_stop: call.survives_stop,
         },
         Effect::Timer { duration } => Request::Timer(*duration),
         // The compact record owns the store or mapped parent id and the
         // complete op, including any binary write. Access is a live handle.
-        Effect::Vfs { asker, .. } => Request::Vfs(match asker {
+        Effect::Vfs(file) => Request::Vfs(match &file.asker {
             VfsAsker::Lua { .. } => "lua",
             VfsAsker::Tool { .. } => "tool",
         }),
@@ -191,7 +184,7 @@ pub(crate) fn answer(
         (_, Some(_)) => return Err(make_recorder_error("unexpected tool file result")),
         (EffectAnswer::Chat(result), None) => answer::of_chat(result)?,
         (EffectAnswer::ToolCall(result), None) => answer::of_tool(result)?,
-        (EffectAnswer::RenderFailed(error) | EffectAnswer::RenderRefused(error), None) => {
+        (EffectAnswer::RenderFailed(error), None) => {
             serde_json::to_value(answer::StoredError::of(error)).map_err(make_recorder_error)?
         }
         (EffectAnswer::Render(sets), None) => {
@@ -247,15 +240,11 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
         answer::tool(detail()?.as_ref())?
     } else if let Some(raw) = payload.get("Render") {
         render(raw)?
-    } else if payload.get("RenderFailed").is_some() || payload.get("RenderRefused").is_some() {
+    } else if payload.get("RenderFailed").is_some() {
         let error = answer::StoredError::deserialize(detail()?.as_ref())
             .map_err(make_recorder_error)?
             .rebuild()?;
-        if payload.get("RenderRefused").is_some() {
-            EffectAnswer::RenderRefused(error)
-        } else {
-            EffectAnswer::RenderFailed(error)
-        }
+        EffectAnswer::RenderFailed(error)
     } else if payload.get("VfsReceipt").is_some() {
         let file = Result::<VfsOutcome, VfsError>::deserialize(detail()?.as_ref())
             .map_err(make_recorder_error)?;

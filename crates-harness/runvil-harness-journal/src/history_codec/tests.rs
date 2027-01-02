@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use runvil_context::{InferenceRequest, InferenceResponse, SharedItem};
-use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, VfsReceipt};
+use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, ToolCallRequest, VfsReceipt};
 use runvil_harness::harness::{Record, RecordKind};
 use runvil_harness::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
 use runvil_types::{
@@ -542,7 +542,7 @@ fn render_keeps_explicit_null_output_schema_distinct_from_omission() {
 
 #[test]
 fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
-    let tool = Effect::ToolCall {
+    let tool = Effect::ToolCall(ToolCallRequest {
         tool: ToolId::parse("demo/ask").unwrap(),
         alias: "alias".into(),
         args: json!({"model":"user", "provider":"user", "attribution":1, "model_decisions":[]}),
@@ -552,7 +552,7 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
             .unwrap(),
         model: Some(model()),
         survives_stop: true,
-    };
+    });
     let detail = encode_request(&tool).unwrap();
     let call = &detail["ToolCall"];
     assert_eq!(call["origin"]["entry"], "begin");
@@ -804,19 +804,46 @@ fn invalid_timing_is_an_explicit_capture_error() {
     );
 }
 
-#[test]
-fn a_catchable_render_refusal_preserves_its_reason_and_requires_matching_detail() {
+pub(crate) fn render_failure_records() -> (StoredRecord, StoredRecord, StoredRecord) {
+    let render = Effect::Render {
+        entry: "0.0".into(),
+        binding: binding(),
+        offered: vec![PackToolSets::new(
+            PackId::parse("demo").unwrap(),
+            vec![tool()],
+            vec![],
+        )],
+    };
     let mut error = Error::from_text(ErrorCode::RequirementsUnmet, "writer context changed");
     error
         .facts
         .insert(ErrorFact::Reason, json!("capability_changed"));
-    let mut row = stored(&EffectAnswer::RenderRefused(error.clone()), None);
-    assert!(matches!(restore(&row), Ok(EffectAnswer::RenderRefused(e)) if e == error));
-    let detail = row.answer.take().unwrap();
-    assert_eq!(restore(&row).unwrap_err().code, ErrorCode::RecorderFailed);
-    row.answer = Some(detail);
-    row.record.payload["RenderRefused"]["message"] = json!("changed");
-    assert_eq!(restore(&row).unwrap_err().code, ErrorCode::RecorderFailed);
+    let failed = stored(&EffectAnswer::RenderFailed(error), None);
+    let request = StoredRecord {
+        record: Record {
+            kind: RecordKind::Effect,
+            payload: render.record(),
+            ..failed.record.clone()
+        },
+        answer: Some(encode_request(&render).unwrap()),
+    };
+    let mut retired = failed.clone();
+    retired.record.payload = json!({"RenderRefused": failed.record.payload["RenderFailed"]});
+    (request, failed, retired)
+}
+
+#[test]
+fn a_retired_render_answer_is_rejected_even_with_matching_detail() {
+    let (_, failed, retired) = render_failure_records();
+    let EffectAnswer::RenderFailed(error) = restore(&failed).unwrap() else {
+        panic!("expected a fatal render failure");
+    };
+    let chat = stored(&EffectAnswer::Chat(Err(error.clone())), None);
+    assert!(matches!(restore(&chat), Ok(EffectAnswer::Chat(Err(e))) if e == error));
+    assert_eq!(
+        restore(&retired).unwrap_err().code,
+        ErrorCode::RecorderFailed
+    );
 }
 
 #[test]

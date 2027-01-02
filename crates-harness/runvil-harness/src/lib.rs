@@ -161,8 +161,10 @@ pub mod effect {
     pub use runvil_engine::effect::EffectId;
 
     pub use runvil_engine::effect::PackToolSets;
+    pub use runvil_engine::effect::ToolCallRequest;
     pub use runvil_engine::effect::VfsAsker;
     pub use runvil_engine::effect::VfsReceipt;
+    pub use runvil_engine::effect::VfsRequest;
 }
 
 pub mod event {

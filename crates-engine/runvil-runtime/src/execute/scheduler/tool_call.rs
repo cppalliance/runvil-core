@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use super::chain::{Chain, Parked};
 use super::{CallSite, ChainIndex, Continuation, Scheduler, ToolCallContinuation, prompt_origin};
-use crate::execute::run::Effect;
+use crate::execute::run::{Effect, ToolCallRequest};
 use crate::execute::section_context::AdhocCall;
 use crate::schema::validate_arguments;
 use crate::{Result, error};
@@ -792,14 +792,14 @@ impl Scheduler {
             .run_scope()?
             .spawn(&spawner_access, origin_tag)
             .map_err(|cause| error::make_files_error(&cause))?;
-        let effect = Effect::ToolCall {
+        let effect = Effect::ToolCall(ToolCallRequest {
             tool: binding.id().clone(),
             alias: binding.alias().to_owned(),
             args,
             origin,
             model,
             survives_stop: binding.survives_stop(),
-        };
+        });
         let changes_files = binding.changes_files();
         let resume = Continuation::ToolCall(ToolCallContinuation {
             binding,

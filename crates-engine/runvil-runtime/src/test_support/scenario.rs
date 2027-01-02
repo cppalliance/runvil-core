@@ -180,14 +180,14 @@ impl Answers {
                 ))),
             },
             Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
-            Effect::ToolCall { tool, args, .. } => match self.tools.get(tool) {
-                Some(tool) => EffectAnswer::ToolCall(tool.call_now(args.clone())),
+            Effect::ToolCall(call) => match self.tools.get(&call.tool) {
+                Some(tool) => EffectAnswer::ToolCall(tool.call_now(call.args.clone())),
                 None => EffectAnswer::ToolCall(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool the call names has no implementation in the test driver's tool table",
                 ))),
             },
-            Effect::Vfs { asker, access, op } => answer_vfs(asker, access, op),
+            Effect::Vfs(file) => answer_vfs(file),
             Effect::Timer { .. } => EffectAnswer::Timer,
         }
     }

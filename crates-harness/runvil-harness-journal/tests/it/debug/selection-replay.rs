@@ -352,16 +352,16 @@ async fn a_section_cut_can_precede_a_read_in_the_same_step_as_the_pending_reques
         ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
         ## Review\n\n```lua\n\
         local window = models.current().context\n\
-        local ok, reply = pcall(models.infer, 'review')\n\
-        if ok then return reply end\n\
-        return window .. ':' .. reply.reason .. ':' .. models.current().context\n```\n";
+        local reply = models.infer('review')\n\
+        return window .. ':' .. reply .. ':' .. models.current().context\n```\n";
     let journal = Journal::open(Path::new(":memory:")).unwrap();
     let old = ModelDescriptor::new(id(PRO), "writer", NonZeroU32::new(8192), None);
     let setup = journal
         .start(launch())
         .setup(Arc::new(SingleCatalog(old)), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(parent.result.unwrap(), "ok");
+    assert_eq!(parent.result.unwrap(), "8192:ok:8192");
+    let original = journal.stored_records(parent.run_id).unwrap();
     let fork = journal
         .fork(
             parent.run_id,
@@ -376,14 +376,135 @@ async fn a_section_cut_can_precede_a_read_in_the_same_step_as_the_pending_reques
     let live = Arc::new(SmallBroker::default());
     let setup = fork.setup(live.clone(), Arc::new(FixedTimer));
     let child = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(child.result.unwrap(), "8192:capability_changed:4096");
-    assert_eq!(live.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(child.result.as_ref().unwrap(), "8192:answered:4096");
+    assert_eq!(live.calls.load(Ordering::SeqCst), 1);
+    let saved = journal.stored_records(child.run_id).unwrap();
+    let cut = fork.replayed_prefix_len();
+    assert_eq!(saved[..cut], original[..cut]);
+    let attempt = saved[cut..]
+        .iter()
+        .find_map(|row| row.answer.as_ref()?.get("attribution"))
+        .unwrap();
+    assert_eq!(attempt["requested_model"], FLASH);
+    assert_eq!(attempt["status"], "answered");
     let offline = journal
         .fork(child.run_id, ForkPoint::PauseOrEnd, None)
         .unwrap();
     let setup = offline.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
     let replay = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(replay.result.unwrap(), "8192:capability_changed:4096");
+    assert_eq!(replay.result, child.result);
+    assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+}
+
+const LOG_WINDOW: &str = "log('writer context: ' .. writer.context)";
+
+async fn fork_writer(from: u32, to: u32, inspect: &str, minimum: Option<u32>) {
+    let requirement =
+        minimum.map_or_else(|| "{}".to_owned(), |n| format!("{{ min_context: {n} }}"));
+    let source = format!(
+        "---\nname: roles\ndescription: Write one sentence\nrunvil: 0\n\
+         models:\n  writer: {requirement}\n---\n\n\
+         ## Draft\n\n```lua\n\
+         local writer = models.get('writer')\n\
+         {inspect}\n\
+         local reply = models.infer(writer, 'Write one sentence.')\n\
+         return reply .. ':' .. models.get(writer).context\n```\n"
+    );
+    let writer = |setup: RunSetup| {
+        setup.role_model_with_options(
+            ModelRole::new("writer").unwrap(),
+            id(PRO),
+            ModelBindingOptions::new().with_effort("low"),
+        )
+    };
+    let broker = |window| {
+        let mut broker = ProfileBroker::new(2048);
+        Arc::get_mut(&mut broker).unwrap().info.context = NonZeroU32::new(window);
+        broker
+    };
+    // Logging adds an event, so each prompt needs its own recording and cut.
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let setup = journal
+        .start(launch())
+        .setup(broker(from), Arc::new(FixedTimer));
+    let parent = program("roles.md", &source, writer(setup))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(parent.result.unwrap(), format!("low:{from}"));
+    let original = journal.stored_records(parent.run_id).unwrap();
+    let cut = original
+        .iter()
+        .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+    if inspect == LOG_WINDOW {
+        assert!(original[..cut].iter().any(|row| {
+            row.record.payload["kind"] == "lua"
+                && row.record.payload["message"] == format!("writer context: {from}")
+        }));
+    }
+    let binding = original[..cut]
+        .iter()
+        .find_map(|row| row.answer.as_ref()?.pointer("/Chat/binding"))
+        .unwrap();
+    assert_eq!(binding["target"]["role"], "writer");
+    assert_eq!(binding["context"], from);
+    assert_eq!(binding["min_context"], json!(minimum));
+
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let live = broker(to);
+    let setup = writer(fork.setup(live.clone(), Arc::new(FixedTimer)));
+    let child = program("roles.md", &source, setup).run().await.unwrap();
+    let saved = journal.stored_records(child.run_id).unwrap();
+    assert_eq!(saved[..cut], original[..cut]);
+    assert_eq!(saved[cut].record.effect_id, original[cut].record.effect_id);
+    let answer = saved[cut].answer.as_ref().unwrap();
+    if minimum.is_some_and(|required| required > to) {
+        let error = child.result.as_ref().unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+        assert_eq!(error.facts[&ErrorFact::Reason], "model_requirements");
+        assert_eq!(answer["Err"]["code"], ErrorCode::RequirementsUnmet.tag());
+        assert!(answer.get("attribution").is_none());
+        assert_eq!(live.dispatched.load(Ordering::SeqCst), 0);
+    } else {
+        assert_eq!(
+            child.result.as_ref().unwrap(),
+            &format!("low:{to}"),
+            "{inspect}"
+        );
+        assert_eq!(live.dispatched.load(Ordering::SeqCst), 1);
+        assert_eq!(answer["attribution"]["role"], "writer");
+        assert_eq!(answer["attribution"]["status"], "answered");
+    }
+
+    let offline = journal
+        .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let setup = offline.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
+    let replay = program("roles.md", &source, setup).run().await.unwrap();
+    assert_eq!(replay.result, child.result);
+    assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn logging_the_writer_window_does_not_set_a_minimum() {
+    fork_writer(131_072, 8192, LOG_WINDOW, None).await;
+    fork_writer(131_072, 8192, LOG_WINDOW, Some(32_768)).await;
+}
+
+#[tokio::test]
+async fn reading_a_writer_does_not_pin_a_larger_or_smaller_window() {
+    for inspect in [
+        "",
+        "local unused = writer.context",
+        "local fresh = models.get(writer).context",
+    ] {
+        fork_writer(131_072, 8192, inspect, None).await;
+        fork_writer(8192, 131_072, inspect, None).await;
+    }
+    fork_writer(8192, 131_072, LOG_WINDOW, None).await;
 }
 
 #[tokio::test]
@@ -528,7 +649,12 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
         ## Draft\n\n```lua\n\
         local r = tasks.fanout('../Worker', {'a', 'b'})\n\
         return r[1].text .. ':' .. r[2].text\n```\n\n\
-        ## Worker\n\n```lua\nreturn models.infer(models.get('fast'), item)\n```\n";
+        ## Worker\n\n```lua\n\
+        local writer = models.get('fast')\n\
+        assert(writer.context == nil)\n\
+        local reply = models.infer(writer, item)\n\
+        assert(writer.context == nil)\n\
+        return reply .. ':' .. tostring(models.get(writer).context)\n```\n";
     let journal = Journal::open(Path::new(":memory:")).unwrap();
     let mut old = SharedBroker::new(PRO, FLASH);
     Arc::get_mut(&mut old).unwrap().yield_first = true;
@@ -536,17 +662,17 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
         .start(launch())
         .setup(old.clone(), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
-    assert_eq!(parent.result.unwrap(), format!("{FLASH}:{FLASH}"));
+    assert_eq!(parent.result.unwrap(), format!("{FLASH}:nil:{FLASH}:nil"));
     assert_eq!(*old.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
 
-    // Both arms have asked. Keep the second request's answer.
-    let records = journal.records(parent.run_id).unwrap();
+    let records = journal.stored_records(parent.run_id).unwrap();
     let chats: Vec<_> = records
         .iter()
         .enumerate()
+        .map(|(i, row)| (i, &row.record))
         .filter(|(_, record)| record.payload.get("Chat").is_some())
         .collect();
-    let [(_, left), (_, right), (_, first), (cut, pending)] = chats[..] else {
+    let [(_, left), (_, right), (both, first), (cut, pending)] = chats[..] else {
         panic!("expected two requests and two answers");
     };
     assert_eq!(left.kind, RecordKind::Effect);
@@ -555,8 +681,27 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
     assert_eq!(pending.kind, RecordKind::Answer);
     assert_eq!(first.effect_id, right.effect_id);
     assert_eq!(pending.effect_id, left.effect_id);
-    let expected = format!("{PRO}:{FLASH}");
 
+    // Both writers saw an unknown window. Both can use the new deployment.
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(both), None)
+        .unwrap();
+    let live = ProfileBroker::new(2048);
+    let setup = fork
+        .setup(live.clone(), Arc::new(FixedTimer))
+        .role_model_with_options(
+            ModelRole::new("fast").unwrap(),
+            id(PRO),
+            ModelBindingOptions::new().with_effort("low"),
+        );
+    let child = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(child.result.unwrap(), "low:8192:low:8192");
+    assert_eq!(live.dispatched.load(Ordering::SeqCst), 2);
+    let copied = journal.stored_records(child.run_id).unwrap();
+    assert_eq!(copied[..both], records[..both]);
+    super::super::replay_complete(&journal, child.run_id).await;
+
+    // Keep the second writer's answer and replace only the first.
     let fork = journal
         .fork(parent.run_id, ForkPoint::Record(cut), None)
         .unwrap();
@@ -564,16 +709,15 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
     let setup = fork.setup(current.clone(), Arc::new(FixedTimer));
     let child = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(*current.calls.lock().unwrap(), [id(PRO)]);
-    assert_eq!(child.result.unwrap(), expected);
-    let copied = journal.records(child.run_id).unwrap();
+    assert_eq!(child.result.unwrap(), format!("{PRO}:nil:{FLASH}:nil"));
+    let copied = journal.stored_records(child.run_id).unwrap();
     assert_eq!(copied[..cut], records[..cut]);
     let usage = journal.usage_report(child.run_id, None, None).unwrap();
     assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
 }
 
 #[tokio::test]
-async fn a_writer_read_survives_join_without_blocking_the_child_or_editor() {
-    // Only the read before join can trigger the refusal. Inspect the saved handle again afterward.
+async fn a_writer_keeps_its_saved_handle_across_join_and_dispatches_with_the_active_catalog() {
     let source = "---\nname: roles\ndescription: Join a writer\nrunvil: 0\n\
         models:\n  writer: { fallback: default }\n  editor: { fallback: default }\n---\n\n\
         ## Main\n\n```lua\n\
@@ -583,13 +727,12 @@ async fn a_writer_read_survives_join_without_blocking_the_child_or_editor() {
         local task = tasks.spawn('../Child')\n\
         local child = tasks.join({task})[1]\n\
         assert(child.ok and child.result == 'low', tostring(child.result))\n\
-        local ok, reply = pcall(models.infer, 'write')\n\
-        if ok then return reply end\n\
-        assert(reply.code == 'requirements_unmet', tostring(reply))\n\
+        local reply = models.infer('write')\n\
         assert(before == 8192 and writer.context == before)\n\
-        assert(models.current().context == 4096 and models.get(writer).context == 4096)\n\
+        local active = models.current().context\n\
+        assert(models.get(writer).context == active)\n\
         local editor = models.get('editor', { effort = 'high' })\n\
-        return reply.reason .. ':' .. models.infer(editor, 'edit')\n```\n\n\
+        return reply .. ':' .. active .. ':' .. models.infer(editor, 'edit')\n```\n\n\
         ## Child\n\n```lua\nreturn models.infer('draft')\n```\n";
     let run = |setup| async move {
         let harness = program("roles.md", source, setup);
@@ -604,8 +747,8 @@ async fn a_writer_read_survives_join_without_blocking_the_child_or_editor() {
         .start(launch())
         .setup(old.clone(), Arc::new(FixedTimer)))
     .await;
-    assert_eq!(parent.result.unwrap(), "low");
-    assert_eq!(old.dispatched.load(Ordering::SeqCst), 2);
+    assert_eq!(parent.result.unwrap(), "low:8192:high");
+    assert_eq!(old.dispatched.load(Ordering::SeqCst), 3);
     let original = journal.stored_records(parent.run_id).unwrap();
     let cut = original
         .iter()
@@ -618,36 +761,30 @@ async fn a_writer_read_survives_join_without_blocking_the_child_or_editor() {
         .fork(parent.run_id, ForkPoint::Record(cut), None)
         .unwrap();
     let resumed = run(fork.setup(live.clone(), Arc::new(FixedTimer))).await;
-    assert_eq!(resumed.result.as_ref().unwrap(), "capability_changed:high");
-    assert_eq!(live.dispatched.load(Ordering::SeqCst), 2);
+    assert_eq!(resumed.result.as_ref().unwrap(), "low:4096:high");
+    assert_eq!(live.dispatched.load(Ordering::SeqCst), 3);
     let saved = journal.stored_records(resumed.run_id).unwrap();
     assert_eq!(saved[..cut], original[..cut]);
     let chats: Vec<_> = saved
         .iter()
         .filter(|row| row.record.payload.get("Chat").is_some())
         .collect();
-    let [pending, child, write, refused, edit, edited] = chats[..] else {
+    let [pending, child, write, written, edit, edited] = chats[..] else {
         panic!("expected the child, resumed writer and editor rounds");
     };
     assert_eq!(pending.record.effect_id, original[cut].record.effect_id);
     assert_ne!(pending.record.task_id, write.record.task_id);
     assert_eq!(write.record.task_id, edit.record.task_id);
     for (request, answer, role, context, effort) in [
-        (pending, child, "writer", 8192, Some("low")),
-        (write, refused, "writer", 4096, None),
-        (edit, edited, "editor", 4096, Some("high")),
+        (pending, child, "writer", 8192, "low"),
+        (write, written, "writer", 4096, "low"),
+        (edit, edited, "editor", 4096, "high"),
     ] {
         assert_eq!(request.record.effect_id, answer.record.effect_id);
         let binding = &request.answer.as_ref().unwrap()["Chat"]["binding"];
         assert_eq!(binding["target"]["role"], role);
         assert_eq!(binding["context"], context);
-        let detail = answer.answer.as_ref().unwrap();
-        let Some(effort) = effort else {
-            assert_eq!(detail["Err"]["code"], ErrorCode::RequirementsUnmet.tag());
-            assert!(detail.get("attribution").is_none());
-            continue;
-        };
-        let attempt = &detail["attribution"];
+        let attempt = &answer.answer.as_ref().unwrap()["attribution"];
         assert_eq!(attempt["role"], role);
         assert_eq!(attempt["slug"], format!("gemini/{PRO}"));
         assert_eq!(attempt["status"], "answered");
@@ -966,17 +1103,16 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
 }
 
 #[tokio::test]
-async fn catchable_capability_conflicts_replay_on_both_sides_of_render() {
+async fn reading_effort_order_keeps_high_eligible_on_both_sides_of_render() {
     let source = "---\nname: roles\ndescription: Check live effort levels\nrunvil: 0\n\
         uses: [acme/echo]\n---\n\n\
         ## Draft\n\n```lua\n\
         local h = models.get('default', {effort = 'high'})\n\
         assert(h.effort_levels[1] == 'low')\n\
         tools.offer('echo/say')\ncontext:user('go')\n\
-        local ok, reply = pcall(models.loop, h)\n\
-        if ok then return reply end\n\
-        assert(reply.code == 'requirements_unmet', tostring(reply))\n\
-        return reply.reason\n```\n";
+        local reply = models.loop(h)\n\
+        assert(h.effort_levels[1] == 'low')\n\
+        return reply .. ':' .. models.get(h).effort_levels[1]\n```\n";
     let host = Echo {
         calls: Arc::new(AtomicUsize::new(0)),
         barrier: Arc::new(Barrier::new(1)),
@@ -989,23 +1125,26 @@ async fn catchable_capability_conflicts_replay_on_both_sides_of_render() {
         .start(launch())
         .setup(ProfileBroker::new(2048), Arc::new(FixedTimer));
     let parent = run(setup).run().await.unwrap();
-    assert_eq!(parent.result.unwrap(), "high");
-    let rows = journal.records(parent.run_id).unwrap();
+    assert_eq!(parent.result.unwrap(), "high:low");
+    let rows = journal.stored_records(parent.run_id).unwrap();
     let answer = |kind: &str| {
         rows.iter()
-            .position(|row| row.kind == RecordKind::Answer && row.payload.get(kind).is_some())
+            .position(|row| {
+                row.record.kind == RecordKind::Answer && row.record.payload.get(kind).is_some()
+            })
             .unwrap()
     };
     let render = answer("Render");
-    let renders = ECHO_RENDERS.get();
-    // High still works on the same deployment. Only the observed order changed.
-    let mut live = ProfileBroker::new(2048);
-    Arc::get_mut(&mut live)
-        .unwrap()
-        .info
-        .effort_levels
-        .reverse();
-    for cut in [render, render + 1, answer("Chat")] {
+    let chat = answer("Chat");
+    assert!(render + 1 < chat);
+    for cut in [render, render + 1, chat] {
+        let renders = ECHO_RENDERS.get() + usize::from(cut == render);
+        let mut live = ProfileBroker::new(2048);
+        Arc::get_mut(&mut live)
+            .unwrap()
+            .info
+            .effort_levels
+            .reverse();
         let fork = journal
             .fork(parent.run_id, ForkPoint::Record(cut), None)
             .unwrap();
@@ -1013,27 +1152,15 @@ async fn catchable_capability_conflicts_replay_on_both_sides_of_render() {
             .run()
             .await
             .unwrap();
-        assert_eq!(child.result.unwrap(), "capability_changed", "cut={cut}");
+        assert_eq!(child.result.as_ref().unwrap(), "high:high", "cut={cut}");
+        assert_eq!(live.dispatched.load(Ordering::SeqCst), 1, "cut={cut}");
+        assert_eq!(ECHO_RENDERS.get(), renders, "cut={cut}");
         let saved = journal.stored_records(child.run_id).unwrap();
-        let tag = if cut == render {
-            "RenderRefused"
-        } else {
-            "Chat"
-        };
-        let refusal = saved
-            .iter()
-            .find(|row| {
-                row.record.kind == RecordKind::Answer && row.record.payload.get(tag).is_some()
-            })
-            .unwrap();
-        assert!(
-            refusal
-                .answer
-                .as_ref()
-                .unwrap()
-                .get("attribution")
-                .is_none()
-        );
+        assert_eq!(saved[..cut], rows[..cut]);
+        let attempt = &saved[chat].answer.as_ref().unwrap()["attribution"];
+        assert_eq!(attempt["role"], "default");
+        assert_eq!(attempt["status"], "answered");
+        assert_eq!(attempt["effective"]["effort"], "high");
         let fork = journal
             .fork(child.run_id, ForkPoint::PauseOrEnd, None)
             .unwrap();
@@ -1041,11 +1168,10 @@ async fn catchable_capability_conflicts_replay_on_both_sides_of_render() {
             .run()
             .await
             .unwrap();
-        assert_eq!(replay.result.unwrap(), "capability_changed");
+        assert_eq!(replay.result, child.result);
         assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+        assert_eq!(ECHO_RENDERS.get(), renders, "offline cut={cut}");
     }
-    assert_eq!(live.dispatched.load(Ordering::SeqCst), 0);
-    assert_eq!(ECHO_RENDERS.get(), renders);
 }
 
 #[tokio::test]
@@ -1583,6 +1709,182 @@ async fn invalid_startup_selection_can_be_restarted_at_record_zero() {
         .unwrap();
         assert_eq!(restarted.result.unwrap(), PRO);
     }
+}
+
+struct MeasuredBroker {
+    model: SingleCatalog,
+    calls: AtomicUsize,
+}
+
+impl MeasuredBroker {
+    fn new(window: u32) -> Arc<Self> {
+        Arc::new(Self {
+            model: SingleCatalog(ModelDescriptor::new(
+                id(FLASH),
+                "measured",
+                NonZeroU32::new(window),
+                ThinkingSupport::Never,
+            )),
+            calls: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl InferenceBroker for MeasuredBroker {
+    fn model_selection(&self) -> ModelSelection {
+        self.model.model_selection()
+    }
+
+    fn catalog(&self) -> ModelCatalog {
+        self.model.catalog()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn infer(
+        &self,
+        request: InferenceRequest,
+        _: Option<StreamEventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        use runvil_context::TokenBudget;
+        use runvil_types::{InferenceMetrics, TokenUsage};
+
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.model(), &id(FLASH));
+        let reply = match request.messages() {
+            [first] => {
+                assert_eq!(first.content(), "x".repeat(11_000));
+                let usage = TokenUsage::new(100, 5, 105);
+                InferenceResponse::text(FLASH, "ok").map(|reply| {
+                    reply.with_metrics(InferenceMetrics::new().with_usage(Some(usage)))
+                })
+            }
+            [first, reply, next] => {
+                assert_eq!(first.content(), "x".repeat(11_000));
+                assert_eq!(reply.content(), "ok");
+                assert_eq!(next.content(), "y".repeat(4000));
+                let budget = TokenBudget::new(&self.model.0, request.options().max_tokens);
+                assert!(
+                    request
+                        .projection()
+                        .precheck(request.model(), budget, None)
+                        .is_err()
+                );
+                InferenceResponse::text(FLASH, "done")
+            }
+            _ => panic!("expected the original conversation, without compaction"),
+        };
+        Box::pin(std::future::ready(reply))
+    }
+}
+
+#[tokio::test]
+async fn a_pending_loop_reuses_recorded_usage_only_until_a_catalog_switch() {
+    use runvil_harness::harness::Control;
+
+    // The measured prefix plus new text fits both windows. The full estimate
+    // exceeds even the original allowance of 3584 tokens.
+    let source = "---\nname: roles\ndescription: Resume a measured loop\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        context:user(string.rep('x', 11000))\n\
+        assert(models.loop() == 'ok')\n\
+        local marker = tasks.spawn('../Marker')\n\
+        context:user(string.rep('y', 4000))\n\
+        local ok, reply = pcall(models.loop)\n\
+        assert(tasks.join({marker})[1].ok)\n\
+        if ok then return reply end\n\
+        return reply.kind .. ':' .. reply.reason\n```\n\n\
+        ## Marker\n\n```lua\n\
+        store.write('marker', 'ready')\n\
+        log('second round pending')\n\
+        return 'ready'\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let run = async |setup| {
+        let report = program("roles.md", source, setup).run().await.unwrap();
+        let rows = journal.stored_records(report.run_id).unwrap();
+        (report, rows)
+    };
+    let fork = |parent, cut| journal.fork(parent, ForkPoint::Record(cut), None).unwrap();
+    let initial = MeasuredBroker::new(4096);
+    let (parent, original) = run(journal
+        .start(launch())
+        .setup(initial.clone(), Arc::new(FixedTimer)))
+    .await;
+    assert_eq!(parent.result.unwrap(), "done");
+    assert_eq!(initial.calls.load(Ordering::SeqCst), 2);
+    let cut = original
+        .iter()
+        .rposition(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+
+    let equal = MeasuredBroker::new(4096);
+    let (child, saved) =
+        run(fork(parent.run_id, cut).setup(equal.clone(), Arc::new(FixedTimer))).await;
+    assert_eq!(child.result.unwrap(), "done");
+    assert_eq!(equal.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(saved, original);
+    let usage = journal.usage_report(child.run_id, None, None).unwrap();
+    assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
+    assert_eq!(usage.calls[0].total_tokens, 105);
+    assert_eq!(
+        saved[cut].answer.as_ref().unwrap()["attribution"]["status"],
+        "answered"
+    );
+
+    // The inline file answer lets Marker log before the Harness polls Chat.
+    // Switching before that step puts the switch strictly inside the next cut.
+    let switch = original[..cut]
+        .iter()
+        .rposition(|row| matches!(row.record.kind, RecordKind::Effect | RecordKind::Answer))
+        .unwrap()
+        + 1;
+    assert!(
+        original[switch..cut]
+            .iter()
+            .any(|row| { row.record.payload["message"] == "second round pending" })
+    );
+    let deny = async |parent, at, recut| {
+        let live = MeasuredBroker::new(3072);
+        let setup = fork(parent, at).setup(live.clone(), Arc::new(FixedTimer));
+        if recut {
+            let [(point, Control::Catalog(catalog, selection))] = setup.controls.as_slice() else {
+                panic!("expected the earlier same-ID window change");
+            };
+            assert_eq!(point.after, u64::try_from(switch).unwrap());
+            assert_eq!(catalog, &live.catalog());
+            assert_eq!(selection, &live.model_selection());
+        } else {
+            assert!(setup.controls.is_empty());
+        }
+        let (child, saved) = run(setup).await;
+        assert_eq!(child.result.unwrap(), "context_exhausted:precheck");
+        assert_eq!(live.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(saved[..cut], original[..cut]);
+        assert_eq!(saved[cut].record.effect_id, original[cut].record.effect_id);
+        let refusal = saved[cut].answer.as_ref().unwrap();
+        assert_eq!(refusal["Err"]["code"], ErrorCode::ContextExhausted.tag());
+        assert_eq!(refusal["Err"]["facts"]["Reason"], "precheck");
+        assert!(refusal.get("attribution").is_none());
+        assert!(
+            saved[cut..]
+                .iter()
+                .all(|row| row.record.kind != RecordKind::Effect)
+        );
+        (child.run_id, saved)
+    };
+    let (_, refused) = deny(parent.run_id, cut, false).await;
+    let (switched, earlier) = deny(parent.run_id, switch, false).await;
+    assert_eq!(earlier, refused);
+    let (retry, recut) = deny(switched, cut, true).await;
+    assert_eq!(recut, refused);
+
+    let offline = journal.fork(retry, ForkPoint::PauseOrEnd, None).unwrap();
+    let (replay, records) =
+        run(offline.setup_offline(Error::unavailable(), Arc::new(FixedTimer))).await;
+    assert_eq!(replay.result.unwrap(), "context_exhausted:precheck");
+    assert_eq!(records, recut);
 }
 
 #[tokio::test]

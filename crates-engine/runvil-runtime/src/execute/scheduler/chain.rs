@@ -7,12 +7,11 @@ use std::ops::{Index, IndexMut};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::Thread;
-use runvil_context::SharedItem;
-use runvil_context::UsageAnchor;
+use runvil_context::{InferenceResponse, Projection, UsageAnchor};
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
 use runvil_lua::{Answer, Blocked, LibraryKey, Request};
 use runvil_prompt::{Block, BodyText, Section};
-use runvil_types::{ErrorCode, ModelBinding, ModelId, TokenUsage, place};
+use runvil_types::{ErrorCode, ModelBinding, ModelId, place};
 use runvil_vfs::Access;
 
 use super::admission::SpawnRecord;
@@ -281,7 +280,7 @@ impl Walk {
 /// counts: the provider's numbers for the newest round that reported usage.
 #[derive(Debug, Default)]
 pub(in crate::execute::scheduler) struct ChatAnchor {
-    in_flight: Option<(ModelId, runvil_context::Projection)>,
+    in_flight: Option<(ModelId, Projection)>,
     measured: Option<(ModelId, UsageAnchor)>,
 }
 
@@ -300,25 +299,24 @@ impl ChatAnchor {
     pub(in crate::execute::scheduler) fn sending(
         &mut self,
         model: ModelId,
-        messages: impl Into<runvil_context::Projection>,
+        messages: impl Into<Projection>,
     ) {
         self.in_flight = Some((model, messages.into()));
     }
 
-    /// Settles the parked round: its model, sent messages, projected `reply`,
-    /// and `usage` replace the measurement when the round produced a reply and
-    /// reported usage; a failed round, or one with no usage, only releases the
-    /// sent messages.
-    pub(in crate::execute::scheduler) fn settle(
-        &mut self,
-        reply: Option<&[SharedItem]>,
-        usage: Option<&TokenUsage>,
-    ) {
-        let sent = self.in_flight.take();
-        if let (Some((model, messages)), Some(reply), Some(usage)) = (sent, reply, usage) {
-            let measurement = UsageAnchor::new(&model, messages, reply, usage);
+    /// A recorded answer can describe a different deployment from the
+    /// issuance. Only the deployment that counted the tokens can reuse them.
+    pub(super) fn settle(&mut self, dispatch: &ModelId, reply: &InferenceResponse) {
+        if let Some((model, messages)) = self.in_flight.take()
+            && &model == dispatch
+            && let Some(measurement) = messages.anchor(dispatch, reply)
+        {
             self.measured = Some((model, measurement));
         }
+    }
+
+    pub(super) fn discard(&mut self) {
+        self.in_flight = None;
     }
 
     #[cfg(test)]
@@ -1078,17 +1076,17 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use runvil_context::SharedItem;
-    use runvil_context::UsageAnchor;
+    use runvil_context::{InferenceResponse, SharedItem, UsageAnchor};
     use runvil_engine_types::ids::ChainId;
     use runvil_lua::Blocked;
-    use runvil_types::{ModelId, TokenUsage};
+    use runvil_types::{InferenceMetrics, ModelId, TokenUsage};
 
     use super::{Chain, ChainArena, ChainIndex, ChainKind, ChainLabel, ChatAnchor, Parked, Walk};
     use crate::section_path::{JumpTarget, SectionIndex, SectionPos};
 
-    fn usage(prompt: u32, completion: u32) -> TokenUsage {
-        TokenUsage::new(prompt, completion, prompt + completion)
+    fn measured_reply(prompt: u32, completion: u32) -> InferenceResponse {
+        let usage = TokenUsage::new(prompt, completion, prompt + completion);
+        reply().with_metrics(InferenceMetrics::new().with_usage(Some(usage)))
     }
 
     fn request(text: &str) -> Vec<SharedItem> {
@@ -1104,15 +1102,15 @@ mod tests {
         assert!(ChatAnchor::default().measured(&model("a")).is_none());
     }
 
-    fn reply() -> SharedItem {
-        SharedItem::assistant("ok")
+    fn reply() -> InferenceResponse {
+        InferenceResponse::text("display label", "ok").unwrap()
     }
 
     #[test]
     fn a_round_that_reported_usage_becomes_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         let measured = anchor
             .measured(&model("a"))
             .expect("the round reported usage");
@@ -1123,9 +1121,9 @@ mod tests {
     fn the_newest_round_that_reported_usage_replaces_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         anchor.sending(model("a"), request("second"));
-        anchor.settle(Some(&[reply()]), Some(&usage(300, 40)));
+        anchor.settle(&model("a"), &measured_reply(300, 40));
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(340)
@@ -1136,9 +1134,9 @@ mod tests {
     fn a_round_with_no_usage_keeps_the_older_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         anchor.sending(model("a"), request("second"));
-        anchor.settle(Some(&[reply()]), None);
+        anchor.settle(&model("a"), &reply());
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),
@@ -1150,8 +1148,8 @@ mod tests {
     fn usage_with_no_round_in_flight_measures_nothing() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(None, None);
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.discard();
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         assert!(anchor.measured(&model("a")).is_none());
     }
 
@@ -1159,7 +1157,7 @@ mod tests {
     fn the_measurement_is_offered_only_to_the_model_that_made_it() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),
@@ -1180,9 +1178,9 @@ mod tests {
     fn a_round_on_another_model_replaces_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         anchor.sending(model("b"), request("second"));
-        anchor.settle(Some(&[reply()]), Some(&usage(300, 40)));
+        anchor.settle(&model("b"), &measured_reply(300, 40));
         assert_eq!(
             anchor.measured(&model("b")).map(UsageAnchor::tokens),
             Some(340)
@@ -1197,9 +1195,9 @@ mod tests {
     fn a_round_on_another_model_with_no_usage_keeps_the_older_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
+        anchor.settle(&model("a"), &measured_reply(100, 20));
         anchor.sending(model("b"), request("second"));
-        anchor.settle(Some(&[reply()]), None);
+        anchor.settle(&model("b"), &reply());
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),

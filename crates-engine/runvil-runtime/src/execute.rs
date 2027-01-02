@@ -69,7 +69,8 @@ pub(crate) mod section_context;
 pub use live::{LiveWork, PreparedEffect};
 pub use params::{RunLimits, RunParams};
 pub use run::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, ToolCallRequest,
+    VfsAsker, VfsReceipt, VfsRequest,
 };
 
 #[cfg(test)]

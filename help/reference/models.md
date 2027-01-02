@@ -51,7 +51,7 @@ context:user(prose)
 return models.loop(reviewer)
 ```
 
-If the role requires both tools and `thinking: true`, choose a model that supports them together. A capability refusal stops that request before sending it. Earlier rounds and tool calls may already have run. Catch the error with `pcall` to change the handle and retry the current conversation.
+If the role requires both tools and `thinking: true`, choose a model that supports them together. If a model request fails a capability check, catch the error with `pcall` to change the handle and retry the conversation. Earlier rounds and tool calls may already have run. Failure to prepare the tool list ends the run outside `pcall`. See `agent/replay`.
 
 ## Set defaults and overrides
 
@@ -104,7 +104,7 @@ For option errors, branch on `err.reason` and display `err.message`:
 
 ## Inspect a handle
 
-Read these fields directly, for example `review.effort`. Inspection is optional.
+Read fields directly, for example `review.effort`. Reading `writer.context` tells you the window size. To require at least 32768 tokens, declare `models: { writer: { min_context: 32768 } }` in frontmatter. Reading or logging the field leaves the role's requirements unchanged.
 
 - `thinking` (boolean), `effort` (resolved level) and `thinking_budget` report effective choices. `nil` leaves that choice to the provider. `temperature` and `max_tokens` report requested values, including caller binding defaults and inherited Lua overrides, or `nil` when omitted.
 - `thinking_mode` is `always`, `never`, `switchable` or `nil` for unknown. `effort_levels` lists active names from lowest to highest (empty for none, `nil` when unknown). `default_effort` is the default active level when thinking is enabled. The provider can default to off. `budget_range.min` and `.max` are inclusive. Check `budget_range` for `nil` before indexing it.
@@ -112,32 +112,9 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 - `images` reports whether the model can read images (`true`, `false`, or `nil` when unknown). Check the catalog's `output.image` for image generation. See `agent/cli` for how to read the listing.
 - `name` and `label` identify the role or catalog entry. `model_id` is the model name without the server prefix. Other metadata: `description`, `provider`, `kind` and `voices`. You can inspect non-chat, retired and rerouted models even though the chat client rejects requests to them.
 
-## Replay a choice
+`effort_levels` and `budget_range` are read-only. Each read of `voices` returns a fresh list you can edit.
 
-Model lookups read the active snapshot locally. A handle keeps the metadata it had when you obtained it. After a switch, read `models.current()` or `models.get(handle)` for current capabilities. The live `sys.model` reflects the change. Already rendered prose keeps its text.
-
-Reading a capability makes that value a condition for using the same role, list member or catalog entry in this section. This applies to `context`, `context_kind`, `max_output`, `kind`, `images`, `voices`, `thinking_mode`, `effort_levels`, `default_effort` and `budget_range`. It includes `nil` and list order. Reading a label, model ID or invocation setting such as `effort` leaves the choice free to change.
-
-If the live value differs, `models.infer` or `models.loop` raises `requirements_unmet` with `err.reason == "capability_changed"` before sending the request. A wait, a join or another lookup preserves the earlier read. A new section starts fresh. For example, if the prompt declares `writer` and `editor`, try the editor on a conflict:
-
-```lua
-local writer = models.get("writer")
-local style = (writer.context or 0) >= 65536 and "detailed" or "brief"
-local ok, reply = pcall(models.infer, writer, "Write a " .. style .. " summary:\n" .. prose)
-if ok then return reply end
-if reply.reason == "capability_changed" then
-    return models.infer(models.get("editor"), "Summarize:\n" .. prose)
-end
-error(reply, 0)
-```
-
-Replay starts with the saved catalog and applies each saved change at the same point. For example, if `pcall(models.use, "reviewer", { effort = "high" })` caught a refusal, replay checks the same capabilities even if today’s model accepts `high`. An unused lookup does not change replay.
-
-An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes a deployment pinned by a catalog handle or list member, using that handle raises `requirements_unmet` with `err.reason == "model_absent"` before dispatch.
-
-On a live fork, a saved list member keeps its deployment, original index and caller settings, even when obtained with `models.get`. Runvil checks every replacement list member before installing the list. A failed replacement leaves the previous list and selection intact. A fresh `models.get_all` reads the installed list. A scalar handle follows reassignment even when obtained with `models.get_all`. Runvil checks the replacement model's capabilities on the next use. See `agent/replay` for continuation rules.
-
-After the recorded work and stops match, the next live `reviewer` request uses today's assignment and caller binding options, even for a request left unanswered at the cutoff. Prefix comparison checks the prompt's own Lua-requested options rather than caller binding options or resolved provider defaults, so changing a scalar role's deployment or binding options in `runvil.toml` or `--role` replays the recorded prefix cleanly. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending. See `manual/errors` for the distinction between model setup and inference errors.
+After a wait or join, use `models.current()` to inspect the current selection or `models.get(writer)` to get a fresh handle for the same choice. See `agent/replay` for which choices follow reassignment.
 
 ## Inference and conversation
 
