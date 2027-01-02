@@ -18,6 +18,10 @@ const READ_CHUNK_BYTES: usize = 4096;
 /// shutdown.
 pub const ROUTE_SHUTDOWN: &str = "/runvil/v1/shutdown";
 
+/// Canonical loopback HTTP route path for authenticated live credential and
+/// configuration reload.
+pub const ROUTE_RELOAD: &str = "/runvil/v1/reload";
+
 /// JSON payload returned by the local daemon's `GET /health` endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthSnapshot {
@@ -86,6 +90,83 @@ async fn probe_health_inner(port: u16) -> Result<HealthSnapshot, DaemonError> {
         )));
     }
     serde_json::from_slice(&body).map_err(DaemonError::Json)
+}
+
+/// Sends `POST http://127.0.0.1:<port>/runvil/v1/reload` with a bearer token.
+///
+/// Returns `Ok(true)` if the daemon reloaded its credentials and cleared
+/// cached catalogs with a 2xx HTTP status, or `Ok(false)` if the port refused
+/// the connection.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Protocol`] if `token` contains line breaks or the
+/// HTTP response is malformed or non-2xx, [`DaemonError::Timeout`] if the
+/// request exceeds `timeout`, or [`DaemonError::Io`] on unexpected socket
+/// errors.
+pub async fn request_reload(
+    port: u16,
+    token: &str,
+    timeout: Duration,
+) -> Result<bool, DaemonError> {
+    if token.bytes().any(|b| b == b'\r' || b == b'\n') {
+        return Err(DaemonError::Protocol(String::from(
+            "reload bearer token must not contain CR or LF characters",
+        )));
+    }
+    tokio::time::timeout(timeout, request_reload_inner(port, token))
+        .await
+        .map_err(|_| {
+            DaemonError::Timeout(format!(
+                "POST {ROUTE_RELOAD} on 127.0.0.1:{port} timed out after {}ms",
+                timeout.as_millis()
+            ))
+        })?
+}
+
+async fn request_reload_inner(port: u16, token: &str) -> Result<bool, DaemonError> {
+    let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
+        Ok(stream) => stream,
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => return Ok(false),
+        Err(err) => {
+            return Err(DaemonError::io_context(
+                format!("connect POST {ROUTE_RELOAD} to 127.0.0.1:{port}"),
+                &err,
+            ));
+        }
+    };
+    stream.set_nodelay(true).map_err(|err| {
+        DaemonError::io_context(format!("configure socket for 127.0.0.1:{port}"), &err)
+    })?;
+
+    let request = format!(
+        "POST {ROUTE_RELOAD} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {token}\r\n\
+         Content-Length: 0\r\n\
+         Connection: close\r\n\
+         \r\n"
+    );
+    stream.write_all(request.as_bytes()).await.map_err(|err| {
+        DaemonError::io_context(
+            format!("write POST {ROUTE_RELOAD} to 127.0.0.1:{port}"),
+            &err,
+        )
+    })?;
+    stream.flush().await.map_err(|err| {
+        DaemonError::io_context(
+            format!("flush POST {ROUTE_RELOAD} to 127.0.0.1:{port}"),
+            &err,
+        )
+    })?;
+
+    let (status, _body) = read_http_response(&mut stream, port).await?;
+    if !(200..300).contains(&status) {
+        return Err(DaemonError::Protocol(format!(
+            "POST {ROUTE_RELOAD} returned HTTP {status}"
+        )));
+    }
+    Ok(true)
 }
 
 /// Sends `POST http://127.0.0.1:<port>/runvil/v1/shutdown` with a bearer token.
@@ -596,6 +677,53 @@ mod tests {
 
         // Header injection in token is rejected.
         let err = request_shutdown(port, "bad\r\nX-Injected: 1", Duration::from_secs(1))
+            .await
+            .expect_err("crlf token must fail");
+        assert!(matches!(err, DaemonError::Protocol(_)));
+    }
+
+    #[tokio::test]
+    async fn request_reload_verifies_bearer_header_and_handles_status_codes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+
+        let server = tokio::spawn(async move {
+            for expected_ok in [true, false] {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut req = [0_u8; 1024];
+                let n = sock.read(&mut req).await.expect("read req");
+                let text = std::str::from_utf8(&req[..n]).expect("utf8 req");
+                assert!(text.starts_with("POST /runvil/v1/reload HTTP/1.1\r\n"));
+                assert!(text.contains(&format!("Host: 127.0.0.1:{port}\r\n")));
+                let authorized = text.contains("Authorization: Bearer reload-tok\r\n");
+                assert_eq!(authorized, expected_ok, "{text}");
+                let resp = if authorized {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
+                };
+                sock.write_all(resp.as_bytes()).await.expect("write resp");
+            }
+        });
+
+        let accepted = request_reload(port, "reload-tok", Duration::from_secs(2))
+            .await
+            .expect("authorized reload");
+        assert!(accepted);
+
+        let rejected = request_reload(port, "wrong-tok", Duration::from_secs(2))
+            .await
+            .expect_err("unauthorized reload");
+        assert!(matches!(rejected, DaemonError::Protocol(msg) if msg.contains("401")));
+
+        server.await.expect("server join");
+
+        let closed = request_reload(port, "reload-tok", Duration::from_secs(4))
+            .await
+            .expect("closed port");
+        assert!(!closed);
+
+        let err = request_reload(port, "bad\r\nX-Injected: 1", Duration::from_secs(1))
             .await
             .expect_err("crlf token must fail");
         assert!(matches!(err, DaemonError::Protocol(_)));

@@ -1,13 +1,15 @@
 //! Credential lookup, persistent settings and the Host's per-run inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fmt;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 
 use host_providers::{BaseUrl, Dialect, Endpoint};
-use runvil_types::{Error, ErrorFact, SecretString, with_fact};
+use runvil_types::{Error, ErrorCode, ErrorFact, SecretString, with_fact};
 use serde::Serialize;
 
 use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
@@ -302,6 +304,7 @@ impl<'a> Resolver<'a> {
     /// # Errors
     /// Returns an error if persistent settings or stored credentials cannot be read.
     pub fn resolve(self) -> Result<ResolvedSecrets, Error> {
+        let _guard = self.store.lock_reads()?;
         self.store
             .resolve_inner(Resolution::Run, self.include_store, &*self.read_env)
     }
@@ -312,6 +315,7 @@ impl<'a> Resolver<'a> {
     /// # Errors
     /// Returns an error for unreadable settings or keys, or an invalid model route.
     pub fn endpoints(self) -> Result<Vec<Endpoint>, Error> {
+        let _guard = self.store.lock_reads()?;
         Ok(self
             .store
             .resolve_inner(
@@ -328,6 +332,7 @@ impl<'a> Resolver<'a> {
     /// Returns an error for unreadable settings, an obsolete custom handle, an
     /// invalid address, or an invalid stored credential.
     pub fn resolve_provider(self, provider: &Provider) -> Result<ServiceEndpoint, Error> {
+        let _guard = self.store.lock_reads()?;
         self.store.resolve_one(
             &provider.entry,
             provider.is_custom,
@@ -342,6 +347,7 @@ impl<'a> Resolver<'a> {
     /// # Errors
     /// Returns an error if persistent settings or stored model keys cannot be read.
     pub fn model_sources(self) -> Result<Vec<ModelSource>, Error> {
+        let _guard = self.store.lock_reads()?;
         Ok(self
             .store
             .resolve_inner(
@@ -457,19 +463,95 @@ impl KeyBackend for Memory {
     }
 }
 
+const LOCK_FILE_NAME: &str = "credentials.lock";
+
+#[derive(Default)]
+struct ProcessRwLock {
+    state: Mutex<(usize, bool)>,
+    wake: Condvar,
+}
+
+impl ProcessRwLock {
+    fn read(self: &Arc<Self>) -> OwnedReadGuard {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.1 {
+            guard = self
+                .wake
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.0 += 1;
+        drop(guard);
+        OwnedReadGuard(Arc::clone(self))
+    }
+
+    fn write(self: &Arc<Self>) -> OwnedWriteGuard {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.1 || guard.0 > 0 {
+            guard = self
+                .wake
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.1 = true;
+        drop(guard);
+        OwnedWriteGuard(Arc::clone(self))
+    }
+}
+
+struct OwnedReadGuard(Arc<ProcessRwLock>);
+
+impl Drop for OwnedReadGuard {
+    fn drop(&mut self) {
+        let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.0 -= 1;
+        if guard.0 == 0 {
+            self.0.wake.notify_all();
+        }
+    }
+}
+
+struct OwnedWriteGuard(Arc<ProcessRwLock>);
+
+impl Drop for OwnedWriteGuard {
+    fn drop(&mut self) {
+        let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.1 = false;
+        self.0.wake.notify_all();
+    }
+}
+
+fn path_lock(path: &Path) -> Arc<ProcessRwLock> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<ProcessRwLock>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(guard.entry(path.to_path_buf()).or_default())
+}
+
+// Drop order matters: release the OS file lock before the in-process lock.
+struct StoreWriteGuard {
+    _file: Option<File>,
+    _local: OwnedWriteGuard,
+}
+
+struct StoreReadGuard {
+    _file: Option<File>,
+    _local: OwnedReadGuard,
+}
+
 /// A credential store. Clones share the same backends and write lock.
 ///
-/// Mutations through clones of one `KeyStore` run one at a time, from the
-/// first lookup through validation, writing, and cleanup. Independently opened
-/// stores and separate processes need their own coordination.
+/// File-backed stores serialize mutations across clones, independently opened
+/// stores, and separate processes using an OS file lock in the store directory.
 #[derive(Clone)]
 pub struct KeyStore {
     kind: StorageKind,
     primary: Arc<dyn KeyBackend>,
     fallback: Option<Arc<Vault>>,
-    // Serializes read-modify-write sequences across clones, including key
-    // writes because `Vault` rewrites one file for all accounts.
-    write_lock: Arc<Mutex<()>>,
+    // Serializes read-modify-write sequences across clones when no lock
+    // directory is configured (in-memory or custom backends).
+    write_lock: Arc<ProcessRwLock>,
+    lock_dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for KeyStore {
@@ -495,8 +577,9 @@ impl KeyStore {
         Self {
             kind,
             primary: Arc::new(native),
-            fallback: Some(Arc::new(Vault::new(dir))),
+            fallback: Some(Arc::new(Vault::new(dir.clone()))),
             write_lock: Arc::default(),
+            lock_dir: Some(dir),
         }
     }
 
@@ -505,9 +588,10 @@ impl KeyStore {
     pub fn open_vault_only(dir: PathBuf) -> Self {
         Self {
             kind: StorageKind::EncryptedVault,
-            primary: Arc::new(Vault::new(dir)),
+            primary: Arc::new(Vault::new(dir.clone())),
             fallback: None,
             write_lock: Arc::default(),
+            lock_dir: Some(dir),
         }
     }
 
@@ -519,6 +603,7 @@ impl KeyStore {
             primary: Arc::new(Memory::default()),
             fallback: None,
             write_lock: Arc::default(),
+            lock_dir: None,
         }
     }
 
@@ -530,13 +615,81 @@ impl KeyStore {
             primary: backend,
             fallback: None,
             write_lock: Arc::default(),
+            lock_dir: None,
         }
     }
 
-    fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock_writes(&self) -> Result<StoreWriteGuard, Error> {
+        let Some(dir) = &self.lock_dir else {
+            return Ok(StoreWriteGuard {
+                _file: None,
+                _local: self.write_lock.write(),
+            });
+        };
+        let lock_path = dir.join(LOCK_FILE_NAME);
+        let local = path_lock(&lock_path).write();
+        crate::vault::ensure_private_dir(dir)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|err| {
+                Error::from_text(
+                    ErrorCode::Io,
+                    format!("failed to open credential store lock: {}", err.kind()),
+                )
+            })?;
+        file.lock().map_err(|err| {
+            Error::from_text(
+                ErrorCode::Io,
+                format!(
+                    "failed to lock credential store for writing: {}",
+                    err.kind()
+                ),
+            )
+        })?;
+        Ok(StoreWriteGuard {
+            _file: Some(file),
+            _local: local,
+        })
+    }
+
+    fn lock_reads(&self) -> Result<StoreReadGuard, Error> {
+        let Some(dir) = &self.lock_dir else {
+            return Ok(StoreReadGuard {
+                _file: None,
+                _local: self.write_lock.read(),
+            });
+        };
+        let lock_path = dir.join(LOCK_FILE_NAME);
+        let local = path_lock(&lock_path).read();
+        let file = match File::open(&lock_path) {
+            Ok(file) => {
+                file.lock_shared().map_err(|err| {
+                    Error::from_text(
+                        ErrorCode::Io,
+                        format!(
+                            "failed to lock credential store for reading: {}",
+                            err.kind()
+                        ),
+                    )
+                })?;
+                Some(file)
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(Error::from_text(
+                    ErrorCode::Io,
+                    format!("failed to open credential store lock: {}", err.kind()),
+                ));
+            }
+        };
+        Ok(StoreReadGuard {
+            _file: file,
+            _local: local,
+        })
     }
 
     /// Returns the primary storage kind.
@@ -614,7 +767,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error for an unknown provider, invalid key or storage failure.
     pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         self.provider(provider_or_env)?.set_key_locked(raw_secret)
     }
 
@@ -631,7 +784,7 @@ impl KeyStore {
     /// other store fails after commit, `ErrorFact::Reason` is
     /// `write_outcome_uncertain` and callers must reload before retrying.
     pub fn remove(&self, provider_or_env: &str) -> Result<bool, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let removed = self.delete(&entry.key_env)?;
         if custom {
@@ -662,7 +815,7 @@ impl KeyStore {
         provider_or_env: &str,
         raw_url: Option<&str>,
     ) -> Result<Option<StorageKind>, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         self.provider(provider_or_env)?.set_base_url_locked(raw_url)
     }
 
@@ -687,7 +840,7 @@ impl KeyStore {
         dialect: Dialect,
         api_key: Option<&str>,
     ) -> Result<SavedEndpoint, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let endpoint = build_custom_endpoint(id, display_name, base_url, dialect)?;
         let key = api_key
             .filter(|value| !value.trim().is_empty())
@@ -745,7 +898,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if either backend fails to remove its settings.
     pub fn reset_settings(&self) -> Result<bool, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         self.delete(CONFIG_ACCOUNT)
     }
 
@@ -755,6 +908,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if storage cannot read the `config` account.
     pub fn config_usage(&self) -> Result<ConfigUsage, Error> {
+        let _guard = self.lock_reads()?;
         let used_bytes = self.read(CONFIG_ACCOUNT)?.map_or(0, |(blob, _)| blob.len());
         Ok(ConfigUsage {
             used_bytes,
@@ -775,6 +929,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if the settings record cannot be read.
     pub fn mcp_servers_with(&self, env: &McpEnv<'_>) -> Result<Vec<McpServerStatus>, Error> {
+        let _guard = self.lock_reads()?;
         let cfg = self.load_config()?;
         let mut out = Vec::with_capacity(cfg.mcp_servers.len());
         for (name, spec) in &cfg.mcp_servers {
@@ -826,7 +981,7 @@ impl KeyStore {
         input: &McpServerInput,
         env: &McpEnv<'_>,
     ) -> Result<SavedMcpServer, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let name = validate_mcp_name(name)?;
         self.save_mcp_locked(&name, input, true, env)
     }
@@ -851,6 +1006,7 @@ impl KeyStore {
         &self,
         env: &McpEnv<'_>,
     ) -> Result<Vec<ResolvedMcpServer>, Error> {
+        let _guard = self.lock_reads()?;
         let cfg = self.load_config()?;
         let mut out = Vec::new();
         for (name, spec) in &cfg.mcp_servers {
@@ -1183,6 +1339,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if the stored settings cannot be read or decoded.
     pub fn default_model(&self) -> Result<Option<String>, Error> {
+        let _guard = self.lock_reads()?;
         Ok(self.load_config()?.roles.get("default").cloned())
     }
 
@@ -1202,7 +1359,7 @@ impl KeyStore {
         &self,
         model_slug: Option<&str>,
     ) -> Result<Option<StorageKind>, Error> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let slug = model_slug
             .map(model_name)
             .transpose()?
@@ -1353,6 +1510,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if the settings or a credential cannot be read.
     pub fn list_status(&self) -> Result<Vec<CredentialStatus>, Error> {
+        let _guard = self.lock_reads()?;
         let cfg = self.load_config()?;
         let mut rows = Vec::with_capacity(catalog().len() + cfg.custom.len());
         for entry in catalog() {
@@ -2022,7 +2180,7 @@ impl McpServer {
     /// Returns an error if settings cannot be read, the server no longer exists,
     /// or saving fails.
     pub fn set_enabled(&self, enabled: bool) -> Result<StorageKind, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         let mut cfg = self.store.load_config()?;
         let Some(spec) = cfg.mcp_servers.get_mut(&self.name) else {
             return Err(Error::setup(
@@ -2054,7 +2212,7 @@ impl McpServer {
         input: &McpServerInput,
         env: &McpEnv<'_>,
     ) -> Result<SavedMcpServer, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         self.store.save_mcp_locked(&self.name, input, false, env)
     }
 
@@ -2095,7 +2253,7 @@ impl McpServer {
     /// # Errors
     /// Returns an error if the server no longer exists or storage removal fails.
     pub fn remove(&self) -> Result<bool, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         let mut cfg = self.store.load_config()?;
         if !cfg.mcp_servers.contains_key(&self.name) {
             return Err(Error::setup(
@@ -2212,7 +2370,7 @@ impl Provider {
     /// Returns an error if the custom endpoint no longer exists, the key is
     /// invalid, or storage fails.
     pub fn set_key(&self, raw_secret: &str) -> Result<StorageKind, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         self.set_key_locked(raw_secret)
     }
 
@@ -2246,7 +2404,7 @@ impl Provider {
         raw_secret: &str,
         raw_url: &str,
     ) -> Result<(Option<StorageKind>, StorageKind), Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         let secret = validate_secret(raw_secret)?;
         let (cfg, changed) = self.edited_base_url(Some(raw_url))?;
         self.store
@@ -2261,7 +2419,7 @@ impl Provider {
     /// Returns an error if the custom endpoint no longer exists, the URL is
     /// invalid, or storage fails.
     pub fn set_base_url(&self, raw_url: Option<&str>) -> Result<Option<StorageKind>, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         self.set_base_url_locked(raw_url)
     }
 
@@ -2304,7 +2462,7 @@ impl Provider {
     /// Returns an error if the custom endpoint no longer exists or removal
     /// fails.
     pub fn clear_key(&self) -> Result<bool, Error> {
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         if self.is_custom {
             let cfg = self.store.load_config()?;
             self.ensure_present(&cfg)?;
@@ -2325,7 +2483,7 @@ impl Provider {
                 "only custom endpoints can be removed; use clear_key for built-in providers",
             ));
         }
-        let _guard = self.store.lock_writes();
+        let _guard = self.store.lock_writes()?;
         let mut cfg = self.store.load_config()?;
         self.ensure_present(&cfg)?;
         let _ = self.store.delete(&self.entry.key_env)?;
@@ -2830,6 +2988,7 @@ mod tests {
             kind: StorageKind::EncryptedVault,
             fallback: Some(Arc::clone(&vault)),
             write_lock: Arc::default(),
+            lock_dir: None,
         };
         assert!(store.read("account").is_err());
         vault.set_bytes("account", b"test")?;
@@ -2854,6 +3013,7 @@ mod tests {
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::clone(&fallback)),
             write_lock: Arc::default(),
+            lock_dir: None,
         };
         let account = "GEMINI_API_KEY";
         let primary_file = dir.path().join("primary/credentials.vault.toml");
@@ -2901,6 +3061,7 @@ mod tests {
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::clone(&vault)),
             write_lock: Arc::default(),
+            lock_dir: None,
         };
         let mut blob = vec![1; WINCRED_BLOB_CAP];
         assert_eq!(store.write(CONFIG_ACCOUNT, &blob)?, store.kind);
@@ -2971,6 +3132,7 @@ mod tests {
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::clone(&fallback)),
             write_lock: Arc::default(),
+            lock_dir: None,
         };
         let account = "GEMINI_API_KEY";
         // Primary commit succeeds, fallback removal fails.
@@ -2999,6 +3161,7 @@ mod tests {
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::new(Vault::new(dir.path().join("ok-fallback")))),
             write_lock: Arc::default(),
+            lock_dir: None,
         };
         let err = store_fallback.write(account, b"vault-key").unwrap_err();
         assert_eq!(
@@ -3006,6 +3169,41 @@ mod tests {
             super::WRITE_OUTCOME_UNCERTAIN
         );
         assert!(err.message.contains("reload before retrying"));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_vault_stores_serialize_concurrent_writes() -> Result<(), Error> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("concurrent_vault-{}-0", std::process::id()))
+            .rand_bytes(0)
+            .tempdir()
+            .expect("isolated vault directory");
+        let path = dir.path().to_path_buf();
+        let workers: Vec<_> = (0..6)
+            .map(|idx| {
+                let dir = path.clone();
+                std::thread::spawn(move || {
+                    let store = KeyStore::open_vault_only(dir);
+                    let id = format!("ep-{idx}");
+                    let url = format!("http://127.0.0.1:{}/v1", 9000 + idx);
+                    store.upsert_custom_endpoint(&id, &id, &url, Dialect::OpenAi, None)?;
+                    Ok::<_, Error>(())
+                })
+            })
+            .collect();
+        for handle in workers {
+            handle.join().expect("worker panicked")?;
+        }
+        let reader = KeyStore::open_vault_only(path);
+        let statuses = reader.list_status()?;
+        for idx in 0..6 {
+            let id = format!("ep-{idx}");
+            assert!(
+                statuses.iter().any(|row| row.id == id),
+                "missing custom endpoint {id} after concurrent writes"
+            );
+        }
         Ok(())
     }
 }

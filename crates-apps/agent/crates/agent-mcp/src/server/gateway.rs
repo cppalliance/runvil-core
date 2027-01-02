@@ -357,7 +357,7 @@ fn payload_too_large_response(message: &str) -> Response<RespBody> {
     )
 }
 
-fn gateway_error_response(error: Error) -> Response<RespBody> {
+pub(super) fn gateway_error_response(error: Error) -> Response<RespBody> {
     let status = error_http_status(&error);
     json_value_response(status, &GatewayErrorResponse::new(error))
 }

@@ -45,8 +45,8 @@ use crate::model_sheet;
 use crate::protocol::Handler;
 use crate::schema::{
     CatalogSchema, HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS,
-    ROUTE_OPENAPI, ROUTE_PROBE_TOOLS, ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes,
-    openapi_document_with_catalogs, shutdown_payload,
+    ROUTE_OPENAPI, ROUTE_PROBE_TOOLS, ROUTE_RELOAD, ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload,
+    openapi_bytes, openapi_document_with_catalogs, reload_payload, shutdown_payload,
 };
 use crate::tools::ToolContext;
 
@@ -502,6 +502,7 @@ pub(crate) fn match_route(method: &Method, path: &str) -> Option<HttpRoute> {
         (&Method::POST, ROUTE_INFER) => Some(HttpRoute::Infer),
         (&Method::POST, ROUTE_PROBE_TOOLS) => Some(HttpRoute::ProbeTools),
         (&Method::POST, ROUTE_SEARCH) => Some(HttpRoute::Search),
+        (&Method::POST, ROUTE_RELOAD) => Some(HttpRoute::Reload),
         (&Method::POST, ROUTE_SHUTDOWN) => Some(HttpRoute::Shutdown),
         _ => None,
     }
@@ -529,6 +530,7 @@ async fn handle_http(
         Some(HttpRoute::Infer) => Ok(gateway::handle_infer(req, &state).await),
         Some(HttpRoute::ProbeTools) => Ok(gateway::handle_probe_tools(req, &state).await),
         Some(HttpRoute::Search) => Ok(gateway::handle_search(req, &state).await),
+        Some(HttpRoute::Reload) => Ok(handle_reload(req.headers(), &state).await),
         Some(HttpRoute::Shutdown) => Ok(handle_shutdown(
             req.headers(),
             &state.daemon_token,
@@ -606,6 +608,20 @@ fn handle_health(state: &DaemonState) -> Response<RespBody> {
         &ProtocolVersion::LATEST,
     );
     json_response(&payload)
+}
+
+async fn handle_reload(headers: &HeaderMap, state: &DaemonState) -> Response<RespBody> {
+    if !valid_bearer(headers, &state.daemon_token) {
+        return empty_response(StatusCode::UNAUTHORIZED);
+    }
+    match state.runtime.reload().await {
+        Ok(()) => json_response(&reload_payload()),
+        Err(mut err) => {
+            let redactor = state.runtime.redactor();
+            err.message = redactor.redact_str(&err.message).into_owned();
+            gateway::gateway_error_response(err)
+        }
+    }
 }
 
 fn handle_shutdown(

@@ -251,7 +251,7 @@ Omit the section to inherit all enabled servers. Use `servers = []` to select no
 
 ## Set execution limits per server
 
-In `runvil auth`, open **MCP Servers**, expand **Execution limits** for the server, and save your changes. Leave fields blank for defaults. Restart a running daemon to load the saved settings. If your Agent predates these controls, use `RUNVIL_MCP_CONFIG` with the optional integers alongside `url` or `command` as shown above. Embedding Hosts can pass the same fields in `runvil/mcp.resolvedServers`. The workspace selects servers; the application controls their limits.
+In `runvil auth`, open **MCP Servers**, expand **Execution limits** for the server, and save your changes. Leave fields blank for defaults. Saving automatically reloads a running daemon for new runs. If your Agent predates these controls, use `RUNVIL_MCP_CONFIG` with the optional integers alongside `url` or `command` as shown above. Embedding Hosts can pass the same fields in `runvil/mcp.resolvedServers`. The workspace selects servers; the application controls their limits.
 
 - `startupTimeout`: 1 to 86,400 seconds per startup attempt, catalog refresh or subscription setup. Default 120.
 - `callTimeout`: 1 to 86,400 seconds per dispatched operation. Default 300. Queueing and connection recovery can add waiting time. The Host can stop a run earlier.

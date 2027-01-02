@@ -293,7 +293,7 @@ const fn nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

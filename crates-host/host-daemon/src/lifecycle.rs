@@ -16,7 +16,7 @@ use crate::discovery::{
     read_daemon_file, remove_daemon_file, target_build_id,
 };
 use crate::error::DaemonError;
-use crate::probe::{HealthSnapshot, Shutdown, probe_health, shutdown};
+use crate::probe::{HealthSnapshot, Shutdown, probe_health, request_reload, shutdown};
 
 const LOCK_FILE_NAME: &str = "daemon.lock";
 const LOCK_STALE_AGE: Duration = Duration::from_secs(30);
@@ -200,6 +200,20 @@ pub async fn stop_daemon(dir: &Path) -> Result<bool, DaemonError> {
         return Ok(false);
     };
     stop_verified_daemon(dir, &info, Shutdown::Explicit).await
+}
+
+/// Signals a live daemon recorded in `dir` to reload credentials and discard
+/// cached catalogs. Returns `Ok(false)` when no live daemon is recorded.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if daemon discovery or the loopback reload request
+/// fails.
+pub async fn reload_daemon(dir: &Path) -> Result<bool, DaemonError> {
+    let Some((info, _)) = read_live_daemon(dir).await? else {
+        return Ok(false);
+    };
+    request_reload(info.port, &info.token, Duration::from_secs(5)).await
 }
 
 async fn stop_verified_daemon(

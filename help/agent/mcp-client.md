@@ -7,7 +7,7 @@ Declare `uses: [mcp]` in your prompt. Request `mcp` for the Lua API and examples
 
 ## Choose servers
 
-Open `runvil auth` and use **MCP Servers** to add or enable servers. **MCP Registry** lets you search and prefill a definition. Agent reads enabled entries from the credential store at startup. Restart a running daemon after changes, once jobs finish. Workspaces in one application share connections and server state. A workspace can restrict the selection with `[mcp].servers` in `runvil.toml`. If it names a disabled server, re-enable it or remove that name before opening the workspace.
+Open `runvil auth` and use **MCP Servers** to add or enable servers. **MCP Registry** lets you search and prefill a definition. Saving changes in `runvil auth` automatically reloads a running daemon for new runs while in-flight jobs finish cleanly. Workspaces in one application share connections and server state. A workspace can restrict the selection with `[mcp].servers` in `runvil.toml`. If it names a disabled server, re-enable it or remove that name before opening the workspace.
 
 To use a JSON file instead of stored entries, set `RUNVIL_MCP_CONFIG` to its path. This works even with `--no-keyring`. To keep using `~/.runvil/mcp.json`, set the variable explicitly.
 

@@ -489,7 +489,8 @@ async fn search_resource_uses_application_rate_across_jobs() {
             )
             .await
             .unwrap();
-        let model = &runtime.application.as_ref().unwrap().model;
+        let app = runtime.current_application().unwrap();
+        let model = &app.model;
         let resource = broker::direct_search(model, model.search_rps, &mut Redactor::default())
             .unwrap()
             .unwrap();

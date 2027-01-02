@@ -20,12 +20,8 @@ pub(super) fn snapshot(env: &ExecEnv) -> Value {
     let req = &env.request;
     // A started application already installed its Plugins. Only an unstarted
     // host discovers them using the request's (possibly narrowed) options.
-    let plugins = env
-        .hooks
-        .runtime
-        .application
-        .as_ref()
-        .map_or(&req.plugins, |app| &app.plugins);
+    let app = env.hooks.runtime.current_application();
+    let plugins = app.as_ref().map_or(&req.plugins, |app| &app.plugins);
     let workdir = req.workdir.is_some()
         || env
             .jstate

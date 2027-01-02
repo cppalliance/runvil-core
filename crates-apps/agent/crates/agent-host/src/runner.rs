@@ -99,11 +99,11 @@ struct GatewayConnector {
 #[derive(Clone, Default)]
 pub struct SharedRuntime {
     plugins: Arc<PluginSets>,
-    application: Option<Arc<workspace::Application>>,
+    started: Arc<std::sync::RwLock<workspace::StartedState>>,
+    reload_lock: Arc<tokio::sync::Mutex<()>>,
     scope: Option<Arc<HostScopeId>>,
     credentials: Option<CredentialPolicy>,
     gateway: Option<GatewayConnector>,
-    continuation_error: Option<Error>,
     pool: BrokerPool,
     probes: probe::ProbeCache,
     default_broker: Arc<tokio::sync::Mutex<Option<Arc<broker::DirectBroker>>>>,
@@ -599,7 +599,7 @@ impl SharedRuntime {
     }
 
     fn add_startup_secrets(&self, redactor: &mut Redactor) {
-        if let Some(app) = &self.application {
+        if let Some(app) = self.current_application() {
             app.add_secrets(redactor);
         }
     }
@@ -617,7 +617,7 @@ impl SharedRuntime {
         self.check_scope()
             .map_err(|error| parse_failure(error, redactor.clone(), String::new(), true))?;
 
-        let approved = if let Some(app) = &self.application {
+        let approved = if let Some(app) = self.current_application() {
             app.approved.clone()
         } else {
             let discovered = discover_plugins(&PluginSearchConfig {
@@ -789,7 +789,7 @@ async fn prepare_host_and_env(
     if let Err(error) = hooks.runtime.check_scope() {
         return Err(parse_failure(error, redactor, initial_display, offline));
     }
-    if let Some(app) = &hooks.runtime.application
+    if let Some(app) = hooks.runtime.current_application()
         && let Err(error) = app.check_plugins(&request.plugins)
     {
         return Err(parse_failure(error, redactor, initial_display, offline));
@@ -803,12 +803,12 @@ async fn prepare_host_and_env(
         .as_mut()
         .and_then(|pre| pre.archived.take());
     // Parent restrictions narrow discovery, not an existing installation.
-    if hooks.runtime.application.is_none()
+    if hooks.runtime.current_application().is_none()
         && let Some(preflight) = &replay_preflight
     {
         preflight.constrain_plugins(&mut request.plugins);
     }
-    if hooks.runtime.application.is_none()
+    if hooks.runtime.current_application().is_none()
         && hooks.runtime.credentials.is_some()
         && replay_preflight.is_some()
     {
@@ -835,7 +835,7 @@ async fn prepare_host_and_env(
             })?;
         hooks.runtime.add_startup_secrets(&mut redactor);
     }
-    let app = hooks.runtime.application.as_deref();
+    let app = hooks.runtime.current_application();
     if let Err(error) = workspace::resolve(&hooks.runtime, &mut request, &mut archived).await {
         return Err(parse_failure(error, redactor, initial_display, offline));
     }
@@ -905,15 +905,14 @@ async fn assemble_host(
 
     let searched_plugin_dirs = hooks
         .runtime
-        .application
-        .as_ref()
+        .current_application()
         .map_or(discovered_plugins.searched_dirs, |app| {
             app.searched_dirs.clone()
         });
     let runtime = hooks.runtime.clone();
     let origin = request.origin.clone();
     let (host, plugins) = match tokio::task::spawn_blocking(move || {
-        if let Some(app) = runtime.application {
+        if let Some(app) = runtime.current_application() {
             let host = if let Origin::Workspace(ws) = origin {
                 ws.execution_host(offline).map_err(|err| vec![err])?
             } else {
@@ -1236,8 +1235,7 @@ fn run_resources_override(
     if env
         .hooks
         .runtime
-        .application
-        .as_ref()
+        .current_application()
         .is_some_and(|app| app.live)
     {
         return Ok(None);
@@ -1246,8 +1244,7 @@ fn run_resources_override(
         || env
             .hooks
             .runtime
-            .application
-            .as_ref()
+            .current_application()
             .is_some_and(|app| !app.live);
     routing.resources(offline).map(Some)
 }

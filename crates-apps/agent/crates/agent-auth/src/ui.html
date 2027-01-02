@@ -1447,6 +1447,7 @@ html, body {
       <div class="sidebar-note">
         Secrets write directly to your OS keystore and never echo back in plaintext.
       </div>
+      <div class="sidebar-note" id="agentVersion" style="display:none;font-family:var(--font-mono);"></div>
       <button id="addCustomSidebarBtn" class="button button-outline" type="button" style="width:100%;height:30px;">
         + Add Custom Endpoint
       </button>
@@ -1559,6 +1560,7 @@ html, body {
     mcpServers: [],
     mcpOverrideActive: false,
     localService: null,
+    displayVersion: null,
     discovered: [],
     expandedModelGroups: Object.create(null),
     modelRouteFilter: Object.create(null),
@@ -1710,6 +1712,15 @@ html, body {
     document.getElementById('count-roles').textContent = hasDefaultModel ? 'Set' : 'Unset';
     document.getElementById('count-mcp').textContent = String(state.mcpServers.length);
     document.getElementById('storeLabel').textContent = state.storageLabel;
+    const versionEl = document.getElementById('agentVersion');
+    if (versionEl) {
+      if (state.displayVersion) {
+        versionEl.textContent = `Runvil ${state.displayVersion}`;
+        versionEl.style.display = '';
+      } else {
+        versionEl.style.display = 'none';
+      }
+    }
     renderConfigUsage();
   }
 
@@ -2064,6 +2075,7 @@ html, body {
     state.mcpServers = res.mcp_servers ?? [];
     state.mcpOverrideActive = Boolean(res.mcp_override_active);
     state.localService = res.local_service ?? null;
+    state.displayVersion = res.display_version ?? null;
     // A provider save can finish while a role edit is still pending.
     const edits = roleUpdates();
     state.roles = res.roles || {};

@@ -3045,3 +3045,141 @@ async fn workspace_and_mcp_role_binding_objects_apply_three_layer_options_and_fo
     handle.shutdown().await;
     mock.stop();
 }
+
+#[tokio::test]
+async fn reload_endpoint_updates_mcp_models_and_live_runs_without_restart() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let creds_dir = temp.path().join("creds");
+
+    let mock = MockHttp::start(|mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let (headers, _) = raw.split_once("\r\n\r\n").expect("HTTP request");
+        if headers.starts_with("POST /v1/chat/completions ") {
+            let chunk = json!({
+                "id": "chat-reloaded",
+                "model": "ornith",
+                "choices": [{
+                    "index": 0,
+                    "delta": { "content": "reloaded-ok" },
+                    "finish_reason": "stop"
+                }]
+            });
+            let _ = stream.write_all(&http_ok(
+                "text/event-stream",
+                &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            ));
+            return;
+        }
+        let body = r#"{"detail":"API endpoint not found"}"#;
+        let resp = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    });
+
+    let store = agent_auth::CredentialStore::open_vault_only(creds_dir.clone());
+    store
+        .set_base_url("unsloth", Some(&format!("http://{}", mock.addr)))
+        .expect("set initial unsloth url");
+    store
+        .set_default_model(Some("unsloth/initial"))
+        .expect("set initial default");
+
+    let handle = start_server(ServeOptions {
+        port: 0,
+        no_keyring: false,
+        credentials_dir: Some(creds_dir),
+        publish_daemon_file: false,
+        ..ServeOptions::default()
+    })
+    .await
+    .expect("start daemon");
+
+    let client = loopback_client();
+    let (sid, _) = init_session(&client, &handle).await;
+
+    let before = call_tool(
+        &client,
+        &handle,
+        &sid,
+        1,
+        "runvil_models",
+        json!({ "discover": false }),
+    )
+    .await;
+    assert_eq!(
+        before["result"]["structuredContent"]["roles"]["default"],
+        json!("unsloth/initial"),
+        "{before}"
+    );
+
+    // Update both the base URL (adding /v1) and default model while the daemon stays running.
+    store
+        .set_base_url("unsloth", Some(&format!("http://{}/v1", mock.addr)))
+        .expect("update unsloth url");
+    store
+        .set_default_model(Some("unsloth/ornith"))
+        .expect("update default");
+
+    let reload_url = format!("{}{}", handle.base_url(), agent_service::ROUTE_RELOAD);
+    let unauth = client
+        .post(&reload_url)
+        .send()
+        .await
+        .expect("unauth reload");
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let reloaded = client
+        .post(&reload_url)
+        .bearer_auth(handle.daemon_token())
+        .send()
+        .await
+        .expect("auth reload");
+    assert_eq!(reloaded.status(), reqwest::StatusCode::OK);
+    let reload_body: Value = reloaded.json().await.expect("reload json");
+    assert_eq!(reload_body, json!({ "status": "reloaded" }));
+
+    let after = call_tool(
+        &client,
+        &handle,
+        &sid,
+        2,
+        "runvil_models",
+        json!({ "discover": false }),
+    )
+    .await;
+    assert_eq!(
+        after["result"]["structuredContent"]["roles"]["default"],
+        json!("unsloth/ornith"),
+        "{after}"
+    );
+
+    let run = call_tool(
+        &client,
+        &handle,
+        &sid,
+        3,
+        "runvil_run",
+        json!({
+            "source": "---\nname: ping\ndescription: Ping\nrunvil: 0\n---\n\n## Ping\n\nSay ok.\n\n```lua\nreturn models.infer(prose)\n```\n",
+            "wait_seconds": 15
+        }),
+    )
+    .await;
+    assert_eq!(
+        run["result"]["structuredContent"]["status"],
+        json!("completed"),
+        "{run}"
+    );
+    assert_eq!(
+        run["result"]["structuredContent"]["output"],
+        json!("reloaded-ok"),
+        "{run}"
+    );
+
+    handle.shutdown().await;
+    mock.stop();
+}

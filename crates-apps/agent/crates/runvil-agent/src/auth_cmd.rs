@@ -5,14 +5,17 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 
 use agent_auth::{
-    ConsoleOptions, CredentialSource, CredentialStatus, CredentialStore, Dialect, DiscoveredModel,
-    LocalServiceSummary, Provider, ProviderModels, VerifyOutcome, catalog, discover_models,
-    find_provider, login_openrouter_pkce, read_secret_line, run_console, verify_credential,
+    ChangeNotifier, ConsoleOptions, CredentialSource, CredentialStatus, CredentialStore, Dialect,
+    DiscoveredModel, LocalServiceSummary, Provider, ProviderModels, VerifyOutcome, catalog,
+    discover_models, find_provider, login_openrouter_pkce, read_secret_line, run_console,
+    verify_credential,
 };
 use agent_host::{
     HostError, ProbeConsent, RoleBindingSpec, SharedRuntime, ToolProbeOutcome, ToolProbeReport,
 };
-use agent_service::{ServiceConfig, cursor_http_mcp_snippet, ensure_running, service_status};
+use agent_service::{
+    ServiceConfig, cursor_http_mcp_snippet, ensure_running, reload_daemon, run_dir, service_status,
+};
 use runvil_host::client::{BrokerConfig, GatewayBroker, GatewayConfig, ModelsListResponse};
 use runvil_types::{Error, ErrorCode, ErrorFact, SecretString};
 use serde::Serialize;
@@ -59,10 +62,10 @@ pub(crate) async fn execute_auth(args: AuthArgs) -> Result<AuthOutput, Diagnosti
         Some(AuthSubcommand::Ui(ui)) => run_ui(ui).await.map(|()| None),
         Some(AuthSubcommand::Status(status)) => run_status(&status),
         Some(AuthSubcommand::Set(set)) => run_set(set).await.map(|()| None),
-        Some(AuthSubcommand::Remove(rm)) => run_remove(&rm).map(|()| None),
+        Some(AuthSubcommand::Remove(rm)) => run_remove(&rm).await.map(|()| None),
         Some(AuthSubcommand::Test(test)) => return run_test(test).await,
         Some(AuthSubcommand::Login(login)) => run_login(login).await.map(|()| None),
-        Some(AuthSubcommand::AddEndpoint(add)) => run_add_endpoint(&add).map(|()| None),
+        Some(AuthSubcommand::AddEndpoint(add)) => run_add_endpoint(&add).await.map(|()| None),
     }?;
     Ok(AuthOutput {
         stdout,
@@ -75,7 +78,7 @@ pub(crate) async fn execute_models(args: ModelsArgs) -> Result<Option<String>, D
     match args.action {
         None => run_models_list(args.provider.as_deref(), args.json, no_daemon).await,
         Some(ModelsSubcommand::Default(default_args)) => {
-            run_models_default(&default_args, args.json)
+            run_models_default(&default_args, args.json).await
         }
         Some(ModelsSubcommand::ProbeTools {
             model,
@@ -220,6 +223,8 @@ pub(crate) async fn maybe_recover_interactively(
     let opts = ConsoleOptions {
         focus: Some(entry.id.clone()),
         open_browser: true,
+        display_version: Some(agent_host::DISPLAY_VERSION.to_owned()),
+        on_change: Some(daemon_change_notifier()),
         ..ConsoleOptions::default()
     };
     if run_console(&store, opts).await.is_err() {
@@ -245,12 +250,29 @@ async fn load_local_service_summary() -> Option<LocalServiceSummary> {
     })
 }
 
+async fn notify_daemon_reload() {
+    if let Err(err) = reload_daemon(&run_dir()).await {
+        eprintln!("warning: live daemon reload failed: {err}");
+    }
+}
+
+fn daemon_change_notifier() -> ChangeNotifier {
+    ChangeNotifier::new(|| async {
+        reload_daemon(&run_dir())
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    })
+}
+
 async fn run_ui(args: AuthUiArgs) -> Result<(), Diagnostic> {
     let store = CredentialStore::open_default();
     let options = ConsoleOptions {
         focus: args.focus,
         open_browser: !args.no_open,
         local_service: load_local_service_summary().await,
+        display_version: Some(agent_host::DISPLAY_VERSION.to_owned()),
+        on_change: Some(daemon_change_notifier()),
         ..ConsoleOptions::default()
     };
     run_console(&store, options).await.map_err(map_auth_error)
@@ -344,10 +366,11 @@ async fn run_set(mut args: AuthSetArgs) -> Result<(), Diagnostic> {
         entry.key_env,
         format_storage_locations(settings_storage, Some(key_storage))
     );
+    notify_daemon_reload().await;
     Ok(())
 }
 
-fn run_remove(args: &AuthRemoveArgs) -> Result<(), Diagnostic> {
+async fn run_remove(args: &AuthRemoveArgs) -> Result<(), Diagnostic> {
     let store = CredentialStore::open_default();
     let provider = store.provider(&args.provider).map_err(map_auth_error)?;
     let entry = provider.entry();
@@ -367,6 +390,7 @@ fn run_remove(args: &AuthRemoveArgs) -> Result<(), Diagnostic> {
         } else {
             eprintln!("removed: {} ({})", entry.display_name, entry.key_env);
         }
+        notify_daemon_reload().await;
     } else {
         eprintln!(
             "unchanged: no stored key found for {} ({})",
@@ -376,7 +400,7 @@ fn run_remove(args: &AuthRemoveArgs) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn run_add_endpoint(args: &AuthAddEndpointArgs) -> Result<(), Diagnostic> {
+async fn run_add_endpoint(args: &AuthAddEndpointArgs) -> Result<(), Diagnostic> {
     let dialect = match args.dialect.trim().to_ascii_lowercase().as_str() {
         "openai" => Dialect::OpenAi,
         "openai-responses" => Dialect::OpenAiResponses,
@@ -414,6 +438,7 @@ fn run_add_endpoint(args: &AuthAddEndpointArgs) -> Result<(), Diagnostic> {
         format_storage_locations(Some(saved.settings_storage), saved.key_storage),
         saved.entry.id
     );
+    notify_daemon_reload().await;
     Ok(())
 }
 
@@ -553,6 +578,7 @@ async fn run_login(args: AuthLoginArgs) -> Result<(), Diagnostic> {
         "saved: OpenRouter (OPENROUTER_API_KEY) minted and stored in {}",
         kind.label()
     );
+    notify_daemon_reload().await;
     Ok(())
 }
 
@@ -741,13 +767,14 @@ fn render_models_list(providers: &[ProviderModels], as_json: bool) -> String {
     out
 }
 
-fn run_models_default(
+async fn run_models_default(
     args: &ModelsDefaultArgs,
     as_json: bool,
 ) -> Result<Option<String>, Diagnostic> {
     let store = CredentialStore::open_default();
     if args.clear {
         store.set_default_model(None).map_err(map_auth_error)?;
+        notify_daemon_reload().await;
         eprintln!("cleared: default model unset");
         return Ok(None);
     }
@@ -755,6 +782,7 @@ fn run_models_default(
         store
             .set_default_model(Some(model_slug))
             .map_err(map_auth_error)?;
+        notify_daemon_reload().await;
         eprintln!("saved: default model -> `{model_slug}`");
         return Ok(None);
     }

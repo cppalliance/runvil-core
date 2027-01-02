@@ -82,6 +82,12 @@ impl ProbeCache {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn clear(&self) {
+        let mut registry = self.registry();
+        registry.entries.clear();
+        while registry.tasks.try_join_next().is_some() {}
+    }
+
     pub(super) fn may_block(&self, request: &InferenceRequest) -> bool {
         chat_has_tools(request.messages(), request.tools())
             && self.registry().entries.iter().any(|(key, reply)| {
@@ -226,7 +232,7 @@ pub async fn gateway_probe_tools(
 }
 
 fn check_probe_input(runtime: &SharedRuntime, model: &RoleBindingSpec) -> Result<(), Error> {
-    if runtime.application.as_ref().is_some_and(|app| !app.live) {
+    if runtime.current_application().is_some_and(|app| !app.live) {
         return Err(Error::setup("offline", "a tool check requires a live Host"));
     }
     let slug = model.model();

@@ -790,8 +790,7 @@ mod tests {
             .unwrap();
         assert!(
             runtime
-                .application
-                .as_ref()
+                .current_application()
                 .unwrap()
                 .model
                 .endpoints

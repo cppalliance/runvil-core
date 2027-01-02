@@ -322,6 +322,8 @@ pub async fn runvil_host::daemon::DaemonLock::acquire_with(dir: &std::path::Path
 pub async fn runvil_host::daemon::ensure_running(config: &runvil_host::daemon::DaemonConfig) -> core::result::Result<runvil_host::daemon::DaemonInfo, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::probe_health(port: u16, timeout: core::time::Duration) -> core::result::Result<runvil_host::daemon::HealthSnapshot, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::read_live_daemon(dir: &std::path::Path) -> core::result::Result<core::option::Option<(runvil_host::daemon::DaemonInfo, runvil_host::daemon::HealthSnapshot)>, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::reload_daemon(dir: &std::path::Path) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
+pub async fn runvil_host::daemon::request_reload(port: u16, token: &str, timeout: core::time::Duration) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::request_shutdown(port: u16, token: &str, timeout: core::time::Duration) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::stop_daemon(dir: &std::path::Path) -> core::result::Result<bool, runvil_host::daemon::DaemonError>
 pub async fn runvil_host::daemon::wait_for_daemon_ready(dir: &std::path::Path, port: u16, child: core::option::Option<&mut std::process::Child>) -> core::result::Result<(runvil_host::daemon::DaemonInfo, runvil_host::daemon::HealthSnapshot), runvil_host::daemon::DaemonError>
@@ -350,6 +352,7 @@ pub const runvil_host::client::ROUTE_SEARCH: &str
 pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
 pub const runvil_host::daemon::DEFAULT_IDLE_TIMEOUT_SECS: u64
 pub const runvil_host::daemon::DEFAULT_PORT: u16
+pub const runvil_host::daemon::ROUTE_RELOAD: &str
 pub const runvil_host::daemon::ROUTE_SHUTDOWN: &str
 pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
 pub enum runvil_host::client::Dialect

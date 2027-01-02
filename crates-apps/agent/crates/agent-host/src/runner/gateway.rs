@@ -179,8 +179,7 @@ impl SharedRuntime {
 
         let policy = self.credentials.clone();
         let app_search_rps = self
-            .application
-            .as_ref()
+            .current_application()
             .and_then(|app| app.model.search_rps);
         let (resource, redactor) = tokio::task::spawn_blocking(move || {
             resolve_gateway_search(policy.as_ref(), app_search_rps)

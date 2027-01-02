@@ -5,8 +5,11 @@ mod mcp;
 mod registry;
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,6 +61,34 @@ pub struct LocalServiceSummary {
     pub mcp_snippet: String,
 }
 
+type NotifyFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+/// Asynchronous hook invoked after a console mutation commits to storage,
+/// allowing callers to reload a running local daemon.
+#[derive(Clone)]
+pub struct ChangeNotifier(Arc<dyn Fn() -> NotifyFuture + Send + Sync>);
+
+impl ChangeNotifier {
+    /// Wraps an async callback run after each successful console save or delete.
+    pub fn new<F, Fut>(f: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(f())))
+    }
+
+    async fn notify(&self) -> Result<(), String> {
+        (self.0)().await
+    }
+}
+
+impl fmt::Debug for ChangeNotifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChangeNotifier(..)")
+    }
+}
+
 /// Configuration options for [`run_console`].
 #[derive(Debug, Clone)]
 pub struct ConsoleOptions {
@@ -69,6 +100,10 @@ pub struct ConsoleOptions {
     pub idle_timeout: Duration,
     /// Optional snapshot of the local Runvil MCP HTTP service for display.
     pub local_service: Option<LocalServiceSummary>,
+    /// Optional agent version and build timestamp displayed in the console UI.
+    pub display_version: Option<String>,
+    /// Optional callback triggered after every successful console mutation.
+    pub on_change: Option<ChangeNotifier>,
 }
 
 impl Default for ConsoleOptions {
@@ -78,6 +113,8 @@ impl Default for ConsoleOptions {
             open_browser: true,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             local_service: None,
+            display_version: None,
+            on_change: None,
         }
     }
 }
@@ -123,8 +160,20 @@ struct ServerState {
     #[cfg(test)]
     mock_openrouter: Option<SocketAddr>,
     local_service: Option<LocalServiceSummary>,
+    display_version: Option<String>,
+    on_change: Option<ChangeNotifier>,
     pkce: Arc<Mutex<Option<PkceSession>>>,
     shutdown_tx: watch::Sender<bool>,
+}
+
+impl ServerState {
+    pub(super) async fn notify_change(&self) {
+        if let Some(notifier) = &self.on_change
+            && let Err(err) = notifier.notify().await
+        {
+            eprintln!("warning: live daemon reload failed: {err}");
+        }
+    }
 }
 
 struct RawRequest {
@@ -153,6 +202,8 @@ struct StatusPayload {
     mcp_servers: Vec<McpServerStatus>,
     mcp_override_active: bool,
     local_service: Option<LocalServiceSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +321,8 @@ pub(crate) async fn start_console(
         #[cfg(test)]
         mock_openrouter,
         local_service: options.local_service,
+        display_version: options.display_version,
+        on_change: options.on_change,
         pkce: Arc::new(Mutex::new(None)),
         shutdown_tx: shutdown_tx.clone(),
     };
@@ -625,6 +678,7 @@ async fn handle_status(state: &ServerState) -> HttpResponse {
             mcp_servers,
             mcp_override_active: mcp::override_active(),
             local_service: state.local_service.clone(),
+            display_version: state.display_version.clone(),
         }),
         Err(err) => json_error(500, "Internal Server Error", &err.message),
     }
@@ -659,7 +713,7 @@ async fn dispatch_authenticated_api(
         let Ok(parsed) = serde_json::from_slice::<RolesUpdateRequest>(&req.body) else {
             return json_error(400, "Bad Request", "malformed roles JSON");
         };
-        return handle_roles(parsed, &state.store).await;
+        return handle_roles(parsed, state).await;
     }
 
     if req.method == "POST" && path == "/api/done" {
@@ -703,7 +757,8 @@ fn default_roles_map(default_model: Option<String>) -> BTreeMap<String, String> 
     roles
 }
 
-async fn handle_roles(parsed: RolesUpdateRequest, store: &CredentialStore) -> HttpResponse {
+async fn handle_roles(parsed: RolesUpdateRequest, state: &ServerState) -> HttpResponse {
+    let store = &state.store;
     let next_default: Option<Option<String>> = if let Some(updates) = parsed.updates {
         let mut seen = false;
         let mut chosen = None;
@@ -751,6 +806,7 @@ async fn handle_roles(parsed: RolesUpdateRequest, store: &CredentialStore) -> Ht
         {
             return json_error(400, "Bad Request", &err.message);
         }
+        state.notify_change().await;
     }
     let store = store.clone();
     match storage_task(move || store.default_model()).await {
@@ -803,6 +859,7 @@ async fn handle_create_custom(body: &[u8], state: &ServerState) -> HttpResponse 
         Ok(pair) => pair,
         Err(err) => return json_error(400, "Bad Request", &err.message),
     };
+    state.notify_change().await;
     let provider = match lookup_provider(&state.store, &saved.entry.key_env).await {
         Ok(provider) => provider,
         Err(response) => return response,
@@ -854,6 +911,7 @@ async fn handle_put_credential(id: &str, body: &[u8], state: &ServerState) -> Ht
         Ok(locations) => locations,
         Err(err) => return json_error(400, "Bad Request", &err.message),
     };
+    state.notify_change().await;
     let stored_kind = key_storage
         .or(url_storage)
         .unwrap_or_else(|| state.store.storage_kind());
@@ -933,7 +991,12 @@ async fn handle_delete_credential(id: &str, state: &ServerState) -> HttpResponse
     })
     .await;
     match result {
-        Ok(removed) => json_ok(&DeletePayload { removed }),
+        Ok(removed) => {
+            if removed {
+                state.notify_change().await;
+            }
+            json_ok(&DeletePayload { removed })
+        }
         Err(err) => json_error(500, "Internal Server Error", &err.message),
     }
 }
@@ -1064,6 +1127,7 @@ async fn handle_oauth_callback(target_url: &Url, state: &ServerState) -> HttpRes
                 .await
                 .is_ok()
             {
+                state.notify_change().await;
                 redirect_to_console(state, "openrouter_ok")
             } else {
                 redirect_to_console(state, "openrouter_err")
@@ -1562,6 +1626,8 @@ mod tests {
             focus: None,
             mock_openrouter: None,
             local_service: None,
+            display_version: None,
+            on_change: None,
             pkce: Arc::new(Mutex::new(None)),
             shutdown_tx,
         };
@@ -1760,6 +1826,7 @@ mod tests {
                 open_browser: false,
                 idle_timeout: Duration::from_secs(30),
                 local_service: None,
+                ..ConsoleOptions::default()
             },
             None,
         )
@@ -1921,6 +1988,7 @@ mod tests {
                 open_browser: false,
                 idle_timeout: Duration::from_secs(30),
                 local_service: None,
+                ..ConsoleOptions::default()
             },
             Some(mock_addr),
         )
@@ -2189,6 +2257,71 @@ mod tests {
         let empty = put_roles(serde_json::json!({ "roles": {} })).await.unwrap();
         assert_eq!(empty.status().as_u16(), 200);
         assert_eq!(store.default_model().unwrap(), None);
+
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn console_exposes_display_version_and_notifies_on_mutations() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::ChangeNotifier;
+
+        let store = CredentialStore::in_memory();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let opts = ConsoleOptions {
+            open_browser: false,
+            display_version: Some(String::from("0.3.0 (2027-01-02 09:06 UTC)")),
+            on_change: Some(ChangeNotifier::new(move || {
+                let hits = Arc::clone(&hits_cb);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            })),
+            ..ConsoleOptions::default()
+        };
+        let handle = start_console(&store, opts, None).await.unwrap();
+        let base = format!("http://{}", handle.addr());
+        let token = handle.session_token().to_owned();
+        let client = reqwest::Client::new();
+
+        let status: Value = client
+            .get(format!("{base}/api/status"))
+            .header("X-Runvil-Token", &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            status["display_version"].as_str(),
+            Some("0.3.0 (2027-01-02 09:06 UTC)")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let put = client
+            .put(format!("{base}/api/credentials/unsloth"))
+            .header("X-Runvil-Token", &token)
+            .json(&serde_json::json!({ "base_url": "http://127.0.0.1:8888/v1", "verify": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status().as_u16(), 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let role = client
+            .put(format!("{base}/api/roles"))
+            .header("X-Runvil-Token", &token)
+            .json(&serde_json::json!({ "updates": { "default": "unsloth/ornith" } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(role.status().as_u16(), 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
 
         handle.shutdown().await.unwrap();
     }

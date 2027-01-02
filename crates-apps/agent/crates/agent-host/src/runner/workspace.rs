@@ -63,7 +63,16 @@ impl fmt::Debug for Origin {
     }
 }
 
+#[derive(Default)]
+pub(super) struct StartedState {
+    pub(super) application: Option<Arc<Application>>,
+    pub(super) continuation_error: Option<Error>,
+    pub(super) startup: Option<Startup>,
+    pub(super) requested_search_rps: Option<f64>,
+}
+
 pub(super) struct Application {
+    pub(super) app_id: Arc<()>,
     pub(super) model: ModelOptions,
     pub(super) plugins: PluginOptions,
     pub(super) approved: Arc<Approved>,
@@ -393,6 +402,7 @@ fn install(
         .with_resources(host_resources)
         .build();
     Ok(Application {
+        app_id: Arc::new(()),
         model,
         plugins,
         approved,
@@ -407,19 +417,88 @@ fn install(
     })
 }
 
+fn rebuild_live(
+    current: &Application,
+    model: ModelOptions,
+    startup: Startup,
+    credentials: Option<&super::CredentialPolicy>,
+) -> Result<Application, Error> {
+    let mcp = mcp_startup_doc(startup, credentials)?;
+    let mcp_base = mcp.doc;
+    let servers = mcp.servers;
+    let mcp_secrets = mcp.secrets;
+    let task_storage = mcp.task_storage;
+    let mut rag_hub = None;
+    if let Some((base_url, token)) = &model.hub {
+        let mut hub = json!({"base_url":base_url});
+        if let Some(token) = token {
+            hub["token"] = json!(token.expose_secret());
+        }
+        rag_hub = Some(hub);
+    } else if model
+        .invalid_endpoint_urls
+        .iter()
+        .any(|id| id == "huggingface")
+    {
+        rag_hub = Some(json!({"base_url":""}));
+    }
+    let web_search = broker::direct_search(&model, model.search_rps, &mut Redactor::default())?;
+    let host_resources = compose_resources(
+        mcp_base.as_ref(),
+        &current.rag,
+        rag_hub.as_ref(),
+        web_search.as_ref(),
+        false,
+        false,
+    )?;
+    let host = Host::from_plugins(current.approved.set.clone())
+        .with_resources(host_resources)
+        .build();
+    Ok(Application {
+        app_id: Arc::clone(&current.app_id),
+        model,
+        plugins: current.plugins.clone(),
+        approved: Arc::clone(&current.approved),
+        host,
+        servers,
+        mcp_secrets,
+        mcp_base,
+        task_storage,
+        searched_dirs: current.searched_dirs.clone(),
+        live: true,
+        rag: current.rag.clone(),
+    })
+}
+
 impl SharedRuntime {
+    pub(super) fn current_application(&self) -> Option<Arc<Application>> {
+        self.started
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .application
+            .clone()
+    }
+
+    fn current_continuation_error(&self) -> Option<Error> {
+        self.started
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .continuation_error
+            .clone()
+    }
+
     pub(super) async fn resolve_options(
         &self,
-        mut options: ModelOptions,
+        options: ModelOptions,
         mut redactor: Redactor,
     ) -> Result<ModelOptions, Error> {
         if options.offline {
             return Ok(options);
         }
-        if let Some(error) = &self.continuation_error {
-            return Err(error.clone());
+        if let Some(error) = self.current_continuation_error() {
+            return Err(error);
         }
-        if let Some(app) = self.application.as_deref().filter(|app| app.live) {
+        if let Some(app) = self.current_application().filter(|app| app.live) {
             let mut snapshot = app.model.clone();
             snapshot.offline = false;
             snapshot.role_models = options.role_models;
@@ -432,6 +511,14 @@ impl SharedRuntime {
             snapshot.add_secrets(&mut redactor);
             return Ok(snapshot);
         }
+        self.resolve_options_from_store(options, redactor).await
+    }
+
+    async fn resolve_options_from_store(
+        &self,
+        mut options: ModelOptions,
+        mut redactor: Redactor,
+    ) -> Result<ModelOptions, Error> {
         let Some(policy) = self.credentials.clone() else {
             options.capture_brave_env(broker::non_empty_env);
             return Ok(options);
@@ -471,7 +558,7 @@ impl SharedRuntime {
     }
 
     pub(super) fn search_rate(&self, requested: Option<f64>) -> Result<Option<f64>, Error> {
-        if let Some(app) = self.application.as_ref().filter(|app| app.live) {
+        if let Some(app) = self.current_application().filter(|app| app.live) {
             // A running Web Plugin shares its limiter across all requests.
             broker::resolve_search_rps_with(requested, |_| None)?;
             return Ok(app.model.search_rps);
@@ -480,7 +567,7 @@ impl SharedRuntime {
     }
 
     pub(super) fn default_model(&self, request: &ModelOptions) -> Option<String> {
-        let host_default = if let Some(app) = &self.application {
+        let host_default = if let Some(app) = self.current_application() {
             app.model.model.clone()
         } else {
             broker::non_empty_env("RUNVIL_MODEL")
@@ -507,12 +594,12 @@ impl SharedRuntime {
     /// startup, and Plugin installation errors. Continuations retain credential
     /// errors for live inference; live startup reports them immediately.
     pub async fn start(
-        mut self,
+        self,
         plugins: PluginOptions,
         mut model: ModelOptions,
         startup: Startup,
     ) -> Result<Self, Error> {
-        if self.application.is_some() {
+        if self.current_application().is_some() {
             return Err(error("application already started"));
         }
         if startup != Startup::Offline && model.offline {
@@ -521,8 +608,10 @@ impl SharedRuntime {
                 "offline model options require offline startup",
             ));
         }
+        let requested_search_rps = model.search_rps;
         model.model = broker::non_empty_env("RUNVIL_MODEL");
         model.role_models.clear();
+        let mut continuation_error = None;
         let model = if startup == Startup::Offline {
             // Playback can describe the current default without opening the
             // credential store or providing secrets to installed Plugins.
@@ -533,13 +622,13 @@ impl SharedRuntime {
         } else {
             model.search_rps = broker::resolve_search_rps(model.search_rps)?;
             match self
-                .resolve_options(model.clone(), Redactor::default())
+                .resolve_options_from_store(model.clone(), Redactor::default())
                 .await
             {
                 Ok(snapshot) => snapshot,
                 Err(error) if startup == Startup::Continuation => {
                     // Install independent tools even if the model store failed.
-                    self.continuation_error = Some(error);
+                    continuation_error = Some(error);
                     model.capture_brave_env(broker::non_empty_env);
                     model
                 }
@@ -552,15 +641,91 @@ impl SharedRuntime {
         })
         .await
         .map_err(|_| error("application startup failed"))??;
-        self.application = Some(Arc::new(app));
+        let mut state = self
+            .started
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.application.is_some() {
+            return Err(error("application already started"));
+        }
+        state.application = Some(Arc::new(app));
+        state.continuation_error = continuation_error;
+        state.startup = Some(startup);
+        state.requested_search_rps = requested_search_rps;
+        drop(state);
         Ok(self)
     }
 
-    /// Role bindings captured at startup, before workspace or request overrides.
+    /// Reload stored credentials, custom endpoints, role defaults, and Host
+    /// resources into a started live application, discarding cached model
+    /// catalogs and tool-calling probes.
+    ///
+    /// Concurrent reload calls serialize atomically. Jobs already in flight
+    /// retain the snapshot they started with; subsequent runs, workspace opens,
+    /// and model listings observe the reloaded settings immediately.
+    ///
+    /// # Errors
+    /// Returns an error if credentials or updated Host resources cannot be
+    /// resolved. The previous live snapshot remains active on error.
+    pub async fn reload(&self) -> Result<(), Error> {
+        let _guard = self.reload_lock.lock().await;
+        let (current_app, startup, requested_search_rps) = {
+            let state = self
+                .started
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                state.application.clone(),
+                state.startup,
+                state.requested_search_rps,
+            )
+        };
+        let Some(current_app) = current_app else {
+            *self.default_broker.lock().await = None;
+            self.probes.clear();
+            return Ok(());
+        };
+        let startup = startup.unwrap_or(if current_app.live {
+            Startup::Live
+        } else {
+            Startup::Offline
+        });
+        if startup == Startup::Offline {
+            *self.default_broker.lock().await = None;
+            self.probes.clear();
+            return Ok(());
+        }
+        let mut fresh = ModelOptions {
+            model: broker::non_empty_env("RUNVIL_MODEL"),
+            search_rps: broker::resolve_search_rps(requested_search_rps)?,
+            ..ModelOptions::default()
+        };
+        fresh = self
+            .resolve_options_from_store(fresh, Redactor::default())
+            .await?;
+        let credentials = self.credentials.clone();
+        let rebuilt = tokio::task::spawn_blocking(move || {
+            rebuild_live(&current_app, fresh, startup, credentials.as_ref())
+        })
+        .await
+        .map_err(|_| error("application reload failed"))??;
+        {
+            let mut state = self
+                .started
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.application = Some(Arc::new(rebuilt));
+            state.continuation_error = None;
+        }
+        *self.default_broker.lock().await = None;
+        self.probes.clear();
+        Ok(())
+    }
+
+    /// Role bindings currently active in this runtime, before workspace or request overrides.
     #[must_use]
     pub fn role_defaults(&self) -> BTreeMap<String, String> {
-        self.application
-            .as_ref()
+        self.current_application()
             .map(|app| app.defaults())
             .unwrap_or_default()
     }
@@ -571,8 +736,7 @@ impl SharedRuntime {
     /// Invalid names, configuration, settings or file access fail the entire open.
     pub async fn open_workspace(&self, directory: impl AsRef<Path>) -> Result<Workspace, Error> {
         let app = self
-            .application
-            .clone()
+            .current_application()
             .ok_or_else(|| error("start the application before opening a workspace"))?;
         let dir = directory.as_ref().to_owned();
         tokio::task::spawn_blocking(move || open(&app, &dir))
@@ -1096,8 +1260,8 @@ pub(super) async fn resolve(
     discovery: &mut Option<PromptDiscovery>,
 ) -> Result<(), Error> {
     if let Some(store) = runtime
-        .application
-        .as_ref()
+        .current_application()
+        .as_deref()
         .and_then(|app| app.task_storage.as_deref())
         && let Some(workdir) = &request.workdir
     {
@@ -1122,9 +1286,8 @@ pub(super) async fn resolve(
         )?);
     } else if let Origin::Workspace(ws) = &request.origin {
         if !runtime
-            .application
-            .as_ref()
-            .is_some_and(|app| Arc::ptr_eq(app, &ws.0.application))
+            .current_application()
+            .is_some_and(|app| Arc::ptr_eq(&app.app_id, &ws.0.application.app_id))
         {
             return Err(error("workspace belongs to another application"));
         }
@@ -1630,5 +1793,76 @@ mod tests {
                 .as_deref(),
             Some("req/role-def")
         );
+    }
+
+    #[tokio::test]
+    async fn reload_updates_live_credentials_roles_and_keeps_open_workspaces_valid() {
+        let vault = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            ws_dir.path().join("hello.md"),
+            "---\nname: hello\ndescription: Hi\nrunvil: 0\n---\n\n## Run\n\nHi\n",
+        )
+        .unwrap();
+
+        let store = KeyStore::open_vault_only(vault.path().to_path_buf());
+        store
+            .set_base_url("unsloth", Some("http://127.0.0.1:8888"))
+            .unwrap();
+        store.set_default_model(Some("unsloth/initial")).unwrap();
+
+        let runtime = SharedRuntime::new()
+            .with_run_credentials(false, Some(vault.path().to_path_buf()))
+            .start(
+                PluginOptions {
+                    no_default: true,
+                    no_user: true,
+                    no_system: true,
+                    ..PluginOptions::default()
+                },
+                ModelOptions::default(),
+                Startup::Live,
+            )
+            .await
+            .unwrap();
+        let cloned = runtime.clone();
+        assert_eq!(
+            runtime.role_defaults().get("default").map(String::as_str),
+            Some("unsloth/initial")
+        );
+
+        let ws = runtime.open_workspace(ws_dir.path()).await.unwrap();
+
+        store
+            .set_base_url("unsloth", Some("http://127.0.0.1:8888/v1"))
+            .unwrap();
+        store.set_default_model(Some("unsloth/reloaded")).unwrap();
+
+        runtime.reload().await.unwrap();
+
+        assert_eq!(
+            cloned.role_defaults().get("default").map(String::as_str),
+            Some("unsloth/reloaded")
+        );
+        let opts = cloned
+            .resolve_options(ModelOptions::default(), Redactor::default())
+            .await
+            .unwrap();
+        let unsloth = opts
+            .endpoints
+            .iter()
+            .find(|ep| ep.id() == "unsloth")
+            .expect("unsloth endpoint");
+        assert_eq!(unsloth.base_url().url(), "http://127.0.0.1:8888/v1");
+        assert!(cloned.default_broker.try_lock().unwrap().is_none());
+
+        // Workspaces opened before reload stay valid on the same runtime.
+        let mut req = RunRequest {
+            origin: Origin::Workspace(ws),
+            prompt: Some(PathBuf::from("hello.md")),
+            ..RunRequest::default()
+        };
+        let mut discovery = None;
+        resolve(&cloned, &mut req, &mut discovery).await.unwrap();
     }
 }

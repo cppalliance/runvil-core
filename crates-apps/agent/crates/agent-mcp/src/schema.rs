@@ -22,9 +22,11 @@ pub(crate) const ROUTE_MODELS: &str = runvil_host::client::ROUTE_MODELS;
 pub(crate) const ROUTE_INFER: &str = runvil_host::client::ROUTE_INFER;
 pub(crate) const ROUTE_PROBE_TOOLS: &str = "/runvil/v1/probe-tools";
 pub(crate) const ROUTE_SEARCH: &str = runvil_host::client::ROUTE_SEARCH;
+pub(crate) const ROUTE_RELOAD: &str = agent_service::ROUTE_RELOAD;
 pub(crate) const ROUTE_SHUTDOWN: &str = agent_service::ROUTE_SHUTDOWN;
 
 const HEALTH_STATUS_OK: &str = "ok";
+const RELOAD_STATUS: &str = "reloaded";
 const SHUTDOWN_STATUS: &str = "shutting_down";
 
 /// Every HTTP route dispatched by `server::handle_http`.
@@ -37,6 +39,7 @@ pub(crate) enum HttpRoute {
     Infer,
     ProbeTools,
     Search,
+    Reload,
     Shutdown,
 }
 
@@ -83,6 +86,11 @@ pub(crate) const HTTP_ROUTES: &[HttpRouteSpec] = &[
     HttpRouteSpec {
         route: HttpRoute::Search,
         path: ROUTE_SEARCH,
+        methods: &["post"],
+    },
+    HttpRouteSpec {
+        route: HttpRoute::Reload,
+        path: ROUTE_RELOAD,
         methods: &["post"],
     },
     HttpRouteSpec {
@@ -205,6 +213,12 @@ pub(crate) fn health_payload(
     })
 }
 
+pub(crate) fn reload_payload() -> Value {
+    json!({
+        "status": RELOAD_STATUS,
+    })
+}
+
 pub(crate) fn shutdown_payload() -> Value {
     json!({
         "status": SHUTDOWN_STATUS,
@@ -274,6 +288,7 @@ fn path_item(route: HttpRoute) -> Value {
         HttpRoute::Infer => infer_path_item(),
         HttpRoute::ProbeTools => probe_tools_path_item(),
         HttpRoute::Search => search_path_item(),
+        HttpRoute::Reload => reload_path_item(),
         HttpRoute::Shutdown => shutdown_path_item(),
     }
 }
@@ -675,6 +690,40 @@ fn search_path_item() -> Value {
     })
 }
 
+fn reload_path_item() -> Value {
+    json!({
+        "post": {
+            "operationId": "postReload",
+            "summary": "Reload credentials and clear cached catalogs",
+            "description": "Atomically reloads stored credentials, custom endpoints, role defaults, and Host resources into the running daemon, discarding cached model catalogs and tool-calling probes.",
+            "security": [
+                {
+                    "bearerAuth": []
+                }
+            ],
+            "responses": {
+                "200": {
+                    "description": "Credentials and configuration reloaded.",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ReloadResponse"
+                            }
+                        }
+                    }
+                },
+                "401": {
+                    "description": "Missing or invalid bearer token."
+                },
+                "403": {
+                    "$ref": LOOPBACK_FORBIDDEN_REF
+                },
+                "500": gateway_error_content("Reload failed; previous configuration remains active.")
+            }
+        }
+    })
+}
+
 fn shutdown_path_item() -> Value {
     json!({
         "post": {
@@ -741,6 +790,7 @@ fn components_object() -> Value {
 fn build_component_schemas() -> Value {
     let mut schemas = Map::new();
     schemas.insert("HealthResponse".into(), health_response_schema());
+    schemas.insert("ReloadResponse".into(), reload_response_schema());
     schemas.insert("ShutdownResponse".into(), shutdown_response_schema());
 
     register_schema::<InferWireRequest>(&mut schemas, "InferWireRequest");
@@ -869,6 +919,20 @@ fn health_response_schema() -> Value {
             },
             "protocol_version": {
                 "type": "string"
+            }
+        }
+    })
+}
+
+fn reload_response_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+            "status": {
+                "type": "string",
+                "const": RELOAD_STATUS
             }
         }
     })
@@ -1038,6 +1102,10 @@ mod tests {
             None
         );
         assert_eq!(
+            crate::server::match_route(&http::Method::GET, ROUTE_RELOAD),
+            None
+        );
+        assert_eq!(
             crate::server::match_route(&http::Method::GET, ROUTE_SHUTDOWN),
             None
         );
@@ -1148,6 +1216,7 @@ mod tests {
             (ROUTE_INFER, "post"),
             (ROUTE_PROBE_TOOLS, "post"),
             (ROUTE_SEARCH, "post"),
+            (ROUTE_RELOAD, "post"),
             (ROUTE_SHUTDOWN, "post"),
         ] {
             assert_eq!(

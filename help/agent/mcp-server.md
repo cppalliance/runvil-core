@@ -90,6 +90,7 @@ runvil serve \
 - `POST /runvil/v1/infer`: lossless Runvil inference RPC returning JSON (`stream: false`) or Server-Sent Events (`stream: true`).
 - `POST /runvil/v1/probe-tools`: test basic tool calling with consent to a possible charge.
 - `POST /runvil/v1/search`: rate-limited Brave web search sharing one per-key pacer across concurrent gateway requests.
+- `POST /runvil/v1/reload`: atomically reload stored credentials, custom endpoints, role defaults, and Host resources into the running daemon, discarding cached model catalogs and tool-calling probes.
 - `POST /runvil/v1/shutdown`: graceful daemon shutdown (`X-Runvil-If-Idle: 1` returns `409 Conflict` while MCP jobs or gateway calls are active).
 - `GET /openapi.json`: OpenAPI 3.1 document covering all HTTP routes, JSON Schemas, embedded authoring MCP tools (`x-runvil-mcp-tools`), and visible mounted catalogs (`x-runvil-mcp-catalogs`; public catalogs always appear, while token-protected catalogs appear only with either the daemon token or that catalog's scoped token). `runvil schema [--out PATH]` (with optional repeatable `--catalog <slug>=<dir>`) emits the same document offline.
 - `GET /health`: unauthenticated liveness, build fingerprint, and active-job count probe.
@@ -98,7 +99,7 @@ To check a model's abilities, read `providers[].models[]` from `runvil_models({}
 
 `GET /v1/models` returns `Runvil-Model-Identity: selector-v1` to confirm that IDs include the full deployment selector. Without that confirmation, the client omits RunPod entries from mixed listings because a shortened name could select another deployment. Other models remain usable when you override the daemon default. A RunPod-only listing or a run that inherits an unconfirmed RunPod assignment fails. Let active jobs finish, restart the daemon with the matching CLI, then retry. See `agent/cli` for RunPod selector examples.
 
-`/v1/models` and all `/runvil/v1/` routes require an `Authorization` header with the `Bearer` scheme. Use the daemon's `token` from `~/.runvil/run/daemon.json`. The gateway reads current credentials, custom endpoints and the stored global `default` model on each request. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run inputs. MCP prompt runs, installed Plugins and outbound MCP servers keep the daemon's startup settings until restart.
+`/v1/models` and all `/runvil/v1/` routes require an `Authorization` header with the `Bearer` scheme. Use the daemon's `token` from `~/.runvil/run/daemon.json`. The gateway reads current credentials, custom endpoints and the stored global `default` model on each request. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run inputs. Saving changes in `runvil auth` or `runvil models default` calls `POST /runvil/v1/reload` so subsequent MCP prompt runs, role listings and outbound MCP server settings pick up the updated store without restarting the daemon; in-flight jobs finish on the snapshot they started with.
 
 ### Test tool calling over HTTP
 

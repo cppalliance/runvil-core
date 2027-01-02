@@ -110,15 +110,18 @@ async fn handle_create_mcp(body: &[u8], state: &ServerState) -> HttpResponse {
         tokio::task::spawn_blocking(move || store.add_mcp_server(&parsed.name, &parsed.input))
             .await;
     match result {
-        Ok(Ok(saved)) => json_ok(&SaveMcpPayload {
-            stored_in: saved
-                .secrets_storage
-                .unwrap_or(saved.settings_storage)
-                .label(),
-            settings_stored_in: saved.settings_storage.label(),
-            secrets_stored_in: saved.secrets_storage.map(StorageKind::label),
-            server: saved.status,
-        }),
+        Ok(Ok(saved)) => {
+            state.notify_change().await;
+            json_ok(&SaveMcpPayload {
+                stored_in: saved
+                    .secrets_storage
+                    .unwrap_or(saved.settings_storage)
+                    .label(),
+                settings_stored_in: saved.settings_storage.label(),
+                secrets_stored_in: saved.secrets_storage.map(StorageKind::label),
+                server: saved.status,
+            })
+        }
         Ok(Err(err)) => json_error(400, "Bad Request", &err.message),
         Err(_) => json_error(500, "Internal Server Error", "MCP create task failed"),
     }
@@ -142,15 +145,18 @@ async fn handle_update_mcp(target_url: &Url, body: &[u8], state: &ServerState) -
     })
     .await;
     match result {
-        Ok(Ok(saved)) => json_ok(&SaveMcpPayload {
-            stored_in: saved
-                .secrets_storage
-                .unwrap_or(saved.settings_storage)
-                .label(),
-            settings_stored_in: saved.settings_storage.label(),
-            secrets_stored_in: saved.secrets_storage.map(StorageKind::label),
-            server: saved.status,
-        }),
+        Ok(Ok(saved)) => {
+            state.notify_change().await;
+            json_ok(&SaveMcpPayload {
+                stored_in: saved
+                    .secrets_storage
+                    .unwrap_or(saved.settings_storage)
+                    .label(),
+                settings_stored_in: saved.settings_storage.label(),
+                secrets_stored_in: saved.secrets_storage.map(StorageKind::label),
+                server: saved.status,
+            })
+        }
         Ok(Err(err)) => json_error(400, "Bad Request", &err.message),
         Err(_) => json_error(500, "Internal Server Error", "MCP update task failed"),
     }
@@ -176,10 +182,13 @@ async fn handle_toggle_mcp(target_url: &Url, body: &[u8], state: &ServerState) -
     })
     .await;
     match result {
-        Ok(Ok((kind, server))) => json_ok(&ToggleMcpPayload {
-            stored_in: kind.label(),
-            server,
-        }),
+        Ok(Ok((kind, server))) => {
+            state.notify_change().await;
+            json_ok(&ToggleMcpPayload {
+                stored_in: kind.label(),
+                server,
+            })
+        }
         Ok(Err(err)) => json_error(400, "Bad Request", &err.message),
         Err(_) => json_error(500, "Internal Server Error", "MCP toggle task failed"),
     }
@@ -200,7 +209,12 @@ async fn handle_delete_mcp(target_url: &Url, state: &ServerState) -> HttpRespons
     })
     .await;
     match result {
-        Ok(Ok(removed)) => json_ok(&DeletePayload { removed }),
+        Ok(Ok(removed)) => {
+            if removed {
+                state.notify_change().await;
+            }
+            json_ok(&DeletePayload { removed })
+        }
         Ok(Err(err)) => json_error(400, "Bad Request", &err.message),
         Err(_) => json_error(500, "Internal Server Error", "MCP delete task failed"),
     }
