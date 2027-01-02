@@ -74,6 +74,13 @@ impl<'de> Visitor<'de> for YamlVisitor {
     fn visit_u64<E>(self, v: u64) -> Result<Yaml, E> {
         Ok(Yaml::Number(v.into()))
     }
+    // Match Markdown's JSON representation outside the 64-bit integer range.
+    fn visit_i128<E: de::Error>(self, v: i128) -> Result<Yaml, E> {
+        self.visit_f64(v.to_string().parse().map_err(E::custom)?)
+    }
+    fn visit_u128<E: de::Error>(self, v: u128) -> Result<Yaml, E> {
+        self.visit_f64(v.to_string().parse().map_err(E::custom)?)
+    }
     fn visit_f64<E>(self, v: f64) -> Result<Yaml, E> {
         Ok(serde_json::Number::from_f64(v).map_or(Yaml::NonFinite, Yaml::Number))
     }
@@ -1174,3 +1181,11 @@ fn make_args_error(reason: &str, name: Option<&str>, message: impl Into<String>)
 #[cfg(test)]
 #[path = "args-tests.rs"]
 mod tests;
+
+#[test]
+fn wide_yaml_numbers_reach_schema_validation() {
+    for text in ["108176814619778619437", "-108176814619778619437"] {
+        let value: Yaml = serde_saphyr::from_str(text).expect("wide number");
+        assert!(matches!(value, Yaml::Number(n) if n.is_f64()));
+    }
+}

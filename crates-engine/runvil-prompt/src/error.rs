@@ -155,23 +155,32 @@ fn diagnostic(
         && let Some(rest) = token.strip_prefix(key).and_then(|t| t.strip_prefix(':'))
     {
         let value = rest.trim_start();
-        if value.is_empty()
+        let empty = value.is_empty() || value.starts_with('#');
+        if empty
             && reason.starts_with("invalid type: unit value, expected a map of schema keywords")
         {
             col += key.len() as u64 + 1;
             message = "a node needs a `type`: `string`, `boolean`, `integer`, `number`, `array`, or `object`".into();
-        } else if value.is_empty()
+        } else if empty
             && reason.starts_with("invalid type:")
             && let Some((index, next)) = yaml
                 .lines()
                 .enumerate()
                 .skip(index_of(line))
                 .find(|(_, s)| !s.trim().is_empty() && !s.trim_start().starts_with('#'))
+            && (next.len() - next.trim_start().len() > row.len() - token.len()
+                || next
+                    .get(..row.len() - token.len())
+                    .is_some_and(|s| s.trim().is_empty())
+                    && next
+                        .trim_start()
+                        .strip_prefix('-')
+                        .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace)))
         {
             token = next.trim_start();
             line = index as u64 + 1;
             col = (next.len() - token.len()) as u64 + 1;
-        } else if !value.is_empty() {
+        } else if !empty {
             col += (token.len() - value.len()) as u64;
             token = value;
         }
@@ -282,3 +291,12 @@ fn body_line_column(
 #[cfg(test)]
 #[path = "error-tests.rs"]
 mod tests;
+
+#[test]
+fn null_keys_do_not_point_to_siblings() {
+    for suffix in ["", " # comment"] {
+        let yaml = format!("description:{suffix}\nuses: [web]");
+        let (_, line, col, _) = diagnostic(&yaml, "description", "invalid type: unit value", 1, 1);
+        assert_eq!((line, col), (1, 1));
+    }
+}
