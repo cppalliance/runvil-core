@@ -13,7 +13,7 @@ use crate::inspect::{
     MaterializedFiles, RecordingOptions, RunInfo, RunRecording, RunStatus, RunUsageReport,
     StoredRecord,
 };
-use crate::session::{Selection, Session};
+use crate::session::{Selection, Session, inputs};
 
 mod lineage;
 pub(crate) mod replay;
@@ -484,12 +484,6 @@ impl Journal {
             manifest.as_ref(),
             prefix_len != 0 || !controls.is_empty(),
         )?;
-        replay::validate_pairs(
-            row.id,
-            &mut records,
-            &mut answers,
-            at_end && status == RunStatus::Completed,
-        )?;
         let through_end = matches!(point, ForkPoint::PauseOrEnd);
         let mut manifest = lineage::for_fork(manifest, point, prefix_len);
         // A marker at the cutoff belongs to the suffix, except when replaying
@@ -505,11 +499,21 @@ impl Journal {
         if let Some(fields) = manifest.as_object_mut() {
             fields.remove("interrupted_at");
         }
+        // Index only selected inputs, before pair validation clears the
+        // answer payloads that identify a render deferring a send.
+        let inputs = inputs(&records, &manifest).map_err(JournalError::Corrupt)?;
+        replay::validate_pairs(
+            row.id,
+            &mut records,
+            &mut answers,
+            at_end && status == RunStatus::Completed,
+        )?;
         let prefix_limit = u64::try_from(prefix_len).unwrap_or(u64::MAX);
         Ok(PreparedFork {
             journal: self.clone(),
             parent: snapshot.info,
             selection: Selection {
+                inputs,
                 prefix: Prefix {
                     parent: row.id.try_into()?,
                     revision: snapshot.revision,

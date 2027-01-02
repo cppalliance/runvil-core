@@ -10,7 +10,7 @@ use runvil_engine::vfs::VfsOp;
 use super::{
     Dispatch, DriveError, Driver, FlightKind, LiveRouting, Replay, RunSetup, StopCheck, Woken,
 };
-use crate::recorder::{Control, ControlPoint};
+use crate::recorder::{CancelWake, Control, ControlPoint};
 
 pub(super) struct ReplayDriver {
     pub(super) end: u64,
@@ -111,7 +111,7 @@ impl Driver<'_> {
                     self.active_refusal = reason.clone();
                 }
                 Control::Fail(error) => self.run.fail(error.clone()),
-                Control::Stop(_) | Control::Cancel => unreachable!(),
+                Control::Stop(_) | Control::Cancel | Control::CancelWithWake(_) => unreachable!(),
             }
         }
         Ok(())
@@ -133,6 +133,15 @@ impl Driver<'_> {
         let point = self.log.point(phase);
         if let Some(replay) = &self.replay {
             if self.log.position() < replay.end {
+                return Ok(());
+            }
+            // A terminal cancellation can be the only input at the end
+            // of the prefix. Its wait still belongs to replay.
+            if self
+                .log
+                .next_wake()
+                .is_some_and(|(after, _, _)| after == replay.end)
+            {
                 return Ok(());
             }
             if self.log.remaining() {
@@ -216,6 +225,35 @@ impl Driver<'_> {
         if self.control.stop.is_raised() {
             return Ok(Woken::Stop);
         }
+        let here = self.log.point(StopCheck::Waiting);
+        if let Some((after, check, wake)) = self.log.next_wake()
+            && after <= here.after
+        {
+            if (after, check) != (here.after, here.check) {
+                return Err(self.invalid_history("cancellation wake differs from this wait"));
+            }
+            return match wake {
+                CancelWake::Send { texts, .. } if !texts.is_empty() => {
+                    Ok(Woken::Sent(texts.clone()))
+                }
+                CancelWake::Send { .. } => Err(self.invalid_history("empty canceled send")),
+                CancelWake::File { parent, .. } => {
+                    // The Engine issued the child before cancellation. Teardown
+                    // events precede its record, but another turn cannot.
+                    let next = self.replay.as_mut().and_then(|r| r.turns.pop_first());
+                    match next {
+                        Some((at, Turn::File(call, op)))
+                            if at >= after
+                                && call.get() == *parent
+                                && self.flights.recorded_tool(call) =>
+                        {
+                            Ok(Woken::RecordedFile(call, op))
+                        }
+                        _ => Err(self.invalid_history("expected the canceled tool's file request")),
+                    }
+                }
+            };
+        }
         let texts = self.replay_inbox();
         if !texts.is_empty() {
             return Ok(Woken::Sent(texts));
@@ -243,6 +281,16 @@ impl Driver<'_> {
     ) -> Result<Option<(EffectId, Provenance, EffectAnswer)>, DriveError> {
         let position = self.log.position();
         if self.log.blocked() {
+            return Ok(None);
+        }
+        // A preceding drain must stop at the release position. The send's
+        // own drain resumes here with the batch in pending_sends.
+        if self.pending_sends.is_empty()
+            && self
+                .log
+                .next_wake()
+                .is_some_and(|(after, _, _)| after <= position)
+        {
             return Ok(None);
         }
         if self

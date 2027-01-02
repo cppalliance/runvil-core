@@ -35,7 +35,11 @@ Protect the database, its side files and exports as user data. Agent configurati
 - `fork(id, point, launch_override)?` leaves the parent intact and records a child with its own sources, settings, result and output snapshot. `ForkPoint::PauseOrEnd` uses the clean pause or all records. `Record(n)` selects the first `n` records. Section cutoffs select a start or finish by name, optional task and one-based occurrence.
 - `Record(0)` reuses the parent's seed and logical start but takes every action live. Earlier writes and other side effects can happen again.
 
-A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. Stops after exactly 30 records fall outside this prefix. A between-step cancellation at the very end replays with `PauseOrEnd` on a canceled run; a mid-step cancellation rejects cuts across that step. An explicit cut at that position excludes the cancellation. Positions stay absolute across nested forks.
+A fork shares the records and stops before its cutoff and stores only new ones. At `Record(30)`, inspection and usage include records 0 through 29, and the first new record is 30. Stops after exactly 30 records fall outside this prefix. Positions stay absolute across nested forks.
+
+On a canceled run, `PauseOrEnd` includes a between-step cancellation even when it follows the final record. An explicit cut at or before that checkpoint excludes both the cancellation and the read or message batch that woke the Harness.
+
+A tool read accepted before cancellation can appear after cleanup events in the journal. Replay reproduces the request and drops without reading the file. A dropped tool write leaves its outcome uncertain. Replay rejects cuts across such a write or an interrupted Engine step.
 
 If `Record(10)` is safe on a 100,000-record run, preparation loads just 10 detailed records. It also reads setup, sources and metadata, follows ancestors and checks the boundary. Starting the fork reuses that history.
 
@@ -45,7 +49,7 @@ The backend rechecks the selected parent revision under the archive writer lease
 
 For the original graph, `journal.prompt_sources(id)?` returns the saved entry name and a `PromptSet` for `Host::parse_with`. For an edited fork, parse the replacement entry and all its links with its own finder. The replacement runs from the start. An edit to a Lua local can survive into new work if the prefix still matches. A changed request or event stops replay before new work and fails the child.
 
-The journal publishes the inherited prefix once all its records and stops match, even for a full replay. The Harness holds outstanding requests as data until publication succeeds. A cutoff can split one Engine step: the Harness keeps the IDs of inherited requests and records the rest of the step in the child. New Host messages wait for live execution.
+The journal publishes the inherited prefix once all its records and controls match, even for a full replay. Each child saves the verified cancellation and its wake for subsequent forks. The Harness holds outstanding requests as data until publication succeeds. A cutoff can split one Engine step: the Harness keeps the IDs of inherited requests and records the rest of the step in the child. New Host messages wait for live execution.
 
 Dropping the run releases the writer lease and leaves the interruption visible. If interrupted during comparison, inspect or abandon the child and retry from the parent. Once publication succeeds, you can fork the child itself.
 
@@ -58,6 +62,8 @@ let report = harness.run().await?;
 ```
 
 `Session::setup` pairs the recorder and history for one execution. `Harness::run` binds control automatically. Take `harness.control()` before `run` if the application sends messages, stops a round or cancels. `RunSetup::observe` sees accepted replayed and live records. `session.set_stop_condition` matches only live ones. Check `session.breakpoint_hit()` for a pause and `report.result` for the run outcome.
+
+`RunControl::send` accepts text into memory. If cancellation wins after the Harness takes a batch but before delivery, the journal saves the texts and their release point separately from the cancellation checkpoint. Replay returns them once in `report.unread`, after unread Engine messages and before fresh Host messages. Text still in the Host queue at shutdown can appear in the parent's unread list without becoming replay input.
 
 If the Harness rejects a raw prompt's version before startup, correct the prompt and create a new session to retry. A rejected second attempt leaves an active replay alone.
 

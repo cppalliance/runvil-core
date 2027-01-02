@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock, PoisonError};
 
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
-    Control, ControlPoint, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt,
+    CancelWake, Control, ControlPoint, Record, RecordDetail, RunId, RunMeta, RunRecorder, StopAt,
     make_recorder_error,
 };
 use runvil_types::{Error, ErrorFact, with_fact};
@@ -14,7 +14,7 @@ use crate::answer;
 use crate::db::DbWriter;
 use crate::debug::BreakpointHit;
 use crate::error::JournalError;
-use crate::session::{Observed, Shared};
+use crate::session::{Observed, Shared, cancel};
 
 #[cfg(test)]
 mod tests;
@@ -194,7 +194,8 @@ impl RunRecorder for JournalRecorder {
     ) -> Result<(), Error> {
         self.check_run(run)?;
         match control {
-            Control::Cancel => self.record_cancel(run, point),
+            Control::Cancel => self.record_cancel(run, point, None),
+            Control::CancelWithWake(wake) => self.record_cancel(run, point, Some(wake)),
             Control::Stop(reached) => self.record_stop(
                 run,
                 StopAt {
@@ -260,8 +261,16 @@ impl RunRecorder for JournalRecorder {
 }
 
 impl JournalRecorder {
-    fn record_cancel(&self, run: RunId, point: ControlPoint) -> Result<(), Error> {
-        self.check_run(run)?;
+    fn record_cancel(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        wake: Option<&CancelWake>,
+    ) -> Result<(), Error> {
+        self.shared
+            .canceled(point, wake)
+            .map_err(|reason| self.shared.diverged(run, reason))?;
+        let saved = cancel::encode(point, wake).map_err(make_recorder_error)?;
         let mut manifest = self
             .shared
             .manifest
@@ -270,12 +279,12 @@ impl JournalRecorder {
         if let Some(fields) = manifest.as_object_mut() {
             fields.remove("interrupted_at");
         }
-        manifest["cancel"] = serde_json::json!({
-            "after":point.after,"checks_done":point.check,"at":point.at.as_str()
-        });
+        manifest["cancel"] = saved;
         self.shared
             .write(run, |writer| writer.set_metadata(&manifest))
-            .map_err(make_recorder_error)
+            .map_err(make_recorder_error)?;
+        drop(manifest);
+        self.publish_if_matched(run)
     }
 
     pub(crate) fn record_stop(&self, run: RunId, stop: StopAt) -> Result<(), Error> {

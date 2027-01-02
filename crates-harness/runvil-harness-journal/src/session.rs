@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use runvil_context::InferenceBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
-    Control, ControlPoint, Record, RecordKind, Recording, RunId, RunMeta, StopAt, StopCheck, Timer,
+    CancelWake, Control, ControlPoint, Record, RecordKind, Recording, RunId, RunMeta, StopAt,
+    StopCheck, Timer,
 };
 use runvil_harness::{RunControl, RunSeed, RunSetup};
 use runvil_journal::{Origin, Prefix};
@@ -20,6 +21,7 @@ use crate::history_codec;
 use crate::journal::Launch;
 use crate::recorder::JournalRecorder;
 
+pub(crate) mod cancel;
 mod history;
 mod rounds;
 mod startup;
@@ -151,63 +153,37 @@ impl Session {
     }
 
     pub(crate) fn new(db: Db, launch: Launch, selection: Option<Selection>) -> Self {
-        let (prefix, started_at, seed, old, typed, mut controls, models, manifest) = match selection
-        {
-            Some(selection) => (
-                Some(selection.prefix),
-                Some(selection.started_at),
-                Some(selection.seed),
-                selection.records,
-                selection.answers,
-                selection.controls,
-                selection.models,
-                selection.manifest.unwrap_or_default(),
-            ),
-            None => (
-                None,
-                None,
-                None,
-                Vec::new(),
-                HashMap::new(),
-                Vec::new(),
-                None,
-                Value::Null,
-            ),
-        };
-        let answers = old
-            .iter()
-            .enumerate()
-            .filter(|(_, old)| old.record.kind == RecordKind::Answer)
-            .map(|(index, old)| (key(&old.record), index))
-            .collect::<HashMap<_, _>>();
-        let parents = old
-            .iter()
-            .filter(|old| {
-                old.record.kind == RecordKind::Effect
-                    && old.record.payload.get("ToolCall").is_some()
-            })
-            .filter_map(|old| Some((old.record.effect_id?, key(&old.record))))
-            .collect::<HashMap<_, _>>();
-        let mut files = HashMap::<Key, Vec<usize>>::new();
-        for (index, old) in old.iter().enumerate() {
-            if old.record.kind == RecordKind::Effect
-                && let Some(call) = old
-                    .record
-                    .payload
-                    .pointer("/Vfs/call")
-                    .and_then(Value::as_u64)
-                && let Some(key) = parents.get(&call)
-            {
-                files.entry(key.clone()).or_default().push(index);
-            }
-        }
-        let (inputs, divergence) = match inputs(&old, &manifest) {
-            Ok(inputs) => (inputs, None),
-            Err(reason) => (Inputs::default(), Some(reason)),
-        };
+        let (prefix, started_at, seed, old, typed, mut controls, models, manifest, inputs) =
+            match selection {
+                Some(selection) => (
+                    Some(selection.prefix),
+                    Some(selection.started_at),
+                    Some(selection.seed),
+                    selection.records,
+                    selection.answers,
+                    selection.controls,
+                    selection.models,
+                    selection.manifest.unwrap_or_default(),
+                    selection.inputs,
+                ),
+                None => (
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    HashMap::new(),
+                    Vec::new(),
+                    None,
+                    Value::Null,
+                    Inputs::default(),
+                ),
+            };
         let stops = crate::db::models::stops(&controls);
         if let Some(point) = inputs.cancel {
-            controls.push((point, Control::Cancel));
+            controls.push((
+                point,
+                inputs.wake.map_or(Control::Cancel, Control::CancelWithWake),
+            ));
         }
         let controls: Arc<[(ControlPoint, Control)]> = controls.into();
         let stopped = stopped_answers(&old, &stops, inputs.cancel);
@@ -236,8 +212,8 @@ impl Session {
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
                     typed,
-                    answers,
-                    files,
+                    answers: inputs.answers,
+                    files: inputs.files,
 
                     rounds: rounds::Rounds::default(),
 
@@ -249,7 +225,7 @@ impl Session {
                     stopped,
                     releases: inputs.releases,
                     sent: 0,
-                    divergence,
+                    divergence: None,
                     cursor: 0,
                     control: None,
                     stop_condition: None,
@@ -274,6 +250,7 @@ impl fmt::Debug for Session {
 }
 
 pub(crate) struct Selection {
+    pub(crate) inputs: Inputs,
     pub(crate) prefix: Prefix,
     pub(crate) manifest: Option<Value>,
     pub(crate) started_at: Timestamp,
@@ -502,14 +479,18 @@ impl Shared {
             Ok(_) => "a result".to_owned(),
             Err(error) => format!("the error: {}", error.located_message()),
         };
-        let pending = state.next_stop().map_or_else(String::new, |stop| {
+        let pending = if let Some(stop) = state.next_stop() {
             format!(
                 ", before its stop at check {} {} after record {}",
                 stop.check,
                 stop.at.as_str(),
                 stop.after
             )
-        });
+        } else if state.next_cancel().is_some() {
+            ", before its recorded cancellation".to_owned()
+        } else {
+            String::new()
+        };
         Err(format!(
             "the run ended after replaying {} of the journal's {} records{pending}; it ended with {ended}",
             state.cursor,
@@ -550,20 +531,20 @@ impl Shared {
         }
         state.rounds.observe(record, &mut detail);
         let pos = state.position();
-        if let Some(stop) = state.pending().filter(|stop| stop.after <= pos) {
+        if let Some(point) = state.pending().filter(|point| point.after <= pos) {
+            let (action, produced) = if state.next_cancel().is_some() {
+                ("cancellation", record.kind.as_str().to_owned())
+            } else if state.next_stop().is_some() {
+                ("stop", render(record))
+            } else {
+                ("catalog switch", render(record))
+            };
             let divergence = format!(
-                "replay diverged at record {} of run {}: the run produced {} before its {} at check {} {} after record {}",
-                pos,
+                "replay diverged at record {pos} of run {}: the run produced {produced} before its {action} at check {} {} after record {}",
                 state.run.unwrap_or_default(),
-                render(record),
-                if state.next_stop().is_some() {
-                    "stop"
-                } else {
-                    "catalog switch"
-                },
-                stop.check,
-                stop.at.as_str(),
-                stop.after
+                point.check,
+                point.at.as_str(),
+                point.after
             );
             state.divergence = Some(divergence.clone());
             state.failed = true;
@@ -728,6 +709,30 @@ impl Shared {
         Err(divergence)
     }
 
+    pub(crate) fn canceled(
+        &self,
+        point: ControlPoint,
+        wake: Option<&CancelWake>,
+    ) -> Result<(), String> {
+        let mut state = self.state();
+        if state.published {
+            return Ok(());
+        }
+        if state.position() == point.after && state.next_cancel() == Some((point, wake)) {
+            state.consumed += 1;
+            return Ok(());
+        }
+        state.failed = true;
+        Err(format!(
+            "unexpected cancellation at check {} {} after record {} while replaying {} of the journal's {} records",
+            point.check,
+            point.at.as_str(),
+            point.after,
+            state.cursor,
+            state.old.len()
+        ))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -824,9 +829,12 @@ impl State {
     }
 
     fn pending(&self) -> Option<ControlPoint> {
+        self.controls.get(self.consumed).map(|(point, _)| *point)
+    }
+    fn next_cancel(&self) -> Option<(ControlPoint, Option<&CancelWake>)> {
         self.controls
             .get(self.consumed)
-            .and_then(|(point, c)| (!matches!(c, Control::Cancel)).then_some(*point))
+            .and_then(cancel::cancellation)
     }
     fn next_stop(&self) -> Option<StopAt> {
         let (point, Control::Stop(reached)) = self.controls.get(self.consumed)? else {
@@ -880,18 +888,42 @@ fn key(record: &Record) -> Key {
 }
 
 #[derive(Default)]
-struct Inputs {
+pub(crate) struct Inputs {
+    answers: HashMap<Key, usize>,
+    files: HashMap<Key, Vec<usize>>,
     releases: Vec<(usize, usize)>,
     cancel: Option<ControlPoint>,
+    wake: Option<CancelWake>,
 }
 
 /// Only the driver can mark an external message. Lua also produces
 /// inbox events, and an adjacent pair need not belong to one batch.
-fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
+pub(crate) fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
     let mut inputs = Inputs::default();
+    let mut parents = HashMap::new();
     for (index, row) in old.iter().enumerate() {
-        if row.record.kind != RecordKind::Event && !dropped(row) {
-            continue;
+        let record = &row.record;
+        match record.kind {
+            RecordKind::Effect => {
+                if record.payload.get("ToolCall").is_some()
+                    && let Some(id) = record.effect_id
+                {
+                    parents.insert(id, (index, key(record)));
+                } else if let Some(call) =
+                    record.payload.pointer("/Vfs/call").and_then(Value::as_u64)
+                    && let Some((_, tool)) = parents.get(&call)
+                {
+                    inputs.files.entry(tool.clone()).or_default().push(index);
+                }
+                continue;
+            }
+            RecordKind::Answer => {
+                inputs.answers.insert(key(record), index);
+                if !dropped(row) {
+                    continue;
+                }
+            }
+            RecordKind::Event => {}
         }
         let Some(detail) = &row.answer else { continue };
         let invalid = || format!("invalid control input at record {index}");
@@ -968,6 +1000,9 @@ fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
             return Err(invalid());
         }
         inputs.cancel = Some(point);
+        if let Some(wake) = saved.get("wake") {
+            inputs.wake = Some(cancel::decode(wake, point, old, &parents, &inputs)?);
+        }
     }
     Ok(inputs)
 }

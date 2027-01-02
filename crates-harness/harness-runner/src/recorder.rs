@@ -216,6 +216,50 @@ impl Recording {
     }
 }
 
+/// Input accepted while waiting, before cancellation prevented normal delivery.
+/// The enclosing [`ControlPoint`] identifies when the driver noticed cancellation.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CancelWake {
+    /// The Engine accepted a tool's request before emitting teardown events.
+    File {
+        /// Run-local ID of the tool call.
+        parent: u64,
+        /// Run-local ID of the file operation, recorded after those events.
+        child: u64,
+    },
+    /// A Host batch taken before draining ready answers. It remains unread.
+    Send {
+        /// Accepted record count when the driver took the batch.
+        released_after: u64,
+        /// Completed stop checks at that wait.
+        check: u32,
+        /// Undelivered messages, in arrival order, including duplicates.
+        texts: Vec<String>,
+    },
+}
+
+impl fmt::Debug for CancelWake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { parent, child } => f
+                .debug_struct("File")
+                .field("parent", parent)
+                .field("child", child)
+                .finish(),
+            Self::Send {
+                released_after,
+                check,
+                texts,
+            } => f
+                .debug_struct("Send")
+                .field("released_after", released_after)
+                .field("check", check)
+                .field("messages", &texts.len())
+                .finish(),
+        }
+    }
+}
+
 /// A recorded action at a driver checkpoint.
 #[derive(Debug, Clone)]
 pub enum Control {
@@ -223,6 +267,9 @@ pub enum Control {
     Stop(u32),
     /// End the run.
     Cancel,
+    /// End the run after reproducing the input that woke the driver.
+    /// Preserve the wake with the cancellation when replaying a recording.
+    CancelWithWake(CancelWake),
     /// Replace the active catalog and selection together.
     Catalog(runvil_types::ModelCatalog, runvil_types::ModelSelection),
     /// Replace or clear the empty-catalog inference refusal.
@@ -230,6 +277,7 @@ pub enum Control {
     /// End the run now because the Host refused the handoff.
     Fail(Error),
 }
+
 /// Position in the combined record stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlPoint {

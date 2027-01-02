@@ -6,7 +6,9 @@ use std::time::Duration;
 use crate::{ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session};
 use runvil_context::OfflineBroker;
 use runvil_harness::event::Event;
-use runvil_harness::harness::{FindTextPrompt, Record, RunHistory, RunId, RunMeta, Timer};
+use runvil_harness::harness::{
+    CancelWake, Control, FindTextPrompt, Record, RunHistory, RunId, RunMeta, Timer,
+};
 use runvil_harness::{Harness, Host, Prompt, RunSeed, RunSetup};
 use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
 use serde_json::json;
@@ -134,6 +136,74 @@ async fn early_cancel_archives_the_program_unread_messages_and_failure() {
         journal.run_info(report.run_id).unwrap().status,
         RunStatus::Canceled
     );
+}
+
+#[tokio::test]
+async fn an_empty_fork_must_verify_its_cancel_before_live_work_or_publication() {
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let run = harness(setup(&journal.start(launch())));
+    run.control().cancel();
+    let mut parent = run.run().await.unwrap().run_id;
+    let saved = journal.manifest(parent).unwrap().unwrap();
+
+    for remove in [true, false] {
+        let child = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+        let mut options = setup(&child);
+        assert!(matches!(&options.controls[..], [(_, Control::Cancel)]));
+        if remove {
+            options.controls.clear();
+        } else {
+            options.controls[0].0.check += 1;
+        }
+        let error = harness(options).run().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(child.run_id().is_none());
+    }
+
+    // Even after opening the child, an empty prefix still owes its control.
+    let child = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+    let mut options = setup(&child);
+    let host = Host::builder(FindTextPrompt::new("test.md", PROMPT)).build();
+    let prompt = host.parse("test.md").unwrap();
+    let control = harness(setup(&child)).control();
+    let recorder = child.test_recorder();
+    recorder
+        .shared
+        .start(control, &prompt, &mut options)
+        .unwrap();
+    let id = recorder.begin_run(meta()).unwrap();
+    assert!(child.replaying());
+    let wrong = Control::CancelWithWake(CancelWake::Send {
+        released_after: 0,
+        check: 1,
+        texts: vec!["private marker".to_owned()],
+    });
+    assert!(!format!("{wrong:?}").contains("private marker"));
+    let error = recorder
+        .record_control(id, options.controls[0].0, &wrong)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(!error.message.contains("private marker"));
+    assert_eq!(journal.run_info(id).unwrap().status, RunStatus::Failed);
+    for point in [ForkPoint::PauseOrEnd, ForkPoint::Record(0)] {
+        assert!(
+            matches!(journal.fork(id, point, None), Err(JournalError::Corrupt(reason))
+            if reason.contains("incomplete fork"))
+        );
+    }
+
+    for _ in 0..2 {
+        let child = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+        assert!(!child.replay_ready().unwrap());
+        let replay = harness(setup(&child)).run().await.unwrap();
+        assert!(replay.result.unwrap_err().is_canceled());
+        parent = replay.run_id;
+        assert!(journal.records(parent).unwrap().is_empty());
+        assert_eq!(
+            journal.manifest(parent).unwrap().unwrap()["cancel"],
+            saved["cancel"]
+        );
+    }
 }
 
 #[tokio::test]

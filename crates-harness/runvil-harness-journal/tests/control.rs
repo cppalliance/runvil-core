@@ -1,14 +1,17 @@
 //! Replay the input the driver took, even when its event followed other records.
 
+#[path = "control/wake.rs"]
+mod wake;
+
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
 use runvil_harness::event::Event;
 use runvil_harness::harness::{FindTextPrompt, Record, RecordKind, RunId, Timer};
-use runvil_harness::{Harness, Host, RunReport};
+use runvil_harness::{Harness, Host, RunControl, RunReport, RunSetup};
 use runvil_harness_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
 use runvil_types::{
     BoxFuture, Error, ModelCatalog, ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport,
@@ -633,6 +636,15 @@ async fn verify_interrupted_case(source: &str, fixed: &str, with_child: bool) ->
 
 #[tokio::test]
 async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult<()> {
+    adjacent_answers(false).await
+}
+
+#[tokio::test]
+async fn cancel_wake_between_adjacent_answers_replays_the_undelivered_send() -> TestResult<()> {
+    adjacent_answers(true).await
+}
+
+async fn adjacent_answers(cancel_after_chat: bool) -> TestResult<()> {
     struct ManualTimer {
         started: Notify,
         fire: Arc<Notify>,
@@ -648,11 +660,20 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
     }
     struct TimerObserver {
         answered: Notify,
+        cancel: OnceLock<RunControl>,
     }
     impl RecordObserver for TimerObserver {
         fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
-            if !replayed && record.kind == RecordKind::Answer && record.payload == "Timer" {
+            if replayed || record.kind != RecordKind::Answer {
+                return;
+            }
+            if record.payload == "Timer" {
                 self.answered.notify_one();
+            } else if record.payload.get("Chat").is_some()
+                && let Some(control) = self.cancel.get()
+            {
+                // The answer is committed, but the send's BeforeStep check is still ahead.
+                control.cancel();
             }
         }
     }
@@ -666,17 +687,10 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
         return reply .. '|' .. tasks.receive()\n\
         ```\n\n\
         ### Child\n\n```lua\nreturn models.infer('hello')\n```\n";
-    let build = |session: &Session,
-                 gate: &Arc<Gate>,
-                 timer: Arc<dyn Timer>,
-                 obs: Option<Arc<dyn RecordObserver>>| {
+    let build = |setup: RunSetup| {
         let host = Host::builder(FindTextPrompt::new("adjacent.md", source.to_owned())).build();
         let prompt = host.parse("adjacent.md")?;
-        let mut setup = session.setup(gate.clone(), timer).has_user(true);
-        if let Some(obs) = obs {
-            setup = setup.observe(obs);
-        }
-        Ok::<_, Error>(Harness::new(host, prompt, setup))
+        Ok::<_, Error>(Harness::new(host, prompt, setup.has_user(true)))
     };
 
     let journal = Journal::open(Path::new(":memory:"))?;
@@ -687,14 +701,21 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
     });
     let observer = Arc::new(TimerObserver {
         answered: Notify::new(),
+        cancel: OnceLock::new(),
     });
     let session = journal.start(Launch {
         prompt: "adjacent.md".to_owned(),
         args: "{}".to_owned(),
         model: None,
     });
-    let run = build(&session, &gate, timer.clone(), Some(observer.clone()))?;
+    let setup = session
+        .setup(gate.clone(), timer.clone())
+        .observe(observer.clone());
+    let run = build(setup)?;
     let control = run.control();
+    if cancel_after_chat {
+        assert!(observer.cancel.set(control.clone()).is_ok());
+    }
     let driver = async {
         // Wait for both Child's Chat and Only's join timer to be in flight.
         gate.started.notified().await;
@@ -702,8 +723,8 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
         // Fire only the timer so Only silently reparks on tasks.join_any({ t }).
         timer.fire.notify_one();
         observer.answered.notified().await;
-        tokio::task::yield_now().await;
-        // Release Child's reply and external input together at the exact next position.
+        // Both branches share one task. The timer drain and silent repark finish
+        // before this branch can make the send and Child's reply ready together.
         gate.release.notify_one();
         assert!(control.send("arrived".to_owned()));
     };
@@ -712,7 +733,7 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
     })
     .await?;
     let report = report?;
-    assert_eq!(report.result, Ok("first|arrived".to_owned()));
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
 
     let rows = journal.stored_records(report.run_id)?;
     let timer_ans = rows
@@ -730,34 +751,61 @@ async fn inbox_release_between_adjacent_answers_replays_in_order() -> TestResult
         .ok_or("missing Child Chat answer")?;
     let inbox = rows
         .iter()
-        .position(|r| r.record.payload["kind"] == "inbox_message")
-        .ok_or("missing inbox_message")?;
+        .position(|r| r.record.payload["kind"] == "inbox_message");
     assert_eq!(
         chat_ans,
         timer_ans + 1,
         "Timer and Chat answers must be adjacent"
     );
-    assert_eq!(
-        rows[inbox].answer,
-        Some(serde_json::json!({"send_after": chat_ans})),
-        "inbox batch must release right between the two adjacent answers"
-    );
+    if cancel_after_chat {
+        assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+        assert_eq!(report.unread, ["arrived"]);
+        assert!(inbox.is_none());
+        assert!(rows.iter().all(|r| r.record.payload != "Dropped"));
+    } else {
+        assert_eq!(report.result, Ok("first|arrived".to_owned()));
+        let inbox = inbox.ok_or("missing inbox_message")?;
+        assert_eq!(
+            rows[inbox].answer,
+            Some(serde_json::json!({"send_after": chat_ans})),
+            "inbox batch must release right between the two adjacent answers"
+        );
+    }
 
     // Replay twice through PauseOrEnd; both must preserve result and records.
-    let calls = gate.calls.load(Ordering::SeqCst);
+    let manifest = journal.manifest(report.run_id)?.ok_or("missing manifest")?;
     let mut parent = report.run_id;
     for _ in 0..2 {
         let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None)?;
-        let replay = timeout(
-            Duration::from_secs(5),
-            build(&fork, &gate, gate.clone(), None)?.run(),
-        )
-        .await??;
+        let setup = if cancel_after_chat {
+            fork.setup_offline(Error::unavailable(), timer.clone())
+        } else {
+            fork.setup(gate.clone(), gate.clone())
+        };
+        let replay = timeout(Duration::from_secs(5), build(setup)?.run()).await??;
         assert_eq!(replay.result, report.result);
         assert_eq!(replay.unread, report.unread);
-        assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
         assert_eq!(journal.stored_records(replay.run_id)?, rows);
+        let usage = journal.usage_report(replay.run_id, None, None)?;
+        assert_eq!((usage.replayed_calls, usage.live_calls), (1, 0));
+        let copy = journal.manifest(replay.run_id)?.ok_or("missing manifest")?;
+        assert_eq!(copy["cancel"], manifest["cancel"]);
         parent = replay.run_id;
+    }
+    if cancel_after_chat {
+        // The silent repark checks BeforeStep, AfterStep and Waiting. Appending
+        // the ready Chat answer resets the check count before cancellation.
+        let cancel = &manifest["cancel"];
+        assert_eq!(cancel["at"], "before_step");
+        assert_eq!(cancel["after"], chat_ans + 1);
+        assert_eq!(cancel["checks_done"], 0);
+        assert_eq!(
+            cancel["wake"],
+            serde_json::json!({
+                "kind": "send", "released_after": timer_ans + 1, "check": 3, "texts": ["arrived"]
+            })
+        );
     }
     Ok(())
 }

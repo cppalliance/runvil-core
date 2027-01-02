@@ -72,7 +72,7 @@ Use `session.setup_offline(reason, timer)` for offline execution or full playbac
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
-Continue an interrupted prompt with `Journal::fork`. This records a child and leaves the parent intact. Use `Journal::prepare_fork` when the Host needs to read the selected sources or metadata before constructing the session. Parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. A Lua edit that leaves the observed prefix unchanged can affect later work. A zero-record fork runs entirely live and can choose new models.
+Continue an interrupted prompt with `Journal::fork`. This records a child and leaves the parent intact. Use `Journal::prepare_fork` when the Host needs to read the selected sources or metadata before constructing the session. Parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. A Lua edit that leaves the observed prefix unchanged can affect later work. An explicit `Record(0)` fork runs entirely live and can choose new models.
 
 Each fork shares immutable records and stops before its cutoff and appends only new ones. The journal reads the selected ancestor ranges oldest first, preserving absolute positions. A model request or timer still pending at a safe cutoff can run live, even if the parent recorded its answer later.
 
@@ -110,13 +110,20 @@ The Harness records the typed request before dispatch and the answer before resu
 
 Catalog reads are local, so unused reads leave replay unchanged. For a model request the journal checks the requested role or exact server and model ID, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
 
-During replay the Harness holds outstanding requests as data, keyed by effect ID. It consumes recorded answers and nested file requests at their absolute positions. Recorded inbox batches enter at their release points. New Host messages wait for live execution. Cancellation can interrupt replay. If the next action cannot occur, the driver reports the mismatch at that position.
+During replay the Harness holds outstanding requests as data, keyed by effect ID. It checks recorded answers and nested file requests at their absolute positions. Recorded inbox batches enter at their release points. New Host messages wait for live execution. Cancellation can interrupt replay. If the next action cannot occur, the driver reports the mismatch at that position.
 
 For a tool that requested files, the Harness reports each operation through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. An opted-in Pack receives the accepted historical outcome once before the Engine resumes. Lua store operations run again so later Lua sees their effects.
 
 One `Run::step` can produce records on both sides of the cutoff. Suppose it issues A at 29 and B at 30. A fork at `Record(30)` matches A, publishes the prefix and records B from the same step. If A still needs an answer, the Harness keeps it under its original ID. Repeating the step or recording A again would change the history.
 
-The adapter publishes the inherited range once all selected records and stops match, even on full replay. A mismatch fails the child. A mismatch or publication failure prevents live dispatch. If verification was interrupted, inspect or abandon the child and retry from the parent.
+The adapter publishes the inherited range once all selected records and controls match, including any cancellation and its wake. The child records the same cancellation evidence so another fork can verify it again. A mismatch or publication failure prevents live dispatch. If verification fails, inspect or abandon the child and retry from the parent.
+
+### Replay distinguishes what woke the Harness from when it noticed cancellation
+
+Two different actions can wake the Harness and reach the same `BeforeStep` cancellation checkpoint. The journal saves the accepted action with the cancellation because record order alone cannot distinguish them.
+
+- The Engine can accept a tool's read before cancellation but emit the request after teardown events. Replay checks the pending tool's effect ID, passes the next recorded file request to `Run::request_file` and checks the returned child ID. The Harness matches the events, request and drops for the read and its parent in order without reading the file.
+- The Harness can take a Host message batch and accept ready answers before noticing cancellation. Replay restores the pending texts once at the original wait's record and check counts, then accepts only the intervening answers. The batch stays unread. The final unread list mixes sources and cannot identify the batch or its release point.
 
 ### `Harness::run` is one future that polls every effect
 
@@ -204,7 +211,7 @@ The Harness can group adjacent events from one live step with `append_events`. T
 
 Use `RunSetup::observe` for progress and traces, with `DiscardRecorder` when persistence is unnecessary. Publish the compact record, borrowed event and replay flag only after the append or prefix comparison succeeds. Keep private evidence with the recorder. An observer failure cannot invalidate a committed record. Report unread messages before terminal commit.
 
-Persist the first observed cancellation independently of the next event because a canceled run may emit nothing else. `CancelAt` counts completed checks at a position, including zero. `StopAt` names the one-based check that acted on a stop. The Harness matches both against its own counters.
+Persist the first observed cancellation independently of the next event because a canceled run may emit nothing else. For cancellation, `ControlPoint` counts completed checks at a position, including zero. For a stop it names the one-based check that acted on the stop. The Harness matches both against its own counters.
 
 ### The Harness writes every event, effect, and answer in loop order
 
@@ -236,11 +243,11 @@ Inspection and execution both require an exact journal format version match. Ope
 
 ## Steering is distinct from cancellation
 
-A stop is a call of its own because a cancel ends the run. Stopping the round lets the Host continue the conversation on the same run. The handle omits an unsend, since a message that `send` accepted is committed.
+A stop is a call of its own because a cancel ends the run. Stopping the round lets the Host continue the conversation on the same run.
 
 ### `RunControl::send` queues text for the main chain, and `RunReport::unread` returns what the run left unread
 
-`send` queues the text and returns `true`.
+`send` returns `true` when it queues the text in memory. A Host that needs crash recovery must keep its own copy until the journal records the text.
 The next time the live loop waits, it accepts already-ready answers before delivering queued messages to the Engine. It records the delivery events and steps the run.
 If the run exhausts its replay positions, the Engine returns any unaccepted text unread. The Harness records the failure without inventing a delivery event.
 When a stop is raised as the loop takes the messages, the loop acts on the stop first and delivers them at a later wait, the next one unless another stop comes first.

@@ -46,6 +46,7 @@ auto runvil_harness::effect::VfsRequest: Freeze, !RefUnwindSafe, Send, Sync, Unp
 auto runvil_harness::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::harness::AttachedPlugins: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::harness::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::CancelWake: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::harness::Control: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::harness::ControlPoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::harness::DiscardRecorder: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -141,6 +142,7 @@ derives runvil_harness::effect::VfsRequest: Debug
 derives runvil_harness::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil_harness::harness::AttachedPlugins: Clone, Debug
 derives runvil_harness::harness::Attachment: Debug
+derives runvil_harness::harness::CancelWake: Clone, Debug, Eq, PartialEq
 derives runvil_harness::harness::Control: Clone, Debug
 derives runvil_harness::harness::ControlPoint: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_harness::harness::DiscardRecorder: Debug, Default
@@ -280,6 +282,7 @@ pub enum runvil_harness::FileSource
 pub enum runvil_harness::effect::Effect
 pub enum runvil_harness::effect::EffectAnswer
 pub enum runvil_harness::effect::VfsAsker
+pub enum runvil_harness::harness::CancelWake
 pub enum runvil_harness::harness::Control
 pub enum runvil_harness::harness::FileObservation<'a>
 pub enum runvil_harness::harness::RecordDetail<'a>
@@ -895,7 +898,16 @@ pub runvil_harness::event::Event::VfsWriteFailed::section: alloc::string::String
 pub runvil_harness::event::Event::VfsWriteSucceeded { .. }
 pub runvil_harness::event::Event::VfsWriteSucceeded::provenance: runvil_harness::ids::Provenance
 pub runvil_harness::event::Event::VfsWriteSucceeded::section: alloc::string::String
+pub runvil_harness::harness::CancelWake::File { .. }
+pub runvil_harness::harness::CancelWake::File::child: u64
+pub runvil_harness::harness::CancelWake::File::parent: u64
+pub runvil_harness::harness::CancelWake::Send { .. }
+pub runvil_harness::harness::CancelWake::Send::check: u32
+pub runvil_harness::harness::CancelWake::Send::released_after: u64
+pub runvil_harness::harness::CancelWake::Send::texts: alloc::vec::Vec<alloc::string::String>
 pub runvil_harness::harness::Control::Cancel
+pub runvil_harness::harness::Control::CancelWithWake(..)
+pub runvil_harness::harness::Control::CancelWithWake::0: runvil_harness::harness::CancelWake
 pub runvil_harness::harness::Control::Catalog(..)
 pub runvil_harness::harness::Control::Catalog::0: runvil_types::ModelCatalog
 pub runvil_harness::harness::Control::Catalog::1: runvil_types::ModelSelection

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use runvil_context::OfflineBroker;
 use runvil_harness::harness::{
-    Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
+    CancelWake, Control, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
 };
 use runvil_harness::{PromptFinder, RunSeed};
 use runvil_journal::{Origin, Position, Prefix};
@@ -125,6 +125,20 @@ fn finished(db: &Db, records: &[Stored], status: &str, pause: Option<usize>) -> 
     append(&mut writer, records);
     writer
         .end_archive(status, "result", pause, &[], None)
+        .unwrap();
+    RunId::from_raw(writer.id())
+}
+
+fn canceled(db: &Db, records: &[Stored], cancel: Value) -> RunId {
+    let mut saved = setup();
+    saved.as_object_mut().unwrap().remove("sources");
+    saved["cancel"] = cancel;
+    let mut writer = begin(db);
+    saved["models"] = json!(writer.id());
+    append(&mut writer, records);
+    writer.set_metadata(&saved).unwrap();
+    writer
+        .end_archive("canceled", "canceled", None, &[], None)
         .unwrap();
     RunId::from_raw(writer.id())
 }
@@ -438,6 +452,97 @@ fn terminal_cancellation_and_stop_use_different_fork_boundaries() {
     assert!(fresh.selection.controls.is_empty());
     assert!(fresh.selection.manifest.unwrap().get("cancel").is_none());
     assert_eq!(journal.db.stops(run.get()).unwrap(), [stop]);
+}
+
+#[test]
+fn cancel_wake_is_selected_by_the_cancellation_not_the_send_release() {
+    let journal = Journal::from_db(Db::memory());
+    let records = [timer(1), answer(1, json!("Timer"))];
+    for texts in [json!(["pending"]), Value::Null] {
+        let cancel = json!({
+            "after":2, "checks_done":0, "at":"before_step",
+            "wake":{"kind":"send", "released_after":1, "check":1, "texts":texts}
+        });
+        let run = canceled(&journal.db, &records, cancel);
+        for cut in [1, 2] {
+            let fork = journal.fork(run, ForkPoint::Record(cut), None).unwrap();
+            assert!(fork.replaying());
+            let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+            assert!(options.controls.is_empty());
+        }
+        let end = journal.fork(run, ForkPoint::PauseOrEnd, None);
+        if texts.is_null() {
+            assert!(matches!(end, Err(JournalError::Corrupt(_))));
+        } else {
+            let fork = end.unwrap();
+            let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+            let [
+                (
+                    _,
+                    Control::CancelWithWake(CancelWake::Send {
+                        released_after,
+                        check,
+                        texts,
+                    }),
+                ),
+            ] = options.controls.as_slice()
+            else {
+                panic!("expected a canceled send at the exact end")
+            };
+            assert_eq!((*released_after, *check), (1, 1));
+            assert_eq!(texts, &["pending"]);
+        }
+    }
+}
+
+#[test]
+fn cancel_file_wake_must_name_the_first_selected_turn() {
+    let journal = Journal::from_db(Db::memory());
+    let records = [
+        timer(1),
+        effect(2, json!({"ToolCall":{}})),
+        answer(1, json!("Timer")),
+        effect(
+            3,
+            json!({"Vfs":{"call":2,"op":{"Read":{"path":"/note","start":null,"end":null}}}}),
+        ),
+        answer(3, json!("Dropped")),
+        answer(2, json!("Dropped")),
+    ];
+    let cancel = json!({
+        "after":3, "checks_done":1, "at":"before_step",
+        "wake":{"kind":"file", "parent":2, "child":3}
+    });
+    let run = canceled(&journal.db, &records, cancel.clone());
+    let fork = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap();
+    let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+    assert!(matches!(
+        &options.controls[..],
+        [(
+            _,
+            Control::CancelWithWake(CancelWake::File {
+                parent: 2,
+                child: 3
+            })
+        )]
+    ));
+    for (field, value) in [
+        ("/after", 2), // the timer answer would be skipped
+        ("/checks_done", 0),
+        ("/wake/parent", 1),
+        ("/wake/child", 4),
+    ] {
+        let mut bad = cancel.clone();
+        *bad.pointer_mut(field).unwrap() = json!(value);
+        let run = canceled(&journal.db, &records, bad);
+        assert!(
+            matches!(
+                journal.fork(run, ForkPoint::PauseOrEnd, None),
+                Err(JournalError::Corrupt(reason)) if reason.contains("invalid cancellation wake")
+            ),
+            "accepted {field}"
+        );
+    }
 }
 
 #[test]

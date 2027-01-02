@@ -9,8 +9,8 @@ use runvil_types::Error;
 use super::{DriveError, Flights, RunControl, differs, differs_error, place};
 use crate::harness::{RunReport, RunSetup};
 use crate::recorder::{
-    Control, ControlPoint, FileObservation, Record, RecordDetail, RecordKind, RunId, RunMeta,
-    StopAt, StopCheck, make_recorder_error, refused,
+    CancelWake, Control, ControlPoint, FileObservation, Record, RecordDetail, RecordKind, RunId,
+    RunMeta, StopAt, StopCheck, make_recorder_error, refused,
 };
 
 pub(crate) struct CommitLog<'a> {
@@ -257,7 +257,10 @@ impl<'a> CommitLog<'a> {
             // file step skips both stop checks, but still checks controls
             // before the step and cancellation again after it.
             match (next.at, action) {
-                (StopCheck::BeforeStep, Control::Cancel) => return Ok(()),
+                (StopCheck::BeforeStep, Control::Cancel | Control::CancelWithWake(_))
+                | (StopCheck::Waiting, Control::CancelWithWake(CancelWake::Send { .. })) => {
+                    return Ok(());
+                }
                 (StopCheck::BeforeStep, _) | (StopCheck::AfterStep, Control::Cancel)
                     if flights.can_request_file() =>
                 {
@@ -277,6 +280,24 @@ impl<'a> CommitLog<'a> {
             false
         }
     }
+
+    /// Cancellation is terminal. A deferred send can precede other
+    /// controls still to be consumed before that cancellation.
+    pub(super) fn next_wake(&self) -> Option<(u64, u32, &'a CancelWake)> {
+        let (point, Control::CancelWithWake(wake)) = self.controls.last()? else {
+            return None;
+        };
+        let (after, check) = match wake {
+            CancelWake::File { .. } => (point.after, point.check),
+            CancelWake::Send {
+                released_after,
+                check,
+                ..
+            } => (*released_after, *check),
+        };
+        Some((after, check, wake))
+    }
+
     pub(super) fn take_catalog(&mut self, p: ControlPoint) -> Option<&'a Control> {
         let (next, c @ (Control::Catalog(..) | Control::Refusal(..) | Control::Fail(_))) =
             self.controls.first()?
@@ -303,10 +324,15 @@ impl<'a> CommitLog<'a> {
         }
     }
 
-    pub(crate) fn record_cancel(&mut self, point: ControlPoint) -> Result<(), DriveError> {
+    pub(crate) fn record_cancel(
+        &mut self,
+        point: ControlPoint,
+        wake: Option<CancelWake>,
+    ) -> Result<(), DriveError> {
+        let action = wake.map_or(Control::Cancel, Control::CancelWithWake);
         self.setup
             .recorder
-            .record_control(self.run_id, point, &Control::Cancel)
+            .record_control(self.run_id, point, &action)
             .map_err(|e| self.refusal(e))?;
         self.cancel_seen = true;
         Ok(())
@@ -330,18 +356,32 @@ impl<'a> CommitLog<'a> {
         &mut self,
         control: &RunControl,
         at: StopCheck,
+        wake: impl FnOnce() -> Option<CancelWake>,
     ) -> Result<bool, DriveError> {
         if self.cancel_seen {
             return Ok(true);
         }
-        let canceled = control.cancel.is_canceled();
         let point = self.point(at);
-        let replay = self.take_cancel(point);
-        if canceled || replay {
-            control.cancel();
-            self.record_cancel(point)?;
-        }
-        Ok(self.cancel_seen)
+        let observed = match self.controls.first() {
+            Some((expected, Control::CancelWithWake(saved))) if *expected == point => {
+                let observed = wake();
+                // Waiting checks cancellation both before and just after
+                // taking a batch. Let replay take it before matching it.
+                if at == StopCheck::Waiting && observed.is_none() && !control.cancel.is_canceled() {
+                    return Ok(false);
+                }
+                if observed.as_ref() != Some(saved) {
+                    return Err(self.missed());
+                }
+                self.controls = &self.controls[1..];
+                observed
+            }
+            _ if self.take_cancel(point) || control.cancel.is_canceled() => wake(),
+            _ => return Ok(false),
+        };
+        control.cancel();
+        self.record_cancel(point, observed)?;
+        Ok(true)
     }
 
     pub(crate) fn unreached(

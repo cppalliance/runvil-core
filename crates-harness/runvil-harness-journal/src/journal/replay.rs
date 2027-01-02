@@ -153,7 +153,7 @@ fn valid_config(config: &Value) -> bool {
 
 /// Session indexes answers by task provenance and child files by effect id.
 /// A missing or overwritten entry in either index could turn replay into a
-/// live dispatch, so check both identities before constructing the indexes.
+/// live dispatch, so check both identities before using the indexes for replay.
 pub(super) fn validate_pairs(
     run: i64,
     prefix: &mut [Stored],

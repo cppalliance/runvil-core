@@ -19,6 +19,7 @@ use runvil_types::{Error, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::cancel::cancellation;
 use super::{Session, Shared};
 use crate::db::Stored;
 use crate::error::JournalError;
@@ -76,7 +77,7 @@ impl Shared {
             || self
                 .controls
                 .iter()
-                .any(|(_, c)| !matches!(c, runvil_harness::harness::Control::Cancel))
+                .any(|entry| cancellation(entry).is_none())
     }
 
     pub(super) fn start_program(
@@ -111,6 +112,25 @@ impl Shared {
                 "setup arguments differ from the launch",
             ));
         }
+        // RunSetup is editable. At an empty cut, removing the cancellation
+        // would allow live handoff before the recorder saw a single record.
+        if self.is_fork() {
+            let expected = self.controls.last().and_then(cancellation);
+            let actual = setup.controls.last().and_then(cancellation);
+            if expected != actual
+                || (expected.is_some() && setup.controls.len() != self.controls.len())
+                || setup
+                    .controls
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .any(|entry| cancellation(entry).is_some())
+            {
+                return Err(make_recorder_error(
+                    "setup cancellation differs from the journal",
+                ));
+            }
+        }
         // linked() is already the complete transitive closure, keyed by
         // finder name. Never normalize or ask the finder for the file again.
         let sources: Value = iter::once(prompt)
@@ -138,8 +158,8 @@ impl Shared {
         });
         next["sources"] = sources;
         prepare_files(setup, prefix, answers, &raw, &mut next["config"])?;
-        // Keep the child's cutoffs, but never inherit the parent's terminal snapshot.
-        for key in ["agent", "requested_cutoff", "actual_cutoff", "cancel"] {
+        // Re-emit cancellation only when the driver reaches it.
+        for key in ["agent", "requested_cutoff", "actual_cutoff"] {
             if let Some(value) = raw.get_mut(key) {
                 next[key] = value.take();
             }
@@ -241,9 +261,7 @@ impl Shared {
             let cut_controls: Vec<_> = self
                 .controls
                 .iter()
-                .filter(|(p, c)| {
-                    p.after == count && !matches!(c, runvil_harness::harness::Control::Cancel)
-                })
+                .filter(|entry| entry.0.after == count && cancellation(entry).is_none())
                 .cloned()
                 .collect();
             // No recorded answer can follow this boundary. Keep the live

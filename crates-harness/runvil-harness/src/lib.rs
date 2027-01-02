@@ -111,6 +111,7 @@ pub mod harness {
     pub use harness_runner::RunHistory;
 
     pub use harness_runner::performers::Timer;
+    pub use harness_runner::recorder::CancelWake;
     pub use harness_runner::recorder::Control;
     pub use harness_runner::recorder::ControlPoint;
     pub use harness_runner::recorder::DiscardRecorder;

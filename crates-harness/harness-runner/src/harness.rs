@@ -654,7 +654,7 @@ impl Harness {
             log.unreached(canceled, Some(&error))
                 .map_err(|e| recorded(log.close_mismatch(e, control.sends.end())))?;
             if canceled {
-                log.record_cancel(initial).map_err(recorded)?;
+                log.record_cancel(initial, None).map_err(recorded)?;
             }
             log.finish(control.sends.end(), Err(error))
                 .map_err(recorded)

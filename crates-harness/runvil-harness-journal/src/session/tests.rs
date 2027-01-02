@@ -45,6 +45,7 @@ fn meta() -> RunMeta {
 
 fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
     let selection = (!records.is_empty() || !stops.is_empty()).then(|| Selection {
+        inputs: super::inputs(&records, &Value::Null).unwrap(),
         prefix: Prefix {
             parent: 1.try_into().unwrap(),
             revision: vec![1].try_into().unwrap(),
@@ -233,6 +234,48 @@ fn cancellation_survives_without_a_following_record_and_reads_legacy_zero_checks
         )
         .is_err()
     );
+}
+
+#[test]
+fn cancel_send_releases_at_a_wait_and_only_drains_adjacent_answers() {
+    let rows = [
+        record(RecordKind::Effect, 1, 1, json!({"Timer":{"seconds":1.0}})),
+        record(RecordKind::Effect, 2, 2, json!({"Timer":{"seconds":1.0}})),
+        record(RecordKind::Answer, 1, 1, json!("Timer")),
+    ]
+    .map(|record| Stored {
+        record,
+        answer: None,
+    });
+    let saved = json!({"cancel":{
+        "after":3, "checks_done":0, "at":"before_step",
+        "wake":{"kind":"send", "released_after":2, "check":1, "texts":["pending"]}
+    }});
+    super::inputs(&rows, &saved).unwrap();
+    for (field, value) in [
+        ("/after", json!(1)),
+        ("/after", json!(4)),
+        ("/at", json!("waiting")),
+        ("/checks_done", json!(1)),
+        ("/wake/released_after", json!(1)), // crosses the second request
+        ("/wake/released_after", json!(4)),
+        ("/wake/check", json!(0)),
+        ("/wake/check", json!(u64::MAX)),
+        ("/wake/texts", json!([])),
+    ] {
+        let mut bad = saved.clone();
+        *bad["cancel"].pointer_mut(field).unwrap() = value;
+        assert!(super::inputs(&rows, &bad).is_err(), "accepted {field}");
+    }
+
+    let mut same = saved;
+    same["cancel"]["after"] = json!(2);
+    same["cancel"]["checks_done"] = json!(1);
+    super::inputs(&rows[..2], &same).unwrap();
+    same["cancel"]["at"] = json!("waiting");
+    super::inputs(&rows[..2], &same).unwrap();
+    same["cancel"]["wake"]["check"] = json!(2);
+    assert!(super::inputs(&rows[..2], &same).is_err());
 }
 
 #[test]

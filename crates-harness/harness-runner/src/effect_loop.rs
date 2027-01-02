@@ -166,7 +166,9 @@ use crate::history::Replay;
 use crate::models::LiveRouting;
 use crate::packs::RunPacks;
 use crate::performers::panic_message;
-use crate::recorder::{FileObservation, StopAt, StopCheck, make_recorder_error, refused};
+use crate::recorder::{
+    CancelWake, ControlPoint, FileObservation, StopAt, StopCheck, make_recorder_error, refused,
+};
 use crate::tool_files::{Asked, CallDesk};
 pub(crate) use commit_log::CommitLog;
 use replay::ReplayDriver;
@@ -467,11 +469,11 @@ pub(crate) async fn drive(
         observers: BTreeMap::new(),
         asked: Arc::new(Asked::default()),
         pending_sends: Vec::new(),
-        sent_after: 0,
+        sent_at: None,
         rendered_tasks: Vec::new(),
         render_failed: false,
         carried: Vec::new(),
-        requested: false,
+        requested: None,
     };
     Box::pin(driver.drive()).await.map_err(|error| {
         driver.pending_sends.extend(control.sends.end());
@@ -510,7 +512,7 @@ struct Driver<'a> {
     /// `Render` landed beside `Woken::Sent`) or saved for `unread` on cancel.
     pending_sends: Vec<String>,
     /// Where the loop accepted the batch, even if a render defers delivery.
-    sent_after: u64,
+    sent_at: Option<ControlPoint>,
     /// Tasks whose `EffectAnswer::Render(_)` resumed `Run` since the
     /// previous step completed, except those a before-step stop moved to
     /// `carried`.
@@ -519,7 +521,13 @@ struct Driver<'a> {
     /// Even effects already issued by that step must now be dropped.
     render_failed: bool,
     carried: Vec<TaskId>,
-    requested: bool,
+    requested: Option<FileStep>,
+}
+
+/// A desk request skips the next stop checks even if its call just closed.
+struct FileStep {
+    parent: EffectId,
+    child: Option<EffectId>,
 }
 
 /// What ended the loop's wait.
@@ -558,8 +566,9 @@ impl Driver<'_> {
             // landed still reaches the `Chat` round queued inside `Run`.
             // The step after a file request has no stop check, and the loop
             // notes each stop to the recorder before it drops anything.
-            let requested = std::mem::take(&mut self.requested);
-            let mut stopped = if self.canceled(StopCheck::BeforeStep)? {
+            let canceled = self.canceled(StopCheck::BeforeStep)?;
+            let requested = self.requested.take().is_some();
+            let mut stopped = if canceled {
                 self.rendered_tasks.clear();
                 self.carried.clear();
                 Vec::new()
@@ -727,7 +736,22 @@ impl Driver<'_> {
     }
 
     fn canceled(&mut self, at: StopCheck) -> Result<bool, DriveError> {
-        self.log.canceled(self.control, at)
+        // Neither the eventual file record nor the final unread list
+        // identifies what woke this wait. Capture it only on cancellation.
+        self.log.canceled(self.control, at, || {
+            if let Some(file) = &self.requested {
+                return Some(CancelWake::File {
+                    parent: file.parent.get(),
+                    child: file.child?.get(),
+                });
+            }
+            let release = self.sent_at?;
+            Some(CancelWake::Send {
+                released_after: release.after,
+                check: release.check,
+                texts: self.pending_sends.clone(),
+            })
+        })
     }
 
     /// Commits and answers `Dropped` for every effect of a canceled step,
@@ -792,18 +816,20 @@ impl Driver<'_> {
                     };
                 }
                 Woken::Sent(texts) => {
+                    self.sent_at = Some(self.log.point(StopCheck::Waiting));
+                    self.pending_sends = texts;
                     if self.canceled(StopCheck::Waiting)? {
-                        self.pending_sends.extend(texts);
                         return self.drop_in_flight(Reach::All);
                     }
                     if self.control.stop.is_raised() {
-                        self.control.sends.prepend(texts);
+                        self.sent_at = None;
+                        self.control
+                            .sends
+                            .prepend(std::mem::take(&mut self.pending_sends));
                         return self
                             .act_on_stop(Reach::AllButSurvivors, waiting, None)
                             .map(drop);
                     }
-                    self.sent_after = self.log.position();
-                    self.pending_sends.extend(texts);
                     self.answer_landed()?;
                     if self.canceled(StopCheck::BeforeStep)? {
                         return self.drop_in_flight(Reach::All);
@@ -815,12 +841,15 @@ impl Driver<'_> {
                     return self.deliver(texts);
                 }
                 Woken::RecordedFile(call, op) => {
-                    if !matches!(self.run.request_file(call, op), Ok(Some(_))) {
+                    let Ok(Some(child)) = self.run.request_file(call, op) else {
                         return Err(
                             self.invalid_history("the Engine refused a recorded file request")
                         );
-                    }
-                    self.requested = true;
+                    };
+                    self.requested = Some(FileStep {
+                        parent: call,
+                        child: Some(child),
+                    });
                     return Ok(());
                 }
                 Woken::Asked(call) => {
@@ -846,7 +875,10 @@ impl Driver<'_> {
                                 if let Some(desk) = self.flights.desk(call) {
                                     desk.bind(effect_id, ticket);
                                 }
-                                self.requested = true;
+                                self.requested = Some(FileStep {
+                                    parent: call,
+                                    child: Some(effect_id),
+                                });
                                 return Ok(());
                             }
                             Ok(None) => {
@@ -858,7 +890,10 @@ impl Driver<'_> {
                                         }),
                                     );
                                 }
-                                self.requested = true;
+                                self.requested = Some(FileStep {
+                                    parent: call,
+                                    child: None,
+                                });
                                 return Ok(());
                             }
                             Err(error) => {
@@ -1321,6 +1356,15 @@ impl Driver<'_> {
     /// returns, in order, as it is made: those of the answers resumed
     /// since the last step, then the message's `InboxMessage` event.
     fn deliver(&mut self, texts: Vec<String>) -> Result<(), DriveError> {
+        let sent_after = self.sent_at.take().map_or(0, |point| point.after);
+        if !texts.is_empty()
+            && self
+                .log
+                .next_wake()
+                .is_some_and(|(after, _, _)| after <= sent_after)
+        {
+            return Err(self.invalid_history("canceled send did not reach its checkpoint"));
+        }
         for text in texts {
             // Run::deliver separates events buffered by prior resume calls
             // from the accepted InboxMessage event.
@@ -1331,7 +1375,7 @@ impl Driver<'_> {
                 // reports the failure through the ordinary step loop.
                 continue;
             };
-            self.log.event(&message, Some(self.sent_after))?;
+            self.log.event(&message, Some(sent_after))?;
         }
         Ok(())
     }

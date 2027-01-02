@@ -475,7 +475,7 @@ pub(super) fn encode_control(
                 .to_string(),
             );
         }
-        Control::Cancel => return Err(invalid()),
+        Control::Cancel | Control::CancelWithWake(_) => return Err(invalid()),
     }
     Ok(())
 }
