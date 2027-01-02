@@ -144,12 +144,10 @@ fn a_read_in_progress_that_nothing_waits_for_any_more_is_dropped() {
 }
 
 #[test]
-fn a_script_that_ended_waits_for_its_reads_in_progress() {
+fn timeout_drops_queued_background_reads() {
     let loaded = loaded();
     let pack = over(&loaded, files());
-    // Three jobs ask for a file each, and the script sleeps past its time
-    // limit. bashkit stops the script at the limit and keeps its jobs,
-    // which still wait for their reads.
+    // Only the first job reaches the Host before the deadline.
     let mut call = pack
         .start(
             "shell",
@@ -166,12 +164,7 @@ fn a_script_that_ended_waits_for_its_reads_in_progress() {
     thread::sleep(Duration::from_millis(300));
     let (pending, result) = stepped(&mut call);
     assert_eq!(result, Err(stopped()));
-    // A limit that came late lets the script sleep on, which only adds
-    // steps.
-    assert!(
-        pending >= 2,
-        "the call ends after a step for each of the two reads, and {pending} steps ended pending"
-    );
+    assert_eq!(pending, 0, "queued reads must not reach the Host");
 }
 
 #[test]
@@ -239,12 +232,10 @@ fn a_change_that_went_to_the_host_has_happened_when_its_call_is_abandoned() {
 }
 
 #[test]
-fn a_script_that_ended_waits_for_its_changes_in_progress() {
+fn timeout_preserves_only_the_write_already_sent_to_the_host() {
     let loaded = loaded();
     let pack = over(&loaded, files());
-    // Three jobs ask for a write each, and the script sleeps past its
-    // time limit. bashkit stops the script at the limit and keeps its
-    // jobs, which still wait for their writes.
+    // The other two jobs are still queued when the deadline passes.
     let mut call = pack
         .start(
             "shell",
@@ -262,15 +253,7 @@ fn a_script_that_ended_waits_for_its_changes_in_progress() {
     thread::sleep(Duration::from_millis(300));
     let (_, result) = stepped(&mut call);
     assert_eq!(result, Err(stopped()));
-    // A limit that came late lets the script sleep on, and the two writes
-    // happen while it sleeps.
-    assert_eq!(
-        *pack.files(),
-        files()
-            .file("/notes/x.md", "x\n")
-            .file("/notes/y.md", "y\n")
-            .file("/notes/z.md", "z\n")
-    );
+    assert_eq!(*pack.files(), files().file("/notes/x.md", "x\n"));
 }
 
 #[test]

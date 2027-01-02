@@ -506,30 +506,11 @@
     "std"
   ],
   "jaq-std": [
-    "aho-corasick",
-    "base64",
-    "default",
-    "format",
-    "jiff",
-    "libm",
-    "log",
-    "math",
-    "regex",
-    "regex-bites",
-    "std",
-    "time",
-    "urlencoding"
+    "std"
   ],
   "jiff": [
     "alloc",
-    "default",
-    "perf-inline",
-    "std",
-    "tz-fat",
-    "tz-system",
-    "tzdb-bundle-platform",
-    "tzdb-concatenated",
-    "tzdb-zoneinfo"
+    "std"
   ],
   "jiff-core": [
     "alloc",
@@ -538,8 +519,7 @@
     "tz-fat"
   ],
   "jiff-static": [
-    "default",
-    "tz-fat"
+    "default"
   ],
   "js-sys": [
     "default",
@@ -942,11 +922,6 @@
     "unicode-script",
     "unicode-segment",
     "unicode-word-boundary"
-  ],
-  "regex-bites": [
-    "default",
-    "std",
-    "string"
   ],
   "regex-syntax": [
     "default",
