@@ -40,6 +40,8 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "flags",
             "options",
             "no-daemon",
+            "probe-tools",
+            "allow-charge",
             "login",
             "auth",
             "credentials",
@@ -379,7 +381,7 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "describe" => (
             "grade.md",
             r#"{"prompt":"grade.md"}"#,
-            "Use `runvil describe grade.md` (or `--source \"<markdown>\"` / `-`, or `--workspace DIR <FILE.md>`) locally. Inspection is free and works offline. For the example in `manual/frontmatter`, read `models.reviewer.required_capabilities` for the combined needs across all linked prompts. CLI and MCP return the same JSON signature (`args` schema, `models` with descriptions and source locations, required `packs`, and `linked_prompts`) without credentials, Plugin loading or execution. To also verify installed Packs and sample `input`, use `check`.",
+            "Run `runvil describe grade.md` locally for free, even offline. For inline text use `--source \"<markdown>\"` or `-` for stdin. For a collection use `--workspace DIR <FILE.md>`. In the `manual/frontmatter` example, `models.reviewer.required_capabilities` combines the needs of every linked prompt. See `agent/cli` for the JSON result and how to choose a model. CLI and MCP return the same `args` schema, `models` with descriptions and source locations, required `packs` and `linked_prompts`. To also verify installed Packs and sample `input`, use `check`.",
         ),
         "run" => (
             "hello.md --input Ada --offline",
@@ -394,7 +396,7 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "models" => (
             "--provider openai",
             r#"{"provider":"openai"}"#,
-            "Use `runvil models --json` locally. Choose a chat model and check `deprecation.status` before binding `roles` such as `{\"fast\":\"openai/gpt-5.4-mini\"}`. Use `runvil_models({\"discover\":false})` for current bindings only. For Lua selection and reasoning controls request `reference/models`.",
+            "Use `describe` to see what each role needs for free. Compare those needs with `runvil models --json` and check `deprecation.status` before assigning `roles` such as `{\"fast\":\"openai/gpt-5.4-mini\"}`. Use `runvil_models({\"discover\":false})` for current assignments only. MCP cannot start the separate tool calling test, which may cost money. See `agent/cli` for that test, `agent/mcp-server` for HTTP and `reference/models` for Lua selection and reasoning controls.",
         ),
         "inspect" => (
             "7 --journal runs.db --manifest --rounds --tail 3",

@@ -43,6 +43,7 @@ auto runvil_host::client::ModelChoice: Freeze, !RefUnwindSafe, Send, Sync, Unpin
 auto runvil_host::client::ModelSheetFetch: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ModelsListEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ModelsListResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::ProbeConsent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::ProviderSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::RateLimit: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::SafeSearch: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -51,6 +52,7 @@ auto runvil_host::client::SearchFreshness: Freeze, RefUnwindSafe, Send, Sync, Un
 auto runvil_host::client::SearchRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::SearchResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::SearchResults: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::ToolProbeOutcome: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::client::WebSearchClient: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_host::client::WebSearchResource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_host::daemon::DaemonConfig: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -161,6 +163,7 @@ derives runvil_host::client::ModelChoice: Clone, Debug
 derives runvil_host::client::ModelSheetFetch: Clone, Debug
 derives runvil_host::client::ModelsListEntry: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::ModelsListResponse: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::ProbeConsent: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::client::ProviderSpec: Clone, Debug, Eq, PartialEq
 derives runvil_host::client::RateLimit: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_host::client::SafeSearch: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -169,6 +172,7 @@ derives runvil_host::client::SearchFreshness: Clone, Copy, Debug, Deserialize, E
 derives runvil_host::client::SearchRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::SearchResult: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::SearchResults: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::ToolProbeOutcome: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_host::client::WebSearchClient: Clone, Debug
 derives runvil_host::client::WebSearchResource: Clone, Debug, Deserialize, Serialize
 derives runvil_host::daemon::DaemonConfig: Clone, Debug, Default, PartialEq
@@ -309,6 +313,7 @@ pub async fn runvil_host::client::GatewayBroker::connect(config: runvil_host::cl
 pub async fn runvil_host::client::GatewayBroker::fetch_models(&self, provider: core::option::Option<&str>, discover: core::option::Option<bool>) -> core::result::Result<runvil_host::client::ModelsListResponse, runvil_types::Error>
 pub async fn runvil_host::client::GatewayBroker::fetch_models_for_roles(&self, provider: core::option::Option<&str>, discover: core::option::Option<bool>, inherit: impl core::ops::function::Fn(&runvil_types::ModelRole) -> bool) -> core::result::Result<runvil_host::client::ModelsListResponse, runvil_types::Error>
 pub async fn runvil_host::client::GatewayBroker::refresh_catalog(&self) -> core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>
+pub async fn runvil_host::client::Model::probe_tools(&self, options: &runvil_types::InferenceOptions, consent: runvil_host::client::ProbeConsent) -> core::result::Result<runvil_host::client::ToolProbeOutcome, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::client::WebSearchClient::search_filtered(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest, keep: impl core::ops::function::FnMut(&runvil_host::client::SearchResult) -> bool) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
 pub async fn runvil_host::client::fetch_model_sheet(url: &str, etag: core::option::Option<&str>, timeout: core::time::Duration) -> core::result::Result<runvil_host::client::ModelSheetFetch, runvil_types::Error>
@@ -352,9 +357,11 @@ pub enum runvil_host::client::InferInput<'a>
 pub enum runvil_host::client::InferWireEvent
 pub enum runvil_host::client::ModelChoice
 pub enum runvil_host::client::ModelSheetFetch
+pub enum runvil_host::client::ProbeConsent
 pub enum runvil_host::client::SafeSearch
 pub enum runvil_host::client::SearchFailure
 pub enum runvil_host::client::SearchFreshness
+pub enum runvil_host::client::ToolProbeOutcome
 pub enum runvil_host::keys::CredentialSource
 pub enum runvil_host::keys::McpTarget
 pub enum runvil_host::keys::McpTargetInput
@@ -812,6 +819,7 @@ pub runvil_host::client::ModelsListEntry::runvil: runvil_types::ModelDescriptor
 pub runvil_host::client::ModelsListResponse::data: alloc::vec::Vec<runvil_host::client::ModelsListEntry>
 pub runvil_host::client::ModelsListResponse::object: alloc::string::String
 pub runvil_host::client::ModelsListResponse::selection: core::option::Option<runvil_types::ModelSelection>
+pub runvil_host::client::ProbeConsent::AllowCharge
 pub runvil_host::client::ProviderSpec::base_url: runvil_host::client::BaseUrl
 pub runvil_host::client::ProviderSpec::dialect: runvil_host::client::Dialect
 pub runvil_host::client::ProviderSpec::display_name: alloc::string::String
@@ -849,6 +857,9 @@ pub runvil_host::client::SearchResult::title: alloc::string::String
 pub runvil_host::client::SearchResult::url: alloc::string::String
 pub runvil_host::client::SearchResults::query: alloc::string::String
 pub runvil_host::client::SearchResults::results: alloc::vec::Vec<runvil_host::client::SearchResult>
+pub runvil_host::client::ToolProbeOutcome::Inconclusive
+pub runvil_host::client::ToolProbeOutcome::Supported
+pub runvil_host::client::ToolProbeOutcome::Unsupported
 pub runvil_host::daemon::DaemonConfig::exe_path: core::option::Option<std::path::PathBuf>
 pub runvil_host::daemon::DaemonConfig::idle_timeout_secs: core::option::Option<u64>
 pub runvil_host::daemon::DaemonConfig::max_concurrency: core::option::Option<core::num::nonzero::NonZeroUsize>

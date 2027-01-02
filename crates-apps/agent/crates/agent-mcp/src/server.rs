@@ -1,5 +1,5 @@
 //! Loopback HTTP daemon sharing one port across `/mcp`, `/v1/models`,
-//! `/runvil/v1/infer`, `/runvil/v1/search`, `/runvil/v1/shutdown`,
+//! `/runvil/v1/infer`, `/runvil/v1/probe-tools`, `/runvil/v1/search`, `/runvil/v1/shutdown`,
 //! `/openapi.json`, and `/health`.
 
 mod gateway;
@@ -45,7 +45,7 @@ use crate::model_sheet;
 use crate::protocol::Handler;
 use crate::schema::{
     CatalogSchema, HttpRoute, ROUTE_HEALTH, ROUTE_INFER, ROUTE_MCP, ROUTE_MCP_SLASH, ROUTE_MODELS,
-    ROUTE_OPENAPI, ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes,
+    ROUTE_OPENAPI, ROUTE_PROBE_TOOLS, ROUTE_SEARCH, ROUTE_SHUTDOWN, health_payload, openapi_bytes,
     openapi_document_with_catalogs, shutdown_payload,
 };
 use crate::tools::ToolContext;
@@ -198,12 +198,19 @@ impl DaemonState {
         *last = Instant::now();
     }
 
+    fn active_gateway_work(&self) -> u64 {
+        // Count provider attempts, not HTTP waiters: an attempt can outlive
+        // every connection, and multiple callers can share it.
+        self.active_gateway_calls.load(Ordering::Acquire) + self.runtime.active_tool_probes()
+    }
+
     fn active_jobs(&self) -> u64 {
-        self.jobs.active_count() + self.active_gateway_calls.load(Ordering::Acquire)
+        self.jobs.active_count() + self.active_gateway_work()
     }
 
     fn idle_secs(&self) -> u64 {
-        if self.active_gateway_calls.load(Ordering::Acquire) > 0 {
+        if self.active_gateway_work() > 0 {
+            self.touch();
             return 0;
         }
         let last = self
@@ -404,6 +411,7 @@ async fn run_accept_loop(
     }
 
     drop(listener);
+    state.runtime.shutdown_probes().await;
     state.mcp.config.cancellation_token.cancel();
     for catalog in &state.catalogs {
         catalog.service.config.cancellation_token.cancel();
@@ -491,6 +499,7 @@ pub(crate) fn match_route(method: &Method, path: &str) -> Option<HttpRoute> {
         (_, ROUTE_MCP | ROUTE_MCP_SLASH) => Some(HttpRoute::Mcp),
         (&Method::GET, ROUTE_MODELS) => Some(HttpRoute::Models),
         (&Method::POST, ROUTE_INFER) => Some(HttpRoute::Infer),
+        (&Method::POST, ROUTE_PROBE_TOOLS) => Some(HttpRoute::ProbeTools),
         (&Method::POST, ROUTE_SEARCH) => Some(HttpRoute::Search),
         (&Method::POST, ROUTE_SHUTDOWN) => Some(HttpRoute::Shutdown),
         _ => None,
@@ -517,6 +526,7 @@ async fn handle_http(
         }
         Some(HttpRoute::Models) => Ok(gateway::handle_models(req, &state).await),
         Some(HttpRoute::Infer) => Ok(gateway::handle_infer(req, &state).await),
+        Some(HttpRoute::ProbeTools) => Ok(gateway::handle_probe_tools(req, &state).await),
         Some(HttpRoute::Search) => Ok(gateway::handle_search(req, &state).await),
         Some(HttpRoute::Shutdown) => Ok(handle_shutdown(
             req.headers(),

@@ -43,7 +43,9 @@ Repeat `workdir` for live disk access. Offline still permits writes. See `cli` f
 
 ## Which model answers after the cutoff?
 
-Playback checks the saved catalog and reuses recorded answers. A finished replay needs no replacement model. Once the saved work matches, Runvil checks unanswered requests against the live catalog before preparing tools or sending a model request.
+Playback uses the saved catalog and recorded answers. Today's tool calling tests cannot change them. Replaying a finished run to the end needs no replacement model.
+
+Once the saved work matches, Runvil checks each unanswered request against the live model before preparing tools or sending the request. If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match.
 
 The way you obtained a handle determines which model Runvil checks:
 

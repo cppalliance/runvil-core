@@ -3,7 +3,10 @@
 //! client endpoints, `KeyStore`, `RegistryClient`, and `provide_web_search`
 //! through public `runvil_host` paths alone.
 
-use runvil_host::client::{BaseUrl, Dialect, Endpoint, Model, WebSearchResource, provider_by_name};
+use runvil_host::client::{
+    BaseUrl, Dialect, Endpoint, Model, ProbeConsent, ToolProbeOutcome, WebSearchResource,
+    provider_by_name,
+};
 use runvil_host::daemon::{DEFAULT_PORT, DaemonConfig, current_build_id};
 use runvil_host::keys::KeyStore;
 use runvil_host::mcp_registry::RegistryClient;
@@ -11,7 +14,9 @@ use runvil_host::plugin::ToolContext;
 use runvil_host::vfs::{MemoryBackend, VfsOp, VfsOutcome, VfsRef};
 use runvil_host::{HostResources, PluginSet, provide_web_search};
 use runvil_plugin_sdk as sdk;
-use runvil_types::{BoxFuture, SecretString, ToolCallOrigin, ToolCaller, ToolId};
+use runvil_types::{
+    BoxFuture, Error, InferenceOptions, SecretString, ToolCallOrigin, ToolCaller, ToolId,
+};
 use serde_json::json;
 
 struct SearchPlugin;
@@ -171,6 +176,12 @@ async fn host_facade_composes_plugins_vfs_resources_keys_client_and_registry() {
     assert_eq!(endpoint.dialect(), Dialect::OpenAi);
     let model = Model::from_endpoint(endpoint, "gpt-5.4-mini").unwrap();
     assert_eq!(model.model_id().name(), "gpt-5.4-mini");
+
+    // Check the Host can move the future onto a task without polling it here.
+    let options = InferenceOptions::default();
+    let check: BoxFuture<'_, Result<ToolProbeOutcome, Error>> =
+        Box::pin(model.probe_tools(&options, ProbeConsent::AllowCharge));
+    drop(check);
 
     let _registry = RegistryClient::new().expect("default RegistryClient builds");
 

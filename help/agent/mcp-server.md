@@ -1,5 +1,5 @@
 ---
-summary: Connect an editor to Runvil to run prompts and retrieve documentation over MCP.
+summary: Connect an editor to Runvil over MCP or use the authenticated HTTP gateway to check tool calling.
 ---
 # Connect an editor to Runvil
 
@@ -23,7 +23,7 @@ For on-demand startup, add this entry to the editor's MCP configuration, for exa
 2. Run directly: `runvil_run({"prompt":"hello.md","offline":true})`. Use an absolute path visible to the daemon if its working directory differs. To inspect the static signature (`args`, `models`, `packs`, `linked_prompts`) without Plugins or execution use `runvil_describe({"prompt":"hello.md"})`; to also validate installed Packs and sample `input` use `runvil_check({"prompt":"hello.md"})`.
 3. Read the returned result. If pending, use `runvil_get_job({"job_id":"JOB_ID","wait_seconds":25})` with the actual handle. See `jobs` before submitting work you need to recover. For a recording, keep the returned `journal` and `run_id` for `inspect` and `replay`.
 
-To inspect the example in `manual/frontmatter` for free, call `runvil_describe({"prompt":"grade.md"})`. Read `models.reviewer.required_capabilities` in the result. It includes the defaults and needs of every linked prompt, independent of model assignments. Inspection works offline and never calls a provider. See `agent/cli` for the JSON and `workspaces` for inspecting an open collection.
+To inspect the example in `manual/frontmatter` for free, call `runvil_describe({"prompt":"grade.md"})`. Read `models.reviewer.required_capabilities` for the combined needs of all linked prompts, regardless of model assignments. Inspection works offline and never calls a provider. Neither MCP tools nor prompts can start the paid tool calling test. See `agent/cli` for the JSON, `agent/workspaces` for assigning models and `agent/replay` for when saved answers apply.
 
 Clients supporting resources can also read `runvil://docs/index`, `runvil://docs/model-card`, `runvil://docs/replay` or another exact topic under `runvil://docs/`. The tools work independently of resource support.
 
@@ -76,7 +76,7 @@ runvil serve \
 ```
 
 - **Publication filtering:** Add `publish = ["entry.md", ...]` in `runvil.toml` to control which prompts are exposed and in what order. When omitted, top-level `.md` prompts whose filename does not start with `_` are published while `_`-prefixed files and subdirectory prompts stay private (entry prompts can still call them via `execute`). See `workspaces`.
-- **Workspace confinement and scoped tokens:** Each `/mcp/<catalog>` runs strictly inside its locked `Workspace` grants (`[models]`, `[plugins].enable`, `[mcp].servers`, `[files]`) with no caller-supplied `workdir`. When `--catalog-token <slug>=<token>` (or `RUNVIL_CATALOG_TOKEN_<SLUG>`) is set, `/mcp/<slug>` requires an `Authorization` header with the `Bearer` scheme using that token. A catalog token authorizes only its own `/mcp/<slug>` endpoint and its entry in `GET /openapi.json`; it never grants access to `/mcp`, `/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`, `/runvil/v1/shutdown`, or other catalogs.
+- **Workspace confinement and scoped tokens:** Each `/mcp/<catalog>` runs strictly inside its locked `Workspace` grants (`[models]`, `[plugins].enable`, `[mcp].servers`, `[files]`) with no caller-supplied `workdir`. When `--catalog-token <slug>=<token>` (or `RUNVIL_CATALOG_TOKEN_<SLUG>`) is set, `/mcp/<slug>` requires an `Authorization` header with the `Bearer` scheme using that token. A catalog token authorizes only its own `/mcp/<slug>` endpoint and its entry in `GET /openapi.json`.
 - **Progress and MCP Tasks:** Catalog tool calls stream `notifications/progress` when a progress token is supplied and support MCP 2026 async Tasks (`tasks/get`, `tasks/cancel`, `tasks/update`) scoped strictly to that catalog.
 - **Stdio clients:** Use `runvil mcp --catalog <slug> [--token <token>]` (or `RUNVIL_CATALOG_TOKEN`) to bridge stdio to `http://127.0.0.1:<port>/mcp/<slug>` on a running `runvil serve --catalog <slug>=<dir>` daemon (catalog bridges do not auto-start a daemon; explicit `--url` bridges require `--token` rather than `RUNVIL_CATALOG_TOKEN`), or `runvil mcp --workspace <dir>` to serve a prompt directory directly over stdio in one command (routing live inference through `runvil serve` by default, or in-process with `--no-daemon` / `RUNVIL_NO_DAEMON=1`).
 
@@ -88,6 +88,7 @@ runvil serve \
 - `POST /mcp/<catalog>`, `GET /mcp/<catalog>`, `DELETE /mcp/<catalog>`: published prompt-catalog MCP endpoints configured via repeatable `--catalog <slug>=<dir>` (and optional `--catalog-token <slug>=<token>`).
 - `GET /v1/models`: standard model listing (`?provider=<id>&discover=true|false`) with Runvil capability descriptors and the global `default` selection.
 - `POST /runvil/v1/infer`: lossless Runvil inference RPC returning JSON (`stream: false`) or Server-Sent Events (`stream: true`).
+- `POST /runvil/v1/probe-tools`: test basic tool calling with consent to a possible charge.
 - `POST /runvil/v1/search`: rate-limited Brave web search sharing one per-key pacer across concurrent gateway requests.
 - `POST /runvil/v1/shutdown`: graceful daemon shutdown (`X-Runvil-If-Idle: 1` returns `409 Conflict` while MCP jobs or gateway calls are active).
 - `GET /openapi.json`: OpenAPI 3.1 document covering all HTTP routes, JSON Schemas, embedded authoring MCP tools (`x-runvil-mcp-tools`), and visible mounted catalogs (`x-runvil-mcp-catalogs`; public catalogs always appear, while token-protected catalogs appear only with either the daemon token or that catalog's scoped token). `runvil schema [--out PATH]` (with optional repeatable `--catalog <slug>=<dir>`) emits the same document offline.
@@ -97,7 +98,27 @@ To check a model's abilities, read `providers[].models[]` from `runvil_models({}
 
 `GET /v1/models` returns `Runvil-Model-Identity: selector-v1` to confirm that IDs include the full deployment selector. Without that confirmation, the client omits RunPod entries from mixed listings because a shortened name could select another deployment. Other models remain usable when you override the daemon default. A RunPod-only listing or a run that inherits an unconfirmed RunPod assignment fails. Let active jobs finish, restart the daemon with the matching CLI, then retry. See `agent/cli` for RunPod selector examples.
 
-`GET /v1/models`, `POST /runvil/v1/infer`, `POST /runvil/v1/search`, and `POST /runvil/v1/shutdown` require an `Authorization` header with the `Bearer` scheme using the `token` recorded in `~/.runvil/run/daemon.json`. Gateway HTTP routes (`/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`) read current credentials, custom endpoints, and the stored global `default` model on each request so edits saved via `runvil auth` or `runvil login` apply without restarting `runvil serve`. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run inputs. MCP prompt runs, installed Plugins, and outbound MCP servers keep the daemon's startup snapshot until restart.
+`/v1/models` and all `/runvil/v1/` routes require an `Authorization` header with the `Bearer` scheme. Use the daemon's `token` from `~/.runvil/run/daemon.json`. The gateway reads current credentials, custom endpoints and the stored global `default` model on each request. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run inputs. MCP prompt runs, installed Plugins and outbound MCP servers keep the daemon's startup settings until restart.
+
+### Test tool calling over HTTP
+
+Replace `DAEMON_TOKEN` with the daemon token. Send one model and its settings to the gateway.
+
+**The provider may charge for one request, even on timeout.** Each caller must send `"allow_charge":true` every time, including retries and requests for a saved result.
+
+```http
+POST /runvil/v1/probe-tools HTTP/1.1
+Host: 127.0.0.1:8190
+Authorization: Bearer DAEMON_TOKEN
+Content-Type: application/json
+Content-Length: 61
+
+{"model":"local/reviewer","effort":"low","allow_charge":true}
+```
+
+Read `outcome` and `cached` alongside `model` and `effective_settings`. Disconnecting ends your wait, but the daemon can still finish the check. See `agent/cli` for which results block live tool calls and when a retry can cost more.
+
+### Start or update the service
 
 `runvil mcp` discovers or starts the daemon (`--url`, `--no-autostart`). Live CLI runs (`run`, `replay`, `continue`, `step`) and `runvil models` also auto-start and route through `runvil serve` by default; pass `--no-daemon` or set `RUNVIL_NO_DAEMON=1` to run directly in-process instead (`--check`, `--offline`, `--no-keyring`, and unchanged replay playback always stay local). Both `runvil serve` and `runvil mcp` accept `--idle-timeout SECONDS`, `--port PORT`, `--search-rps RPS`, `--max-concurrency N` (per-run task concurrency ceiling, default 8) and `--no-keyring`. Daemon discovery uses `~/.runvil/run/daemon.json` by default.
 

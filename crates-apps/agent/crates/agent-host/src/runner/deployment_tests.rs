@@ -122,7 +122,7 @@ async fn capture_gateway(listener: TcpListener, calls: mpsc::Sender<Dispatch>) {
         vault: None,
     };
     let (broker, request, _) =
-        gateway::prepare_gateway_inference(Some(&policy), &BrokerPool::default(), wire.request)
+        gateway::prepare_gateway_inference(Some(&policy), &SharedRuntime::new(), wire.request)
             .unwrap();
     calls.send(encode(&broker, logical, request)).unwrap();
     let response = InferenceResponse::text("m", "ok").unwrap();
@@ -150,7 +150,7 @@ async fn run(
     options: &ModelOptions,
     gateway: bool,
 ) -> (RunReport, Vec<Dispatch>) {
-    let pool = BrokerPool::default();
+    let runtime = SharedRuntime::new();
     let mut redactor = Redactor::default();
     let (calls, received) = mpsc::channel();
     let mut server = None;
@@ -163,7 +163,7 @@ async fn run(
             &gateway_bindings(options, None, &ModelSelection::default()).unwrap(),
             None,
             &mut redactor,
-            &pool,
+            &runtime.pool,
             GatewayConfig::from_url(&url).unwrap(),
             &ModelCatalog::default(),
         )
@@ -171,7 +171,7 @@ async fn run(
         .broker
     } else {
         Arc::new(CaptureDirect {
-            broker: prepare_broker(options, None, &mut redactor, &pool, None).unwrap(),
+            broker: prepare_broker(options, None, &mut redactor, &runtime, None).unwrap(),
             calls,
         })
     };
@@ -279,9 +279,9 @@ fn check_nested_route(root: &str, upstream: &str) {
     options
         .resolve_credentials(&KeyStore::in_memory(), true)
         .unwrap();
-    let pool = BrokerPool::default();
+    let runtime = SharedRuntime::new();
     let mut redactor = Redactor::default();
-    let direct = prepare_broker(&options, None, &mut redactor, &pool, None).unwrap();
+    let direct = prepare_broker(&options, None, &mut redactor, &runtime, None).unwrap();
     let id = ModelId::new("runpod", "a/team/m").unwrap();
     let catalog = direct.catalog();
     let info = catalog.get(&id).unwrap();
@@ -294,7 +294,7 @@ fn check_nested_route(root: &str, upstream: &str) {
         vault: None,
     };
     let (daemon, remote, _) =
-        gateway::prepare_gateway_inference(Some(&policy), &pool, request).unwrap();
+        gateway::prepare_gateway_inference(Some(&policy), &runtime, request).unwrap();
     for dispatch in [
         encode(&direct.inner, id.clone(), local),
         encode(&daemon, id, remote),
@@ -391,13 +391,13 @@ async fn daemon_default_and_mixed_routes_keep_the_complete_selector() {
 
 #[test]
 fn direct_translation_rejects_changed_profiles_and_upstream_only_matches() {
-    let pool = BrokerPool::default();
+    let runtime = SharedRuntime::new();
     let direct = |slug| {
         prepare_broker(
             &options(slug, 21),
             None,
             &mut Redactor::default(),
-            &pool,
+            &runtime,
             None,
         )
         .unwrap()

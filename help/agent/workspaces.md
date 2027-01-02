@@ -105,13 +105,17 @@ write = ["reports"]
 
 ## Assign models
 
+Declare what each role needs in prompt YAML (see `manual/frontmatter`). Use `[models]` in `runvil.toml` to choose who does the work. To see the combined requirements for `grade.md` in the current directory, run `runvil describe --workspace . grade.md` and read `models.reviewer.required_capabilities`. This is free and checks the prompt files, not your assignments.
+
 For a scalar role such as `reviewer` or `default`, use `"endpoint/model"` or a table with `model` and optional `effort`, `thinking`, `thinking_budget`, `temperature` and `max_tokens`. Temperature accepts integers or floats from 0 through 2.
 
 For a role declared with `multiple: true`, use an array, even for one member: `clerks = ["local/general"]`. Mix strings and tables in the order you want. The example above assigns three clerks. The last two use the same deployment at different efforts.
 
 A request replaces the entire workspace assignment for that role, including settings. For example, passing `"roles": {"clerks": []}` to `runvil_run` clears the list when the prompt allows zero members. Omitting `clerks` keeps the workspace list. The Host default supplies only `default` and never fills a list.
 
-The entry prompt and its children share the active bindings. Workspace roles outside the linked graph are ignored. Every member must satisfy the linked prompts' `thinking` constraints and largest `min_context` before the first section runs, even on an untaken branch. A scalar fallback applies only when the role is unassigned.
+Before the first section runs, Runvil checks each assigned model and every list member against all linked prompts, even on branches that never run. A known capability mismatch stops the run, as do incompatible `thinking` settings or failure to meet the largest `min_context`. A fallback fills only an unassigned role and must meet that role's needs too. Runvil ignores roles outside the linked prompts.
+
+See `agent/cli` for choosing a model and testing tool calling, and `agent/replay` for which assignments a recording keeps.
 
 ## Inspect a snapshot
 

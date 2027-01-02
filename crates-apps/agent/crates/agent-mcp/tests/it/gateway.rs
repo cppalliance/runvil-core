@@ -1,5 +1,5 @@
 //! End-to-end integration tests for single-port `/v1/models`,
-//! `/runvil/v1/infer`, `/runvil/v1/search`, and `/runvil/v1/shutdown`:
+//! `/runvil/v1/infer`, `/runvil/v1/probe-tools`, `/runvil/v1/search`, and `/runvil/v1/shutdown`:
 //! `GatewayBroker`, live credential reload, shared `BrokerPool` pacing with
 //! `/mcp`, shared per-key Brave Search RPS pacing, SSE cancellation on client
 //! disconnect, and idle-aware graceful shutdown.
@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{MockHttp, call_tool, http_ok, init_session, loopback_client, read_req};
+
+const PROBE: &str = "/runvil/v1/probe-tools";
 
 fn isolated(test: &str) -> bool {
     isolated_with_env(test, &[])
@@ -359,7 +361,7 @@ async fn gateway_auth_dns_rebinding_validation_and_body_limits() {
     let base = handle.base_url();
     let token = handle.daemon_token().to_owned();
 
-    // Missing and invalid bearer token -> 401 across all 4 authenticated routes.
+    // Missing and invalid bearer tokens must fail before body parsing.
     for auth in [None, Some("Bearer wrong-token")] {
         let mut req = client.get(format!("{base}{ROUTE_MODELS}"));
         if let Some(h) = auth {
@@ -374,7 +376,7 @@ async fn gateway_auth_dns_rebinding_validation_and_body_limits() {
             Some(&json!(401))
         );
 
-        for route in [ROUTE_INFER, ROUTE_SEARCH] {
+        for route in [ROUTE_INFER, PROBE, ROUTE_SEARCH] {
             let mut req = client.post(format!("{base}{route}")).json(&json!({}));
             if let Some(h) = auth {
                 req = req.header("authorization", h);
@@ -392,10 +394,11 @@ async fn gateway_auth_dns_rebinding_validation_and_body_limits() {
         assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 
-    // DNS-rebinding guards -> 403 on non-loopback Origin or Host across all 4 routes.
+    // DNS-rebinding guards reject non-loopback Origin or Host across all routes.
     for (method, route) in [
         (reqwest::Method::GET, ROUTE_MODELS),
         (reqwest::Method::POST, ROUTE_INFER),
+        (reqwest::Method::POST, PROBE),
         (reqwest::Method::POST, ROUTE_SEARCH),
         (reqwest::Method::POST, ROUTE_SHUTDOWN),
     ] {
@@ -483,6 +486,278 @@ async fn gateway_auth_dns_rebinding_validation_and_body_limits() {
     assert_eq!(legacy.status(), reqwest::StatusCode::NOT_FOUND);
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn probe_client_never_resubmits_or_exposes_private_replies() {
+    use agent_host::{ProbeConsent, RoleBindingSpec};
+    use agent_service::DaemonInfo;
+
+    let binding: RoleBindingSpec =
+        serde_json::from_value(json!({"model":"runpod/deployment/team/reviewer","effort":"low"}))
+            .expect("binding");
+    for (status, body) in [
+        ("307 Temporary Redirect", "private-body"),
+        ("429 Too Many Requests", "private-body"),
+        ("503 Service Unavailable", "private-body"),
+        ("200 OK", "private-body"),
+        ("200 OK", "oversized"),
+        ("", ""),
+    ] {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&sent);
+        let server = MockHttp::start(move |mut stream| {
+            let Some(raw) = read_req(&mut stream) else {
+                return;
+            };
+            captured.lock().expect("requests").push(raw);
+            if !status.is_empty() {
+                let body = if body == "oversized" {
+                    "x".repeat(128 * 1024 + 1)
+                } else {
+                    body.to_owned()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nLocation: /private-path\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let daemon = DaemonInfo {
+            port: server.addr.port(),
+            token: "private-token".into(),
+            pid: 1,
+            version: String::new(),
+            build_id: String::new(),
+            started_at: String::new(),
+        };
+        let err = agent_mcp::probe_tools(&daemon, &binding, ProbeConsent::AllowCharge)
+            .await
+            .expect_err("no tool check result");
+        assert!(!format!("{err:?}").contains("private-"));
+        if body == "oversized" {
+            assert!(err.message.contains("128 KiB"), "{err}");
+        }
+        server.stop();
+        let requests = sent.lock().expect("requests");
+        assert_eq!(requests.len(), 1, "{status}");
+        let request = &requests[0];
+        assert!(request.starts_with("POST /runvil/v1/probe-tools "));
+        assert_eq!(
+            header_value(request, "authorization"),
+            Some("Bearer private-token")
+        );
+        let (_, body) = request.split_once("\r\n\r\n").expect("body");
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("payload"),
+            json!({
+                "model": "runpod/deployment/team/reviewer", "effort":"low", "allow_charge":true
+            })
+        );
+    }
+}
+
+async fn probe_server(mock: &MockHttp, home: &TempDir) -> agent_mcp::ServerHandle {
+    let dir = home.path().join("creds");
+    CredentialStore::open_vault_only(dir.clone())
+        .upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            &format!("http://{}/v1", mock.addr),
+            Dialect::OpenAi,
+            Some("fixture-key"),
+        )
+        .expect("fixture endpoint");
+    start_server(ServeOptions {
+        port: 0,
+        credentials_dir: Some(dir),
+        publish_daemon_file: false,
+        ..Default::default()
+    })
+    .await
+    .expect("daemon")
+}
+
+#[tokio::test]
+async fn probe_tools_rejects_ambiguous_consent_and_invalid_settings_before_dispatch() {
+    if !isolated("probe_tools_rejects_ambiguous_consent_and_invalid_settings_before_dispatch") {
+        return;
+    }
+    let hits = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&hits);
+    let mock = MockHttp::start(move |mut stream| {
+        if read_req(&mut stream).is_some() {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            let reply = json!({"choices":[{"index":0, "delta":{"tool_calls":[{
+                "index":0,"id":"c1","type":"function","function":{"name":"ping","arguments":"{}"}
+            }]}, "finish_reason":"tool_calls"}]});
+            let _ = stream.write_all(&http_ok(
+                "text/event-stream",
+                &format!("data: {reply}\n\ndata: [DONE]\n\n"),
+            ));
+        }
+    });
+    let home = TempDir::new().expect("home");
+    let handle = probe_server(&mock, &home).await;
+    let client = loopback_client();
+    let url = format!("{}{PROBE}", handle.base_url());
+    let submit = |body: &str| {
+        client
+            .post(&url)
+            .bearer_auth(handle.daemon_token())
+            .header("content-type", "application/json")
+            .body(body.to_owned())
+            .send()
+    };
+    let valid = r#"{"model":"lab/reviewer","allow_charge":true}"#;
+    let unauthorized = client
+        .post(&url)
+        .bearer_auth("invalid")
+        .body(valid)
+        .send()
+        .await
+        .expect("unauthorized");
+    assert_eq!(unauthorized.status(), 401);
+    for body in [
+        "not JSON",
+        "[]",
+        r#"{"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer"}"#,
+        r#"{"model":["lab/reviewer"],"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","allow_charge":false}"#,
+        r#"{"model":"lab/reviewer","allow_charge":1}"#,
+        r#"{"model":"lab/reviewer","allow_charge":"true"}"#,
+        r#"{"model":"lab/reviewer","allow_charge":false,"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","allow_charge":true,"allow_\u0063harge":true}"#,
+        r#"{"model":"lab/other","model":"lab/reviewer","allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","max_tokens":4,"max_tokens":8,"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","max_tokens":null,"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","max_tokens":0,"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","thinking":false,"thinking_budget":1,"allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","allow_charge":true,"private-marker":1}"#,
+        r#"{"model":"lab/reviewer","allow_charge":true,"offline":true}"#,
+    ] {
+        let res = submit(body).await.expect("invalid payload");
+        assert_eq!(res.status(), 400, "{body}");
+        assert!(!res.text().await.expect("error").contains("private-marker"));
+    }
+    assert_eq!(
+        submit(&"x".repeat(65_537))
+            .await
+            .expect("oversize")
+            .status(),
+        413
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    for cached in [false, true] {
+        let report: Value = submit(valid)
+            .await
+            .expect("submit")
+            .json()
+            .await
+            .expect("report");
+        assert_eq!(report["outcome"], "supported", "{report}");
+        assert_eq!(report["cached"], cached);
+        assert_eq!(
+            submit(r#"{"model":"lab/reviewer"}"#)
+                .await
+                .expect("missing consent")
+                .status(),
+            400
+        );
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    handle.shutdown().await;
+    mock.stop();
+}
+
+#[tokio::test]
+async fn disconnected_probe_blocks_idle_shutdown_and_explicit_stop_releases_waiters() {
+    use std::io::Read as _;
+    use tokio::time::timeout;
+
+    if !isolated("disconnected_probe_blocks_idle_shutdown_and_explicit_stop_releases_waiters") {
+        return;
+    }
+    let (started, mut entered) = tokio::sync::mpsc::unbounded_channel();
+    let (stopped, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    let mock = MockHttp::start(move |mut stream| {
+        if read_req(&mut stream).is_none() {
+            return;
+        }
+        // Release the pacer's first-headers gate but hold both bodies open.
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .expect("response headers");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = started.send(());
+        // An explicit stop should close the provider socket before HTTP drain.
+        match stream.read(&mut [0]) {
+            Ok(0) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+            _ => return,
+        }
+        let _ = stopped.send(());
+    });
+    let home = TempDir::new().expect("home");
+    let handle = probe_server(&mock, &home).await;
+    let client = loopback_client();
+    let base = handle.base_url();
+    let submit = |model: &str| {
+        tokio::spawn(
+            client
+                .post(format!("{base}{PROBE}"))
+                .bearer_auth(handle.daemon_token())
+                .json(&json!({"model":model,"allow_charge":true}))
+                .send(),
+        )
+    };
+    let deadline = Duration::from_secs(5);
+    let disconnected = submit("lab/first");
+    timeout(deadline, entered.recv())
+        .await
+        .expect("first request")
+        .expect("started");
+    let health = || client.get(format!("{base}/health")).send();
+    let before: Value = health().await.expect("health").json().await.expect("body");
+    assert_eq!(before["active_jobs"], 1);
+    disconnected.abort();
+    assert!(
+        disconnected
+            .await
+            .expect_err("dropped caller")
+            .is_cancelled()
+    );
+    let conflict = client
+        .post(format!("{base}{ROUTE_SHUTDOWN}"))
+        .bearer_auth(handle.daemon_token())
+        .header("x-runvil-if-idle", "1")
+        .send()
+        .await
+        .expect("shutdown");
+    assert_eq!(conflict.status(), 409);
+    let waiting = submit("lab/second");
+    timeout(deadline, entered.recv())
+        .await
+        .expect("second request")
+        .expect("started");
+    let after: Value = health().await.expect("health").json().await.expect("body");
+    assert_eq!(after["active_jobs"], 2);
+    timeout(deadline, handle.shutdown())
+        .await
+        .expect("daemon shutdown");
+    let response = waiting.await.expect("waiter").expect("shutdown reply");
+    assert!(!response.status().is_success());
+    for _ in 0..2 {
+        timeout(deadline, closed.recv())
+            .await
+            .expect("cancelled upstream")
+            .expect("closed");
+    }
+    mock.stop();
 }
 
 #[tokio::test]

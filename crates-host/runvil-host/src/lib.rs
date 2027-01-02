@@ -102,6 +102,7 @@ pub mod client {
     pub use host_client::ModelSheetFetch;
     pub use host_client::ModelsListEntry;
     pub use host_client::ModelsListResponse;
+    pub use host_client::ProbeConsent;
     pub use host_client::ROUTE_INFER;
     pub use host_client::ROUTE_MODELS;
     pub use host_client::ROUTE_SEARCH;
@@ -112,6 +113,7 @@ pub mod client {
     pub use host_client::SearchRequest;
     pub use host_client::SearchResult;
     pub use host_client::SearchResults;
+    pub use host_client::ToolProbeOutcome;
     pub use host_client::WEB_SEARCH_RESOURCE;
     pub use host_client::WebSearchClient;
     pub use host_client::WebSearchResource;

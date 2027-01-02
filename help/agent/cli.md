@@ -1,5 +1,5 @@
 ---
-summary: Run a prompt locally, configure providers or send commands to a daemon.
+summary: Run a prompt, choose models for its roles or authorize a separate tool calling test that may cost money.
 ---
 ## Run a prompt
 
@@ -70,9 +70,25 @@ Replay requires a complete setup and prefix. Resupply trusted Plugins for setup 
 
 If `reviewer` used A yesterday and uses B today, replay returns A's saved replies. Unchanged playback of a finished run uses saved answers alone; `--offline` skips model routing, uses saved model answers, and still runs local tools and writes after the cutoff. Live continuations resolve current model routing up front before replay starts; if model routing fails, replay can still publish its verified prefix and run local tools or writes before failing at the first live render or model request. New calls can send earlier messages and tool results to B. See `agent/replay` for safe cutoffs after a refusal, `reference/models` for local catalog queries and `manual/errors` for error handling.
 
-## Model Routing, Role Bindings, and `runvil models`
+## Choose a model for each role
 
-Run `runvil describe grade.md` to see what the prompt needs for free. It reads the prompt and its linked files offline, without running Lua or contacting a provider. For the example in `manual/frontmatter`, the relevant fields are:
+In the YAML at the top of `grade.md`, use a `requires` list for each role. Text replies and tool calls are required by default. Use `vision` to read images and `images` to produce them:
+
+```yaml
+runvil: 0
+models:
+  reviewer: { requires: [vision] }
+  artist: { requires: [images, no-text] }
+  summarizer: { requires: [no-tools] }
+```
+
+Inspect the prompt for free. This command works offline and reads the linked files without running Lua or contacting a provider:
+
+```sh
+runvil describe grade.md
+```
+
+For this example from `manual/frontmatter`, the relevant fields are:
 
 ```json
 {
@@ -84,7 +100,13 @@ Run `runvil describe grade.md` to see what the prompt needs for free. It reads t
 }
 ```
 
-An empty `required_capabilities` list means the role requires none of these four abilities. The list describes the job, not a particular model. Use `runvil models` to find a model and pass its ID when running the prompt, for example `--role reviewer=local/reviewer` if that model can call tools while reading pictures.
+Read `required_capabilities` as the combined needs of every linked prompt. An empty list makes all four abilities optional. The words `text` and `tools` appear only in the result, never in `requires`.
+
+Use `runvil models` to list models from configured providers. Choose a reviewer that can call tools **while reading images**. If its ID is `local/reviewer` and `runvil.toml` assigns the other roles, start a live run from the workspace directory with `runvil --workspace . grade.md --role reviewer=local/reviewer`. See `agent/workspaces` for saved assignments.
+
+Runvil checks the catalog before Lua starts. A known mismatch stops the run. An unknown capability alone lets it proceed. Neither discovery nor a run starts a tool calling test.
+
+### Assign one model or a list
 
 A scalar (`multiple: false`) takes one `--role <ROLE=MODEL>` or `--role <ROLE=JSON>`. A list (`multiple: true`) reports the merged `min` and, when bounded, `max`. `default` always takes a single binding.
 
@@ -134,11 +156,38 @@ Built-in direct provider prefixes (from `providers.toml` in Core's `host-keys`):
 | `runpod/<endpoint_id>/<model>` (or `runpod/<model>` with saved Base URL) | `RUNPOD_API_KEY` |
 | `<custom-id>/<model>` | `RUNVIL_CUSTOM_<ID>_API_KEY` |
 
-`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models default --json` and `runvil models --json default` both inspect the stored global `default` model. Use `runvil models default openai/gpt-5.4-mini` to save it, or `runvil models default --clear` to remove it. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run `--role` flags.
+`runvil models [--provider <ID>] [--no-daemon] [--json]` lists models through `runvil serve` by default. Only discovery accepts `--provider`. `runvil models default --json` and `runvil models --json default` both inspect the stored global `default` model. Use `runvil models default openai/gpt-5.4-mini` to save it, or `runvil models default --clear` to remove it. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run `--role` flags.
 
 `runvil models --json` returns an array of providers. Read `.[].models[]` and choose `kind: "chat"` for chat requests. Check `input.image` for reading images, `output.image` for producing them and `output.text` for text replies. If you need tools while reading images, check `controls.tools_with_image_input` on the specific route. False rules out the combination even if each works alone. A missing or null value means unknown.
 
 The chat client refuses entries with `deprecation.status` set to `retired` or `rerouted` before sending the request. A date, a replacement, `deprecated` or `legacy` alone does not block a model. Choose a different model explicitly and retry. `deprecation.replacement` is a suggestion, not an automatic switch.
+
+### Test basic tool calling
+
+**The provider may charge for one request, even if it times out.** Choose **one** command. Each requires fresh consent with `--allow-charge`, even for a saved result.
+
+```sh
+# Test low effort through the daemon
+runvil models probe-tools '{"model":"local/reviewer","effort":"low"}' --allow-charge
+# Test default settings through the daemon
+runvil models probe-tools local/reviewer --allow-charge
+# Test default settings directly
+runvil models --no-daemon probe-tools local/reviewer --allow-charge
+```
+
+Runvil asks one model to call `ping` once. It never runs the tool, follows redirects or retries automatically. Check `model`, `effective_settings` and `outcome` in the result:
+
+- `supported`: The finished reply requested exactly one call to `ping` with `{}`. This tests basic tool calling only. It cannot confirm tool use with images or override a catalog restriction.
+- `unsupported`: The provider explicitly rejected tools for these settings.
+- `inconclusive`: The provider timed out, the reply was incomplete or the model returned only text, a wrong call or extra calls.
+
+Authentication failures, rate limits and other request errors are separate from these outcomes. Correct the cause before retrying.
+
+The daemon remembers only `supported` and `unsupported` until it exits. A match requires the same deployment, endpoint, provider API, credentials, model profile and settings after defaults and overrides. A saved rejection blocks live requests that offer tools or continue a tool exchange, even if the catalog says tools work. Other requests are unaffected. Each direct command runs separately and forgets its result on exit.
+
+Two identical checks in progress on the same daemon share one provider request. Both callers see `cached: false`. A repeat that finds a saved result returns `cached: true` and sends nothing.
+
+If the **provider** times out, everyone waiting gets `inconclusive` and `cached: false`. If **your client** times out or disconnects, the daemon can still finish and save the result. A retry with fresh consent joins the pending check, reuses a saved result or starts one new request. Only a new request can cost more. See `agent/mcp-server` for the HTTP request.
 
 ### Reasoning and token limits
 
@@ -159,7 +208,7 @@ For numeric routes, replace `effort` with a positive `thinking_budget` within `b
 
 Keys, custom endpoints, and the global `default` model use the OS keyring or encrypted fallback `~/.runvil/credentials.vault.toml`.
 
-Edit settings in one Agent process at a time. Prompts can run concurrently using their startup settings. In the console, click Save, then Done. Done waits for pending saves before returning to the terminal or retrying setup. If a save fails, correct it and retry. The next CLI launch and gateway HTTP routes (`/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`) on `runvil serve` read the saved settings immediately; restart a running daemon to pick up changes for `/mcp` prompt runs, installed Plugins, and outbound MCP servers.
+Edit settings in one Agent process at a time. Prompts can run concurrently using their startup settings. In the console, click Save, then Done. Done waits for pending saves before returning to the terminal or retrying setup. If a save fails, correct it and retry. The next CLI launch and gateway request read the saved settings immediately. Restart a running daemon to pick up changes for `/mcp` prompt runs, installed Plugins, and outbound MCP servers.
 
 When changing a server and key together, supply both in one save. Agent validates both before writing. For model and search servers it removes the previous stored key before publishing a changed address. If storage fails, check the saved address and key status before retrying. If the address was saved but the replacement key failed, retry just the key. The console verifies a new key after saving it, so a failed verification can mean the saved key needs correction.
 
@@ -200,7 +249,7 @@ When a daemon replays a compatible recording it uses its installed Plugins and r
 
 - Repeat `--plugins-dir DIR` for search directories. `--plugin PATH` gives an explicit allowlist replacing defaults and built-ins. Use `--no-user-plugins`, `--no-system-plugins` or `--no-default-plugins` to disable scanning. `--no-keyring` uses flags and environment for credentials and runs in-process without starting or using the shared daemon.
 - Direct Web searches share pacing per Brave key, including retries. `--search-rps RPS` overrides `RUNVIL_SEARCH_RPS` (default 1, positive finite). Changing root or rate preserves pending waits. Keys resolve from `--brave-key KEY`, `BRAVE_API_KEY`, then saved credentials. The current rate also applies to live searches during replay. Restart the daemon after settings changes once outstanding jobs finish.
-- **Connect an editor or local client to Runvil**: `runvil mcp` bridges stdio to the loopback daemon; pass `--catalog <slug>` (with optional `--token <token>` or `RUNVIL_CATALOG_TOKEN`) to bridge to a mounted `/mcp/<slug>` prompt catalog, or `--workspace <dir>` to serve a prompt directory directly over stdio as native MCP tools. `runvil serve` runs the daemon in the foreground, serving `/mcp`, any configured `/mcp/<catalog>` endpoints (`--catalog <slug>=<dir>` and optional `--catalog-token <slug>=<token>`), `/v1/models`, `/runvil/v1/infer`, `/runvil/v1/search`, `/runvil/v1/shutdown`, `/openapi.json`, and `/health` on one loopback port (`127.0.0.1:8190` by default). `runvil serve` also accepts `--no-sheet-refresh` (or `RUNVIL_NO_SHEET_REFRESH=1`) to skip background model-sheet updates from GitHub Releases. `runvil service install` installs a login service. All three accept `--max-concurrency N` to set the per-run task concurrency ceiling (default 8). Request `mcp-server` for client configuration, prompt catalogs, gateway routes, bearer-token authentication, and service management.
+- **Connect an editor or local client to Runvil**: `runvil mcp` bridges stdio to the loopback daemon; pass `--catalog <slug>` (with optional `--token <token>` or `RUNVIL_CATALOG_TOKEN`) to bridge to a mounted `/mcp/<slug>` prompt catalog, or `--workspace <dir>` to serve a prompt directory directly over stdio as native MCP tools. `runvil serve` runs the daemon in the foreground, serving `/mcp`, any configured `/mcp/<catalog>` endpoints (`--catalog <slug>=<dir>` and optional `--catalog-token <slug>=<token>`), `/v1/models`, `/runvil/v1/infer`, `/runvil/v1/probe-tools`, `/runvil/v1/search`, `/runvil/v1/shutdown`, `/openapi.json`, and `/health` on one loopback port (`127.0.0.1:8190` by default). `runvil serve` also accepts `--no-sheet-refresh` (or `RUNVIL_NO_SHEET_REFRESH=1`) to skip background model-sheet updates from GitHub Releases. `runvil service install` installs a login service. All three accept `--max-concurrency N` to set the per-run task concurrency ceiling (default 8). Request `mcp-server` for client configuration, prompt catalogs, gateway routes, bearer-token authentication, and service management.
 - **Export HTTP and MCP schemas**: `runvil schema [--out PATH]` (also `-o` / `--output`, plus repeatable `--catalog <slug>=<dir>`) emits the OpenAPI 3.1, MCP tool, and prompt-catalog schema document offline without starting a daemon; `runvil serve` exposes the same document at `GET /openapi.json`.
 - **Call servers from Lua**: use `runvil auth` > **MCP Servers** > **Execution limits** for timeouts, concurrency, queue capacity and result size. Or set `RUNVIL_MCP_CONFIG` to a JSON file. Request `mcp-client` for defaults, configuration and private `RUNVIL_MCP_TASK_DIR` storage for `mcp/start_task` and `mcp/resume_task`. Request `mcp` for the Lua API.
 

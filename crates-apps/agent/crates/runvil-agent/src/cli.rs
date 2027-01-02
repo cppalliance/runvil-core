@@ -350,7 +350,7 @@ pub(crate) struct ModelsArgs {
     pub(crate) provider: Option<String>,
     #[arg(
         long = "no-daemon",
-        help = "Run model discovery in-process without starting or contacting `runvil serve` (overrides default daemon routing; also RUNVIL_NO_DAEMON=1)"
+        help = "List models or check tool calling in this process instead of using `runvil serve` (also RUNVIL_NO_DAEMON=1)"
     )]
     pub(crate) no_daemon: bool,
     #[arg(long, global = true, help = "Emit JSON output")]
@@ -370,6 +370,23 @@ pub(crate) struct ModelsArgs {
 pub(crate) enum ModelsSubcommand {
     #[command(about = "Inspect, set, or clear the persistent default model")]
     Default(ModelsDefaultArgs),
+    #[command(
+        about = "Check basic tool calling. The provider may charge for one request, even on timeout",
+        after_help = "The daemon shares ongoing checks and saves confirmed results until it exits. A lost reply can still cost money. Obtain fresh consent before retrying."
+    )]
+    ProbeTools {
+        #[arg(
+            value_name = "MODEL",
+            help = r#"One endpoint/model or a JSON object such as '{"model":"local/reviewer","effort":"low"}'"#
+        )]
+        model: String,
+        #[arg(
+            long,
+            required = true,
+            help = "Accept a possible charge for this invocation"
+        )]
+        allow_charge: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Args)]
@@ -1143,14 +1160,16 @@ fn finish_parse(command: RawCommand) -> Result<ParseOutcome, CliError> {
         RawCommand::Models(models) if models.action.is_some() && models.provider.is_some() => {
             Err(CliError {
                 message: "--provider applies only to model discovery".into(),
-                fix: "Use `runvil models --provider ID` or omit --provider for `models default`."
+                fix: "Use `runvil models --provider ID` or omit --provider for a subcommand."
                     .into(),
                 error_format: models.error_format,
             })
         }
-        RawCommand::Models(models) if models.action.is_some() && models.no_daemon => {
+        RawCommand::Models(models)
+            if matches!(models.action, Some(ModelsSubcommand::Default(_))) && models.no_daemon =>
+        {
             Err(CliError {
-                message: "--no-daemon applies only to model discovery".into(),
+                message: "--no-daemon applies only to model discovery or tool checks".into(),
                 fix: "Use `runvil models --no-daemon` or omit --no-daemon for `models default`."
                     .into(),
                 error_format: models.error_format,
@@ -1466,7 +1485,7 @@ enum RawCommand {
         about = "Open the Runvil Credentials browser console (or mint an OpenRouter key via PKCE)"
     )]
     Login(Box<TopLoginArgs>),
-    #[command(about = "List available provider models or inspect/set the persistent default model")]
+    #[command(about = "List models, manage the default or authorize a billable tool check")]
     Models(Box<ModelsArgs>),
     #[command(
         about = "Run the localhost Streamable HTTP MCP daemon with shared model and Web Plugin clients"
@@ -3185,6 +3204,60 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn probe_tools_requires_explicit_charge_flag_for_one_model() {
+        for args in [
+            &["models", "probe-tools", "local/reviewer"][..],
+            &["models", "probe-tools", "--allow-charge"],
+            &[
+                "models",
+                "probe-tools",
+                "local/reviewer",
+                "--allow-charge=false",
+            ],
+            &[
+                "models",
+                "probe-tools",
+                "local/reviewer",
+                "--allow-charge",
+                "--allow-charge",
+            ],
+            &["models", "probe-tools", "a/b", "a/c", "--allow-charge"],
+            &[
+                "models",
+                "probe-tools",
+                "a/b",
+                "--offline",
+                "--allow-charge",
+            ],
+            &[
+                "models",
+                "--provider",
+                "a",
+                "probe-tools",
+                "a/b",
+                "--allow-charge",
+            ],
+        ] {
+            assert!(parse(args.iter().copied()).is_err(), "{args:?}");
+        }
+        let ParseOutcome::Models(args) = parse([
+            "models",
+            "--no-daemon",
+            "probe-tools",
+            "runpod/deploy/team/model",
+            "--allow-charge",
+            "--json",
+        ])
+        .unwrap() else {
+            panic!("expected a models command");
+        };
+        assert!(args.json && args.no_daemon);
+        assert!(
+            matches!(args.action, Some(ModelsSubcommand::ProbeTools { allow_charge: true, model }) if model == "runpod/deploy/team/model")
+        );
     }
 
     #[test]

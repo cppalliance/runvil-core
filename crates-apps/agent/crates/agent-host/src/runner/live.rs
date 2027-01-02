@@ -44,7 +44,7 @@ impl SharedRuntime {
             };
             *options = read(options.clone(), redactor.clone()).await?;
             broker::resolve_broker(
-                options, raw_model, search_rps, redactor, &self.pool, default, cancel,
+                options, raw_model, search_rps, redactor, self, default, cancel,
             )
         };
         let Some(cancel) = cancel else {

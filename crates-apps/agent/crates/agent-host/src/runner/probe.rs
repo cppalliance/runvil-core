@@ -1,0 +1,274 @@
+//! Shares explicitly authorized tool checks across callers of one Host.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use runvil_context::{InferenceRequest, chat_has_tools};
+use runvil_host::client::{Dialect, Model, ProbeConsent, ToolProbeOutcome};
+use runvil_types::{Error, ErrorCode, InferenceOptions, ModelDescriptor, ModelId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+use super::{ModelOptions, RoleBindingSpec, SharedRuntime, broker, gateway};
+
+/// Reports the evidence from a basic tool check, not a guarantee about other requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ToolProbeReport {
+    /// Full deployment selector, including the endpoint.
+    pub model: String,
+    /// Settings after resolving defaults and relative effort.
+    pub effective_settings: InferenceOptions,
+    /// What the finished reply established for these settings.
+    pub outcome: ToolProbeOutcome,
+    /// True for an earlier saved result. Callers sharing a live attempt see false.
+    pub cached: bool,
+}
+
+// Never retain a live credential, private URL or provider client in the cache.
+// The logical deployment and upstream profile can have different model IDs.
+#[derive(PartialEq, Eq)]
+struct Key {
+    deployment: ModelId,
+    endpoint: [u8; 32],
+    credential: Option<[u8; 32]>,
+    dialect: Dialect,
+    profile: ModelDescriptor,
+    settings: InferenceOptions,
+}
+
+impl Key {
+    fn new(model: &Model, deployment: &ModelId, settings: &InferenceOptions) -> Self {
+        let endpoint = model.endpoint();
+        Self {
+            deployment: deployment.clone(),
+            endpoint: Sha256::digest(endpoint.base_url().url().as_bytes()).into(),
+            credential: endpoint
+                .key()
+                .map(|key| Sha256::digest(key.expose_secret().as_bytes()).into()),
+            dialect: model.dialect(),
+            profile: model.model_info().clone(),
+            settings: settings.clone(),
+        }
+    }
+}
+
+type Check = Result<ToolProbeOutcome, Error>;
+type Reply = watch::Receiver<Option<Check>>;
+
+#[derive(Default)]
+struct Registry {
+    closed: bool,
+    tasks: JoinSet<()>,
+    entries: Vec<(Key, Reply)>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ProbeCache(Arc<Mutex<Registry>>);
+
+fn confirmed(reply: &Reply) -> Option<ToolProbeOutcome> {
+    match reply.borrow().as_ref() {
+        Some(Ok(outcome @ (ToolProbeOutcome::Supported | ToolProbeOutcome::Unsupported))) => {
+            Some(*outcome)
+        }
+        _ => None,
+    }
+}
+
+impl ProbeCache {
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn may_block(&self, request: &InferenceRequest) -> bool {
+        chat_has_tools(request.messages(), request.tools())
+            && self.registry().entries.iter().any(|(key, reply)| {
+                &key.deployment == request.model()
+                    && confirmed(reply) == Some(ToolProbeOutcome::Unsupported)
+            })
+    }
+
+    pub(super) fn check_request(
+        &self,
+        model: &Model,
+        request: &InferenceRequest,
+    ) -> Result<(), Error> {
+        if !chat_has_tools(request.messages(), request.tools()) {
+            return Ok(());
+        }
+        let key = Key::new(model, request.model(), request.options());
+        if self.registry().entries.iter().any(|(saved, reply)| {
+            saved == &key && confirmed(reply) == Some(ToolProbeOutcome::Unsupported)
+        }) {
+            return Err(Error::setup(
+                "unsupported_setting",
+                format!(
+                    "{}/{}: the provider rejected tools for these settings; change the model or settings",
+                    key.deployment.server(),
+                    key.deployment.name()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    // The registry, not the first caller, owns the send. Dropping one
+    // receiver cannot cancel a request the provider may already have billed.
+    fn join_or_start(
+        &self,
+        model: Model,
+        key: Key,
+        consent: ProbeConsent,
+    ) -> Result<(Reply, bool), Error> {
+        let mut registry = self.registry();
+        if registry.closed {
+            return Err(Error::canceled());
+        }
+        while registry.tasks.try_join_next().is_some() {}
+        // The registry's receiver never advances. A published error or
+        // inconclusive answer expires even before the sender is dropped.
+        registry.entries.retain(|(_, reply)| {
+            matches!(reply.has_changed(), Ok(false)) || confirmed(reply).is_some()
+        });
+        if let Some((_, reply)) = registry.entries.iter().find(|(saved, _)| *saved == key) {
+            return Ok((reply.clone(), confirmed(reply).is_some()));
+        }
+        let (send, reply) = watch::channel(None);
+        let settings = key.settings.clone();
+        registry.entries.push((key, reply.clone()));
+        registry.tasks.spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(120),
+                model.probe_tools(&settings, consent),
+            )
+            .await
+            .unwrap_or(Ok(ToolProbeOutcome::Inconclusive));
+            send.send_replace(Some(result));
+        });
+        Ok((reply, false))
+    }
+}
+
+impl SharedRuntime {
+    /// Checks tool calling for one model using this Host's credentials.
+    ///
+    /// Ask the operator before each invocation. A provider may charge for
+    /// one request even if the caller disconnects or the reply times out.
+    /// Runtime clones share pending checks and definitive results. This
+    /// operation does not open a workspace or install Plugins.
+    ///
+    /// # Errors
+    /// Returns a configuration error for offline use, an invalid selector or
+    /// incompatible settings. Authentication and transport failures are
+    /// returned separately. Obtain new consent before retrying.
+    ///
+    /// # Examples
+    /// ```text
+    /// let model = RoleBindingSpec::new(
+    ///     "local/reviewer", ModelBindingOptions::new().with_effort("low")
+    /// )?;
+    /// let report = runtime.probe_tools(model, ProbeConsent::AllowCharge).await?;
+    /// ```
+    pub async fn probe_tools(
+        &self,
+        model: RoleBindingSpec,
+        consent: ProbeConsent,
+    ) -> Result<ToolProbeReport, Error> {
+        self.check_probe_input(&model)?;
+        let options = self
+            .resolve_options(ModelOptions::default(), self.redactor())
+            .await?;
+        self.probe_with_options(model, consent, &options).await
+    }
+
+    /// Checks tool calling with credentials reloaded for this gateway request.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::probe_tools`] or a credential store error.
+    /// The gateway must authenticate and obtain consent for every request.
+    pub async fn gateway_probe_tools(
+        &self,
+        model: RoleBindingSpec,
+        consent: ProbeConsent,
+    ) -> Result<ToolProbeReport, Error> {
+        self.check_probe_input(&model)?;
+        let policy = self.credentials.clone();
+        let options = tokio::task::spawn_blocking(move || {
+            let (_, _, resolved) = gateway::resolve_secrets(policy.as_ref())?;
+            Ok::<_, Error>(ModelOptions {
+                endpoints: resolved.endpoints,
+                invalid_endpoint_urls: resolved.invalid_endpoint_urls,
+                ..ModelOptions::default()
+            })
+        })
+        .await
+        .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup failed"))??;
+        self.probe_with_options(model, consent, &options).await
+    }
+
+    fn check_probe_input(&self, model: &RoleBindingSpec) -> Result<(), Error> {
+        if self.application.as_ref().is_some_and(|app| !app.live) {
+            return Err(Error::setup("offline", "a tool check requires a live Host"));
+        }
+        let slug = model.model();
+        if broker::direct_parts(slug).is_none()
+            || slug.contains("://")
+            || slug.chars().any(char::is_control)
+        {
+            return Err(Error::invalid_request("expected one endpoint/model"));
+        }
+        model.options().validate_pending(None)
+    }
+
+    async fn probe_with_options(
+        &self,
+        spec: RoleBindingSpec,
+        consent: ProbeConsent,
+        options: &ModelOptions,
+    ) -> Result<ToolProbeReport, Error> {
+        let (endpoint, upstream) = broker::resolve_endpoint(options, spec.model())?;
+        let id = broker::logical_id(spec.model(), upstream.server())?;
+        let model = self.pool.client(endpoint)?.model(upstream.name())?;
+        let info = model.model_info();
+        info.validate_chat()?;
+        info.validate_text_output()?;
+        let settings = InferenceOptions::from(spec.options()).resolve_for(info, true)?;
+        let key = Key::new(&model, &id, &settings);
+        let (mut reply, cached) = self.probes.join_or_start(model, key, consent)?;
+        let outcome = reply
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| Error::canceled())?
+            .clone()
+            .ok_or_else(Error::canceled)??;
+        Ok(ToolProbeReport {
+            model: format!("{}/{}", id.server(), id.name()),
+            effective_settings: settings,
+            outcome,
+            cached,
+        })
+    }
+
+    /// Counts provider checks still running, even after their callers disconnect.
+    #[must_use]
+    pub fn active_tool_probes(&self) -> u64 {
+        let mut registry = self.probes.registry();
+        while registry.tasks.try_join_next().is_some() {}
+        registry.tasks.len() as u64
+    }
+
+    /// Stops accepting checks and releases all waiters before server shutdown.
+    pub async fn shutdown_probes(&self) {
+        let mut tasks = {
+            let mut registry = self.probes.registry();
+            registry.closed = true;
+            std::mem::take(&mut registry.tasks)
+        };
+        tasks.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

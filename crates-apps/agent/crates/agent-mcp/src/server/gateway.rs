@@ -1,5 +1,5 @@
 //! Loopback HTTP gateway handlers for `GET /v1/models`, `POST /runvil/v1/infer`,
-//! and `POST /runvil/v1/search`.
+//! `POST /runvil/v1/probe-tools` and `POST /runvil/v1/search`.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::Stream;
-use http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::{DaemonState, RespBody, valid_bearer};
+use crate::probe::{AuthorizedProbe, MAX_REQUEST_BYTES};
 
 const MAX_INFER_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEARCH_BODY_BYTES: usize = 1024 * 1024;
@@ -116,6 +117,42 @@ pub(super) async fn handle_models(
             );
             response
         }
+        Err(err) => gateway_error_response(err),
+    }
+}
+
+pub(super) async fn handle_probe_tools(
+    req: Request<Incoming>,
+    state: &DaemonState,
+) -> Response<RespBody> {
+    if req.headers().get_all(AUTHORIZATION).iter().count() != 1
+        || !valid_bearer(req.headers(), &state.daemon_token)
+    {
+        return unauthorized_response();
+    }
+    if req.uri().query().is_some() {
+        return gateway_error_response(Error::invalid_request(
+            "put the model and allow_charge in the JSON body only",
+        ));
+    }
+    let bytes = match read_capped_body(req.into_body(), MAX_REQUEST_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(BodyReadError::TooLarge) => {
+            return payload_too_large_response("tool check exceeds 64 KiB");
+        }
+        Err(BodyReadError::Read(_)) => {
+            return gateway_error_response(Error::invalid_request("incomplete tool check body"));
+        }
+    };
+    let Ok(AuthorizedProbe { model, consent }) = serde_json::from_slice(&bytes) else {
+        return gateway_error_response(Error::invalid_request(
+            "expected one endpoint/model, valid settings and allow_charge: true, each field once",
+        ));
+    };
+    let result = state.runtime.gateway_probe_tools(model, consent).await;
+    state.touch();
+    match result {
+        Ok(report) => json_value_response(StatusCode::OK, &report),
         Err(err) => gateway_error_response(err),
     }
 }

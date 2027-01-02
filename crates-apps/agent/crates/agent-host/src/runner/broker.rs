@@ -23,7 +23,8 @@ use super::precedence::{
     BindingRequirement, ResolvedRoleBindings, RoleLayers,
     parse_role_entries as parse_precedence_roles, resolve_role_bindings,
 };
-use super::{RoleAssignment, RoleBindingSpec, role_spec};
+use super::probe::ProbeCache;
+use super::{RoleAssignment, RoleBindingSpec, SharedRuntime, role_spec};
 use crate::progress::RunCancel;
 use crate::redact::Redactor;
 
@@ -178,6 +179,7 @@ pub(super) struct BrokerResolution {
 // which can have a shorter name even on the same server.
 pub(super) struct DirectBroker {
     inner: Arc<Broker>,
+    probes: ProbeCache,
     destinations: BTreeMap<ModelId, ModelId>,
     selection: ModelSelection,
     catalog: ModelCatalog,
@@ -186,6 +188,7 @@ pub(super) struct DirectBroker {
 impl DirectBroker {
     fn prepare(
         pool: &BrokerPool,
+        probes: ProbeCache,
         config: BrokerConfig,
         current: Option<&Arc<Self>>,
         redactor: &mut Redactor,
@@ -231,6 +234,7 @@ impl DirectBroker {
             .collect();
         Ok(Arc::new(Self {
             inner,
+            probes,
             destinations,
             selection,
             catalog,
@@ -254,7 +258,7 @@ impl DirectBroker {
                 ),
             )
         })?;
-        provider_request(&self.inner, upstream, request)
+        provider_request(&self.inner, upstream, request, &self.probes)
     }
 }
 
@@ -287,15 +291,22 @@ pub(super) fn provider_request(
     broker: &Broker,
     upstream: &ModelId,
     request: InferenceRequest,
+    probes: &ProbeCache,
 ) -> Result<InferenceRequest, Error> {
-    if request.model() == upstream {
+    let same_id = request.model() == upstream;
+    if same_id && !probes.may_block(&request) {
         return Ok(request);
     }
     // Check the frozen selection against this route before constructing the
     // provider turn. Only effective settings belong on the wire.
-    let mut info = broker.model(upstream)?.model_info().clone();
+    let model = broker.model(upstream)?;
+    let mut info = model.model_info().clone();
     info.id.clone_from(request.model());
     let resolved = request.resolve_for(&info)?;
+    probes.check_request(&model, &resolved)?;
+    if same_id {
+        return Ok(resolved);
+    }
     InferenceRequest::new(
         upstream.clone(),
         resolved.projection().clone(),
@@ -309,7 +320,7 @@ pub(super) fn resolve_broker(
     raw_model: Option<&str>,
     search_rps: Option<f64>,
     redactor: &mut Redactor,
-    pool: &BrokerPool,
+    runtime: &SharedRuntime,
     default: Option<tokio::sync::MutexGuard<'_, Option<Arc<DirectBroker>>>>,
     cancel: Option<&RunCancel>,
 ) -> Result<BrokerResolution, Error> {
@@ -323,7 +334,7 @@ pub(super) fn resolve_broker(
     }
 
     let current = default.as_deref().and_then(Option::as_ref);
-    let broker = prepare_broker(options, raw_model, redactor, pool, current)?;
+    let broker = prepare_broker(options, raw_model, redactor, runtime, current)?;
     // API paths can contain secrets. Trace only the validated HTTP(S) origin.
     let model_origin = broker
         .routes()
@@ -486,7 +497,10 @@ fn resolve_gateway_snapshot(
         register(slug)?;
     }
     let local_config = live_base.with_catalog_models(local_slugs);
-    let local_broker = DirectBroker::prepare(pool, local_config, None, redactor)?;
+    // Only the projected catalog is used here. The gateway checks its own
+    // credentials and probe results at the time of the actual provider call.
+    let local_broker =
+        DirectBroker::prepare(pool, ProbeCache::default(), local_config, None, redactor)?;
 
     let mut catalog = merge_catalogs(&local_broker.catalog, daemon_catalog)?;
     if !extra_descriptors.is_empty() {
@@ -605,11 +619,17 @@ pub(super) fn prepare_broker(
     options: &ModelOptions,
     raw_model: Option<&str>,
     redactor: &mut Redactor,
-    pool: &BrokerPool,
+    runtime: &SharedRuntime,
     current: Option<&Arc<DirectBroker>>,
 ) -> Result<Arc<DirectBroker>, Error> {
     let config = direct_config(options, raw_model, &options.role_models, Resolution::Live)?;
-    DirectBroker::prepare(pool, config, current, redactor)
+    DirectBroker::prepare(
+        &runtime.pool,
+        runtime.probes.clone(),
+        config,
+        current,
+        redactor,
+    )
 }
 
 #[cfg(test)]
@@ -716,7 +736,7 @@ pub(super) fn direct_parts(slug: &str) -> Option<(&str, &str)> {
     BrokerConfig::selector_parts(slug)
 }
 
-fn logical_id(slug: &str, server: &str) -> Result<ModelId, Error> {
+pub(super) fn logical_id(slug: &str, server: &str) -> Result<ModelId, Error> {
     let (_, name) = direct_parts(slug)
         .ok_or_else(|| Error::setup("provider_config", "expected an endpoint/model slug"))?;
     ModelId::new(canonical_server(server), name)
@@ -786,7 +806,6 @@ pub(super) fn snapshot_endpoints<'a>(
     Ok(endpoints)
 }
 
-#[cfg(test)]
 fn inspect_route(
     options: &ModelOptions,
     config: &BrokerConfig,
@@ -815,7 +834,6 @@ fn check_endpoint_url(options: &ModelOptions, slug: &str) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(test)]
 pub(super) fn resolve_endpoint(
     options: &ModelOptions,
     slug: &str,
@@ -992,14 +1010,14 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let pool = BrokerPool::default();
+        let runtime = SharedRuntime::new();
         let mut redactor = Redactor::default();
         let fresh = resolve_broker(
             &options,
             Some("OPENAI/team/model"),
             None,
             &mut redactor,
-            &pool,
+            &runtime,
             None,
             None,
         )
@@ -1009,7 +1027,7 @@ mod tests {
             &options,
             Some("openai/team/model"),
             &mut redactor,
-            &pool,
+            &runtime,
             None,
         )
         .unwrap();
@@ -1044,7 +1062,7 @@ mod tests {
 
     #[tokio::test]
     async fn optional_routes_can_fail_but_search_must_succeed_before_publication() {
-        let pool = BrokerPool::default();
+        let runtime = SharedRuntime::new();
         let default_broker = tokio::sync::Mutex::new(None);
         let mut options = ModelOptions {
             endpoints: runvil_host::keys::KeyStore::in_memory()
@@ -1065,7 +1083,7 @@ mod tests {
             None,
             None,
             &mut redactor,
-            &pool,
+            &runtime,
             Some(default_broker.lock().await),
             None,
         )
@@ -1079,7 +1097,7 @@ mod tests {
             None,
             None,
             &mut redactor,
-            &pool,
+            &runtime,
             Some(default_broker.lock().await),
             None,
         )
@@ -1114,7 +1132,7 @@ mod tests {
             &gateway_bindings(&options, None, &daemon_selection).unwrap(),
             None,
             &mut redactor,
-            &pool,
+            &runtime.pool,
             GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
             &ModelCatalog::default(),
         )
@@ -1152,7 +1170,7 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let pool = BrokerPool::default();
+        let runtime = SharedRuntime::new();
         let mut redactor = Redactor::default();
         for (model, catalog) in [
             ("missing/m", vec![]),
@@ -1161,14 +1179,19 @@ mod tests {
         ] {
             options.model = Some(model.into());
             options.catalog_models = catalog;
-            let direct = prepare_broker(&options, None, &mut redactor, &pool, None).unwrap();
+            let direct = prepare_broker(&options, None, &mut redactor, &runtime, None).unwrap();
             let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
             assert_eq!(bindings.all_slugs().collect::<Vec<_>>(), ["local/good"]);
             let daemon = ModelCatalog::default();
             assert!(missing_gateway_servers(&options, &bindings, &daemon).is_empty());
-            let (selection, models) =
-                resolve_gateway_snapshot(&options, &bindings, &daemon, &mut redactor, &pool)
-                    .unwrap();
+            let (selection, models) = resolve_gateway_snapshot(
+                &options,
+                &bindings,
+                &daemon,
+                &mut redactor,
+                &runtime.pool,
+            )
+            .unwrap();
             assert_eq!(selection, direct.model_selection());
             assert_eq!(models, direct.catalog());
             assert_eq!(models.models().len(), 1 + options.catalog_models.len());
@@ -1181,7 +1204,7 @@ mod tests {
             " Default ".into(),
             RoleAssignment::Scalar("missing/m".into()),
         );
-        assert!(prepare_broker(&options, None, &mut redactor, &pool, None).is_err());
+        assert!(prepare_broker(&options, None, &mut redactor, &runtime, None).is_err());
         let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
         assert_eq!(
             missing_gateway_servers(&options, &bindings, &ModelCatalog::default()),
@@ -1193,7 +1216,7 @@ mod tests {
                 &bindings,
                 &ModelCatalog::default(),
                 &mut redactor,
-                &pool
+                &runtime.pool
             )
             .is_err()
         );
@@ -1238,9 +1261,15 @@ mod tests {
                 .endpoints,
             ..Default::default()
         };
-        let pool = BrokerPool::default();
+        let runtime = SharedRuntime::new();
         let live = |options: &ModelOptions, slug: &str| {
-            prepare_broker(options, Some(slug), &mut Redactor::default(), &pool, None)
+            prepare_broker(
+                options,
+                Some(slug),
+                &mut Redactor::default(),
+                &runtime,
+                None,
+            )
         };
         let local = |options: &ModelOptions, slug: &str| {
             local_models(options, Some(slug), &options.role_models)

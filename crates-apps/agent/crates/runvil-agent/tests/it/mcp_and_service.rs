@@ -739,6 +739,7 @@ fn schema_subcommand_exports_offline_and_matches_live_serve_openapi() {
         "/mcp",
         "/v1/models",
         "/runvil/v1/infer",
+        "/runvil/v1/probe-tools",
         "/runvil/v1/search",
         "/runvil/v1/shutdown",
         "/openapi.json",
@@ -1061,6 +1062,125 @@ fn assert_daemon_models_and_stop(
         .unwrap();
     assert!(stop_out.status.success(), "{stop_out:?}");
     assert!(!daemon_file.exists());
+}
+
+#[test]
+fn probe_tools_requires_consent_before_dispatch_and_reuses_only_daemon_results() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = TempDir::new().unwrap();
+    let creds = temp.path().join("creds");
+    let run_dir = temp.path().join("probe-run");
+    let port = free_loopback_port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hits);
+    let server = MockHttpServer::start(move |mut stream| {
+        let Some((headers, _)) = read_http_request(&mut stream) else {
+            return;
+        };
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert!(headers.starts_with("POST /v1/chat/completions "));
+        let reply = json!({"choices":[{"index":0, "delta":{"tool_calls":[{
+            "index":0, "id":"c1", "type":"function", "function":{"name":"ping","arguments":"{}"}
+        }]}, "finish_reason":"tool_calls"}]});
+        let _ = stream.write_all(&http_ok_response(
+            "text/event-stream",
+            &format!("data: {reply}\n\ndata: [DONE]\n\n"),
+        ));
+    });
+    let _stop_guard = DaemonStopGuard {
+        creds_dir: creds.clone(),
+        run_dir: run_dir.clone(),
+    };
+    agent_auth::CredentialStore::open_vault_only(creds.clone())
+        .upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            &format!("http://{}/v1", server.addr()),
+            agent_auth::Dialect::OpenAi,
+            Some("fixture-key"),
+        )
+        .unwrap();
+    let command = || {
+        let mut cmd = isolated_bin(&creds);
+        cmd.env_remove("RUNVIL_NO_DAEMON")
+            .env("RUNVIL_NO_SHEET_REFRESH", "1")
+            .env("RUNVIL_RUN_DIR", &run_dir)
+            .env("RUNVIL_SERVE_PORT", port.to_string())
+            .arg("models");
+        cmd
+    };
+    assert_invalid_probes_rejected(&command);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let check = |cmd: &mut std::process::Command, model: &str, cached: bool| {
+        let output = cmd
+            .args(["probe-tools", model, "--allow-charge", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["model"], "lab/reviewer");
+        assert!(report["effective_settings"].is_object());
+        assert_eq!(report["outcome"], "supported");
+        assert_eq!(report["cached"], cached);
+    };
+    check(command().arg("--no-daemon"), "lab/reviewer", false);
+    check(
+        command().env("RUNVIL_NO_DAEMON", "1"),
+        "lab/reviewer",
+        false,
+    );
+    assert!(!run_dir.join("daemon.json").exists());
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let model = r#"{"model":"lab/reviewer","max_tokens":32}"#;
+    check(&mut command(), model, false);
+    check(&mut command(), model, true);
+    let text = command()
+        .args(["probe-tools", model, "--allow-charge"])
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    for part in [
+        "lab/reviewer",
+        "supported",
+        "max_tokens",
+        "32",
+        "cached: true",
+    ] {
+        assert!(stdout.contains(part), "{stdout}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+}
+
+fn assert_invalid_probes_rejected(command: &impl Fn() -> std::process::Command) {
+    let missing = command()
+        .args(["probe-tools", "lab/reviewer"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--allow-charge"));
+    for bad in [
+        " ",
+        "lab",
+        "[]",
+        r#"["lab/reviewer"]"#,
+        r#"{"model":"lab/reviewer""#,
+        r#"{"model":"lab/reviewer","model":"lab/other"}"#,
+        r#"{"model":"lab/reviewer","allow_charge":true}"#,
+        r#"{"model":"lab/reviewer","max_tokens":null}"#,
+        r#"{"model":"lab/reviewer","thinking":false,"thinking_budget":50}"#,
+        r#"{"model":"lab/reviewer","unknown":"private-marker"}"#,
+    ] {
+        let output = command()
+            .args(["probe-tools", bad, "--allow-charge"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-marker"));
+    }
 }
 
 #[test]

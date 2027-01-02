@@ -89,7 +89,7 @@ pub use host_providers::{
 };
 
 pub use crate::broker::{Broker, BrokerConfig, ModelChoice};
-pub use crate::direct::{Client, InferCall, InferInput, Model};
+pub use crate::direct::{Client, InferCall, InferInput, Model, ProbeConsent, ToolProbeOutcome};
 pub use crate::gateway::{
     GatewayBroker, GatewayConfig, GatewayErrorResponse, InferWireEvent, InferWireRequest,
     ModelsListEntry, ModelsListResponse, ROUTE_INFER, ROUTE_MODELS, decode_sse_event,

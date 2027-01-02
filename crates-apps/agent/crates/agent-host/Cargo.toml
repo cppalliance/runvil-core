@@ -23,6 +23,7 @@ runvil-plugin-sdk.workspace = true
 runvil-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 std-plugin.workspace = true
 terminal-plugin.workspace = true
 tokio.workspace = true

@@ -9,9 +9,11 @@ use agent_auth::{
     LocalServiceSummary, Provider, ProviderModels, VerifyOutcome, catalog, discover_models,
     find_provider, login_openrouter_pkce, read_secret_line, run_console, verify_credential,
 };
-use agent_host::HostError;
+use agent_host::{
+    HostError, ProbeConsent, RoleBindingSpec, SharedRuntime, ToolProbeOutcome, ToolProbeReport,
+};
 use agent_service::{ServiceConfig, cursor_http_mcp_snippet, ensure_running, service_status};
-use runvil_host::client::{GatewayBroker, GatewayConfig, ModelsListResponse};
+use runvil_host::client::{BrokerConfig, GatewayBroker, GatewayConfig, ModelsListResponse};
 use runvil_types::{Error, ErrorCode, ErrorFact, SecretString};
 use serde::Serialize;
 use serde_json::Value;
@@ -69,15 +71,102 @@ pub(crate) async fn execute_auth(args: AuthArgs) -> Result<AuthOutput, Diagnosti
 }
 
 pub(crate) async fn execute_models(args: ModelsArgs) -> Result<Option<String>, Diagnostic> {
+    let no_daemon = args.no_daemon || crate::cli::no_daemon_from_env();
     match args.action {
-        None => {
-            let no_daemon = args.no_daemon || crate::cli::no_daemon_from_env();
-            run_models_list(args.provider.as_deref(), args.json, no_daemon).await
-        }
+        None => run_models_list(args.provider.as_deref(), args.json, no_daemon).await,
         Some(ModelsSubcommand::Default(default_args)) => {
             run_models_default(&default_args, args.json)
         }
+        Some(ModelsSubcommand::ProbeTools {
+            model,
+            allow_charge,
+        }) => {
+            if !allow_charge {
+                return Err(Diagnostic::new(
+                    ExitKind::UsageOrCheck,
+                    "models.consent_required",
+                    "Missing --allow-charge.",
+                    "The provider may charge for one request, even on timeout.",
+                    "Pass --allow-charge only if you accept that cost.",
+                ));
+            }
+            let model = probe_model(&model).ok_or_else(|| Diagnostic::new(
+                ExitKind::UsageOrCheck, "models.invalid_probe", "Invalid tool check model or settings.",
+                "A check requires one model. Nothing was submitted.",
+                r#"Pass endpoint/model or a JSON object such as '{"model":"local/reviewer","effort":"low"}'."#,
+            ))?;
+            let consent = ProbeConsent::AllowCharge;
+            let report = if no_daemon {
+                SharedRuntime::new()
+                    .with_run_credentials(false, None)
+                    .probe_tools(model, consent)
+                    .await
+            } else {
+                let daemon = ensure_running(&ServiceConfig::default())
+                    .await
+                    .map_err(|err| map_service_error(&err))?;
+                agent_mcp::probe_tools(&daemon, &model, consent).await
+            }
+            .map_err(|error| Diagnostic::new(
+                ExitKind::Provider, format!("models.{}", error.code.tag()), error.message,
+                "The check did not return a result. A lost reply can still cost money.",
+                "Correct the cause. Retry with --allow-charge only if you accept another possible charge.",
+            ))?;
+            render_probe(&report, args.json).map(Some)
+        }
     }
+}
+
+fn probe_model(raw: &str) -> Option<RoleBindingSpec> {
+    let raw = raw.trim();
+    let model = if raw.starts_with('{') {
+        // Decode the original text into the binding to preserve duplicate-key
+        // errors. A paid check also rejects explicit nulls instead of silently
+        // substituting defaults for those settings.
+        let model = serde_json::from_str::<RoleBindingSpec>(raw).ok()?;
+        if serde_json::from_str::<serde_json::Map<String, Value>>(raw)
+            .ok()?
+            .values()
+            .any(Value::is_null)
+        {
+            return None;
+        }
+        model
+    } else if raw.starts_with(['[', '"']) {
+        return None;
+    } else {
+        RoleBindingSpec::model_only(raw)
+    };
+    let selector = model.model();
+    BrokerConfig::selector_parts(selector)?;
+    (!selector.chars().any(char::is_control) && !selector.contains("://")).then_some(model)
+}
+
+fn render_probe(report: &ToolProbeReport, as_json: bool) -> Result<String, Diagnostic> {
+    let invalid_report = |_| {
+        Diagnostic::new(
+            ExitKind::Runtime,
+            "models.invalid_report",
+            "Could not format the tool check result.",
+            "The check finished and may have cost money.",
+            "Review the model settings before authorizing another check.",
+        )
+    };
+    if as_json {
+        return serde_json::to_string_pretty(report)
+            .map(|json| format!("{json}\n"))
+            .map_err(invalid_report);
+    }
+    let outcome = match report.outcome {
+        ToolProbeOutcome::Supported => "supported",
+        ToolProbeOutcome::Unsupported => "unsupported",
+        ToolProbeOutcome::Inconclusive => "inconclusive",
+    };
+    let settings = serde_json::to_string(&report.effective_settings).map_err(invalid_report)?;
+    Ok(format!(
+        "{}: tool calling {outcome}\neffective settings: {settings}\ncached: {}\n",
+        report.model, report.cached
+    ))
 }
 
 fn missing_setup_key(failure: &HostError) -> Option<&str> {

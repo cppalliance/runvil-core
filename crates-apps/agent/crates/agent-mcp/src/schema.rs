@@ -20,6 +20,7 @@ pub(crate) const ROUTE_MCP: &str = "/mcp";
 pub(crate) const ROUTE_MCP_SLASH: &str = "/mcp/";
 pub(crate) const ROUTE_MODELS: &str = runvil_host::client::ROUTE_MODELS;
 pub(crate) const ROUTE_INFER: &str = runvil_host::client::ROUTE_INFER;
+pub(crate) const ROUTE_PROBE_TOOLS: &str = "/runvil/v1/probe-tools";
 pub(crate) const ROUTE_SEARCH: &str = runvil_host::client::ROUTE_SEARCH;
 pub(crate) const ROUTE_SHUTDOWN: &str = agent_service::ROUTE_SHUTDOWN;
 
@@ -34,6 +35,7 @@ pub(crate) enum HttpRoute {
     Mcp,
     Models,
     Infer,
+    ProbeTools,
     Search,
     Shutdown,
 }
@@ -71,6 +73,11 @@ pub(crate) const HTTP_ROUTES: &[HttpRouteSpec] = &[
     HttpRouteSpec {
         route: HttpRoute::Infer,
         path: ROUTE_INFER,
+        methods: &["post"],
+    },
+    HttpRouteSpec {
+        route: HttpRoute::ProbeTools,
+        path: ROUTE_PROBE_TOOLS,
         methods: &["post"],
     },
     HttpRouteSpec {
@@ -265,6 +272,7 @@ fn path_item(route: HttpRoute) -> Value {
         HttpRoute::Mcp => mcp_path_item(),
         HttpRoute::Models => models_path_item(),
         HttpRoute::Infer => infer_path_item(),
+        HttpRoute::ProbeTools => probe_tools_path_item(),
         HttpRoute::Search => search_path_item(),
         HttpRoute::Shutdown => shutdown_path_item(),
     }
@@ -586,6 +594,41 @@ fn infer_path_item() -> Value {
     })
 }
 
+fn probe_tools_path_item() -> Value {
+    json!({
+        "post": {
+            "operationId": "postProbeTools",
+            "summary": "Check basic tool calling with up to one billable provider request",
+            "description": "The provider may charge even on timeout. Obtain fresh consent before every submission. Identical checks share an ongoing request or reuse a confirmed result until the daemon exits. Disconnecting stops only your wait. A retry may incur another charge. Never retry automatically.",
+            "security": [{"bearerAuth": []}],
+            "requestBody": {
+                "required": true,
+                "content": {"application/json": {
+                    "schema": {"$ref": "#/components/schemas/ToolProbeRequest"},
+                    "example": {"model": "local/reviewer", "effort": "low", "allow_charge": true}
+                }}
+            },
+            "responses": {
+                "200": {
+                    "description": "Basic tool calling for the effective settings. A provider timeout is inconclusive. Only confirmed support or rejection can be cached.",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/ToolProbeReport"}
+                    }}
+                },
+                "400": gateway_error_content("Expected one model, valid settings and explicit consent."),
+                "401": gateway_error_content("Missing or invalid bearer token, or upstream credential rejected."),
+                "403": {"$ref": LOOPBACK_FORBIDDEN_REF},
+                "404": gateway_error_content("Unknown model or endpoint."),
+                "413": gateway_error_content("Request body exceeded 64 KiB."),
+                "429": gateway_error_content("Provider rate limit or quota exhausted."),
+                "502": gateway_error_content("Provider transport or protocol error."),
+                "503": gateway_error_content("Provider, credentials or daemon unavailable."),
+                "default": gateway_error_content("The check could not finish.")
+            }
+        }
+    })
+}
+
 fn search_path_item() -> Value {
     json!({
         "post": {
@@ -707,6 +750,34 @@ fn build_component_schemas() -> Value {
     register_schema::<GatewayErrorResponse>(&mut schemas, "GatewayErrorResponse");
     register_schema::<SearchRequest>(&mut schemas, "SearchRequest");
     register_schema::<SearchResults>(&mut schemas, "SearchResults");
+    register_schema::<runvil_types::InferenceOptions>(&mut schemas, "InferenceOptions");
+    register_schema::<runvil_types::SamplingTemperature>(&mut schemas, "SamplingTemperature");
+    register_schema::<runvil_types::ThinkingEffort>(&mut schemas, "ThinkingEffort");
+    schemas.insert("ToolProbeRequest".into(), json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model", "allow_charge"],
+        "properties": {
+            "model": {"type": "string", "description": "Full endpoint/model selector, including the deployment when required.", "pattern": "^[^/]+/.+"},
+            "allow_charge": {"type": "boolean", "const": true},
+            "temperature": {"$ref": "#/components/schemas/SamplingTemperature"},
+            "max_tokens": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+            "thinking": {"type": "boolean"},
+            "thinking_budget": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+            "effort": {"$ref": "#/components/schemas/ThinkingEffort"}
+        }
+    }));
+    schemas.insert("ToolProbeReport".into(), json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model", "effective_settings", "outcome", "cached"],
+        "properties": {
+            "model": {"type": "string"},
+            "effective_settings": {"$ref": "#/components/schemas/InferenceOptions"},
+            "outcome": {"type": "string", "enum": ["supported", "unsupported", "inconclusive"]},
+            "cached": {"type": "boolean", "description": "True only when the daemon reused a saved result. Callers sharing a live request all receive false."}
+        }
+    }));
 
     Value::Object(schemas)
 }
@@ -977,6 +1048,33 @@ mod tests {
     }
 
     #[test]
+    fn probe_tools_requires_consent_and_is_not_an_mcp_tool() {
+        let doc = openapi_document();
+        assert_eq!(
+            crate::server::match_route(&http::Method::GET, ROUTE_PROBE_TOOLS),
+            None
+        );
+        let request = &doc["components"]["schemas"]["ToolProbeRequest"];
+        assert_eq!(request["required"], json!(["model", "allow_charge"]));
+        assert_eq!(request["properties"]["allow_charge"]["const"], true);
+        assert_eq!(request["additionalProperties"], false);
+        assert_eq!(
+            doc["components"]["schemas"]["ToolProbeReport"]["properties"]["outcome"]["enum"],
+            json!(["supported", "unsupported", "inconclusive"])
+        );
+        for tool in crate::protocol::tool_definitions() {
+            assert_ne!(tool.name, "runvil_probe_tools");
+            assert!(
+                tool.input_schema
+                    .get("properties")
+                    .and_then(|fields| fields.get("allow_charge"))
+                    .is_none()
+            );
+        }
+        assert!(agent_host::operation("probe-tools").is_none());
+    }
+
+    #[test]
     fn mcp_tools_extension_matches_host_operations_catalog() {
         let doc = openapi_document();
         let tools = doc["x-runvil-mcp-tools"]
@@ -1048,6 +1146,7 @@ mod tests {
         for (path, method) in [
             (ROUTE_MODELS, "get"),
             (ROUTE_INFER, "post"),
+            (ROUTE_PROBE_TOOLS, "post"),
             (ROUTE_SEARCH, "post"),
             (ROUTE_SHUTDOWN, "post"),
         ] {

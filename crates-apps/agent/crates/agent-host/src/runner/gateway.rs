@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use runvil_context::{InferenceBroker as _, InferenceRequest, InferenceResponse};
 use runvil_host::client::{
-    Broker, BrokerConfig, BrokerPool, Endpoint, ModelsListResponse, SearchRequest, SearchResults,
+    Broker, BrokerConfig, Endpoint, ModelsListResponse, SearchRequest, SearchResults,
     WebSearchClient, WebSearchResource,
 };
 use runvil_host::keys::{KeyStore, ModelSourceState, ProviderKind, ResolvedSecrets};
@@ -47,7 +47,7 @@ impl SharedRuntime {
     /// call so edits saved via `runvil auth` or `runvil login` apply without
     /// restarting `runvil serve`. When `discover` is `true`, queries each
     /// configured provider's `/models` endpoint in parallel through the shared
-    /// [`BrokerPool`]. When `discover` is `false`, returns local descriptors
+    /// [`BrokerPool`](runvil_host::client::BrokerPool). When `discover` is `false`, returns local descriptors
     /// for configured selections without making outbound requests.
     ///
     /// # Errors
@@ -136,7 +136,7 @@ impl SharedRuntime {
     }
 
     /// Runs one lossless inference turn for `POST /runvil/v1/infer` through
-    /// this runtime's shared [`BrokerPool`].
+    /// this runtime's shared [`BrokerPool`](runvil_host::client::BrokerPool).
     ///
     /// Resolves current credentials and endpoints on demand so credential or
     /// custom-endpoint updates take effect without restarting `runvil serve`,
@@ -152,9 +152,9 @@ impl SharedRuntime {
         on_event: Option<StreamEventSink>,
     ) -> Result<InferenceResponse, Error> {
         let policy = self.credentials.clone();
-        let pool = self.pool.clone();
+        let runtime = self.clone();
         let (broker, request, redactor) = tokio::task::spawn_blocking(move || {
-            prepare_gateway_inference(policy.as_ref(), &pool, request)
+            prepare_gateway_inference(policy.as_ref(), &runtime, request)
         })
         .await
         .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))??;
@@ -223,7 +223,7 @@ fn open_store(policy: Option<&CredentialPolicy>) -> (KeyStore, bool) {
     }
 }
 
-fn resolve_secrets(
+pub(super) fn resolve_secrets(
     policy: Option<&CredentialPolicy>,
 ) -> Result<(KeyStore, bool, ResolvedSecrets), Error> {
     let (store, no_keyring) = open_store(policy);
@@ -377,7 +377,7 @@ fn matches_filter(server: &str, filter_owner: Option<&str>, responses_only: bool
 
 pub(super) fn prepare_gateway_inference(
     policy: Option<&CredentialPolicy>,
-    pool: &BrokerPool,
+    runtime: &SharedRuntime,
     request: InferenceRequest,
 ) -> Result<(Arc<Broker>, InferenceRequest, Redactor), Error> {
     let slug = format!("{}/{}", request.model().server(), request.model().name());
@@ -403,7 +403,7 @@ pub(super) fn prepare_gateway_inference(
     let config = BrokerConfig::new(resolved.endpoints)
         .with_request_limits(MODEL_RECEIVE_TIMEOUT, MODEL_MAX_RESPONSE_BYTES)
         .with_model(slug);
-    let broker = pool.prepare(config, None)?;
+    let broker = runtime.pool.prepare(config, None)?;
     for (_, _, endpoint) in broker.routes() {
         if let Some(key) = endpoint.key() {
             redactor.add_secret(key.expose_secret());
@@ -414,7 +414,7 @@ pub(super) fn prepare_gateway_inference(
         Error::specific(ErrorCode::Internal, "prepared gateway broker had no route")
     })?;
 
-    let request = provider_request(&broker, resolved_id, request)?;
+    let request = provider_request(&broker, resolved_id, request, &runtime.probes)?;
     Ok((broker, request, redactor))
 }
 

@@ -28,6 +28,8 @@ mod catalog;
 mod gateway;
 #[path = "it/replay.rs"]
 mod replay;
+#[path = "it/tool_probe.rs"]
+mod tool_probe;
 
 struct MockHttp {
     addr: SocketAddr,

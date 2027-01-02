@@ -149,7 +149,7 @@ fn check_provider_key(expected: &str) {
             Some("openai/test"),
             None,
             &mut redactor,
-            &BrokerPool::default(),
+            &SharedRuntime::new(),
             None,
             None,
         );
@@ -187,7 +187,7 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
             model,
             None,
             &mut Redactor::default(),
-            &BrokerPool::default(),
+            &SharedRuntime::new(),
             None,
             None,
         )
@@ -332,7 +332,7 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
                 &options,
                 raw.as_deref(),
                 &mut Redactor::default(),
-                &runtime.pool,
+                &runtime,
                 None,
             )
             .unwrap();

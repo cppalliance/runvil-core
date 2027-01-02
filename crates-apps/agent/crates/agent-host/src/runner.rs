@@ -10,6 +10,7 @@ mod metadata;
 mod output;
 mod plugin_sets;
 mod precedence;
+mod probe;
 mod rag;
 mod role_spec;
 mod worker;
@@ -18,6 +19,7 @@ pub use describe::{
     DescribeRequest, DescribedCapability, DescribedLocation, DescribedModelRole, PromptAnnotations,
     PromptSignature, describe_prompt,
 };
+pub use probe::ToolProbeReport;
 pub use role_spec::{RoleAssignment, RoleBindingSpec};
 pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};
 #[cfg(test)]
@@ -88,6 +90,7 @@ struct GatewayConnector {
 ///   shared attachments with [`Self::open_host_scope`].
 /// - One direct broker for the current defaults. Overrides and replay share
 ///   its HTTP connections and credential-scoped pacing through [`BrokerPool`].
+/// - Explicit tool checks share pending attempts and confirmed results across clones.
 /// - A started application shares Plugin instances and credentials across Hosts.
 ///   Workspaces restrict access when they attach. Each run gets its own catalog.
 /// - In-process active SQLite journal path guard preventing intra-process
@@ -101,6 +104,7 @@ pub struct SharedRuntime {
     gateway: Option<GatewayConnector>,
     continuation_error: Option<Error>,
     pool: BrokerPool,
+    probes: probe::ProbeCache,
     default_broker: Arc<tokio::sync::Mutex<Option<Arc<broker::DirectBroker>>>>,
     search_client: Arc<Mutex<Option<WebSearchClient>>>,
     active_journals: Arc<Mutex<HashSet<PathBuf>>>,
@@ -2544,7 +2548,7 @@ mod tests {
                 Some("google/model"),
                 None,
                 &mut redactor,
-                &runtime.pool,
+                &runtime,
                 None,
                 None,
             )

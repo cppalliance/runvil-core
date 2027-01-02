@@ -33,7 +33,7 @@ use serde_json::Value;
 use tokio::time;
 
 use crate::broker::resolve_endpoint_model;
-use crate::pacer::TokenRatePacer;
+use crate::pacer::{PacerPermit, TokenRatePacer};
 use crate::pool::BrokerPool;
 use crate::retry::{
     MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
@@ -46,7 +46,9 @@ use crate::transport::{
 use crate::wire::stream::{read_body_capped, read_completion_stream};
 
 mod buffer;
+mod probe;
 use buffer::RequestBuffers;
+pub use probe::{ProbeConsent, ToolProbeOutcome};
 
 /// Anthropic API version header required by `POST /v1/messages`.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -723,6 +725,18 @@ pub(crate) struct PreparedRequest {
     est_prompt_tokens: u64,
 }
 
+impl PreparedRequest {
+    async fn post(&self, client: &Client, http: &HttpClient) -> Result<reqwest::Response, Error> {
+        let req = client
+            .with_endpoint_headers(http.post(&self.url))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(self.body_bytes.clone());
+        InferencePhase::Headers
+            .receive(client.receive_timeout, req.send())
+            .await
+    }
+}
+
 /// One configured model handle bound to a provider [`Client`].
 ///
 /// Clones share HTTP connections, pacing and immutable deployment metadata.
@@ -1049,25 +1063,13 @@ pub(crate) async fn send_prepared(
     prepared: PreparedRequest,
     on_event: Option<StreamEventSink>,
 ) -> Result<InferenceResponse, Error> {
-    let PreparedRequest {
-        model_name,
-        url,
-        body_bytes,
-        est_prompt_tokens,
-    } = prepared;
-    let timeout = client.receive_timeout;
-    let max_response_bytes = client.max_response_bytes;
+    let est_prompt_tokens = prepared.est_prompt_tokens;
     let (mut response, started, mut permit) = {
         let mut attempt = 0;
         loop {
             let mut permit = client.pacer.acquire(est_prompt_tokens).await;
             let started = Instant::now();
-            let req = client
-                .with_endpoint_headers(client.http.post(&url))
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body_bytes.clone());
-
-            let response = InferencePhase::Headers.receive(timeout, req.send()).await?;
+            let response = prepared.post(&client, &client.http).await?;
 
             let status = response.status();
             if status.is_success() {
@@ -1087,19 +1089,7 @@ pub(crate) async fn send_prepared(
             if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
                 permit.note_retry_after(delay);
             }
-            let content_length = response.content_length();
-            let mut response = response;
-            let raw_body = read_body_capped(
-                async move || {
-                    InferencePhase::ErrorBody
-                        .receive(timeout, response.chunk())
-                        .await
-                },
-                content_length,
-                max_response_bytes,
-                "response body",
-            )
-            .await?;
+            let raw_body = read_rejection(&client, response).await?;
             let mut error = classify_model_http_failure(
                 status.as_u16(),
                 &headers,
@@ -1143,12 +1133,52 @@ pub(crate) async fn send_prepared(
 
     // An accepted stream can already have exposed previews. Read it
     // outside the retry loop, including when no callback was requested.
-    drop(body_bytes);
+    drop(prepared.body_bytes);
+    let timeout = client.receive_timeout;
     let next_chunk = async move || {
         InferencePhase::ReplyBody
             .receive(timeout, response.chunk())
             .await
     };
+    read_reply(
+        &client,
+        prepared.model_name,
+        next_chunk,
+        on_event,
+        started,
+        &mut permit,
+    )
+    .await
+}
+
+async fn read_rejection(
+    client: &Client,
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, Error> {
+    let content_length = response.content_length();
+    let timeout = client.receive_timeout;
+    read_body_capped(
+        async move || {
+            InferencePhase::ErrorBody
+                .receive(timeout, response.chunk())
+                .await
+        },
+        content_length,
+        client.max_response_bytes,
+        "response body",
+    )
+    .await
+}
+
+async fn read_reply(
+    client: &Client,
+    model_name: String,
+    next_chunk: impl AsyncFnMut() -> Result<Option<Bytes>, Error>,
+    on_event: Option<StreamEventSink>,
+    started: Instant,
+    permit: &mut PacerPermit<'_>,
+) -> Result<InferenceResponse, Error> {
+    let max_response_bytes = client.max_response_bytes;
     let emit = move |event| {
         if let Some(sink) = &on_event {
             sink(event);
