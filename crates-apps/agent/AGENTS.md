@@ -1,6 +1,6 @@
 # Runvil Agent
 
-Compose the CLI and daemon Host for running, checking, recording, replaying and debugging prompts. Choose input precedence here and leave shared decisions to Contracts.
+Compose the CLI and daemon Host for running, checking, recording, replaying and debugging prompts. Choose between request, workspace and machine settings here. Leave declared role fallbacks to Contracts.
 
 - Keep credential persistence, keyring and vault formats, and config codecs in Core.
 - Keep argument parsing restricted to the CLI binary crate, Plugins quarantined inside the headless execution crate, and MCP routing free of direct Plugin dependencies.

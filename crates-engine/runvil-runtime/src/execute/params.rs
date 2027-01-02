@@ -25,7 +25,9 @@ use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::RosterEntry;
 use runvil_prompt::MAX_TOOL_ITERATIONS;
-use runvil_types::{ModelDescriptor, ModelRole, PackId, Timestamp};
+#[cfg(test)]
+use runvil_types::{ModelDescriptor, ModelRole};
+use runvil_types::{PackId, Timestamp};
 use runvil_vfs::VfsRef;
 
 /// All caller-supplied inputs for one run of a prompt.
@@ -60,7 +62,6 @@ pub struct RunParams {
     pub(super) limits: RunLimits,
     /// The filesystem the run's tool calls work in; set by `with_vfs`.
     pub(super) vfs: VfsRef,
-    pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
     pub(super) selection: runvil_types::ModelSelection,
     pub(super) catalog: runvil_types::ModelCatalog,
     pub(super) selection_error: Option<runvil_types::Error>,
@@ -97,7 +98,6 @@ impl RunParams {
             cancel: CancelHandle::new(),
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
-            models: BTreeMap::new(),
             selection: runvil_types::ModelSelection::default(),
             catalog: runvil_types::ModelCatalog::empty(),
             selection_error: None,
@@ -266,16 +266,9 @@ impl RunParams {
         catalog: runvil_types::ModelCatalog,
         selection: runvil_types::ModelSelection,
     ) -> RunParams {
-        let roles = super::scheduler::models::resolve(&catalog, &selection);
+        self.selection_error = runvil_models::resolve_model_selection(&catalog, &selection).err();
         self.catalog = catalog;
-        (self.models, self.selection, self.selection_error) = match roles {
-            Ok(models) => (models, selection, None),
-            Err(error) => (
-                BTreeMap::new(),
-                runvil_types::ModelSelection::default(),
-                Some(error),
-            ),
-        };
+        self.selection = selection;
         self
     }
 
@@ -305,7 +298,7 @@ impl fmt::Debug for RunParams {
             .field("cancel", &self.cancel)
             .field("limits", &self.limits)
             .field("vfs", &self.vfs)
-            .field("models", &self.models)
+            .field("models", &self.selection)
             .field("tools", &self.tools)
             .field("packs", &self.packs)
             .field(

@@ -55,6 +55,23 @@ fn shared_re_exports_are_refused_directly_and_through_another_crate() {
 
 #[test]
 #[ignore = "needs the pinned nightly"]
+fn an_inherent_method_cannot_expose_a_private_parser_input() {
+    let root = workspace(
+        "pub struct Declaration;\npub struct Requirements;\n\
+         impl Requirements { pub fn merge(&mut self, _: Declaration) {} }\n",
+        "pub use runvil_inner::Requirements;\n",
+    );
+    let report = findings(root.path());
+    assert_eq!(report.len(), 1, "{report:?}");
+    let finding = report.first().unwrap();
+    assert!(
+        finding.contains("merge") && finding.contains("runvil_inner::Declaration"),
+        "{finding}"
+    );
+}
+
+#[test]
+#[ignore = "needs the pinned nightly"]
 fn a_type_in_a_signature_that_is_not_re_exported_is_reported() {
     let root = workspace(
         "//! Inner.\n\n/// Kept internal.\npub struct Secret;\n\n\

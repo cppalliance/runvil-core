@@ -9,11 +9,12 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use host_plugins::HostResources;
-use runvil_context::{InferenceBroker, resolve_model_selection};
+use runvil_context::InferenceBroker;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
+use runvil_models::resolve_model_selection;
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelBindingOptions, ModelCatalog,

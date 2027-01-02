@@ -666,9 +666,8 @@ impl ModelDescriptor {
 /// The models a broker makes available, in the order it lists them.
 ///
 /// Build the catalog from one [`ModelDescriptor`] per model. Each [`ModelId`]
-/// must be unique. Use [`Self::get`] to look up a selection. If the caller
-/// leaves the default model unspecified, the Harness uses the first entry when
-/// available.
+/// must be unique. Use [`Self::get`] to look up a selection. Catalog order
+/// determines listing order. Only an explicit selection binds a default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelCatalog {
     models: Vec<ModelDescriptor>,

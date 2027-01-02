@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+runvil-models.workspace = true
 runvil-context.workspace = true
 runvil-types.workspace = true
 runvil-tools.workspace = true

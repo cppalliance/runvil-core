@@ -60,6 +60,7 @@ pub(super) const FACADES: [Facade; 3] = [
         public: &[
             "runvil-types",
             "runvil-context",
+            "runvil-models",
             "runvil-vfs",
             "runvil-prelude",
         ],
@@ -77,6 +78,7 @@ pub(super) const FACADES: [Facade; 3] = [
             "runvil-help-pages",
             "runvil-types",
             "runvil-context",
+            "runvil-models",
             "runvil-vfs",
             "runvil-prelude",
             "runvil-plugin",

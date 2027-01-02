@@ -1060,28 +1060,32 @@ fn check_local_model_fallbacks(
         let Some(target) = req.fallback() else {
             continue;
         };
-        if role.is_default() {
-            return Err(error::on_line(
+        runvil_models::validate_fallback(role, target).map_err(|issue| {
+            error::on_line(
                 runvil_types::make_failure_error(
                     ErrorCode::FrontmatterInvalid,
-                    format!(
-                        "invalid frontmatter: role `default` cannot declare fallback `{target}`"
-                    ),
+                    fallback_message(role, target, issue),
                 ),
                 role_line(role).or_else(|| key_line("models")),
-            ));
-        }
-        if target == role {
-            return Err(error::on_line(
-                runvil_types::make_failure_error(
-                    ErrorCode::FrontmatterInvalid,
-                    format!("invalid frontmatter: role `{role}` cannot declare itself as fallback"),
-                ),
-                role_line(role).or_else(|| key_line("models")),
-            ));
-        }
+            )
+        })?;
     }
     Ok(())
+}
+
+pub(crate) fn fallback_message(
+    role: &ModelRole,
+    target: &ModelRole,
+    issue: runvil_models::InvalidFallback,
+) -> String {
+    match issue {
+        runvil_models::InvalidFallback::Default => {
+            format!("invalid frontmatter: role `default` cannot declare fallback `{target}`")
+        }
+        runvil_models::InvalidFallback::SelfReference => {
+            format!("invalid frontmatter: role `{role}` cannot declare itself as fallback")
+        }
+    }
 }
 
 fn parse_role_name(key: &str) -> Option<ModelRole> {

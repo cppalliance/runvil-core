@@ -219,7 +219,7 @@ fn finished(result: Result<String>) -> Result<String> {
 /// The coroutine protocol's driver: the chain arena, ready queue, effect
 /// table, task arena, and admission, owned outright by the run.
 pub(crate) struct Scheduler {
-    models: models::Snapshot,
+    models: runvil_models::ModelSnapshot,
     pub(super) inference_refusal: Option<Error>,
     /// The root chain's state: cloned to start the root walk, and read for
     /// the root task's emitter, which reports the run's end.
@@ -263,7 +263,7 @@ impl Drop for Scheduler {
 impl Scheduler {
     /// Builds the scheduler for one run over `ctx`'s prompt. Nothing runs
     /// or reports until the first step.
-    pub(super) fn new(ctx: ChainState, models: models::Snapshot) -> Self {
+    pub(super) fn new(ctx: ChainState, models: runvil_models::ModelSnapshot) -> Self {
         Self {
             models,
             inference_refusal: None,
@@ -380,7 +380,7 @@ impl Scheduler {
                     if self.chains[chain].access.is_none() {
                         continue;
                     }
-                    if self.models.catalog.models().is_empty()
+                    if self.models.catalog().models().is_empty()
                         && let Some(error) = self.inference_refusal.clone()
                     {
                         self.pending_renders.clear();
@@ -759,7 +759,7 @@ impl Scheduler {
         }
         self.chains[id].parked = parked_on(&request);
         if matches!(request, Request::Infer { .. } | Request::Chat { .. })
-            && self.models.catalog.models().is_empty()
+            && self.models.catalog().models().is_empty()
             && let Some(error) = self.inference_refusal.clone()
         {
             self.end(Err(error));
@@ -931,7 +931,7 @@ impl Scheduler {
                         "the run holds the prompt whose arguments it just checked",
                     )
                 })?;
-            let model = self.models.default_for(&child_ctx);
+            let model = self.models.initial_default(child_ctx.model_set());
             self.start_chain(
                 lineage,
                 child_ctx,

@@ -5,6 +5,73 @@ use runvil_prompt::test_support::{PromptSource, one_section};
 use runvil_types::{ErrorCode, ModelCatalog, ModelSelection, ThinkingSupport, ToolOutput};
 
 #[test]
+fn replacement_reaches_call_execute_and_spawned_children() {
+    let inspect = "return models.current().model_id .. ':' .. models.get('judge').model_id";
+    let source = PromptSource::new()
+        .front("prompts: [child.md]\nmodels: { judge: { fallback: default } }")
+        .section(
+            "Main",
+            "
+            models.infer('pause')
+            local called = call('../Child')
+            local linked = execute('child.md')
+            local task = tasks.spawn('../Child')
+            local _, ok, spawned = tasks.join_any({task})
+            assert(ok)
+            return called .. '|' .. linked .. '|' .. spawned
+        ",
+        )
+        .section("Child", inspect)
+        .build();
+    let mut run = Scenario::new(source)
+        .prompt(
+            "child.md",
+            PromptSource::new()
+                .name("child")
+                .section("Only", inspect)
+                .build(),
+        )
+        .current_model(test_model("old"))
+        .into_rig();
+    let (effects, _, _) = run.pending();
+    let next = test_model("new");
+    let selection = ModelSelection {
+        selected_model: Some(next.id().clone()),
+        ..Default::default()
+    };
+    run.set_models(ModelCatalog::new([next]).unwrap(), selection)
+        .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "new:new|new:new|new:new");
+}
+
+#[test]
+fn an_incompatible_override_can_be_cleared_before_rebinding() {
+    let mut run = Scenario::one(
+        "
+        local saved = models.get('default', {effort='high'})
+        models.infer('pause')
+        assert(not pcall(models.use, saved))
+        assert(models.current().effort == nil)
+        assert(models.current().model_id == 'same')
+        return models.use(saved, {thinking='default'}).model_id
+    ",
+    )
+    .current_model(test_model("same").with_effort_levels(vec!["high".into()]))
+    .into_rig();
+    let (effects, _, _) = run.pending();
+    let next = test_model("same").with_effort_levels(vec!["low".into()]);
+    let selection = ModelSelection {
+        selected_model: Some(next.id().clone()),
+        ..Default::default()
+    };
+    run.set_models(ModelCatalog::new([next]).unwrap(), selection)
+        .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "same");
+}
+
+#[test]
 fn replacement_preserves_handles_and_rejects_removed_ids() {
     let source = PromptSource::new()
         .front("models: { fast: { fallback: default } }")

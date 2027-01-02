@@ -49,6 +49,17 @@ fn roles(setup: RunSetup) -> Harness {
     program("roles.md", ROLES, setup)
 }
 
+#[test]
+fn harness_prompt_paths_expose_merged_role_sites() {
+    use runvil_harness::prompt::{ModelDeclarationSite, ModelRequirement, ModelRequirements};
+    let prompt =
+        runvil_harness::Prompt::parse(&|_: &str| Ok(ROLES.to_owned()), "roles.md").unwrap();
+    let requirements: &ModelRequirements = prompt.model_requirements();
+    let fast: &ModelRequirement = requirements.get("fast").unwrap();
+    let site: &ModelDeclarationSite = &fast.locations()[0];
+    assert_eq!(site.file(), "roles.md");
+}
+
 struct SharedBroker {
     yield_first: bool,
     selection: ModelSelection,

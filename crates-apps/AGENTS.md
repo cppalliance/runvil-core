@@ -4,4 +4,4 @@ End-user applications and standalone daemons live here, each isolated in its own
 
 - Runtime and serve paths never compile native dependencies or invoke build tools.
 
-Choose precedence and diagnostics at the application boundary. When every caller must make the same decision from supplied data, put that rule in Contracts.
+Choose configuration precedence and diagnostics at the application boundary. Pass the winning assignments to the shared resolver. When every caller must make the same decision from supplied data, put that rule in Contracts.

@@ -951,7 +951,7 @@ impl Scheduler {
         let id = self.start_chain(
             ChainId::root(),
             self.ctx.clone(),
-            self.models.default_for(&self.ctx),
+            self.models.initial_default(self.ctx.model_set()),
             Arc::new(access),
             SectionPos::top(SectionIndex::FIRST),
             ChainKind::Root,

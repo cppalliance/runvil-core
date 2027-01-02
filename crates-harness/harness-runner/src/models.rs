@@ -1,12 +1,8 @@
 use std::sync::Arc;
 
-use runvil_context::{
-    InferenceBroker, InferenceRequest, lookup_catalog_model, resolve_role_id, resolve_role_options,
-};
-use runvil_engine::prompt::ModelRequirements;
-use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelSelection, ModelTarget,
-};
+use runvil_context::{InferenceBroker, InferenceRequest};
+use runvil_models::{ModelRequirements, ModelSnapshot};
+use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelSelection};
 
 use crate::harness::RunSetup;
 
@@ -16,9 +12,7 @@ use crate::harness::RunSetup;
 pub(crate) enum LiveRouting {
     Ready {
         broker: Arc<dyn InferenceBroker>,
-        catalog: ModelCatalog,
-        selection: ModelSelection,
-        requirements: Arc<ModelRequirements>,
+        models: Arc<ModelSnapshot>,
     },
     Unavailable(Error),
 }
@@ -27,18 +21,20 @@ impl LiveRouting {
         match setup.broker() {
             Ok(broker) => Self::Ready {
                 broker: Arc::clone(broker),
-                catalog: broker.catalog(),
-                selection: setup.selection(),
-                requirements,
+                models: Arc::new(ModelSnapshot::new(
+                    broker.catalog(),
+                    setup.selection(),
+                    requirements,
+                )),
             },
             Err(e) => Self::Unavailable(e.clone()),
         }
     }
     pub(crate) fn snapshot(&self) -> Option<(ModelCatalog, ModelSelection)> {
         match self {
-            Self::Ready {
-                catalog, selection, ..
-            } => Some((catalog.clone(), selection.clone())),
+            Self::Ready { models, .. } => {
+                Some((models.catalog().clone(), models.selection().clone()))
+            }
             Self::Unavailable(_) => None,
         }
     }
@@ -49,36 +45,9 @@ impl LiveRouting {
         }
     }
     pub(crate) fn bind(&self, binding: &ModelBinding) -> Result<ModelBinding, Error> {
-        let Self::Ready {
-            catalog,
-            selection,
-            requirements,
-            ..
-        } = self
-        else {
-            return Err(Error::unavailable());
-        };
-        // A catalog handle means the exact model Lua picked. For a role,
-        // resolve just that choice and its declared fallback chain: a missing
-        // unrelated role cannot block it.
-        match binding.target() {
-            ModelTarget::Role { role } => {
-                let id = resolve_role_id(selection, role, |r| requirements.fallback_of(r))
-                    .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))?;
-                let info = lookup_catalog_model(catalog, id, Some(role))?;
-                let opts = resolve_role_options(selection, role, |r| requirements.fallback_of(r))
-                    .cloned()
-                    .unwrap_or_default();
-                binding
-                    .clone()
-                    .with_binding_options(opts)
-                    .rebind(info.clone())
-            }
-            ModelTarget::Catalog { id } => {
-                let info = lookup_catalog_model(catalog, id, None)?;
-                binding.rebind(info.clone())
-            }
-            _ => Err(Error::phrased(ErrorCode::ModelRequired)),
+        match self {
+            Self::Ready { models, .. } => models.rebind(binding),
+            Self::Unavailable(_) => Err(Error::unavailable()),
         }
     }
 }
@@ -163,6 +132,8 @@ mod tests {
 
     #[test]
     fn live_routing_binds_custom_roles_fallbacks_and_pinned_catalog_targets() {
+        use runvil_engine::prompt::{ModelDeclarationSite, ModelRequirement, ModelRequirements};
+
         let alpha = ModelId::new("provider", "alpha").unwrap();
         let beta = ModelId::new("provider", "beta").unwrap();
         let missing = ModelId::new("provider", "missing").unwrap();
@@ -172,7 +143,10 @@ mod tests {
             models:\n  writer: { fallback: default }\n  judge: { fallback: writer }\n  isolated: {}\n---\n\n\
             ## Only\n\n```lua\nreturn 'ok'\n```\n";
         let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "jobs.md").unwrap();
-        let requirements = Arc::new(prompt.model_requirements().clone());
+        let requirements: Arc<ModelRequirements> = Arc::new(prompt.model_requirements().clone());
+        let judge: &ModelRequirement = requirements.get("judge").unwrap();
+        let site: &ModelDeclarationSite = &judge.locations()[0];
+        assert_eq!(site.file(), "jobs.md");
 
         let broker = Arc::new(StaticBroker {
             catalog: ModelCatalog::new([desc(&alpha), desc(&beta)]).unwrap(),

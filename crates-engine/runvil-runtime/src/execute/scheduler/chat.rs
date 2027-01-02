@@ -20,7 +20,6 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use super::chain::Chain;
-use super::models::rebuild_binding;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
@@ -259,7 +258,7 @@ impl Scheduler {
                     runvil_types::Error::phrased(runvil_types::ErrorCode::ModelRequired)
                 })?
             };
-            let binding = self.models.bind(&binding)?;
+            let binding = self.models.rebind(&binding)?;
             let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(InferenceRoundOrigin::Infer);
@@ -332,7 +331,7 @@ impl Scheduler {
         let section = chain.section_name();
         let frame = chain.frame()?;
         let vm = frame.vm();
-        let binding = self.models.bind(&requested)?;
+        let binding = self.models.rebind(&requested)?;
         let handles = frame.reporting_handles();
         let emitter = handles.emitter.as_ref();
         let rendered = if let Some(rendered) = frozen.or_else(|| list.rendered_tools()) {
@@ -488,8 +487,7 @@ impl Scheduler {
                 return Ok(failure.map(Answer::Chat));
             }
         };
-        let opts = self.models.role_binding_options(&binding);
-        let resolved = rebuild_binding(&binding, Some((*dispatch_model).clone()), opts);
+        let resolved = self.models.completed(&binding, (*dispatch_model).clone());
         let turn = {
             let chain = &self.chains[id];
             let section = chain.section_name();

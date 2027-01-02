@@ -4,6 +4,7 @@
 - Choose a family by what callers can leave out. A shared decision that works without prompt execution or services belongs in Contracts. A standalone facility belongs in Shared. Keep execution and service policy with their respective products.
 - Adding an internal family member does not make it a public entry point. Expose only what outside callers need through the family facade.
 - Create an independent Cargo workspace when a component needs isolated dependency resolution, features, lockfile and builds.
+- When a shared dependency graph changes, refresh and verify each consuming workspace through its own manifest and lockfile.
 - All workspaces share the root `target/` directory; rename binary and library targets so no two workspaces overwrite each other's top-level artifacts.
 - Keep local checks aligned with CI: if it passes locally, it should pass remotely.
 - Fix warnings and surplus output at the source so tool output stays quiet and cheap.

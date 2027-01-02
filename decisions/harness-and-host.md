@@ -144,7 +144,7 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 
 The Harness inherits the broker's roles. `RunSetup::role_model` edits one binding. `RunSetup::role_models` replaces all roles, including earlier edits, so an empty map explicitly clears them.
 
-For fresh runs and zero-record forks the Harness reads `InferenceBroker::catalog()` synchronously and archives the ordered descriptors and selection with ready metadata. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`.
+For fresh runs and zero-record forks the Harness reads `InferenceBroker::catalog()` synchronously and archives the ordered descriptors and selection with ready metadata. It resolves roles by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model` when supplied. Otherwise the default stays unbound regardless of catalog order. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`.
 
 Replay starts from archived inputs. Stops, cancellation and catalog replacements share an ordered control stream. Each checkpoint identifies the accepted record count, checks since that record and phase. Order breaks ties even when steps emit zero records. A cut excludes notes at the cut. Only stops split drop groups. The adapter resolves snapshot attachments through the ancestor that owns them. Historical replacements update the Engine without releasing work.
 

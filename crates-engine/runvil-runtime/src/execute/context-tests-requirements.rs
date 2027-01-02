@@ -114,6 +114,41 @@ fn refusal(prompt: Prompt, ctx: RunParams) -> Option<String> {
 }
 
 #[test]
+fn arguments_precede_selection_and_selection_precedes_pack_and_role_gaps() {
+    use runvil_types::{ErrorFact, ModelCatalog, ModelId, ModelSelection};
+
+    let prompt = Arc::new(prompt("uses: [web]\nmodels: { writer: {} }\n"));
+    let failure = |args: &str, selected_model| {
+        let selection = ModelSelection {
+            selected_model,
+            ..Default::default()
+        };
+        let mut run = Run::new(
+            Arc::clone(&prompt),
+            args,
+            params()
+                .with_packs([])
+                .with_models(ModelCatalog::empty(), selection),
+        );
+        let Step::Done { result, events, .. } = run.step() else {
+            panic!("startup must fail")
+        };
+        assert!(events.is_empty());
+        result.unwrap_err()
+    };
+    let missing = Some(ModelId::new("test", "missing").unwrap());
+    assert_eq!(failure("[]", missing.clone()).code, ErrorCode::ArgsInvalid);
+    let absent = failure("{}", missing);
+    assert_eq!(absent.facts[&ErrorFact::Reason], "model_absent");
+    let gaps = failure("{}", None);
+    assert_eq!(gaps.at.unwrap().start_line.get(), 5);
+    assert!(
+        gaps.message.find("missing required Pack: web").unwrap()
+            < gaps.message.find("role 'writer'").unwrap()
+    );
+}
+
+#[test]
 fn a_catalog_or_roster_naming_a_reserved_pack_id_refuses_the_run_naming_the_id_once() {
     for reserved in ["adhoc", "dynamic", "engine"] {
         let (grab, put) = (format!("{reserved}/grab"), format!("{reserved}/put"));
@@ -222,6 +257,29 @@ fn a_run_given_no_roster_checks_no_declared_pack_and_an_empty_roster_lacks_every
         ),
         "an empty roster is a roster"
     );
+}
+
+#[test]
+fn a_short_context_does_not_mask_a_separate_caller_setting_failure() {
+    use runvil_types::{ModelBindingOptions, ModelCatalog, ModelSelection};
+
+    let model = test_model_with("small", 4096, ThinkingSupport::Switchable)
+        .with_effort_levels(vec!["low".into()]);
+    let selection = ModelSelection {
+        role_models: BTreeMap::from([(role("writer"), model.id().clone())]),
+        role_options: BTreeMap::from([(
+            role("writer"),
+            ModelBindingOptions::new().with_effort("high"),
+        )]),
+        ..Default::default()
+    };
+    let message = refusal(
+        prompt("models:\n  writer: { min_context: 8192 }\n"),
+        params().with_models(ModelCatalog::new([model]).unwrap(), selection),
+    )
+    .unwrap();
+    assert!(message.contains("provides 4096"), "{message}");
+    assert!(message.contains("effort high unavailable"), "{message}");
 }
 
 #[test]

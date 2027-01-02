@@ -905,6 +905,18 @@ fn model_key_line_tracks_block_flow_quoted_and_tail_role_declarations() {
 
 #[test]
 fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
+    let check_site = |error: &runvil_types::Error, file: &str, line: u32, name: Option<&str>| {
+        assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+        let at = error.at.as_ref().unwrap();
+        assert_eq!((at.file.as_str(), at.start_line.get()), (file, line));
+        assert_eq!(
+            error
+                .facts
+                .get(&runvil_types::ErrorFact::Name)
+                .and_then(|v| v.as_str()),
+            name
+        );
+    };
     let parse_graph = |files: &[(&str, &str)], entry: &str| {
         let map: std::collections::BTreeMap<String, String> = files
             .iter()
@@ -1011,7 +1023,7 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     );
     let child_alone = parse_graph(&[("orphan.md", orphan_child)], "orphan.md")
         .expect_err("standalone child lacks writer declaration");
-    assert_eq!(child_alone.code, ErrorCode::FrontmatterInvalid);
+    check_site(&child_alone, "orphan.md", 6, Some("orphan"));
     assert!(child_alone.message.contains("writer"), "{child_alone}");
 
     // Default cannot declare a fallback.
@@ -1027,8 +1039,15 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     );
     let err = parse_graph(&[("bad.md", bad_default)], "bad.md")
         .expect_err("default cannot declare fallback");
-    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    // A rejected header has not supplied a validated prompt name yet.
+    check_site(&err, "bad.md", 7, None);
     assert!(err.message.contains("default"), "{err}");
+    let self_reference = bad_default
+        .replace("default:", "editor:")
+        .replace("fallback: writer", "fallback: editor");
+    let err = parse_graph(&[("self.md", &self_reference)], "self.md").unwrap_err();
+    check_site(&err, "self.md", 7, None);
+    assert!(err.message.contains("itself"));
 
     // Contradictory thinking across root and child names both files and lines.
     let conflict_child = concat!(
@@ -1052,7 +1071,7 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     );
     let err = parse_graph(&[("r.md", conflict_root), ("c.md", conflict_child)], "r.md")
         .expect_err("conflicting thinking must fail");
-    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    check_site(&err, "c.md", 6, Some("c"));
     assert!(err.message.contains("r.md:7"), "{err}");
     assert!(err.message.contains("c.md:6"), "{err}");
 
@@ -1079,7 +1098,7 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     );
     let err = parse_graph(&[("r.md", fb_root), ("c.md", fb_child)], "r.md")
         .expect_err("disagreeing fallback must fail");
-    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    check_site(&err, "c.md", 6, Some("c"));
     assert!(err.message.contains("r.md:8"), "{err}");
     assert!(err.message.contains("c.md:6"), "{err}");
 
@@ -1105,7 +1124,7 @@ fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     );
     let err = parse_graph(&[("r.md", cyc_root), ("c.md", cyc_child)], "r.md")
         .expect_err("fallback cycle must fail");
-    assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+    check_site(&err, "r.md", 7, Some("r"));
     assert!(err.message.contains("a -> b -> a"), "{err}");
 
     // Role `description` merges in graph order (entry prompt wins over child;

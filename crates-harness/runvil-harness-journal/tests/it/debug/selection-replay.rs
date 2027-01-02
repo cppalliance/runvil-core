@@ -943,6 +943,77 @@ async fn complete_replay_of_decided_run_with_withdrawn_effects_keeps_result_when
 }
 
 #[tokio::test]
+async fn a_fresh_missing_id_precedes_invalid_arguments_and_model_gaps() {
+    let broker = SharedBroker::new(PRO, FLASH);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker.clone(),
+        Arc::new(FixedTimer),
+    )
+    .args("[]")
+    .selected_model(id("missing"));
+    let source = ROLES.replace("fast: { fallback: default }", "writer: {}");
+    let report = program("roles.md", &source, setup).run().await.unwrap();
+    let error = report.result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    assert!(broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn completed_prefix_ignores_invalid_live_choices_but_pending_pin_requires_its_id() {
+    let source = "---\nname: pinned\ndescription: Catalog pin\nrunvil: 0\n---\n\n\
+        ## Main\n\n```lua\nreturn models.infer(models.available()[1], 'question')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let parent = program(
+        "roles.md",
+        source,
+        journal
+            .start(launch())
+            .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer)),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(parent.result.unwrap(), FLASH);
+    let replacement = Arc::new(ReplacementBroker::default());
+    let full = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let setup = full
+        .setup(replacement.clone(), Arc::new(FixedTimer))
+        .selected_model(id("missing"));
+    assert_eq!(
+        program("roles.md", source, setup)
+            .run()
+            .await
+            .unwrap()
+            .result
+            .unwrap(),
+        FLASH
+    );
+
+    let records = journal.stored_records(parent.run_id).unwrap();
+    let cut = records
+        .iter()
+        .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+    let pending = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let setup = pending.setup(replacement.clone(), Arc::new(FixedTimer));
+    let error = program("roles.md", source, setup)
+        .run()
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    assert_eq!(replacement.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn invalid_startup_selection_can_be_restarted_at_record_zero() {
     let source = "---\nname: roles\ndescription: Simple infer\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\

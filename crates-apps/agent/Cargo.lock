@@ -1157,6 +1157,7 @@ dependencies = [
  "runvil-context",
  "runvil-engine",
  "runvil-help-pages",
+ "runvil-models",
  "runvil-plugin",
  "runvil-plugin-sys",
  "runvil-scheduler",
@@ -3228,6 +3229,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "runvil-models"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+]
+
+[[package]]
 name = "runvil-plugin"
 version = "0.3.0"
 dependencies = [
@@ -3266,6 +3274,7 @@ dependencies = [
  "pulldown-cmark",
  "runvil-engine-types",
  "runvil-lua",
+ "runvil-models",
  "runvil-types",
  "serde",
  "serde_json",
@@ -3282,6 +3291,7 @@ dependencies = [
  "runvil-engine-types",
  "runvil-lua",
  "runvil-markdown",
+ "runvil-models",
  "runvil-prompt",
  "runvil-tools",
  "runvil-types",

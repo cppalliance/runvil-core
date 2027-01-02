@@ -7,6 +7,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+runvil-models.workspace = true
 # Drive effects inside the run's own task, with a cap on tool calls.
 runvil-scheduler = { path = "../../crates/runvil-scheduler" }
 # Control signals, future adapters and the race between a model listing
