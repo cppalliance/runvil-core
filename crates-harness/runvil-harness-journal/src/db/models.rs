@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use runvil_harness::harness::{Control, ControlPoint, StopAt, StopCheck};
 use runvil_journal::{ArchiveView, Attachment, Note};
 use runvil_types::{
-    ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    InferenceOptions, ModelBindingOptions, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
     ModelRoleMember, ModelSelection, RoleAssignment,
 };
 use serde::Deserialize;
@@ -113,9 +113,8 @@ fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
         for member in &members {
             let info = catalog.get(&member.id).ok_or_else(invalid)?;
             if !member.options.is_empty() {
-                ModelBinding::catalog(info.clone())
-                    .with_binding_options(member.options.clone())
-                    .effective_options(false)
+                InferenceOptions::from(&member.options)
+                    .resolve_for(info, false)
                     .map_err(|_| invalid())?;
             }
         }
@@ -191,6 +190,27 @@ fn version_two_preserves_assignment_shapes_and_rejects_invalid_members() {
     fixture["role_lists"] = json!({"clerks":[]});
     fixture["role_options"] = json!({"clerks":{}});
     assert!(matches!(restore(&fixture), Err(JournalError::Corrupt(_))));
+}
+
+#[test]
+fn valid_effort_must_be_supported_by_the_recorded_descriptor() {
+    let id = ModelId::new("test", "limited").unwrap();
+    let info = ModelDescriptor::new(
+        id.clone(),
+        "",
+        None,
+        runvil_types::ThinkingSupport::Switchable,
+    )
+    .with_effort_levels(vec!["low".into()]);
+    let mut fixture = json!({
+        "version": 2, "descriptors": [info], "selected": null, "roles": {},
+        "role_lists": {"clerks": [{"id": id, "options": {"effort": "low"}}]}
+    });
+    decode(&serde_json::to_vec(&fixture).unwrap()).expect("low is supported");
+    fixture["role_lists"]["clerks"][0]["options"]["effort"] = json!("high");
+    let bytes = serde_json::to_vec(&fixture).unwrap();
+    serde_json::from_slice::<Snapshot>(&bytes).expect("high is a valid effort name");
+    assert!(matches!(decode(&bytes), Err(JournalError::Corrupt(_))));
 }
 
 #[test]

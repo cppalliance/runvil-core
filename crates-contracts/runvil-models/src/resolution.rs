@@ -1,11 +1,13 @@
 //! Checks supplied IDs and follows a role to the first assignment.
 
-use crate::ModelRequirements;
-use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor,
-    ModelId, ModelRole, ModelSelection, RoleAssignment,
-};
 use std::num::NonZeroU32;
+
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, InferenceOptions, ModelBindingOptions, ModelCatalog,
+    ModelDescriptor, ModelId, ModelRole, ModelSelection, RoleAssignment,
+};
+
+use crate::ModelRequirements;
 
 /// Looks up `id` in `catalog` and reports a structured `RequirementsUnmet`
 /// error when absent.
@@ -118,9 +120,8 @@ impl ModelRequirements {
                         let info = lookup_catalog_model(catalog, &member.id, Some(role))
                             .map_err(indexed)?;
                         if !member.options.is_empty() {
-                            ModelBinding::catalog(info.clone())
-                                .with_binding_options(member.options.clone())
-                                .effective_options(false)
+                            InferenceOptions::from(&member.options)
+                                .resolve_for(info, false)
                                 .map_err(indexed)?;
                         }
                     }
@@ -134,42 +135,39 @@ impl ModelRequirements {
         }
         Ok(())
     }
-}
 
-// An assignment with empty settings still terminates the search.
-pub(crate) fn assignment<'a, 'b>(
-    selection: &'a ModelSelection,
-    role: &ModelRole,
-    fallback_of: impl Fn(&ModelRole) -> Option<&'b ModelRole>,
-) -> Option<(&'a ModelId, Option<&'a ModelBindingOptions>)> {
-    let mut current = role;
-    let mut visited = Vec::new();
-    loop {
-        if let Some(value) = selection.roles.get(current) {
-            let member = value.as_scalar()?;
-            return Some((
-                &member.id,
-                (!member.options.is_empty()).then_some(&member.options),
-            ));
+    // Merging rejects cycles. A bare assignment still ends the search:
+    // its settings never come from a different role.
+    pub(crate) fn assignment<'a>(
+        &self,
+        selection: &'a ModelSelection,
+        role: &ModelRole,
+    ) -> Option<(&'a ModelId, Option<&'a ModelBindingOptions>)> {
+        let mut current = role;
+        loop {
+            if let Some(value) = selection.roles.get(current) {
+                let member = value.as_scalar()?;
+                return Some((
+                    &member.id,
+                    (!member.options.is_empty()).then_some(&member.options),
+                ));
+            }
+            if current.is_default() {
+                return selection.selected_model.as_ref().map(|id| (id, None));
+            }
+            current = self.fallback_of(current)?;
         }
-        if current.is_default()
-            && let Some(id) = &selection.selected_model
-        {
-            return Some((id, None));
-        }
-        if visited.contains(&current) {
-            return None;
-        }
-        visited.push(current);
-        current = fallback_of(current)?;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use runvil_types::ModelRoleMember;
     use std::collections::BTreeMap;
+
+    use runvil_types::ModelRoleMember;
+
+    use super::*;
+    use crate::{Declaration, DeclarationIssue, merge_requirements};
 
     fn scalar(id: ModelId) -> RoleAssignment<ModelRoleMember> {
         RoleAssignment::Scalar(ModelRoleMember {
@@ -194,7 +192,11 @@ mod tests {
                 .roles
                 .insert(role.clone(), RoleAssignment::List(members));
             resolve_model_selection(&catalog, &selection).unwrap();
-            assert!(assignment(&selection, &role, |_| None).is_none());
+            assert!(
+                ModelRequirements::default()
+                    .assignment(&selection, &role)
+                    .is_none()
+            );
         }
         for bad in [
             ModelRoleMember {
@@ -222,6 +224,30 @@ mod tests {
         ModelRole::new(name).expect("valid static role")
     }
 
+    fn falls_back<'a>(role: &'a ModelRole, target: &'a ModelRole) -> Declaration<'a> {
+        Declaration {
+            role,
+            fallback: Some(target),
+            file: "entry.md",
+            line: None,
+            description: None,
+            min_context: None,
+            thinking: None,
+            multiple: false,
+            min: None,
+            max: None,
+        }
+    }
+
+    #[test]
+    fn cycles_are_rejected_before_assignment_lookup() {
+        let writer = role("writer");
+        let judge = role("judge");
+        let err = merge_requirements([falls_back(&writer, &judge), falls_back(&judge, &writer)])
+            .unwrap_err();
+        assert!(matches!(err.issue, DeclarationIssue::Cycle(_)));
+    }
+
     #[test]
     fn selection_resolution_leaves_unbound_roles_unselected_without_declared_fallback() {
         let first = ModelId::new("test", "first").expect("valid first id");
@@ -239,8 +265,9 @@ mod tests {
 
         let empty = ModelSelection::default();
         resolve_model_selection(&catalog, &empty).expect("empty selection succeeds");
-        assert_eq!(assignment(&empty, &default, |_| None), None);
-        assert_eq!(assignment(&empty, &writer, |_| None), None);
+        let plain = ModelRequirements::default();
+        assert_eq!(plain.assignment(&empty, &default), None);
+        assert_eq!(plain.assignment(&empty, &writer), None);
 
         let selected_only = ModelSelection {
             selected_model: Some(second.clone()),
@@ -248,15 +275,16 @@ mod tests {
         };
         resolve_model_selection(&catalog, &selected_only).expect("selected model resolves");
         // Without explicit fallback, non-default roles do not inherit default.
-        assert_eq!(assignment(&selected_only, &writer, |_| None), None);
+        assert_eq!(plain.assignment(&selected_only, &writer), None);
         // With explicit fallback to default, selected_model resolves cleanly.
-        let fallbacks = BTreeMap::from([
-            (editor.clone(), judge.clone()),
-            (judge.clone(), writer.clone()),
-            (writer.clone(), default.clone()),
-        ]);
+        let requirements = merge_requirements([
+            falls_back(&editor, &judge),
+            falls_back(&judge, &writer),
+            falls_back(&writer, &default),
+        ])
+        .unwrap();
         assert_eq!(
-            assignment(&selected_only, &editor, |r| fallbacks.get(r)),
+            requirements.assignment(&selected_only, &editor),
             Some((&second, None))
         );
 
@@ -266,7 +294,7 @@ mod tests {
         };
         resolve_model_selection(&catalog, &with_writer).expect("writer and default resolve");
         assert_eq!(
-            assignment(&with_writer, &editor, |r| fallbacks.get(r)),
+            requirements.assignment(&with_writer, &editor),
             Some((&first, None))
         );
         // Resolution stops at the first bound role in the fallback chain
@@ -284,7 +312,7 @@ mod tests {
             ]),
         };
         assert_eq!(
-            assignment(&writer_plain, &editor, |r| fallbacks.get(r)),
+            requirements.assignment(&writer_plain, &editor),
             Some((&first, None))
         );
         let default_fallback_only = ModelSelection {
@@ -292,17 +320,9 @@ mod tests {
             roles: BTreeMap::from([(default.clone(), configured)]),
         };
         assert_eq!(
-            assignment(&default_fallback_only, &editor, |r| fallbacks.get(r)),
+            requirements.assignment(&default_fallback_only, &editor),
             Some((&second, Some(&default_opts)))
         );
-
-        // Cycle guard terminates cleanly on defensive cyclic fallback graphs.
-        let cycle = BTreeMap::from([
-            (writer.clone(), judge.clone()),
-            (judge.clone(), writer.clone()),
-        ]);
-
-        assert_eq!(assignment(&empty, &writer, |r| cycle.get(r)), None);
 
         let missing = ModelId::new("test", "missing").expect("valid missing id");
         let bad = ModelSelection {

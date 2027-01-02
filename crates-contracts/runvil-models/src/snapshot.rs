@@ -1,13 +1,15 @@
 //! Keeps live bindings and catalog pins separate from completed dispatches.
 
-use crate::resolution::{assignment, member_index};
-use crate::{ModelDeclarationSite, ModelRequirement, ModelRequirements, lookup_catalog_model};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
+
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDescriptor, ModelRole, ModelRoleMember, ModelSelection, ModelTarget, RoleAssignment,
+    ModelDescriptor, ModelId, ModelRole, ModelSelection, ModelTarget, RoleAssignment,
     ThinkingSupport, place,
 };
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+
+use crate::resolution::member_index;
+use crate::{ModelDeclarationSite, ModelRequirement, ModelRequirements, lookup_catalog_model};
 
 /// Reports one startup requirement that the supplied models cannot satisfy.
 #[derive(Clone, Debug)]
@@ -50,54 +52,96 @@ impl ModelSnapshot {
         startup: bool,
     ) -> Self {
         let mut gaps = Vec::new();
-        let mut resolved = resolve_roles(&selection, &requirements, startup, &mut gaps);
-        // Section startup exposes declared roles first, then the implicit default.
-        let implicit = if requirements.contains(ModelRole::DEFAULT) {
-            None
-        } else {
-            resolved.remove_entry(ModelRole::DEFAULT)
-        };
         let mut bindings = ModelBindings::default();
         let mut ranges = BTreeMap::new();
-        for (role, members) in resolved.into_iter().chain(implicit) {
-            let req = requirements.get(role.as_str());
+        let declared = requirements.iter().map(|(role, req)| (role, Some(req)));
+        let default = ModelRole::default_role();
+        let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some((&default, None));
+        for (role, req) in declared.chain(implicit) {
             let multiple = req.is_some_and(ModelRequirement::multiple);
+            let supplied = selection.roles.get(role);
+            if let (Some(req), Some(value)) = (req, supplied)
+                && multiple != matches!(value, RoleAssignment::List(_))
+            {
+                gaps.push(ModelGap {
+                    role: role.clone(),
+                    site: Some(req.locations()[0].clone()),
+                    reason: if multiple {
+                        "requires a list, got a scalar".into()
+                    } else {
+                        "requires a scalar, got a list".into()
+                    },
+                });
+                continue;
+            }
+            let members = match supplied {
+                Some(RoleAssignment::List(members)) => members.as_slice(),
+                _ => &[],
+            };
+            if let Some(req) = req.filter(|r| r.multiple())
+                && let Some((site, reason)) = req.count_gap(members.len())
+            {
+                let actual = if supplied.is_none() {
+                    "omitted (0)".to_owned()
+                } else {
+                    members.len().to_string()
+                };
+                gaps.push(ModelGap {
+                    role: role.clone(),
+                    site: Some(site.clone()),
+                    reason: format!("{reason}, got {actual}"),
+                });
+            }
             let start = bindings.bindings().len();
-            for (offset, member) in members.into_iter().enumerate() {
+            let mut append = |target, id: &ModelId, options: Option<&ModelBindingOptions>| {
                 // Selection errors take priority over requirement gaps. During
                 // replay even a missing live deployment must wait for handoff.
-                let Some(info) = catalog.get(&member.id) else {
-                    continue;
-                };
-                let target = if multiple {
-                    let Ok(index) = member_index(&role, offset) else {
-                        continue;
-                    };
-                    ModelTarget::RoleMember {
-                        role: role.clone(),
-                        index,
-                        id: member.id.clone(),
-                    }
-                } else {
-                    ModelTarget::role(role.clone())
+                let Some(info) = catalog.get(id) else {
+                    return;
                 };
                 let binding = ModelBinding::new(
                     target,
                     info.description(),
-                    member.id,
+                    id.clone(),
                     ModelBindingOptions::new(),
                     info.context(),
                 )
                 .with_catalog_info(info.clone())
                 .with_required_thinking(req.and_then(ModelRequirement::thinking))
                 .with_minimum_context(req.and_then(ModelRequirement::min_context))
-                .with_binding_options(member.options);
+                .with_binding_options(options.cloned().unwrap_or_default());
                 if startup || multiple {
-                    check_binding(&role, req, &binding, &mut gaps);
+                    check_binding(role, req, &binding, &mut gaps);
                 }
                 bindings.push(binding);
+            };
+            if multiple {
+                for (offset, member) in members.iter().enumerate() {
+                    let Ok(index) = member_index(role, offset) else {
+                        break;
+                    };
+                    let target = ModelTarget::RoleMember {
+                        role: role.clone(),
+                        index,
+                        id: member.id.clone(),
+                    };
+                    append(target, &member.id, Some(&member.options));
+                }
+            } else if let Some((id, options)) = requirements.assignment(&selection, role) {
+                append(ModelTarget::role(role.clone()), id, options);
+            } else if startup && let Some(req) = req {
+                gaps.push(ModelGap {
+                    role: role.clone(),
+                    site: Some(req.locations()[0].clone()),
+                    reason: req.fallback().map_or_else(
+                        || "no model assigned".to_owned(),
+                        |fallback| {
+                            format!("no model assigned (fallback '{fallback}' is also unbound)")
+                        },
+                    ),
+                });
             }
-            ranges.insert(role, start..bindings.bindings().len());
+            ranges.insert(role.clone(), start..bindings.bindings().len());
         }
         gaps.sort_by(|a, b| a.role.cmp(&b.role));
         Self {
@@ -359,75 +403,6 @@ fn rebuild_binding(
             .with_invocation(base.invocation().clone()),
         },
     }
-}
-
-fn resolve_roles(
-    selection: &ModelSelection,
-    requirements: &ModelRequirements,
-    startup: bool,
-    gaps: &mut Vec<ModelGap>,
-) -> BTreeMap<ModelRole, Vec<ModelRoleMember>> {
-    let mut resolved = BTreeMap::new();
-    let default = ModelRole::default_role();
-    let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some(&default);
-    for role in requirements.roles().chain(implicit) {
-        let req = requirements.get(role.as_str());
-        let supplied = selection.roles.get(role);
-        let mut gap = |site: &ModelDeclarationSite, reason| {
-            gaps.push(ModelGap {
-                role: role.clone(),
-                site: Some(site.clone()),
-                reason,
-            });
-        };
-        if let Some(req) = req {
-            if let Some(value) = supplied
-                && req.multiple() != matches!(value, RoleAssignment::List(_))
-            {
-                let reason = if req.multiple() {
-                    "requires a list, got a scalar"
-                } else {
-                    "requires a scalar, got a list"
-                };
-                gap(&req.locations()[0], reason.to_owned());
-                continue;
-            }
-            if req.multiple() {
-                let members = match supplied {
-                    Some(RoleAssignment::List(members)) => members.as_slice(),
-                    _ => &[],
-                };
-                if let Some((site, reason)) = req.count_gap(members.len()) {
-                    let actual = if supplied.is_none() {
-                        "omitted (0)".to_owned()
-                    } else {
-                        members.len().to_string()
-                    };
-                    gap(site, format!("{reason}, got {actual}"));
-                }
-                resolved.insert(role.clone(), members.to_vec());
-                continue;
-            }
-        }
-        if let Some((id, opts)) = assignment(selection, role, |r| requirements.fallback_of(r)) {
-            resolved.insert(
-                role.clone(),
-                vec![ModelRoleMember {
-                    id: id.clone(),
-                    options: opts.cloned().unwrap_or_default(),
-                }],
-            );
-        } else if startup && let Some(req) = req {
-            gap(
-                &req.locations()[0],
-                req.fallback().map_or_else(
-                    || "no model assigned".to_owned(),
-                    |fallback| format!("no model assigned (fallback '{fallback}' is also unbound)"),
-                ),
-            );
-        }
-    }
-    resolved
 }
 
 fn check_binding(
