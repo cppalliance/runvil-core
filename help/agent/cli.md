@@ -186,7 +186,7 @@ Runvil asks one model to call `ping` once. It never runs the tool, follows redir
 
 Authentication failures, rate limits and other request errors are separate from these outcomes. Correct the cause before retrying.
 
-The daemon remembers only `supported` and `unsupported` until it exits. A match requires the same deployment, endpoint, provider API, credentials, model profile and settings after defaults and overrides. A saved rejection blocks live requests that offer tools or continue a tool exchange, even if the catalog says tools work. Other requests are unaffected. Each direct command runs separately and forgets its result on exit.
+The daemon saves `supported` and `unsupported` until it exits or you explicitly reload it. A match requires the same deployment, endpoint, provider API, credentials, model capabilities and effective settings. Changing the display name alone keeps the result. A saved rejection blocks live requests that offer tools or continue a tool exchange, even if the catalog says tools work. Each direct command forgets its result on exit.
 
 Two identical checks in progress on the same daemon share one provider request. Both callers see `cached: false`. A repeat that finds a saved result returns `cached: true` and sends nothing.
 

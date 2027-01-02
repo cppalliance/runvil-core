@@ -27,9 +27,8 @@ pub struct ToolProbeReport {
     pub cached: bool,
 }
 
-// Never retain a live credential, private URL or provider client in the cache.
-// The logical deployment and upstream profile can have different model IDs.
-#[derive(PartialEq, Eq)]
+// Identify what the provider tested, without retaining credentials or private URLs.
+// A display rename must not trigger another potentially billable request.
 struct Key {
     deployment: ModelId,
     endpoint: [u8; 32],
@@ -38,6 +37,19 @@ struct Key {
     profile: ModelDescriptor,
     settings: InferenceOptions,
 }
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.deployment == other.deployment
+            && self.endpoint == other.endpoint
+            && self.credential == other.credential
+            && self.dialect == other.dialect
+            && self.settings == other.settings
+            && self.profile.same_route(&other.profile)
+    }
+}
+
+impl Eq for Key {}
 
 impl Key {
     fn new(model: &Model, deployment: &ModelId, settings: &InferenceOptions) -> Self {
@@ -104,7 +116,12 @@ impl ProbeCache {
         if !chat_has_tools(request.messages(), request.tools()) {
             return Ok(());
         }
-        let key = Key::new(model, request.model(), request.options());
+        // Keep the full deployment path, including a RunPod endpoint ID, but
+        // compare the resolved server rather than the caller's alias.
+        let requested = request.model();
+        let slug = format!("{}/{}", requested.server(), requested.name());
+        let deployment = broker::logical_id(&slug, model.model_info().id().server())?;
+        let key = Key::new(model, &deployment, request.options());
         if self.registry().entries.iter().any(|(saved, reply)| {
             saved == &key && confirmed(reply) == Some(ToolProbeOutcome::Unsupported)
         }) {

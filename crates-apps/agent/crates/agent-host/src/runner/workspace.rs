@@ -470,20 +470,48 @@ fn rebuild_live(
     })
 }
 
+async fn resolve_options_from_store(
+    credentials: Option<super::CredentialPolicy>,
+    mut options: ModelOptions,
+    mut redactor: Redactor,
+) -> Result<ModelOptions, Error> {
+    let Some(policy) = credentials else {
+        options.capture_brave_env(broker::non_empty_env);
+        return Ok(options);
+    };
+    tokio::task::spawn_blocking(move || {
+        let store = if policy.no_keyring {
+            KeyStore::in_memory()
+        } else if let Some(dir) = policy.vault {
+            KeyStore::open_vault_only(dir)
+        } else {
+            KeyStore::open_default()
+        };
+        options
+            .resolve_credentials(&store, policy.no_keyring)
+            .map_err(|err| {
+                if matches!(
+                    err.facts.get(&ErrorFact::Reason).and_then(Value::as_str),
+                    Some("brave_base_url" | "brave_auth")
+                ) {
+                    err
+                } else {
+                    with_fact(err, ErrorFact::Reason, "credential_store")
+                }
+            })?;
+        options.add_secrets(&mut redactor);
+        Ok(options)
+    })
+    .await
+    .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))?
+}
+
 impl SharedRuntime {
     pub(super) fn current_application(&self) -> Option<Arc<Application>> {
         self.started
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .application
-            .clone()
-    }
-
-    fn current_continuation_error(&self) -> Option<Error> {
-        self.started
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .continuation_error
             .clone()
     }
 
@@ -495,10 +523,17 @@ impl SharedRuntime {
         if options.offline {
             return Ok(options);
         }
-        if let Some(error) = self.current_continuation_error() {
-            return Err(error);
-        }
-        if let Some(app) = self.current_application().filter(|app| app.live) {
+        let application = {
+            let state = self
+                .started
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(error) = &state.continuation_error {
+                return Err(error.clone());
+            }
+            state.application.clone()
+        };
+        if let Some(app) = application.filter(|app| app.live) {
             let mut snapshot = app.model.clone();
             snapshot.offline = false;
             snapshot.role_models = options.role_models;
@@ -511,50 +546,7 @@ impl SharedRuntime {
             snapshot.add_secrets(&mut redactor);
             return Ok(snapshot);
         }
-        self.resolve_options_from_store(options, redactor).await
-    }
-
-    async fn resolve_options_from_store(
-        &self,
-        mut options: ModelOptions,
-        mut redactor: Redactor,
-    ) -> Result<ModelOptions, Error> {
-        let Some(policy) = self.credentials.clone() else {
-            options.capture_brave_env(broker::non_empty_env);
-            return Ok(options);
-        };
-        tokio::task::spawn_blocking(move || {
-            let store = if policy.no_keyring {
-                KeyStore::in_memory()
-            } else if let Some(dir) = policy.vault {
-                KeyStore::open_vault_only(dir)
-            } else {
-                KeyStore::open_default()
-            };
-            options
-                .resolve_credentials(&store, policy.no_keyring)
-                .map_err(|err| {
-                    if err
-                        .facts
-                        .get(&ErrorFact::Reason)
-                        .and_then(serde_json::Value::as_str)
-                        == Some("brave_base_url")
-                        || err
-                            .facts
-                            .get(&ErrorFact::Reason)
-                            .and_then(serde_json::Value::as_str)
-                            == Some("brave_auth")
-                    {
-                        err
-                    } else {
-                        with_fact(err, ErrorFact::Reason, "credential_store")
-                    }
-                })?;
-            options.add_secrets(&mut redactor);
-            Ok(options)
-        })
-        .await
-        .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))?
+        resolve_options_from_store(self.credentials.clone(), options, redactor).await
     }
 
     pub(super) fn search_rate(&self, requested: Option<f64>) -> Result<Option<f64>, Error> {
@@ -621,9 +613,12 @@ impl SharedRuntime {
             }
         } else {
             model.search_rps = broker::resolve_search_rps(model.search_rps)?;
-            match self
-                .resolve_options_from_store(model.clone(), Redactor::default())
-                .await
+            match resolve_options_from_store(
+                self.credentials.clone(),
+                model.clone(),
+                Redactor::default(),
+            )
+            .await
             {
                 Ok(snapshot) => snapshot,
                 Err(error) if startup == Startup::Continuation => {
@@ -695,14 +690,14 @@ impl SharedRuntime {
             self.probes.clear();
             return Ok(());
         }
-        let mut fresh = ModelOptions {
+        let fresh = ModelOptions {
             model: broker::non_empty_env("RUNVIL_MODEL"),
             search_rps: broker::resolve_search_rps(requested_search_rps)?,
             ..ModelOptions::default()
         };
-        fresh = self
-            .resolve_options_from_store(fresh, Redactor::default())
-            .await?;
+        let fresh =
+            resolve_options_from_store(self.credentials.clone(), fresh, Redactor::default())
+                .await?;
         let credentials = self.credentials.clone();
         let rebuilt = tokio::task::spawn_blocking(move || {
             rebuild_live(&current_app, fresh, startup, credentials.as_ref())

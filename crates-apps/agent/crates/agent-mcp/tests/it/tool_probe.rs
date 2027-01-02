@@ -6,8 +6,13 @@ use std::sync::mpsc;
 use agent_auth::{CredentialStore, Dialect};
 use agent_mcp::{ServeOptions, ServerHandle, start_server};
 use runvil_context::{InferenceBroker as _, InferenceRequest, SharedItem};
-use runvil_host::client::{GatewayBroker, GatewayConfig};
-use runvil_types::{ErrorFact, InferenceOptions, ModelId, SecretString, ToolOffer};
+use runvil_host::client::{
+    GatewayBroker, GatewayConfig, GatewayErrorResponse, InferWireRequest, ROUTE_INFER,
+};
+use runvil_types::{
+    ErrorFact, InferenceOptions, MessageBlock, MessageRole, ModelId, SecretString, ToolCall,
+    ToolOffer,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -36,16 +41,30 @@ struct Fixture {
     store: CredentialStore,
 }
 
-fn configure(store: &CredentialStore, mock: &MockHttp, path: &str, key: &str) {
+fn configure(store: &CredentialStore, mock: &MockHttp, title: &str, path: &str, key: &str) {
     store
         .upsert_custom_endpoint(
             "lab",
-            "Lab",
+            title,
             &format!("http://{}{path}", mock.addr),
             Dialect::OpenAi,
             Some(key),
         )
         .expect("configure local provider");
+}
+
+fn tool_request(model: ModelId) -> InferenceRequest {
+    InferenceRequest::new(
+        model,
+        vec![SharedItem::user("Review the draft")],
+        vec![ToolOffer {
+            name: "lookup".into(),
+            description: "Look up a fact".into(),
+            input_schema: json!({"type":"object","properties":{}}),
+        }],
+        InferenceOptions::default(),
+    )
+    .expect("tool request")
 }
 
 impl Fixture {
@@ -77,7 +96,7 @@ impl Fixture {
         });
         let dir = home.path().join("creds");
         let store = CredentialStore::open_vault_only(dir.clone());
-        configure(&store, &mock, "/v1", KEY);
+        configure(&store, &mock, "Lab", "/v1", KEY);
         let handle = start_server(ServeOptions {
             port: 0,
             credentials_dir: Some(dir),
@@ -94,7 +113,7 @@ impl Fixture {
         }
     }
 
-    fn only_call(&self, path: &str, key: &str) -> Value {
+    fn only_call(&self, path: &str, key: &str, model: &str) -> Value {
         let raw = self.calls.try_recv().expect("one provider request");
         self.assert_quiet();
         let (headers, body) = raw.split_once("\r\n\r\n").expect("request");
@@ -106,7 +125,7 @@ impl Fixture {
             })
         }));
         let request: Value = serde_json::from_str(body).expect("chat request");
-        assert_eq!(request["model"], "reviewer");
+        assert_eq!(request["model"], model);
         request
     }
 
@@ -117,7 +136,7 @@ impl Fixture {
         ));
     }
 
-    async fn probe(&self, path: &str, key: &str) {
+    async fn probe_report(&self) -> Value {
         let report: Value = loopback_client()
             .post(format!("{}/runvil/v1/probe-tools", self.handle.base_url()))
             .bearer_auth(self.handle.daemon_token())
@@ -132,9 +151,29 @@ impl Fixture {
             .expect("probe report");
         assert_eq!(report["model"], MODEL);
         assert_eq!(report["outcome"], "unsupported", "{report}");
-        assert_eq!(report["cached"], false);
-        let sent = self.only_call(path, key);
+        report
+    }
+
+    async fn probe(&self, path: &str, key: &str) {
+        assert_eq!(self.probe_report().await["cached"], false);
+        let sent = self.only_call(path, key, "reviewer");
         assert_eq!(sent["tools"][0]["function"]["name"], "ping");
+    }
+
+    async fn assert_rejected(&self, request: InferenceRequest) {
+        let response = loopback_client()
+            .post(format!("{}{ROUTE_INFER}", self.handle.base_url()))
+            .bearer_auth(self.handle.daemon_token())
+            .json(&InferWireRequest::new(request, false))
+            .send()
+            .await
+            .expect("submit inference");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        let envelope: GatewayErrorResponse = response.json().await.expect("gateway error");
+        let error = envelope.error;
+        assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+        assert!(error.message.contains("rejected tools"), "{error}");
+        self.assert_quiet();
     }
 
     async fn stop(self) {
@@ -191,16 +230,92 @@ return models.loop(models.get("reviewer"))"#;
         reply["result"]["structuredContent"]["output"], "accepted",
         "{reply}"
     );
-    assert!(fixture.only_call("/v1", KEY).get("tools").is_none());
+    assert!(
+        fixture
+            .only_call("/v1", KEY, "reviewer")
+            .get("tools")
+            .is_none()
+    );
 
     let reply = run(5, with_tools, json!({"model":MODEL,"max_tokens":512})).await;
     assert_eq!(
         reply["result"]["structuredContent"]["output"], "accepted",
         "{reply}"
     );
-    let sent = fixture.only_call("/v1", KEY);
+    let sent = fixture.only_call("/v1", KEY, "reviewer");
     assert_eq!(sent["max_tokens"], 512);
     assert_eq!(sent["tools"].as_array().expect("tool offers").len(), 1);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_reuses_rejections_across_endpoint_case_and_display_edits() {
+    if !isolated("gateway_reuses_rejections_across_endpoint_case_and_display_edits") {
+        return;
+    }
+    let home = TempDir::new().expect("temporary home");
+    let fixture = Fixture::start(&home).await;
+    fixture.probe("/v1", KEY).await;
+    let alias = ModelId::new("LAB", "reviewer").expect("uppercase server");
+    fixture.assert_rejected(tool_request(alias)).await;
+
+    configure(&fixture.store, &fixture.mock, "Review Lab", "/v1", KEY);
+    let model = ModelId::new("lab", "reviewer").expect("model");
+    fixture.assert_rejected(tool_request(model)).await;
+    assert_eq!(fixture.probe_report().await["cached"], true);
+    fixture.assert_quiet();
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn daemon_reload_clears_confirmed_tool_checks() {
+    if !isolated("daemon_reload_clears_confirmed_tool_checks") {
+        return;
+    }
+    let home = TempDir::new().expect("temporary home");
+    let fixture = Fixture::start(&home).await;
+    fixture.probe("/v1", KEY).await;
+    assert_eq!(fixture.probe_report().await["cached"], true);
+    fixture.assert_quiet();
+
+    let url = format!(
+        "{}{}",
+        fixture.handle.base_url(),
+        agent_service::ROUTE_RELOAD
+    );
+    let response = loopback_client()
+        .post(url)
+        .bearer_auth(fixture.handle.daemon_token())
+        .send()
+        .await
+        .expect("reload daemon");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    fixture.assert_quiet();
+    fixture.probe("/v1", KEY).await;
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_rejects_prior_tool_history_without_new_offers() {
+    if !isolated("gateway_rejects_prior_tool_history_without_new_offers") {
+        return;
+    }
+    let home = TempDir::new().expect("temporary home");
+    let fixture = Fixture::start(&home).await;
+    fixture.probe("/v1", KEY).await;
+    let call = ToolCall::from_parts("a", "lookup", json!({})).expect("tool call");
+    let continued = InferenceRequest::new(
+        ModelId::new("lab", "reviewer").expect("model"),
+        vec![
+            SharedItem::user("Review the draft"),
+            SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
+            SharedItem::tool("a", "done"),
+        ],
+        Vec::new(),
+        InferenceOptions::default(),
+    )
+    .expect("completed tool exchange");
+    fixture.assert_rejected(continued).await;
     fixture.stop().await;
 }
 
@@ -218,28 +333,18 @@ async fn gateway_rejection_is_scoped_to_the_live_key_and_endpoint() {
     )
     .expect("gateway broker");
     let model = ModelId::new("lab", "reviewer").expect("model");
-    let request = InferenceRequest::new(
-        model.clone(),
-        vec![SharedItem::user("Review the draft")],
-        vec![ToolOffer {
-            name: "lookup".into(),
-            description: "Look up a fact".into(),
-            input_schema: json!({"type":"object","properties":{}}),
-        }],
-        InferenceOptions::default(),
-    )
-    .expect("tool request");
+    let request = tool_request(model.clone());
 
     // Change just one property of the rejected route at a time, on the same Host.
     for (path, key) in [("/v1", KEY), ("/v1", ROTATED), ("/other/v1", ROTATED)] {
         if key == ROTATED {
-            configure(&fixture.store, &fixture.mock, path, key);
+            configure(&fixture.store, &fixture.mock, "Lab", path, key);
             let reply = broker
                 .infer(request.clone(), None)
                 .await
                 .expect("new route");
             assert_eq!(reply.visible_text(), "accepted");
-            let sent = fixture.only_call(path, key);
+            let sent = fixture.only_call(path, key, "reviewer");
             assert_eq!(sent["tools"][0]["function"]["name"], "lookup");
         }
         fixture.probe(path, key).await;
@@ -255,6 +360,15 @@ async fn gateway_rejection_is_scoped_to_the_live_key_and_endpoint() {
         fixture.assert_quiet();
     }
 
+    let distinct = ModelId::new("lab", "Reviewer").expect("case-sensitive model");
+    let reply = broker
+        .infer(tool_request(distinct), None)
+        .await
+        .expect("different model");
+    assert_eq!(reply.visible_text(), "accepted");
+    let sent = fixture.only_call("/other/v1", ROTATED, "Reviewer");
+    assert_eq!(sent["tools"][0]["function"]["name"], "lookup");
+
     let reply = broker
         .infer(InferenceRequest::prompt(model, "Review the draft"), None)
         .await
@@ -262,7 +376,7 @@ async fn gateway_rejection_is_scoped_to_the_live_key_and_endpoint() {
     assert_eq!(reply.visible_text(), "accepted");
     assert!(
         fixture
-            .only_call("/other/v1", ROTATED)
+            .only_call("/other/v1", ROTATED, "reviewer")
             .get("tools")
             .is_none()
     );

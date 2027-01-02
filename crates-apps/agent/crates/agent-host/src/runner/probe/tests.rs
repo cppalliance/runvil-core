@@ -1,5 +1,7 @@
 //! Exercise the Rust caller against one local provider, including lost waiters.
 
+use std::num::NonZeroU32;
+
 use runvil_host::keys::KeyStore;
 use runvil_types::{ModelBindingOptions, SecretString, ThinkingSupport};
 use serde_json::{Value, json};
@@ -132,6 +134,38 @@ async fn concurrent_callers_share_one_attempt_and_only_definitive_results_surviv
         assert!(!report.cached);
         assert_eq!(report.outcome, expected);
     }
+}
+
+#[test]
+fn probe_keys_distinguish_deployments_profiles_and_provider_apis() {
+    let upstream = |dialect| {
+        Model::with_endpoint(
+            "runpod",
+            dialect,
+            "http://127.0.0.1:8080/v1",
+            "reviewer",
+            SecretString::new("fixture").unwrap(),
+        )
+        .unwrap()
+    };
+    let model = upstream(Dialect::OpenAi);
+    let first = ModelId::new("runpod", "a/reviewer").unwrap();
+    let second = ModelId::new("runpod", "b/reviewer").unwrap();
+    let settings = InferenceOptions::default();
+    let saved = Key::new(&model, &first, &settings);
+    assert!(saved != Key::new(&model, &second, &settings));
+
+    let renamed = model.model_info().clone().with_display_name("Review Lab");
+    let renamed = model.clone().with_model_info(renamed).unwrap();
+    assert!(saved == Key::new(&renamed, &first, &settings));
+    let limited = model.clone().with_max_output(NonZeroU32::new(42).unwrap());
+    assert!(saved != Key::new(&limited, &first, &settings));
+
+    let responses = upstream(Dialect::OpenAiResponses)
+        .with_model_info(model.model_info().clone())
+        .unwrap();
+    assert!(model.model_info().same_route(responses.model_info()));
+    assert!(saved != Key::new(&responses, &first, &settings));
 }
 
 #[tokio::test]

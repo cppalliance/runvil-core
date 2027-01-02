@@ -187,24 +187,20 @@ impl SharedRuntime {
         .await
         .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))??;
 
-        let client = self.web_search_client()?;
+        let client = {
+            let mut slot = self
+                .search_client
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(client) => client.clone(),
+                None => slot.insert(WebSearchClient::try_new()?).clone(),
+            }
+        };
         client.search(&resource, request).await.map_err(|mut err| {
             err.message = redactor.redact_str(&err.message).into_owned();
             err
         })
-    }
-
-    fn web_search_client(&self) -> Result<WebSearchClient, Error> {
-        let mut slot = self
-            .search_client
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(client) = slot.as_ref() {
-            return Ok(client.clone());
-        }
-        let client = WebSearchClient::try_new()?;
-        *slot = Some(client.clone());
-        Ok(client)
     }
 }
 

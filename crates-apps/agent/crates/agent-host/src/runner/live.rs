@@ -15,48 +15,46 @@ use super::broker::{self, BrokerResolution};
 use super::metadata::conflict;
 use super::{ExecEnv, GatewayConnector, ModelOptions, Redactor, RunCancel, SharedRuntime};
 
-impl SharedRuntime {
-    async fn fresh(
-        &self,
-        options: &mut ModelOptions,
-        raw_model: Option<&str>,
-        search_rps: Option<f64>,
-        redactor: &mut Redactor,
-        cancel: Option<&RunCancel>,
-        read: impl AsyncFnOnce(ModelOptions, Redactor) -> Result<ModelOptions, Error>,
-    ) -> Result<BrokerResolution, Error> {
-        // The read belongs inside the publication gate. Otherwise a slow
-        // read can overwrite a newer key even if the swap itself is atomic.
-        let shared = !options.offline
-            && options.model.is_none()
-            && options.role_models.is_empty()
-            && options.workspace_roles.is_empty()
-            && options.catalog_models.is_empty()
-            && !self
-                .credentials
-                .as_ref()
-                .is_some_and(|policy| policy.no_keyring);
-        let resolve = async {
-            let default = if shared {
-                Some(self.default_broker.lock().await)
-            } else {
-                None
-            };
-            *options = read(options.clone(), redactor.clone()).await?;
-            broker::resolve_broker(
-                options, raw_model, search_rps, redactor, self, default, cancel,
-            )
+async fn fresh(
+    runtime: &SharedRuntime,
+    options: &mut ModelOptions,
+    raw_model: Option<&str>,
+    search_rps: Option<f64>,
+    redactor: &mut Redactor,
+    cancel: Option<&RunCancel>,
+    read: impl AsyncFnOnce(ModelOptions, Redactor) -> Result<ModelOptions, Error>,
+) -> Result<BrokerResolution, Error> {
+    // The read belongs inside the publication gate. Otherwise a slow
+    // read can overwrite a newer key even if the swap itself is atomic.
+    let shared = !options.offline
+        && options.model.is_none()
+        && options.role_models.is_empty()
+        && options.workspace_roles.is_empty()
+        && options.catalog_models.is_empty()
+        && !runtime
+            .credentials
+            .as_ref()
+            .is_some_and(|policy| policy.no_keyring);
+    let resolve = async {
+        let default = if shared {
+            Some(runtime.default_broker.lock().await)
+        } else {
+            None
         };
-        let Some(cancel) = cancel else {
-            return resolve.await;
-        };
-        // Stop waiting for the gate or the store. A blocking lookup may
-        // finish on its worker, but only this future can publish the result.
-        tokio::select! {
-            biased;
-            () = cancel.canceled() => Err(Error::canceled()),
-            result = resolve => result,
-        }
+        *options = read(options.clone(), redactor.clone()).await?;
+        broker::resolve_broker(
+            options, raw_model, search_rps, redactor, runtime, default, cancel,
+        )
+    };
+    let Some(cancel) = cancel else {
+        return resolve.await;
+    };
+    // Stop waiting for the gate or the store. A blocking lookup may
+    // finish on its worker, but only this future can publish the result.
+    tokio::select! {
+        biased;
+        () = cancel.canceled() => Err(Error::canceled()),
+        result = resolve => result,
     }
 }
 
@@ -175,16 +173,16 @@ impl Routing {
             )
             .await
         } else {
-            runtime
-                .fresh(
-                    options,
-                    env.assets.raw_model.as_deref(),
-                    search_rps,
-                    &mut env.redactor,
-                    env.hooks.cancel.as_ref(),
-                    async |options, redactor| runtime.resolve_options(options, redactor).await,
-                )
-                .await
+            fresh(
+                runtime,
+                options,
+                env.assets.raw_model.as_deref(),
+                search_rps,
+                &mut env.redactor,
+                env.hooks.cancel.as_ref(),
+                async |options, redactor| runtime.resolve_options(options, redactor).await,
+            )
+            .await
         };
         Self::resolved(
             result,
@@ -429,17 +427,17 @@ mod tests {
     ) -> Result<Arc<dyn InferenceBroker>, Error> {
         let mut request = options;
         let raw = request.model.clone();
-        Ok(runtime
-            .fresh(
-                &mut request,
-                raw.as_deref(),
-                None,
-                &mut Redactor::default(),
-                None,
-                async |_, _| read.await,
-            )
-            .await?
-            .broker)
+        Ok(fresh(
+            runtime,
+            &mut request,
+            raw.as_deref(),
+            None,
+            &mut Redactor::default(),
+            None,
+            async |_, _| read.await,
+        )
+        .await?
+        .broker)
     }
 
     #[tokio::test]
@@ -454,7 +452,8 @@ mod tests {
         let mut options = ModelOptions::default();
         let mut redactor = Redactor::default();
         let (started, waiting) = tokio::sync::oneshot::channel();
-        let pending = runtime.fresh(
+        let pending = fresh(
+            &runtime,
             &mut options,
             None,
             None,
@@ -483,21 +482,21 @@ mod tests {
         // Cancellation in the same poll as a successful read cannot rely on
         // the select loop getting another chance to observe the token.
         let late = RunCancel::new();
-        let error = runtime
-            .fresh(
-                &mut ModelOptions::default(),
-                None,
-                None,
-                &mut Redactor::default(),
-                Some(&late),
-                async |_, _| {
-                    late.cancel();
-                    Ok(defaults(Some("discarded")))
-                },
-            )
-            .await
-            .err()
-            .unwrap();
+        let error = fresh(
+            &runtime,
+            &mut ModelOptions::default(),
+            None,
+            None,
+            &mut Redactor::default(),
+            Some(&late),
+            async |_, _| {
+                late.cancel();
+                Ok(defaults(Some("discarded")))
+            },
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(error.code, ErrorCode::Canceled);
         let unchanged = refresh(&runtime, ModelOptions::default(), async {
             Ok(defaults(Some("initial")))
@@ -669,18 +668,18 @@ mod tests {
             ..Default::default()
         };
         let raw = runtime.default_model(&options);
-        let resolved = runtime
-            .fresh(
-                &mut options,
-                raw.as_deref(),
-                None,
-                &mut Redactor::default(),
-                None,
-                async |opts, redactor| runtime.resolve_options(opts, redactor).await,
-            )
-            .await
-            .unwrap()
-            .broker;
+        let resolved = fresh(
+            &runtime,
+            &mut options,
+            raw.as_deref(),
+            None,
+            &mut Redactor::default(),
+            None,
+            async |opts, redactor| runtime.resolve_options(opts, redactor).await,
+        )
+        .await
+        .unwrap()
+        .broker;
         let first = ModelId::new("local-test", "one").unwrap();
         let second = ModelId::new("local-test", "two").unwrap();
         assert_eq!(
@@ -799,16 +798,16 @@ mod tests {
         let redactor = Redactor::default();
         let mut options = ModelOptions::default();
         let mut redactor = redactor;
-        let result = runtime
-            .fresh(
-                &mut options,
-                None,
-                Some(2.0),
-                &mut redactor,
-                None,
-                async |opts, redactor| runtime.resolve_options(opts, redactor).await,
-            )
-            .await;
+        let result = fresh(
+            &runtime,
+            &mut options,
+            None,
+            Some(2.0),
+            &mut redactor,
+            None,
+            async |opts, redactor| runtime.resolve_options(opts, redactor).await,
+        )
+        .await;
         let routing = Routing::resolved(result, true, &options, Some(2.0), &mut redactor).unwrap();
         let resolved = routing.broker.unwrap();
         assert_eq!(

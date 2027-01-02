@@ -150,7 +150,14 @@ pub(crate) fn apply_entry_metadata(
     if !entry.voices.is_empty() {
         info.voices = entry.voices;
     }
-    if let Some(controls) = entry.controls {
+    if let Some(mut controls) = entry.controls {
+        // Unknown joint support in a sparse listing cannot clear catalog evidence.
+        if controls
+            .get("tools_with_image_input")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            controls.remove("tools_with_image_input");
+        }
         // Preserve pinned fields when a deployment advertises only one limit.
         let mut merged = serde_json::to_value(&info.controls)
             .map_err(|err| Error::invalid_request("invalid model controls").with_cause(&err))?;
