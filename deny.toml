@@ -29,7 +29,6 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "Zlib",
-    "MPL-2.0",
     "Unicode-3.0",
     # Mozilla root-certificate bundle (webpki-root-certs), pulled by
     # rustls-platform-verifier (reqwest's `rustls` feature) for targets with
