@@ -19,6 +19,7 @@ mod facade_shape;
 mod harness_bans;
 mod install_service;
 mod inventory;
+mod lock_check;
 mod manifest;
 mod no_doctests;
 mod plugin_isolation;
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
     match args.get(1).map(String::as_str) {
         Some("api") => api::run(root, &args[2..]),
         Some("install-service") => install_service::run(root, &args[2..]),
+        Some("lock-check") => lock_check::run(root, &args[2..]),
         Some("verify") => verify::run(root, &args[2..]),
         Some("tidy") => {
             let violations = tidy::all_violations(root);
@@ -60,7 +62,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo xtask tidy | cargo xtask verify | cargo xtask install-service [options] | cargo +<pinned nightly> xtask api [--check | --bless]"
+        "usage: cargo xtask tidy | cargo xtask lock-check | cargo xtask verify | cargo xtask install-service [options] | cargo +<pinned nightly> xtask api [--check | --bless]"
     );
     ExitCode::from(2)
 }
