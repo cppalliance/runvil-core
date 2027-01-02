@@ -1,47 +1,69 @@
-//! Engine dependency guard: no Engine crate depends on an async runtime,
+//! Neither Engine nor Contracts may depend on an async runtime,
 //! an HTTP client, or an OS entropy source, directly or transitively.
 //!
-//! The Engine (the `runvil-*` crates) is a
-//! deterministic state machine: every wait becomes an effect the Harness
-//! performs, and every pseudo-random value comes from a seed. Its crates,
-//! tests included, therefore never depend on `tokio`, `tokio-util`,
-//! `async-trait`, `reqwest`, `getrandom` (the OS entropy source), or
-//! `fastrand` (whose global generator seeds itself). There is no
-//! exemption.
+//! The Engine delegates waits to the Harness and uses seeded randomness.
+//! Contracts must also work independently of a VM, services and storage.
 //!
 //! Two checks enforce it:
 //!
-//! - The manifest scan reads every dependency table an Engine manifest
+//! - The manifest scan reads every dependency table a checked manifest
 //!   declares, `[dependencies]`, `[build-dependencies]`, and
 //!   `[dev-dependencies]`, directly and under `[target.<cfg>]`, and
 //!   resolves `package = ...` renames.
-//! - The resolved-graph check runs `cargo tree` for each Engine crate with
+//! - The resolved-graph check runs `cargo tree` for each checked crate with
 //!   all features and all targets over its normal, build, and dev edges, so
 //!   a forbidden crate is reported when it arrives through another crate,
 //!   behind an optional dependency, or only on another platform. Each crate
 //!   is resolved on its own, because `cargo metadata` resolves features for
 //!   the whole workspace at once, and a feature another workspace crate
-//!   turns on must not flag an Engine crate.
+//!   turns on must not flag a different consumer.
 //!
 //! The calls that would break determinism without a dependency, a sleep, a
 //! clock read, a timed wait, or an OS-seeded hasher, are clippy bans that
 //! `engine_clippy` keeps in force.
 
+use crate::harness_bans::{CREDENTIALS, HTTP_CLIENTS, LUA};
+use crate::inventory::{CrateWalk, Family};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The crates no Engine crate may depend on, directly or transitively.
-const FORBIDDEN: [&str; 6] = [
+const FORBIDDEN: &[&str] = &[
     "tokio",
     "tokio-util",
     "async-trait",
-    "reqwest",
+    "async-std",
+    "async-executor",
+    "smol",
     "getrandom",
     "fastrand",
 ];
+
+/// Direct workspace permissions belong to product. Check the same boundary
+/// across bridges here, including workspace packages with unfamiliar names.
+pub(super) fn forbidden(family: Family, inventory: &CrateWalk) -> BTreeSet<&str> {
+    let mut banned: BTreeSet<_> = FORBIDDEN.iter().chain(HTTP_CLIENTS).copied().collect();
+    if family == Family::Contracts {
+        banned.extend(LUA.iter().chain(CREDENTIALS).copied());
+        banned.extend([
+            "journal-storage",
+            "rusqlite",
+            "libsqlite3-sys",
+            "sqlx",
+            "sled",
+            "redb",
+        ]);
+        banned.extend(
+            inventory
+                .crates()
+                .filter(|info| !info.is(Family::Shared, "runvil-types"))
+                .map(|info| info.package.as_str()),
+        );
+    }
+    banned
+}
 
 /// The dependency tables the manifest scan reads, directly and under
 /// `[target]`.
@@ -80,10 +102,7 @@ pub(crate) enum Violation {
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rule = format!(
-            "Engine crates never depend on {}, directly or transitively",
-            FORBIDDEN.join(", ")
-        );
+        let rule = "forbidden direct or transitive dependency for this crate";
         match self {
             Self::Forbidden {
                 manifest,
@@ -116,12 +135,13 @@ pub(crate) fn declared(
     manifest: &Path,
     value: &toml::Value,
     aliases: &std::collections::BTreeMap<String, String>,
+    banned: &BTreeSet<&str>,
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
     for (table, entries) in crate::manifest::dependency_tables(value, &CHECKED_KINDS) {
         for (key, entry) in entries {
             let package = crate::manifest::dependency_name(key, entry, aliases);
-            if FORBIDDEN.contains(&package) {
+            if banned.contains(package) {
                 violations.push(Violation::Forbidden {
                     manifest: manifest.to_path_buf(),
                     table: table.clone(),
@@ -133,7 +153,11 @@ pub(crate) fn declared(
     violations
 }
 
-pub(crate) fn forbidden_engine_graph(root: &Path, engine_crate: &str) -> Vec<Violation> {
+pub(crate) fn forbidden_engine_graph(
+    root: &Path,
+    engine_crate: &str,
+    banned: &BTreeSet<&str>,
+) -> Vec<Violation> {
     let workspace = root.join("Cargo.toml");
     if !workspace.is_file() {
         return Vec::new();
@@ -169,7 +193,7 @@ pub(crate) fn forbidden_engine_graph(root: &Path, engine_crate: &str) -> Vec<Vio
     let reached: BTreeSet<&str> = stdout
         .lines()
         .filter_map(|line| line.split_whitespace().next())
-        .filter(|package| FORBIDDEN.contains(package))
+        .filter(|package| *package != engine_crate && banned.contains(*package))
         .collect();
     reached
         .into_iter()

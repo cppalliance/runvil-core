@@ -18,15 +18,16 @@ For local dictation and transcription, use [runvil-speech](crates-speech/README.
 
 ## Crates
 
-The workspace is grouped into five flat top-level directories with directory-scoped guardrails:
+The root workspace groups libraries by what their callers need:
 
-| Directory / Crate | What it is |
+| Directory | Responsibility |
 |---|---|
-| `crates-host/` (`runvil-host`, `host-plugins`, `host-plugin-loader`, `host-resources`, `host-providers`, `host-client`, `host-keys`, `host-mcp-registry`) | Engine-independent Host services behind the `runvil-host` facade: `PluginSet` installation, `AttachedPlugins` and `PluginRun` scopes, `Client` and `Model` for Anthropic, Google Gemini, and OpenAI-compatible endpoints, `Broker`, `KeyStore`, `RegistryClient`, `provide_web_search`, and `vfs` / `plugin` re-exports. |
-| `crates-engine/` (`runvil-engine`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine`. |
-| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-test-plugin`, `runvil-harness-journal`) | Executor-independent prompt Harness and optional [prompt recording and replay](crates-harness/runvil-harness-journal/README.md). Recording runs synchronously on the thread polling the Harness. |
-| `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
-| `crates/` (`runvil-types`, `runvil-context`, `runvil-tools`, `runvil-vfs`, `runvil-prelude`, `runvil-plugin`, `runvil-help-pages`, `runvil-journal`, `runvil-scheduler`) | Shared vocabulary, conversation management, tool discovery, virtual filesystem, native preludes, Pack runtime types, help pages, [memory and SQLite journals](crates/runvil-journal/README.md), and [keyed future scheduling](crates/runvil-scheduler/README.md). |
+| `crates/` | Shared vocabulary and standalone facilities, including [journals](crates/runvil-journal/README.md) and [keyed future scheduling](crates/runvil-scheduler/README.md). |
+| `crates-contracts/` | Deterministic decisions over supplied inputs, including conversation projections, tool offers and native preludes. Each contract works independently of the others. |
+| `crates-engine/` | Parse prompts and advance deterministic Lua runs through `runvil-engine`. Outside work becomes effects. |
+| `crates-harness/` | Drive runs on a caller-supplied executor with optional [recording and replay](crates-harness/runvil-harness-journal/README.md). Recording runs synchronously on the thread polling the Harness. |
+| `crates-host/` | Provide model clients, credentials, service discovery and Plugin installation through `runvil-host` without prompt execution. |
+| `crates-speech/` | Transcribe WAV audio and stream revised hypotheses through `runvil-speech` independently of prompt execution. |
 
 ## Using `runvil-host` in an application
 

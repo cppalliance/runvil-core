@@ -199,11 +199,6 @@ fn resolved_graphs_isolate_storage_scheduling_and_executors() {
             "harness-runner",
             "[build-dependencies]\nbridge = { path = '../../bridge' }",
         ),
-        (
-            "crates/runvil-context",
-            "runvil-context",
-            "[dependencies]\nbridge = { path = '../../bridge' }",
-        ),
     ] {
         write_crate_at(root, path, package, deps);
         let src = root.join(path).join("src");
@@ -211,13 +206,12 @@ fn resolved_graphs_isolate_storage_scheduling_and_executors() {
         fs::write(src.join("lib.rs"), "").expect("lib");
     }
     let violations = resolved_family_graph_bans(&crate::inventory::workspace_crates(root));
-    assert_eq!(violations.len(), 10, "{violations:?}");
+    assert_eq!(violations.len(), 7, "{violations:?}");
     for (package, deps) in [
         (JOURNAL, &["tokio"][..]),
         (SCHEDULER, &["tokio-util", "runvil-types"][..]),
         (JOURNAL_ADAPTER, &["tokio"][..]),
         ("harness-runner", &[JOURNAL_ADAPTER, JOURNAL, "tokio"][..]),
-        ("runvil-context", &[JOURNAL_ADAPTER, JOURNAL, "tokio"][..]),
     ] {
         for dep in deps {
             assert!(

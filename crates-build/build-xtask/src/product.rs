@@ -5,11 +5,10 @@
 //! package and path. A caller's name can restrict it, never grant access.
 //!
 //! - Engine crates (`crates-engine/*`) may depend only on `crates-engine/*`,
-//!   `runvil-types`, `runvil-vfs`, `runvil-prelude`, `runvil-context` and `runvil-tools`.
+//!   `runvil-types`, `runvil-vfs` and Contracts. Contracts may use only Types.
 //!   Outside crates may depend on `crates-engine/*` only through `runvil-engine`.
 //! - Harness runtime crates may depend on each other,
-//!   `host-plugins`, `runvil-engine`, `runvil-plugin`, `runvil-prelude`,
-//!   `runvil-context`, `runvil-tools`, `runvil-types`, `runvil-vfs`, and (in `[dev-dependencies]` only)
+//!   `host-plugins`, `runvil-engine`, Contracts, shared facilities and (in `[dev-dependencies]` only)
 //!   `runvil-host`. Only `harness-runner` may use `runvil-scheduler` within
 //!   the Harness. Outside callers use `runvil-harness` or its separate
 //!   `runvil-harness-journal` adapter. The adapter consumes the public Harness
@@ -18,15 +17,13 @@
 //! - `runvil-journal` and `runvil-scheduler` are independent workspace leaves.
 //!   The scheduler uses only the standard library and `futures-util`.
 //! - Host crates (`crates-host/*`) may depend on `crates-host/*`,
-//!   `runvil-plugin`, `runvil-prelude`, `runvil-context`, `runvil-tools`, `runvil-vfs`, and `runvil-types`, and
+//!   Contracts and shared facilities, and
 //!   must never depend on Engine or Harness crates; outside crates other than
 //!   Harness (`host-plugins`) may depend on `crates-host/*` only through `runvil-host`.
 //! - Speech crates use their own family and outside libraries. They have
 //!   one entry point, `runvil-speech`, for independent applications.
 //! - `crates/runvil-types` and `crates/runvil-vfs` are shared leaf crates and
-//!   may depend on no workspace crate; `crates/runvil-prelude`,
-//!   `crates/runvil-context`, `crates/runvil-tools`, and `crates/runvil-plugin` are shared contract and
-//!   facility crates that never depend on Engine, Harness, or Host crates.
+//!   may depend on no workspace crate.
 //! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-prelude`,
 //!   `runvil-types`, `runvil-harness` (in `[dev-dependencies]` only), and
 //!   outside libraries; Engine and Harness crates must not depend on `plugin-*` crates.
@@ -59,13 +56,8 @@ pub(crate) const SCHEDULER: &str = "runvil-scheduler";
 /// The Host family's public facade, plus the internal Plugin bridge the Harness consumes.
 const HOST_FACADE: &str = "runvil-host";
 const HOST_HARNESS_BRIDGE: &str = "host-plugins";
-/// These contracts depend only on runvil-types and are available to the Engine.
-const ENGINE_CONTRACTS: [&str; 3] = ["runvil-prelude", "runvil-context", "runvil-tools"];
-/// The Plugin contract crates Plugin implementations may name.
-const PLUGIN_CONTRACTS: [&str; 2] = ["runvil-plugin", "runvil-prelude"];
-
-fn contract(name: &str) -> bool {
-    matches!(name, "runvil-plugin" | "runvil-help-pages") || ENGINE_CONTRACTS.contains(&name)
+fn facility(name: &str) -> bool {
+    matches!(name, "runvil-plugin" | "runvil-help-pages")
 }
 
 fn plugin(info: &CrateInfo) -> bool {
@@ -129,8 +121,9 @@ fn boundary_breach(
     }
     if package.is(Family::Harness, JOURNAL_ADAPTER) {
         let allowed = dep.is(Family::Harness, HARNESS_FACADE)
-            || (to == Family::Shared
-                && matches!(name, JOURNAL | "runvil-types" | "runvil-context"))
+            || dep.is(Family::Shared, JOURNAL)
+            || dep.is(Family::Shared, "runvil-types")
+            || dep.is(Family::Contracts, "runvil-context")
             || (is_dev && dep.is(Family::Host, HOST_FACADE));
         return (!allowed).then(|| {
             "the journal adapter uses only runvil-harness, runvil-types, runvil-context, runvil-journal and dev-only runvil-host".to_owned()
@@ -143,7 +136,7 @@ fn boundary_breach(
     }
     if dep.is(Family::Harness, JOURNAL_ADAPTER)
         && (from != Family::Shared
-            || contract(&package.package)
+            || facility(&package.package)
             || plugin(package)
             || matches!(package.package.as_str(), "runvil-types" | "runvil-vfs"))
     {
@@ -163,17 +156,11 @@ fn boundary_breach(
         ));
     }
 
-    if from == Family::Shared && contract(&package.package) {
-        let allowed = match package.package.as_str() {
-            name if ENGINE_CONTRACTS.contains(&name) || name == "runvil-help-pages" => {
-                dep.package == "runvil-types"
-            }
-            "runvil-plugin" => matches!(
-                dep.package.as_str(),
-                "runvil-types" | "runvil-vfs" | "runvil-prelude"
-            ),
-            _ => false,
-        };
+    if from == Family::Contracts || (from == Family::Shared && facility(&package.package)) {
+        let allowed = dep.is(Family::Shared, "runvil-types")
+            || (package.is(Family::Shared, "runvil-plugin")
+                && (dep.is(Family::Shared, "runvil-vfs")
+                    || dep.is(Family::Contracts, "runvil-prelude")));
         if !allowed {
             return Some(format!(
                 "contract crate {} must not depend on {}",
@@ -183,10 +170,10 @@ fn boundary_breach(
     }
 
     if plugin(package)
-        && !(to == Family::Shared
-            && (PLUGIN_CONTRACTS.contains(&name)
-                || name == "runvil-types"
-                || (is_dev && name == "runvil-context"))
+        && !(dep.is(Family::Shared, "runvil-plugin")
+            || dep.is(Family::Shared, "runvil-types")
+            || dep.is(Family::Contracts, "runvil-prelude")
+            || is_dev && dep.is(Family::Contracts, "runvil-context")
             || is_dev && dep.is(Family::Harness, HARNESS_FACADE))
     {
         return Some("plugin crates may depend only on runvil-plugin, runvil-prelude, runvil-types, runvil-context and runvil-harness (dev-only), and outside libraries".to_owned());
@@ -196,8 +183,9 @@ fn boundary_breach(
             "Engine, Harness, and Host crates must not depend on plugin crates".to_owned(),
         );
     }
-    let outside =
-        to == Family::Shared && !contract(name) && !matches!(name, "runvil-types" | "runvil-vfs");
+    let shared_leaf =
+        dep.is(Family::Shared, "runvil-types") || dep.is(Family::Shared, "runvil-vfs");
+    let outside = to == Family::Shared && !facility(name) && !shared_leaf;
     match (from, to) {
         (Family::Engine, Family::Harness) => {
             return Some("Engine crates must not depend on Harness crates".to_owned());
@@ -205,15 +193,9 @@ fn boundary_breach(
         (Family::Engine, Family::Host) => {
             return Some("Engine crates must not depend on Host crates".to_owned());
         }
-        (Family::Engine, Family::Shared) if contract(name) && !ENGINE_CONTRACTS.contains(&name) => {
+        (Family::Engine, Family::Shared) if !shared_leaf => {
             return Some(
-                "Engine crates may depend on runvil-prelude, runvil-context and runvil-tools, never runvil-plugin"
-                    .to_owned(),
-            );
-        }
-        (Family::Engine, _) if outside => {
-            return Some(
-                "Engine crates may depend only on crates-engine/*, runvil-types, runvil-vfs, runvil-prelude, runvil-context, and runvil-tools"
+                "Engine crates may depend only on Engine, Contracts, runvil-types and runvil-vfs"
                     .to_owned(),
             );
         }
@@ -225,7 +207,7 @@ fn boundary_breach(
         }
         (Family::Harness, _) if outside => {
             return Some(
-                "Harness runtime crates may name only other runtime crates, host-plugins, runvil-engine, runvil-plugin, runvil-prelude, runvil-context, runvil-tools, runvil-help-pages, runvil-vfs, runvil-types, dev-only runvil-host and (harness-runner only) runvil-scheduler"
+                "Harness runtime crates may name only other runtime crates, host-plugins, runvil-engine, Contracts, runvil-plugin, runvil-help-pages, runvil-vfs, runvil-types, dev-only runvil-host and (harness-runner only) runvil-scheduler"
                     .to_owned(),
             );
         }

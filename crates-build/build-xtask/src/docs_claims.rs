@@ -23,7 +23,7 @@ const PLUGIN_DOC_DIRS: [&str; 5] = [
     Family::Harness.dir(),
     Family::Host.dir(),
     "crates/runvil-plugin",
-    "crates/runvil-prelude",
+    "crates-contracts/runvil-prelude",
 ];
 
 /// Runs all three wording checks against `root`.

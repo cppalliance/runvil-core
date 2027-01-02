@@ -95,6 +95,66 @@ fn engine_crates_covers_only_crates_engine_members() {
 }
 
 #[test]
+fn unfamiliar_contract_checks_inherited_build_and_renamed_dev_edges() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]
+         resolver = '3'
+         members = ['crates-contracts/*', 'crates/*', 'vendor/*']
+         [workspace.dependencies]
+         executor = { package = 'tokio', path = 'vendor/tokio' }",
+    )
+    .expect("aliases");
+    for name in ["tokio", "mlua", "getrandom"] {
+        write_crate_at(root.path(), &format!("vendor/{name}"), name, "", "");
+    }
+    write_crate_at(
+        root.path(),
+        "crates/runvil-journal",
+        "runvil-journal",
+        "",
+        "",
+    );
+    write_crate_at(
+        root.path(),
+        "vendor/bridge",
+        "bridge",
+        "[dependencies]\nrunvil-journal = { path = '../../crates/runvil-journal' }",
+        "",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-contracts/rules",
+        "rules",
+        "[dependencies]
+         bridge = { path = '../../vendor/bridge' }
+         [target.'cfg(windows)'.build-dependencies]
+         executor = { workspace = true, optional = true }
+         [dev-dependencies]
+         vm = { package = 'mlua', path = '../../vendor/mlua' }
+         entropy = { package = 'getrandom', path = '../../vendor/getrandom' }",
+        "",
+    );
+    let issues = engine_dependency_violations(&crate::inventory::workspace_crates(root.path()));
+    assert_eq!(issues.len(), 7, "{issues:?}");
+    for expected in [
+        "build-dependencies] declares tokio",
+        "dev-dependencies] declares mlua",
+        "dev-dependencies] declares getrandom",
+        "reaches runvil-journal",
+        "reaches tokio",
+        "reaches mlua",
+        "reaches getrandom",
+    ] {
+        assert!(
+            issues.iter().any(|issue| issue.contains(expected)),
+            "{issues:?}"
+        );
+    }
+}
+
+#[test]
 fn a_forbidden_dependency_in_an_engine_crate_fails_the_guard() {
     let root = clean_engine_root();
     write_crate_at(

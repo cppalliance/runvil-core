@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Family {
     Shared,
+    Contracts,
     Engine,
     Harness,
     Host,
@@ -13,8 +14,9 @@ pub(crate) enum Family {
 }
 
 impl Family {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Shared,
+        Self::Contracts,
         Self::Engine,
         Self::Harness,
         Self::Host,
@@ -24,6 +26,7 @@ impl Family {
     pub(crate) const fn dir(self) -> &'static str {
         match self {
             Self::Shared => "crates",
+            Self::Contracts => "crates-contracts",
             Self::Engine => "crates-engine",
             Self::Harness => "crates-harness",
             Self::Host => "crates-host",

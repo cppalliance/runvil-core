@@ -40,6 +40,7 @@ WORKSPACE_INPUTS = (
     "Cargo.lock",
     ".cargo",
     "crates",
+    "crates-contracts",
     "crates-engine",
     "help",
 )

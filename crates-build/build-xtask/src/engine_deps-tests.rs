@@ -168,6 +168,10 @@ fn forbidden_engine_dependencies(path: &Path) -> Vec<Violation> {
         path,
         &toml::from_str(&text).expect("valid manifest"),
         &std::collections::BTreeMap::new(),
+        &forbidden(
+            Family::Engine,
+            &crate::inventory::workspace_crates(path.parent().expect("fixture")),
+        ),
     )
 }
 
@@ -222,10 +226,85 @@ fn graph_workspace(crates: &[LocalCrate<'_>]) -> tempfile::TempDir {
 fn graph_findings(root: &Path, dir: &str) -> Vec<String> {
     let text = std::fs::read_to_string(root.join(dir).join("Cargo.toml")).expect("fixture");
     let value: toml::Value = toml::from_str(&text).expect("manifest");
-    forbidden_engine_graph(root, value["package"]["name"].as_str().expect("package"))
-        .iter()
-        .map(ToString::to_string)
-        .collect()
+    let inventory = crate::inventory::workspace_crates(root);
+    forbidden_engine_graph(
+        root,
+        value["package"]["name"].as_str().expect("package"),
+        &forbidden(Family::Engine, &inventory),
+    )
+    .iter()
+    .map(ToString::to_string)
+    .collect()
+}
+
+#[test]
+fn contracts_check_indirect_edges_without_unifying_sibling_features() {
+    let root = graph_workspace(&[
+        ("crates/runvil-types", "runvil-types", ""),
+        ("crates/runvil-vfs", "runvil-vfs", ""),
+        ("crates-contracts/sibling", "sibling", ""),
+        ("vendor/mlua", "mlua", ""),
+        ("vendor/keyring", "keyring-core", ""),
+        ("vendor/db", "rusqlite", ""),
+        ("vendor/http", "reqwest", ""),
+        (
+            "vendor/bridge",
+            "bridge",
+            "[dependencies]
+            runvil-types = { path = '../../crates/runvil-types' }
+            sibling = { path = '../../crates-contracts/sibling', optional = true }
+            mlua = { path = '../mlua', optional = true }
+            [target.wasm32-unknown-unknown.build-dependencies]
+            reqwest = { path = '../http', optional = true }
+            keyring-core = { path = '../keyring', optional = true }
+            rusqlite = { path = '../db', optional = true }
+            runvil-vfs = { path = '../../crates/runvil-vfs', optional = true }
+            [features]
+            extras = ['sibling', 'mlua', 'reqwest', 'keyring-core', 'rusqlite', 'runvil-vfs']",
+        ),
+        (
+            "crates-contracts/plain",
+            "plain",
+            "[dependencies]\nbridge = { path = '../../vendor/bridge' }",
+        ),
+        (
+            "crates-contracts/extra",
+            "extra",
+            "[dev-dependencies]\nbridge = { path = '../../vendor/bridge', features = ['extras'] }",
+        ),
+        (
+            "crates-contracts/optional",
+            "optional",
+            "[build-dependencies]\nbridge = { path = '../../vendor/bridge', features = ['extras'], optional = true }",
+        ),
+    ]);
+    let inventory = crate::inventory::workspace_crates(root.path());
+    let banned = forbidden(Family::Contracts, &inventory);
+    for name in ["plain", "extra", "optional"] {
+        let findings = forbidden_engine_graph(root.path(), name, &banned);
+        let expected: &[&str] = if name == "plain" {
+            &[]
+        } else {
+            &[
+                "keyring-core",
+                "mlua",
+                "reqwest",
+                "runvil-vfs",
+                "rusqlite",
+                "sibling",
+            ]
+        };
+        assert_eq!(
+            findings,
+            expected
+                .iter()
+                .map(|dep| Violation::Reached {
+                    engine_crate: name.to_owned(),
+                    package: (*dep).to_owned(),
+                })
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

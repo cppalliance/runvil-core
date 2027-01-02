@@ -1,3 +1,3 @@
 # runvil-engine-types
 
-Provides shared run-support primitives for deterministic Engine runs. It refuses to own execution, Lua state, prompt parsing, or outside work performed by the Harness. Events only report outcomes, so Engine execution never branches on them. Guard wrapping for untrusted text is currently disabled and passes external text through unchanged.
+Define values that describe deterministic Engine runs and report outcomes. Leave transitions to the runtime, Lua requests to the VM, source interpretation to the parser and public exposure to the facade. Events only report outcomes, so Engine execution never branches on them. Guard wrapping for untrusted text is currently disabled and passes external text through unchanged.

@@ -117,7 +117,7 @@ fn relabeling_preserves_the_provider_name_locally() {
 
 #[test]
 fn signed_turn_becomes_the_next_request_without_losing_the_empty_reasoning() {
-    let fixture = include_str!("../../runvil-types/tests/fixtures/signed-turn.json");
+    let fixture = include_str!("../../../crates/runvil-types/tests/fixtures/signed-turn.json");
     let turn: InferenceResponse = serde_json::from_str(fixture).expect("mixed reply");
     let wire: Value = serde_json::from_str(fixture).expect("fixture");
     assert_eq!(json!(turn), wire);

@@ -15,12 +15,9 @@ use std::process::Command;
 /// Executor dependencies permitted only in tests.
 const BANNED: [&str; 2] = ["tokio", "tokio-util"];
 
-/// Forbidden packages in the resolved `normal,build` dependency graph of any
-/// `crates-harness/*` crate across all features and targets.
-const FORBIDDEN_HARNESS_GRAPH: &[&str] = &[
-    JOURNAL_ADAPTER,
-    JOURNAL,
-    "reqwest",
+pub(crate) const HTTP_CLIENTS: &[&str] = &["reqwest", "hyper", "hyper-util", "ureq", "isahc"];
+pub(crate) const CREDENTIALS: &[&str] = &[
+    "keyring",
     "keyring-core",
     "windows-native-keyring-store",
     "apple-native-keyring-store",
@@ -29,7 +26,7 @@ const FORBIDDEN_HARNESS_GRAPH: &[&str] = &[
 
 /// Forbidden packages in the resolved `normal,build` dependency graph of any
 /// Host or standalone crate across all features and targets.
-const FORBIDDEN_PROMPT_DEPS: &[&str] = &["mlua", "mlua-sys", "lua-src"];
+pub(crate) const LUA: &[&str] = &["mlua", "mlua-sys", "lua-src", "luajit-src", "rlua"];
 
 /// The dependency tables the ban scans, directly and under `[target]`.
 pub(crate) const CHECKED_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
@@ -93,14 +90,20 @@ pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk
     if inventory.workspace.is_err() || !inventory.violations.is_empty() {
         return Vec::new();
     }
-    let mut prompt = FORBIDDEN_PROMPT_DEPS.to_vec();
+    let mut prompt = LUA.to_vec();
     prompt.extend(
         inventory
             .crates()
             .filter(|info| matches!(info.family, Family::Engine | Family::Harness))
             .map(|info| info.package.as_str()),
     );
-    let mut harness = [FORBIDDEN_HARNESS_GRAPH, &BANNED].concat();
+    let mut harness = [
+        HTTP_CLIENTS,
+        CREDENTIALS,
+        &BANNED,
+        &[JOURNAL_ADAPTER, JOURNAL],
+    ]
+    .concat();
     // Installation reaches the loader and resources without Host services.
     harness.extend(
         inventory
@@ -112,7 +115,6 @@ pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk
             })
             .map(|info| info.package.as_str()),
     );
-    let shared = [prompt.as_slice(), &harness].concat();
     let mut standalone = [prompt.as_slice(), &BANNED].concat();
     standalone.extend(inventory.crates().map(|krate| krate.package.as_str()));
 
@@ -122,8 +124,6 @@ pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk
         let (forbidden, label) = match package {
             JOURNAL => (standalone.as_slice(), "Journal"),
             SCHEDULER => (standalone.as_slice(), "Scheduler"),
-            "runvil-context" => (shared.as_slice(), "Context"),
-            "runvil-tools" => (shared.as_slice(), "Tools"),
             _ if krate.family == Family::Harness => (harness.as_slice(), "Harness"),
             _ if krate.family == Family::Host => (prompt.as_slice(), "Host"),
             _ => continue,

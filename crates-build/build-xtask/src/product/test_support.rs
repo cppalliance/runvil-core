@@ -28,6 +28,10 @@ pub(crate) fn write_crate(root: &Path, dir_name: &str, package: &str, deps: &str
     write_crate_at(root, &format!("crates/{dir_name}"), package, deps);
 }
 
+pub(crate) fn write_contract(root: &Path, package: &str, deps: &str) {
+    write_crate_at(root, &format!("crates-contracts/{package}"), package, deps);
+}
+
 /// Writes a fake workspace root holding each `(path, text)`.
 pub(crate) fn tree(files: &[(&str, &[u8])]) -> tempfile::TempDir {
     let root = tempfile::TempDir::new().expect("tempdir");

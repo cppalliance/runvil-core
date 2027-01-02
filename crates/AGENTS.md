@@ -1,3 +1,3 @@
 # Shared Crates
 
-Shared contracts and standalone leaf crates live here. Each crate exposes stable building blocks usable across multiple families or outside the repository. Family-internal implementation, runtime orchestration, and application binaries stay out so shared contracts remain minimal and free of unwanted dependencies.
+Admit shared vocabulary and facilities that make sense as standalone libraries, such as a journal usable without prompt execution. Put deterministic decisions shared by products in Contracts. Leave orchestration to the Harness and application composition to the caller.

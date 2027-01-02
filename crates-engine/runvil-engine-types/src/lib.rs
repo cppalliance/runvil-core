@@ -29,8 +29,7 @@
 //!   and `runvil-prelude` (plus external crates `indexmap`, `serde`,
 //!   `serde_json`, and `sha2`). `cargo test -p build-xtask` enforces the
 //!   product and container boundaries for Engine crates (allowing only
-//!   `crates-engine/*`, `runvil-types`, `runvil-vfs`, `runvil-prelude`,
-//!   `runvil-context`, and `runvil-tools`).
+//!   `crates-engine/*`, `crates-contracts/*`, `runvil-types`, and `runvil-vfs`).
 //! - Events report outcomes only; Engine execution never branches on them.
 //! - Guard wrapping is disabled. Keep assistant replay and tool-call wire
 //!   payloads outside it. Extend delimiter tables with a family rationale

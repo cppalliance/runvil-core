@@ -1,10 +1,9 @@
-//! Directory-classified product-boundary fixtures across `crates-engine/`,
-//! `crates-harness/`, `crates-host/`, and `crates/`.
+//! Directory-classified product-boundary fixtures.
 
 use std::fs;
 use std::path::Path;
 
-use super::test_support::{workspace_root, write_crate, write_crate_at};
+use super::test_support::{workspace_root, write_contract, write_crate, write_crate_at};
 use super::*;
 
 #[test]
@@ -366,20 +365,32 @@ fn plugin_crate_may_dev_depend_on_runvil_harness_facade() {
 }
 
 #[test]
-fn context_and_tools_depend_only_on_types_and_are_usable_across_families() {
+fn new_contract_is_available_to_product_families_but_not_adapter_or_plugins() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = dir.path();
     write_crate(root, "runvil-types", "runvil-types", "");
     write_crate(root, "runvil-vfs", "runvil-vfs", "");
-    for package in ["runvil-context", "runvil-tools"] {
-        write_crate(
-            root,
-            package,
-            package,
-            "[dependencies]\nrunvil-types.workspace = true\nrunvil-vfs.workspace = true",
-        );
-    }
-    let deps = "[dependencies]\nrunvil-context.workspace = true\nrunvil-tools.workspace = true";
+    write_contract(
+        root,
+        "rules",
+        "[dependencies]\nrunvil-types.workspace = true",
+    );
+    write_contract(root, "runvil-context", "");
+    write_contract(root, "runvil-prelude", "");
+    write_crate(root, "runvil-help-pages", "runvil-help-pages", "");
+    write_crate(
+        root,
+        "plugin-example",
+        "plugin-example",
+        "[dependencies]\nrunvil-prelude='1'\n[dev-dependencies]\nrunvil-context='1'\nrules='1'",
+    );
+    write_crate_at(
+        root,
+        "crates-engine/new",
+        "new",
+        "[target.'cfg(unix)'.build-dependencies]\nhelp = { package = 'runvil-help-pages', version = '1', optional = true }",
+    );
+    let deps = "[dependencies]\nrunvil-context.workspace = true\nrules.workspace = true";
     for (path, package) in [
         ("crates-engine/runvil-lua", "runvil-lua"),
         ("crates-host/runvil-host", "runvil-host"),
@@ -389,41 +400,46 @@ fn context_and_tools_depend_only_on_types_and_are_usable_across_families() {
     ] {
         write_crate_at(root, path, package, deps);
     }
-    let violations = product_boundary_violations(&crate::inventory::workspace_crates(root));
-    assert_eq!(violations.len(), 3, "{violations:?}");
-    for edge in [
-        "runvil-context depends on runvil-vfs:",
-        "runvil-tools depends on runvil-vfs:",
-        "runvil-harness-journal depends on runvil-tools:",
-    ] {
-        assert!(
-            violations.iter().any(|v| v.starts_with(edge)),
-            "{violations:?}"
-        );
-    }
+    assert_edges(
+        root,
+        &[
+            "new depends on runvil-help-pages:",
+            "plugin-example dev-depends on rules:",
+            "runvil-harness-journal depends on rules:",
+        ],
+    );
 }
 
 #[test]
-fn context_cannot_depend_on_tools_or_be_imported_by_types_even_in_tests() {
+fn contract_rejects_siblings_vfs_and_reverse_edges_even_in_tests() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = dir.path();
-    write_crate(root, "runvil-tools", "runvil-tools", "");
-    write_crate(
+    write_contract(root, "runvil-tools", "");
+    write_crate(root, "runvil-vfs", "runvil-vfs", "");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace.dependencies]\nfiles = { package = 'runvil-vfs', version = '1' }",
+    )
+    .expect("aliases");
+    write_contract(
         root,
-        "runvil-context",
-        "runvil-context",
-        "[dev-dependencies]\nrunvil-tools.workspace = true",
+        "rules",
+        "[dev-dependencies]\nrunvil-tools.workspace = true\n[target.'cfg(windows)'.build-dependencies]\nfiles = { workspace = true, optional = true }",
     );
     write_crate(
         root,
         "runvil-types",
         "runvil-types",
-        "[dev-dependencies]\nrunvil-context.workspace = true",
+        "[dev-dependencies]\nrules.workspace = true",
     );
-    let violations = product_boundary_violations(&crate::inventory::workspace_crates(root));
-    assert_eq!(violations.len(), 2, "{violations:?}");
-    assert!(violations[0].starts_with("runvil-context dev-depends on runvil-tools:"));
-    assert!(violations[1].starts_with("runvil-types dev-depends on runvil-context:"));
+    assert_edges(
+        root,
+        &[
+            "rules dev-depends on runvil-tools:",
+            "rules depends on runvil-vfs:",
+            "runvil-types dev-depends on rules:",
+        ],
+    );
 }
 
 #[test]
