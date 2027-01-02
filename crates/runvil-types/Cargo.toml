@@ -11,6 +11,7 @@ publish = false
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+zeroize.workspace = true
 
 [features]
 schema = ["dep:schemars"]

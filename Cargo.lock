@@ -3208,6 +3208,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -4030,6 +4031,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "zeroize",
 ]
 
 [[package]]

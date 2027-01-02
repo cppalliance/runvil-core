@@ -19,6 +19,7 @@ runvil-plugin-sdk.workspace = true
 httpdate.workspace = true
 serde.workspace = true
 sha2.workspace = true
+zeroize.workspace = true
 # The HTTP client every fetch goes through.
 reqwest = { workspace = true, features = ["gzip", "brotli"] }
 # The runtime that runs every request.

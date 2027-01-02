@@ -10,9 +10,10 @@ use crate::Error;
 /// `Debug` print a redaction in place of the key, even when you print an
 /// endpoint that contains it. Call [`expose_secret`](Self::expose_secret)
 /// to borrow the actual key when setting an authentication header. The
-/// returned string prints as plain text.
+/// returned string prints as plain text. Each clone wipes its own buffer
+/// on drop. Copies made by callers remain their responsibility.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SecretString(String);
+pub struct SecretString(zeroize::Zeroizing<String>);
 
 impl SecretString {
     /// Wraps a credential so it is redacted whenever it is formatted.
@@ -21,7 +22,7 @@ impl SecretString {
     /// Returns [`InvalidValue`](crate::ErrorCode::InvalidValue) with
     /// reason `empty_secret` when `secret` is empty.
     pub fn new(secret: impl Into<String>) -> Result<SecretString, Error> {
-        let secret = secret.into();
+        let secret = zeroize::Zeroizing::new(secret.into());
         if secret.is_empty() {
             return Err(Error::setup("empty_secret", "secret must not be empty")
                 .with_prose("The secret is empty. Supply a non-empty secret."));
