@@ -6,7 +6,8 @@ use runvil_types::ModelRole;
 use serde_json::{Map, Value};
 
 use super::{Operation, OperationOption, OptionKind};
-use crate::RoleBindingSpec;
+use crate::{RoleAssignment, RoleBindingSpec};
+use serde::Deserialize as _;
 
 impl Operation {
     /// Check explicit arguments without opening files or consulting daemon state.
@@ -120,7 +121,7 @@ fn uuid_shape(key: &str) -> bool {
 /// and invalid per-binding invocation options.
 pub fn normalize_roles(
     roles: &Map<String, Value>,
-) -> Result<BTreeMap<String, RoleBindingSpec>, String> {
+) -> Result<BTreeMap<String, RoleAssignment>, String> {
     let mut result = BTreeMap::new();
     for (name, value) in roles {
         let canonical = name.trim().to_ascii_lowercase();
@@ -130,17 +131,23 @@ pub fn normalize_roles(
             )
         })?;
         let spec = match value {
-            Value::String(raw) => {
-                let Some(target) = Some(raw.trim()).filter(|s| !s.is_empty()) else {
-                    return Err("Each value in roles must be a nonblank model string or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.".into());
-                };
-                RoleBindingSpec::model_only(target)
+            Value::Array(_) if role.is_default() => {
+                return Err("default requires a scalar model".into());
             }
-            Value::Object(_) => serde_json::from_value::<RoleBindingSpec>(value.clone())
-                .map_err(|err| format!("Invalid binding for role `{}`: {err}", role.as_str()))?,
-            _ => {
-                return Err("Each value in roles must be a nonblank model string or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.".into());
-            }
+            Value::Array(members) => RoleAssignment::List(
+                members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        RoleBindingSpec::deserialize(item)
+                            .map_err(|err| format!("Invalid binding for {role}[{}]: {err}", i + 1))
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => RoleAssignment::Scalar(
+                RoleBindingSpec::deserialize(value)
+                    .map_err(|err| format!("Invalid binding for role `{role}`: {err}"))?,
+            ),
         };
         if result.insert(role.as_str().to_owned(), spec).is_some() {
             return Err(format!("Specify the {} role only once.", role.as_str()));

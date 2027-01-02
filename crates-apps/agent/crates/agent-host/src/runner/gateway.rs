@@ -353,14 +353,16 @@ fn build_selection_and_locals(
         Some(local_id)
     };
 
-    if let Some(binding) = &bindings.selected_model
-        && let Some(id) = register_slug(&binding.slug)
+    if let Some(slug) = &bindings.selected_model
+        && let Some(id) = register_slug(slug)
     {
         selection.selected_model = Some(id);
     }
 
     for (role, binding) in &bindings.role_models {
-        if let Some(id) = register_slug(&binding.slug) {
+        if let Some(spec) = binding.assignment.as_scalar()
+            && let Some(id) = register_slug(spec.model())
+        {
             if role.is_default() && selection.selected_model.is_none() {
                 selection.selected_model = Some(id.clone());
             }
@@ -368,7 +370,7 @@ fn build_selection_and_locals(
                 role.clone(),
                 RoleAssignment::Scalar(ModelRoleMember {
                     id,
-                    options: binding.options.clone(),
+                    options: spec.options().clone(),
                 }),
             );
         }

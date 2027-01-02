@@ -136,7 +136,15 @@ impl Application {
             stored_default_model: self.model.stored_default_model.as_deref(),
             ..super::precedence::RoleLayers::default()
         })
-        .map(super::precedence::ResolvedRoleBindings::into_string_map)
+        .ok()
+        .and_then(|b| {
+            b.default_slug().map(|slug| {
+                BTreeMap::from([(
+                    String::from(runvil_types::ModelRole::DEFAULT),
+                    slug.to_owned(),
+                )])
+            })
+        })
         .unwrap_or_default()
     }
 }
@@ -485,11 +493,7 @@ impl SharedRuntime {
             ..super::precedence::RoleLayers::default()
         })
         .ok()?;
-        resolved
-            .role_models
-            .get(runvil_types::ModelRole::DEFAULT)
-            .or(resolved.selected_model.as_ref())
-            .map(|binding| binding.slug.clone())
+        resolved.default_slug().map(str::to_owned)
     }
 
     /// Resolve credentials and install trusted Plugins once, before serving jobs.
@@ -591,7 +595,7 @@ pub struct WorkspaceInfo {
     /// Entry prompt names published when mounted as a prompt-catalog MCP endpoint.
     pub published: Vec<String>,
     /// Merged role bindings (and any caller invocation defaults) before request overrides.
-    pub models: BTreeMap<String, super::RoleBindingSpec>,
+    pub models: BTreeMap<String, super::RoleAssignment>,
     /// Selected application Plugins.
     pub plugins: Vec<String>,
     /// Selected Pack names. Tools become available during execution.
@@ -637,7 +641,7 @@ struct Opened {
     host: Arc<Host>,
     application: Arc<Application>,
     finder: Arc<AgentPromptFinder>,
-    roles: BTreeMap<String, super::RoleBindingSpec>,
+    roles: BTreeMap<String, super::RoleAssignment>,
 }
 impl Workspace {
     /// Select a filename from [`WorkspaceInfo::prompts`] in this snapshot.
@@ -739,7 +743,7 @@ impl Workspace {
 struct Manifest {
     max_concurrency: Option<NonZeroUsize>,
     publish: Option<Vec<String>>,
-    models: BTreeMap<String, super::RoleBindingSpec>,
+    models: BTreeMap<String, super::RoleAssignment>,
     plugins: Option<Plugins>,
     mcp: Option<Servers>,
     files: Option<RawFileGrants>,
@@ -828,7 +832,26 @@ fn sorted(mut list: Vec<String>) -> Result<Vec<String>, Error> {
 }
 
 fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
-    let config: Manifest = toml::from_str(text.map_or("", String::as_str)).map_err(|e| {
+    let text = text.map_or("", String::as_str);
+    let config: Manifest = toml::from_str(text).map_err(|e| {
+        // Untagged decoding loses the failing index. Recover just the location
+        // on malformed input, without echoing settings or raw TOML.
+        if let Ok(table) = toml::from_str::<toml::Table>(text)
+            && let Some(models) = table.get("models").and_then(toml::Value::as_table)
+        {
+            for (role, value) in models {
+                if let Some(list) = value.as_array()
+                    && let Some(i) = list
+                        .iter()
+                        .position(|v| super::RoleBindingSpec::deserialize(v.clone()).is_err())
+                {
+                    return error(format!(
+                        "invalid model binding in runvil.toml: {role}[{}]",
+                        i + 1
+                    ));
+                }
+            }
+        }
         error(format!(
             "invalid runvil.toml at byte {}",
             e.span().map_or(0, |s| s.start)
@@ -840,8 +863,18 @@ fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
                 "invalid model role `{role}` in runvil.toml: expected 1 to 64 lowercase ASCII characters matching [a-z][a-z0-9_-]{{0,63}}"
             )));
         }
-        if broker::direct_parts(value.model()).is_none() {
-            return Err(error(format!("expected endpoint/model for {role}")));
+        if role == runvil_types::ModelRole::DEFAULT && value.as_scalar().is_none() {
+            return Err(error("default requires a scalar model in runvil.toml"));
+        }
+        for (i, spec) in super::role_spec::members(value).iter().enumerate() {
+            if broker::direct_parts(spec.model()).is_none() {
+                let suffix = if value.as_scalar().is_some() {
+                    String::new()
+                } else {
+                    format!("[{}]", i + 1)
+                };
+                return Err(error(format!("expected endpoint/model for {role}{suffix}")));
+            }
         }
     }
     Ok(config)
@@ -1501,20 +1534,50 @@ mod tests {
     }
 
     #[test]
+    fn workspace_lists_preserve_order_empty_and_singleton_assignments() {
+        let text = "[models]\nclerks = ['a/m', {model = 'a/m', effort = 'high'}]\nempty = []\none = ['a/m']";
+        let config = manifest(Some(&text.to_owned())).unwrap();
+        let roles = super::super::precedence::resolve_role_bindings(
+            &super::super::precedence::RoleLayers {
+                workspace_roles: Some(&config.models),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into_role_map();
+        assert_eq!(
+            json!(roles),
+            json!({"clerks":["a/m",{"model":"a/m","effort":"high"}],"empty":[],"one":["a/m"]})
+        );
+        for bad in ["'bare'", "['b/m']", "{model = 'b/m', unknown = true}"] {
+            let text = format!("[models]\nclerks = ['a/m', {bad}]");
+            let err = manifest(Some(&text)).err().unwrap();
+            assert!(err.message.contains("clerks[2]"), "{err}");
+        }
+    }
+
+    #[test]
     fn manifest_validates_custom_lowercase_model_roles_and_rejects_malformed_keys() {
         let valid = manifest(Some(
             &"[models]\ndefault = 'openai/gpt-5'\nwriter = 'anthropic/claude'\njudge_1 = 'unsloth/qwen'\n"
                 .to_owned(),
         ))
         .expect("valid custom roles");
-        assert_eq!(valid.models["writer"], "anthropic/claude");
-        assert_eq!(valid.models["judge_1"], "unsloth/qwen");
+        assert_eq!(
+            valid.models["writer"].as_scalar().unwrap().model(),
+            "anthropic/claude"
+        );
+        assert_eq!(
+            valid.models["judge_1"].as_scalar().unwrap().model(),
+            "unsloth/qwen"
+        );
 
         for bad in [
             "[models]\nWriter = 'openai/gpt-5'\n",
             "[models]\n'1bad' = 'openai/gpt-5'\n",
             "[models]\n' bad ' = 'openai/gpt-5'\n",
             "[models]\nwriter = 'bare-model'\n",
+            "[models]\ndefault = ['a/m']\n",
         ] {
             assert!(
                 manifest(Some(&bad.to_owned())).is_err(),
@@ -1530,7 +1593,7 @@ mod tests {
         let ws_only = ModelOptions {
             workspace_roles: BTreeMap::from([(
                 String::from("default"),
-                crate::RoleBindingSpec::from("ws/model"),
+                crate::RoleAssignment::Scalar("ws/model".into()),
             )]),
             ..ModelOptions::default()
         };
@@ -1540,7 +1603,7 @@ mod tests {
             model: Some(String::from("req/model")),
             workspace_roles: BTreeMap::from([(
                 String::from("default"),
-                crate::RoleBindingSpec::from("ws/model"),
+                crate::RoleAssignment::Scalar("ws/model".into()),
             )]),
             ..ModelOptions::default()
         };
@@ -1553,11 +1616,11 @@ mod tests {
             model: Some(String::from("req/model")),
             role_models: BTreeMap::from([(
                 String::from("default"),
-                crate::RoleBindingSpec::from("req/role-def"),
+                crate::RoleAssignment::Scalar("req/role-def".into()),
             )]),
             workspace_roles: BTreeMap::from([(
                 String::from("default"),
-                crate::RoleBindingSpec::from("ws/model"),
+                crate::RoleAssignment::Scalar("ws/model".into()),
             )]),
             ..ModelOptions::default()
         };

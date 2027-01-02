@@ -336,7 +336,7 @@ const EXECUTION: &[OperationOption] = &[
     text("model", "Default endpoint/model for new calls."),
     arg(
         "roles",
-        "Map declared model roles (or default) to endpoint/model or a { model, effort, thinking, thinking_budget, temperature, max_tokens } object.",
+        "Bind a role to endpoint/model or a model settings object. For multiple roles use an ordered array of either, even for one member. The default role takes one binding.",
         OptionKind::Roles,
     ),
     number(

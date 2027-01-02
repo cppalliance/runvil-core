@@ -18,7 +18,7 @@ pub use describe::{
     DescribeRequest, DescribedLocation, DescribedModelRole, PromptAnnotations, PromptSignature,
     describe_prompt,
 };
-pub use role_spec::RoleBindingSpec;
+pub use role_spec::{RoleAssignment, RoleBindingSpec};
 pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};
 #[cfg(test)]
 mod routing_tests;
@@ -2389,9 +2389,10 @@ mod tests {
             .unwrap()
             .endpoints;
         req.model.model = Some("google/selected".into());
-        req.model
-            .role_models
-            .insert("fast".into(), "google/fast".into());
+        req.model.role_models.insert(
+            "fast".into(),
+            runvil_types::RoleAssignment::Scalar("google/fast".into()),
+        );
         req.model.stored_default_model = Some("google/test".into());
         let RunOutcome::Completed {
             run_id: Some(id), ..
@@ -2434,9 +2435,10 @@ mod tests {
         };
         assert_eq!(metadata(child), parent);
         req.model.model = None;
-        req.model
-            .role_models
-            .insert("default".into(), "google/other".into());
+        req.model.role_models.insert(
+            "default".into(),
+            runvil_types::RoleAssignment::Scalar("google/other".into()),
+        );
         execute(req.clone()).await.unwrap();
         req.model.role_models.clear();
         req.model.model = Some("openai/selected".into());
@@ -2502,13 +2504,13 @@ mod tests {
         assert!(
             broker::resolve_gateway_broker(
                 &options,
-                Some("runpod/a/model"),
+                &broker::gateway_bindings(&options, Some("runpod/a/model"), &daemon_selection)
+                    .unwrap(),
                 None,
                 &mut Redactor::default(),
                 &BrokerPool::default(),
                 GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
                 &runvil_types::ModelCatalog::default(),
-                &daemon_selection,
             )
             .is_err()
         );
@@ -3004,10 +3006,10 @@ mod tests {
         let mut request = test_request(prompt);
         request.plugins.no_default = true;
         request.journal.journal = Some(journal_path.clone());
-        request
-            .model
-            .role_models
-            .insert("judge".into(), "unsloth/model".into());
+        request.model.role_models.insert(
+            "judge".into(),
+            runvil_types::RoleAssignment::Scalar("unsloth/model".into()),
+        );
 
         let failure = execute(request).await.unwrap_err();
         let err = failure.error().expect("host error");
@@ -3050,8 +3052,17 @@ mod tests {
             .await
             .unwrap();
         let ws = runtime.open_workspace(root).await.unwrap();
-        assert_eq!(ws.info().models["unrelated_job"], "unconfigured-ep/broken");
-        assert_eq!(ws.info().models["writer"], "unsloth/writer");
+        assert_eq!(
+            ws.info().models["unrelated_job"]
+                .as_scalar()
+                .unwrap()
+                .model(),
+            "unconfigured-ep/broken"
+        );
+        assert_eq!(
+            ws.info().models["writer"].as_scalar().unwrap().model(),
+            "unsloth/writer"
+        );
 
         let outcome = runtime.execute(ws.prompt("main.md")).await.unwrap();
         assert!(

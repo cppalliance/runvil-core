@@ -176,6 +176,32 @@ fn prompt_selection_and_input_are_shared() {
 }
 
 #[test]
+fn role_arrays_match_the_tool_schema_and_preserve_canonical_retry_inputs() {
+    for operation_name in ["run", "replay"] {
+        let schema = operation(operation_name).unwrap().input_schema();
+        let roles = &schema["properties"]["roles"];
+        let assignment = &roles["additionalProperties"];
+        assert_eq!(assignment["type"], json!(["string", "object", "array"]));
+        assert_eq!(assignment["items"], roles["properties"]["default"]);
+        assert_eq!(assignment["items"]["type"], json!(["string", "object"]));
+    }
+    let input =
+        json!({" Clerks ":[" a/m ",{"model":"a/m","effort":"high"}],"one":["a/m"],"empty":[]});
+    let normalized = normalize_roles(input.as_object().unwrap()).unwrap();
+    assert_eq!(
+        json!(normalized),
+        json!({"clerks":["a/m",{"model":"a/m","effort":"high"}],"one":["a/m"],"empty":[]})
+    );
+    let nested = json!({"clerks":["a/m",["a/m"]]});
+    assert!(
+        normalize_roles(nested.as_object().unwrap())
+            .unwrap_err()
+            .contains("clerks[2]")
+    );
+    assert!(normalize_roles(json!({"default":[]}).as_object().unwrap()).is_err());
+}
+
+#[test]
 fn role_normalization_rejects_ambiguous_bindings() {
     let roles = json!({
         " FAST ":" p/M ",
@@ -183,11 +209,11 @@ fn role_normalization_rejects_ambiguous_bindings() {
         " Judge ": {"model": " p/J ", "effort": "high", "temperature": 0}
     });
     let normalized = normalize_roles(roles.as_object().unwrap()).unwrap();
-    assert_eq!(normalized["fast"], "p/M");
-    assert_eq!(normalized["writer_1"], "p/W");
-    assert_eq!(normalized["judge"].model(), "p/J");
+    assert_eq!(normalized["fast"].as_scalar().unwrap().model(), "p/M");
+    assert_eq!(normalized["writer_1"].as_scalar().unwrap().model(), "p/W");
+    assert_eq!(normalized["judge"].as_scalar().unwrap().model(), "p/J");
     assert_eq!(
-        normalized["judge"].options().effort,
+        normalized["judge"].as_scalar().unwrap().options().effort,
         Some(runvil_types::ThinkingEffort::from("high"))
     );
     let duplicate = json!({"fast":"p/m","Fast":"p/n"});

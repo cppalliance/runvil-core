@@ -82,15 +82,15 @@ async fn fresh_gateway(
         *options = runtime
             .resolve_options(options.clone(), redactor.clone())
             .await?;
+        let bindings = broker::gateway_bindings(options, raw_model, &daemon_selection)?;
         let first = broker::resolve_gateway_broker(
             options,
-            raw_model,
+            &bindings,
             search_rps,
             redactor,
             &runtime.pool,
             gateway_config.clone(),
             &daemon_catalog,
-            &daemon_selection,
         );
         match first {
             Ok(resolved) => Ok(resolved),
@@ -102,12 +102,7 @@ async fn fresh_gateway(
                     Some("provider_auth" | "provider_config")
                 ) =>
             {
-                let missing = broker::missing_gateway_servers(
-                    options,
-                    raw_model,
-                    &daemon_selection,
-                    &daemon_catalog,
-                );
+                let missing = broker::missing_gateway_servers(options, &bindings, &daemon_catalog);
                 let mut discovered_any = false;
                 for server in missing {
                     if let Ok(list) = probe.fetch_models(Some(&server), Some(true)).await
@@ -123,13 +118,12 @@ async fn fresh_gateway(
                 }
                 broker::resolve_gateway_broker(
                     options,
-                    raw_model,
+                    &bindings,
                     search_rps,
                     redactor,
                     &runtime.pool,
                     gateway_config,
                     &daemon_catalog,
-                    &daemon_selection,
                 )
             }
             Err(err) => Err(err),
@@ -532,7 +526,10 @@ mod tests {
             ..Default::default()
         };
         let roles = ModelOptions {
-            role_models: BTreeMap::from([("fast".into(), "gemini/flash".into())]),
+            role_models: BTreeMap::from([(
+                "fast".into(),
+                runvil_types::RoleAssignment::Scalar("gemini/flash".into()),
+            )]),
             ..Default::default()
         };
         let env = runtime.clone().with_run_credentials(true, None);
@@ -591,7 +588,10 @@ mod tests {
         store.set_default_model(Some("local-test/two")).unwrap();
         let runtime = SharedRuntime::new().with_run_credentials(false, Some(dir.path().into()));
         let mut options = ModelOptions {
-            role_models: BTreeMap::from([("writer".into(), "local-test/one".into())]),
+            role_models: BTreeMap::from([(
+                "writer".into(),
+                runvil_types::RoleAssignment::Scalar("local-test/one".into()),
+            )]),
             ..Default::default()
         };
         let raw = runtime.default_model(&options);

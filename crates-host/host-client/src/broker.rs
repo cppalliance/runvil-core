@@ -87,7 +87,7 @@ pub struct BrokerConfig {
     endpoints: Vec<Endpoint>,
     catalog: Vec<ModelChoice>,
     model: Option<ModelChoice>,
-    roles: BTreeMap<ModelRole, (ModelChoice, ModelBindingOptions)>,
+    roles: BTreeMap<ModelRole, RoleAssignment<(ModelChoice, ModelBindingOptions)>>,
     limits: Option<(Duration, NonZeroU64)>,
     profiles: BTreeMap<ModelId, ModelDescriptor>,
     model_limits: BTreeMap<ModelId, ModelLimits>,
@@ -196,7 +196,24 @@ impl BrokerConfig {
         choice: impl Into<ModelChoice>,
         options: ModelBindingOptions,
     ) -> Self {
-        self.roles.insert(role, (choice.into(), options));
+        self.roles
+            .insert(role, RoleAssignment::Scalar((choice.into(), options)));
+        self
+    }
+
+    /// Replaces a role with an ordered list of choices and invocation defaults.
+    /// Keeps duplicates and empty lists. The default role requires a scalar.
+    #[must_use]
+    pub fn with_role_list<C: Into<ModelChoice>>(
+        mut self,
+        role: ModelRole,
+        members: impl IntoIterator<Item = (C, ModelBindingOptions)>,
+    ) -> Self {
+        let members = members
+            .into_iter()
+            .map(|(choice, options)| (choice.into(), options))
+            .collect();
+        self.roles.insert(role, RoleAssignment::List(members));
         self
     }
 
@@ -593,12 +610,35 @@ impl Resolved {
         let roles = config
             .roles
             .iter()
-            .map(|(role, (choice, options))| {
-                let member = ModelRoleMember {
-                    id: register(choice)?,
-                    options: options.clone(),
+            .map(|(role, assignment)| {
+                let mut resolve = |(choice, options): &(ModelChoice, ModelBindingOptions)| {
+                    register(choice).map(|id| ModelRoleMember {
+                        id,
+                        options: options.clone(),
+                    })
                 };
-                Ok((role.clone(), RoleAssignment::Scalar(member)))
+                let resolved = match assignment {
+                    RoleAssignment::Scalar(member) => RoleAssignment::Scalar(resolve(member)?),
+                    RoleAssignment::List(_) if role.is_default() => {
+                        return Err(Error::setup(
+                            "provider_config",
+                            "default requires a scalar model",
+                        ));
+                    }
+                    RoleAssignment::List(members) => RoleAssignment::List(
+                        members
+                            .iter()
+                            .enumerate()
+                            .map(|(i, member)| {
+                                resolve(member).map_err(|mut err| {
+                                    err.message = format!("{role}[{}]: {}", i + 1, err.message);
+                                    err
+                                })
+                            })
+                            .collect::<Result<_, _>>()?,
+                    ),
+                };
+                Ok((role.clone(), resolved))
             })
             .collect::<Result<_, Error>>()?;
         for choice in &config.catalog {

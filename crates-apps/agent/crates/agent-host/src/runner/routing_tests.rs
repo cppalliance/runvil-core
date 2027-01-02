@@ -206,9 +206,10 @@ fn empty_selection_is_allowed_while_invalid_explicit_selectors_fail() {
             "{error:?}"
         );
     }
-    options
-        .role_models
-        .insert("fast".into(), "unsloth/quick".into());
+    options.role_models.insert(
+        "fast".into(),
+        runvil_types::RoleAssignment::Scalar("unsloth/quick".into()),
+    );
     let role_only = resolve(&options, None).unwrap();
     let selection = role_only.broker.model_selection();
     let fast = &selection.roles["fast"].as_scalar().unwrap().id;
@@ -313,10 +314,10 @@ async fn replay_and_fresh_runs_share_workspace_and_request_precedence() {
             let mut request = ws.prompt("main.md");
             request.journal.replay.clone_from(&spec);
             request.model.model = model.map(str::to_owned);
-            request
-                .model
-                .role_models
-                .insert("writer".into(), "unsloth/request-writer".into());
+            request.model.role_models.insert(
+                "writer".into(),
+                runvil_types::RoleAssignment::Scalar("unsloth/request-writer".into()),
+            );
             workspace::resolve(&runtime, &mut request, &mut None)
                 .await
                 .unwrap();

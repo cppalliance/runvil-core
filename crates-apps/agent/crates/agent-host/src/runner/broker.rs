@@ -14,15 +14,15 @@ use runvil_host::client::{
 };
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
-    ModelRoleMember, ModelSelection, RoleAssignment, SecretString, with_fact,
+    ModelRoleMember, ModelSelection, RoleAssignment as Selection, SecretString, with_fact,
 };
 use url::Url;
 
-use super::RoleBindingSpec;
 use super::precedence::{
-    BindingRequirement, RoleLayers, parse_role_entries as parse_precedence_roles,
-    resolve_role_bindings,
+    BindingRequirement, ResolvedRoleBindings, RoleLayers,
+    parse_role_entries as parse_precedence_roles, resolve_role_bindings,
 };
+use super::{RoleAssignment, RoleBindingSpec, role_spec};
 use crate::progress::RunCancel;
 use crate::redact::Redactor;
 
@@ -42,9 +42,9 @@ pub struct ModelOptions {
     /// Explicit `--model` override (`<endpoint>/<model>`).
     pub model: Option<String>,
     /// Explicit `--role` CLI or MCP `roles` overrides.
-    pub role_models: BTreeMap<String, RoleBindingSpec>,
+    pub role_models: BTreeMap<String, RoleAssignment>,
     /// Workspace `runvil.toml` `[models]` role bindings.
-    pub workspace_roles: BTreeMap<String, RoleBindingSpec>,
+    pub workspace_roles: BTreeMap<String, RoleAssignment>,
     /// Stored default model from the credential store (`<provider>/<model>`).
     pub stored_default_model: Option<String>,
     /// Explicit `<endpoint>/<model>` deployments registered into `ModelCatalog`
@@ -217,39 +217,32 @@ pub(super) fn resolve_broker(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper combining resolved run options, daemon snapshot, and gateway config"
-)]
-pub(super) fn resolve_gateway_broker(
+pub(super) fn gateway_bindings(
     options: &ModelOptions,
     raw_model: Option<&str>,
-    search_rps: Option<f64>,
-    redactor: &mut Redactor,
-    pool: &BrokerPool,
-    gateway_config: GatewayConfig,
-    daemon_catalog: &ModelCatalog,
     daemon_selection: &ModelSelection,
-) -> Result<BrokerResolution, Error> {
-    if options.offline {
-        parse_role_entries(&options.role_models)?;
-        return Ok(BrokerResolution {
-            broker: Arc::new(OfflineBroker),
-            model_origin: None,
-            web_search: None,
-        });
-    }
-
-    let bindings = resolve_role_bindings(&RoleLayers {
+) -> Result<ResolvedRoleBindings, Error> {
+    resolve_role_bindings(&RoleLayers {
         request_model: options.model.as_deref(),
         request_roles: Some(&options.role_models),
         workspace_roles: Some(&options.workspace_roles),
         host_default_model: raw_model,
         stored_default_model: options.stored_default_model.as_deref(),
         daemon_selection: Some(daemon_selection),
-    })?;
+    })
+}
+
+pub(super) fn resolve_gateway_broker(
+    options: &ModelOptions,
+    bindings: &ResolvedRoleBindings,
+    search_rps: Option<f64>,
+    redactor: &mut Redactor,
+    pool: &BrokerPool,
+    gateway_config: GatewayConfig,
+    daemon_catalog: &ModelCatalog,
+) -> Result<BrokerResolution, Error> {
     let (selection, catalog) =
-        resolve_gateway_snapshot(options, &bindings, daemon_catalog, redactor, pool)?;
+        resolve_gateway_snapshot(options, bindings, daemon_catalog, redactor, pool)?;
 
     let model_origin = Url::parse(gateway_config.base_url().url())
         .ok()
@@ -276,42 +269,9 @@ enum GatewayTarget {
     },
 }
 
-fn apply_gateway_role(
-    role: &ModelRole,
-    binding: &super::precedence::RoleBinding,
-    target: GatewayTarget,
-    local_config: &mut BrokerConfig,
-    selection: &mut ModelSelection,
-    extra_descriptors: &mut BTreeMap<ModelId, ModelDescriptor>,
-) {
-    let id = match target {
-        GatewayTarget::Local(id) => {
-            *local_config = local_config.clone().with_role_options(
-                role.clone(),
-                &binding.slug,
-                binding.options.clone(),
-            );
-            id
-        }
-        GatewayTarget::Daemon { id, descriptor } => {
-            if let Some(info) = descriptor {
-                extra_descriptors.entry(info.id().clone()).or_insert(*info);
-            }
-            id
-        }
-    };
-    selection.roles.insert(
-        role.clone(),
-        RoleAssignment::Scalar(ModelRoleMember {
-            id,
-            options: binding.options.clone(),
-        }),
-    );
-}
-
 fn resolve_gateway_snapshot(
     options: &ModelOptions,
-    bindings: &super::precedence::ResolvedRoleBindings,
+    bindings: &ResolvedRoleBindings,
     daemon_catalog: &ModelCatalog,
     redactor: &mut Redactor,
     pool: &BrokerPool,
@@ -327,62 +287,12 @@ fn resolve_gateway_snapshot(
         .map(|m| m.id().server())
         .collect();
 
-    let mut local_config = live_base.clone();
+    let mut local_slugs = Vec::new();
     let mut selection = ModelSelection::default();
-    let mut extra_descriptors: BTreeMap<ModelId, ModelDescriptor> = BTreeMap::new();
-
-    if let Some(binding) = &bindings.selected_model {
-        match resolve_gateway_target(
-            options,
-            &live_base,
-            &local_base,
-            daemon_catalog,
-            &daemon_servers,
-            &binding.slug,
-        )? {
-            GatewayTarget::Local(id) => {
-                local_config = local_config.with_model(&binding.slug);
-                selection.selected_model = Some(id);
-            }
-            GatewayTarget::Daemon { id, descriptor } => {
-                selection.selected_model = Some(id);
-                if let Some(info) = descriptor {
-                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
-                }
-            }
-        }
-    }
-
-    for (role, binding) in &bindings.role_models {
-        let resolved = resolve_gateway_target(
-            options,
-            &live_base,
-            &local_base,
-            daemon_catalog,
-            &daemon_servers,
-            &binding.slug,
-        );
-        match resolved {
-            Ok(target) => apply_gateway_role(
-                role,
-                binding,
-                target,
-                &mut local_config,
-                &mut selection,
-                &mut extra_descriptors,
-            ),
-            Err(err)
-                if binding.requirement(role) == BindingRequirement::Optional
-                    && !is_ambiguous_route(&err) => {}
-            Err(err) => return Err(err),
-        }
-    }
-
-    for raw_slug in &options.catalog_models {
-        let slug = raw_slug.trim();
-        if slug.is_empty() {
-            continue;
-        }
+    let mut extra_descriptors = BTreeMap::new();
+    // Register local deployments independently of role shape. A single role
+    // can interleave local and daemon routes, including repeated deployments.
+    let mut register = |slug: &str| -> Result<ModelId, Error> {
         match resolve_gateway_target(
             options,
             &live_base,
@@ -391,17 +301,60 @@ fn resolve_gateway_snapshot(
             &daemon_servers,
             slug,
         )? {
-            GatewayTarget::Local(_) => {
-                local_config = local_config.with_catalog_model(slug);
+            GatewayTarget::Local(id) => {
+                local_slugs.push(slug.to_owned());
+                Ok(id)
             }
-            GatewayTarget::Daemon { descriptor, .. } => {
+            GatewayTarget::Daemon { id, descriptor } => {
                 if let Some(info) = descriptor {
-                    extra_descriptors.entry(info.id().clone()).or_insert(*info);
+                    extra_descriptors.entry(id.clone()).or_insert(*info);
                 }
+                Ok(id)
             }
         }
+    };
+    selection.selected_model = bindings
+        .selected_model
+        .as_deref()
+        .map(&mut register)
+        .transpose()?;
+    for (role, binding) in &bindings.role_models {
+        let mut resolve = |spec: &RoleBindingSpec| {
+            register(spec.model()).map(|id| ModelRoleMember {
+                id,
+                options: spec.options().clone(),
+            })
+        };
+        let assignment = match &binding.assignment {
+            RoleAssignment::Scalar(spec) => match resolve(spec) {
+                Ok(member) => Selection::Scalar(member),
+                Err(err)
+                    if binding.requirement(role) == BindingRequirement::Optional
+                        && !is_ambiguous_route(&err) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            },
+            RoleAssignment::List(members) => Selection::List(
+                members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, spec)| resolve(spec).map_err(|e| role_spec::indexed(e, role, i)))
+                    .collect::<Result<_, _>>()?,
+            ),
+        };
+        selection.roles.insert(role.clone(), assignment);
     }
-
+    for slug in options
+        .catalog_models
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        register(slug)?;
+    }
+    let local_config = live_base.with_catalog_models(local_slugs);
     let local_broker = pool.prepare(local_config, None)?;
     for (_, _, endpoint) in local_broker.routes() {
         if let Some(key) = endpoint.key() {
@@ -480,20 +433,10 @@ fn resolve_gateway_target(
 
 pub(super) fn missing_gateway_servers(
     options: &ModelOptions,
-    raw_model: Option<&str>,
-    daemon_selection: &ModelSelection,
+    bindings: &ResolvedRoleBindings,
     daemon_catalog: &ModelCatalog,
 ) -> Vec<String> {
-    let Ok(bindings) = resolve_role_bindings(&RoleLayers {
-        request_model: options.model.as_deref(),
-        request_roles: Some(&options.role_models),
-        workspace_roles: Some(&options.workspace_roles),
-        host_default_model: raw_model,
-        stored_default_model: options.stored_default_model.as_deref(),
-        daemon_selection: Some(daemon_selection),
-    }) else {
-        return Vec::new();
-    };
+    let local = BrokerConfig::new(options.endpoints.clone());
     let daemon_servers: HashSet<&str> = daemon_catalog
         .models()
         .iter()
@@ -502,6 +445,7 @@ pub(super) fn missing_gateway_servers(
     let mut missing: Vec<String> = bindings
         .all_slugs()
         .chain(options.catalog_models.iter().map(String::as_str))
+        .filter(|slug| local.resolve_model(slug).is_err())
         .filter_map(|slug| {
             direct_parts(slug).map(|(server, _)| canonical_server(server).to_owned())
         })
@@ -556,15 +500,15 @@ pub(super) fn prepare_broker(
 pub(super) fn local_models(
     defaults: &ModelOptions,
     raw_model: Option<&str>,
-    roles: &BTreeMap<String, RoleBindingSpec>,
+    roles: &BTreeMap<String, RoleAssignment>,
 ) -> Result<(runvil_types::ModelSelection, runvil_types::ModelCatalog), Error> {
     let config = direct_config(defaults, raw_model, roles, Resolution::Local)?;
     config.local_models()
 }
 
 pub(super) fn parse_role_entries(
-    raw_roles: &BTreeMap<String, RoleBindingSpec>,
-) -> Result<Vec<(ModelRole, RoleBindingSpec)>, Error> {
+    raw_roles: &BTreeMap<String, RoleAssignment>,
+) -> Result<Vec<(ModelRole, RoleAssignment)>, Error> {
     parse_precedence_roles(raw_roles)
 }
 
@@ -598,7 +542,7 @@ fn is_ambiguous_route(err: &Error) -> bool {
 fn direct_config(
     options: &ModelOptions,
     raw_model: Option<&str>,
-    role_models: &BTreeMap<String, RoleBindingSpec>,
+    role_models: &BTreeMap<String, RoleAssignment>,
     resolution: Resolution,
 ) -> Result<BrokerConfig, Error> {
     let bindings = resolve_role_bindings(&RoleLayers {
@@ -619,47 +563,27 @@ fn direct_config(
             fresh_config(options, selectors)?
         }
     };
-    if let Some(binding) = &bindings.selected_model {
-        check_endpoint_url(options, &binding.slug)?;
-        config = config.with_model(&binding.slug);
+    if let Some(slug) = &bindings.selected_model {
+        check_endpoint_url(options, slug)?;
+        config = config.with_model(slug);
     }
-    for (role, binding) in &bindings.role_models {
-        match binding.requirement(role) {
-            BindingRequirement::Mandatory => {
-                check_endpoint_url(options, &binding.slug)?;
-                config =
-                    config.with_role_options(role.clone(), &binding.slug, binding.options.clone());
+    for (role, binding) in bindings.role_models {
+        config = match binding.assignment {
+            RoleAssignment::Scalar(spec) => {
+                check_endpoint_url(options, spec.model())?;
+                config.with_role_options(role, spec.model(), spec.options().clone())
             }
-            BindingRequirement::Optional => {
-                // Skip an unavailable optional role so healthy bindings can
-                // still run. A conflicting endpoint or deployment always fails.
-                let check = match resolution {
-                    Resolution::Live => inspect_route(options, &config, &binding.slug).map(|_| ()),
-                    #[cfg(test)]
-                    Resolution::Local => {
-                        check_endpoint_url(options, &binding.slug).and_then(|()| {
-                            config
-                                .clone()
-                                .with_role_options(
-                                    role.clone(),
-                                    &binding.slug,
-                                    binding.options.clone(),
-                                )
-                                .local_models()
-                                .map(|_| ())
-                        })
-                    }
-                };
-                if let Err(err) = check {
-                    if is_ambiguous_route(&err) {
-                        return Err(err);
-                    }
-                    continue;
+            RoleAssignment::List(members) => {
+                for (i, spec) in members.iter().enumerate() {
+                    check_endpoint_url(options, spec.model())
+                        .map_err(|e| role_spec::indexed(e, &role, i))?;
                 }
-                config =
-                    config.with_role_options(role.clone(), &binding.slug, binding.options.clone());
+                config.with_role_list(
+                    role,
+                    members.iter().map(|s| (s.model(), s.options().clone())),
+                )
             }
-        }
+        };
     }
     for raw_slug in &options.catalog_models {
         let slug = raw_slug.trim();
@@ -726,6 +650,7 @@ pub(super) fn snapshot_endpoints<'a>(
     Ok(endpoints)
 }
 
+#[cfg(test)]
 fn inspect_route(
     options: &ModelOptions,
     config: &BrokerConfig,
@@ -922,7 +847,10 @@ mod tests {
             .unwrap();
         let options = ModelOptions {
             endpoints: resolved.endpoints,
-            role_models: BTreeMap::from([("fast".into(), "openai/fast".into())]),
+            role_models: BTreeMap::from([(
+                "fast".into(),
+                runvil_types::RoleAssignment::Scalar("openai/fast".into()),
+            )]),
             ..Default::default()
         };
         let pool = BrokerPool::default();
@@ -1028,14 +956,14 @@ mod tests {
             roles: BTreeMap::from([
                 (
                     ModelRole::new("strong").unwrap(),
-                    RoleAssignment::Scalar(ModelRoleMember {
+                    Selection::Scalar(ModelRoleMember {
                         id: ModelId::new("openai", "needs-key").unwrap(),
                         options: runvil_types::ModelBindingOptions::new(),
                     }),
                 ),
                 (
                     ModelRole::new("fast").unwrap(),
-                    RoleAssignment::Scalar(ModelRoleMember {
+                    Selection::Scalar(ModelRoleMember {
                         id: ModelId::new("google", "bad-url").unwrap(),
                         options: runvil_types::ModelBindingOptions::new(),
                     }),
@@ -1044,13 +972,12 @@ mod tests {
         };
         let gw = resolve_gateway_broker(
             &options,
-            None,
+            &gateway_bindings(&options, None, &daemon_selection).unwrap(),
             None,
             &mut redactor,
             &pool,
             GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
             &ModelCatalog::default(),
-            &daemon_selection,
         )
         .unwrap();
         let gw_roles = gw.broker.model_selection().roles;
@@ -1097,11 +1024,108 @@ mod tests {
             Some(id)
         );
 
-        options
-            .role_models
-            .insert("fast".into(), "runpod/b/team/model".into());
+        options.role_models.insert(
+            "fast".into(),
+            runvil_types::RoleAssignment::Scalar("runpod/b/team/model".into()),
+        );
         assert!(local(&options, slug).is_err());
         assert!(live(&options, slug).is_err());
+    }
+
+    #[test]
+    fn gateway_retry_keeps_order_options_and_empty_overrides_across_discovery() {
+        let options = ModelOptions {
+            endpoints: runvil_host::keys::KeyStore::in_memory()
+                .resolver()
+                .environment_only()
+                .with_environment(|_| None)
+                .resolve()
+                .unwrap()
+                .endpoints,
+            role_models: BTreeMap::from([("optional".into(), RoleAssignment::List(vec![]))]),
+            workspace_roles: BTreeMap::from([(
+                "optional".into(),
+                RoleAssignment::List(vec!["unused/m".into()]),
+            )]),
+            ..Default::default()
+        };
+        let member = |server: &str, options| ModelRoleMember {
+            id: ModelId::new(server, "m").unwrap(),
+            options,
+        };
+        let low = member(
+            "unsloth",
+            runvil_types::ModelBindingOptions::new().with_effort("low"),
+        );
+        let remote = member("remote", runvil_types::ModelBindingOptions::new());
+        let high = member(
+            "unsloth",
+            runvil_types::ModelBindingOptions::new().with_effort("high"),
+        );
+        let role = ModelRole::new("clerks").unwrap();
+        let mut daemon = ModelSelection::default();
+        daemon.roles.insert(
+            role.clone(),
+            Selection::List(vec![low.clone(), remote.clone(), high]),
+        );
+        let bindings = gateway_bindings(&options, None, &daemon).unwrap();
+        assert_eq!(
+            bindings.all_slugs().collect::<Vec<_>>(),
+            ["unsloth/m", "remote/m", "unsloth/m"]
+        );
+        assert_eq!(
+            bindings.clone().into_role_map()["optional"],
+            RoleAssignment::List(vec![])
+        );
+        let pool = BrokerPool::default();
+        let route = |bindings: &ResolvedRoleBindings, catalog: &ModelCatalog| {
+            resolve_gateway_broker(
+                &options,
+                bindings,
+                None,
+                &mut Redactor::default(),
+                &pool,
+                GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
+                catalog,
+            )
+        };
+        let empty = ModelCatalog::default();
+        let err = route(&bindings, &empty).err().unwrap();
+        assert!(err.message.contains("clerks[2]"), "{err}");
+        assert_eq!(
+            missing_gateway_servers(&options, &bindings, &empty),
+            ["remote"]
+        );
+        let extra = ModelCatalog::new([ModelDescriptor::new(
+            remote.id.clone(),
+            "Remote",
+            None,
+            None,
+        )])
+        .unwrap();
+        let catalog = merge_catalogs(&empty, &extra).unwrap();
+        let broker = route(&bindings, &catalog).unwrap().broker;
+        assert_eq!(broker.catalog().models().len(), 2);
+        let selection = broker.model_selection();
+        assert_eq!(selection.roles[&role], daemon.roles[&role]);
+        assert_eq!(selection.roles["optional"], Selection::List(vec![]));
+        let wire = serde_json::to_value(&selection).unwrap();
+        assert_eq!(
+            wire["role_lists"]["clerks"][1]["id"],
+            serde_json::to_value(&remote.id).unwrap()
+        );
+        assert_eq!(
+            serde_json::from_value::<ModelSelection>(wire).unwrap(),
+            selection
+        );
+        for n in [0, 1, 100] {
+            daemon
+                .roles
+                .insert(role.clone(), Selection::List(vec![low.clone(); n]));
+            let bindings = gateway_bindings(&options, None, &daemon).unwrap();
+            let broker = route(&bindings, &catalog).unwrap().broker;
+            assert_eq!(broker.model_selection().roles[&role], daemon.roles[&role]);
+        }
     }
 
     #[test]
@@ -1115,23 +1139,23 @@ mod tests {
         .unwrap();
         let options = ModelOptions {
             model: Some("GOOGLE/unlisted".into()),
-            role_models: BTreeMap::from([("fast".into(), "GEMINI/unlisted".into())]),
+            role_models: BTreeMap::from([(
+                "fast".into(),
+                runvil_types::RoleAssignment::Scalar("GEMINI/unlisted".into()),
+            )]),
             catalog_models: vec!["gemini/unlisted".into()],
             ..Default::default()
         };
-        assert!(
-            missing_gateway_servers(&options, None, &ModelSelection::default(), &daemon_catalog)
-                .is_empty()
-        );
+        let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
+        assert!(missing_gateway_servers(&options, &bindings, &daemon_catalog).is_empty());
         let resolved = resolve_gateway_broker(
             &options,
-            None,
+            &bindings,
             None,
             &mut Redactor::default(),
             &BrokerPool::default(),
             GatewayConfig::from_url("http://127.0.0.1:8190").unwrap(),
             &daemon_catalog,
-            &ModelSelection::default(),
         )
         .unwrap();
         let expected_id = ModelId::new("gemini", "unlisted").unwrap();

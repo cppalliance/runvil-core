@@ -1,6 +1,10 @@
 # Prompt signatures
 
-Describe the merged requirements of every reachable prompt, including untaken branches. Read bounds from the merged declaration. Current assignments describe one run and cannot establish what a prompt accepts. Keep singleton lists distinct from scalars when translating daemon defaults.
+Describe the merged requirements of every reachable prompt, including untaken branches. Read bounds from the merged declaration. Current assignments describe one run and cannot establish what a prompt accepts.
+
+# Model routing
+
+Resolve precedence once per gateway lookup. Keep the winning assignment and its origin together, including empty overrides. Discovery can change which endpoints are available. Retry against the enlarged catalog without changing the assignment or renumbering members. Keep machine defaults scalar.
 
 # Journal fields
 

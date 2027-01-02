@@ -651,7 +651,7 @@ pub(crate) struct CommonRunArgs {
     pub(crate) brave_key: Option<String>,
     pub(crate) search_rps: Option<f64>,
     pub(crate) model: Option<String>,
-    pub(crate) roles: BTreeMap<String, agent_host::RoleBindingSpec>,
+    pub(crate) roles: BTreeMap<String, agent_host::RoleAssignment>,
     pub(crate) timeout: Option<NonZeroU64>,
     pub(crate) journal: Option<PathBuf>,
     pub(crate) stop: Option<StopCondition>,
@@ -2159,7 +2159,7 @@ fn parse_secret_token(raw: &str) -> Result<SecretString, CliValueError> {
 
 fn role_bindings(
     roles: Vec<(String, Value)>,
-) -> Result<BTreeMap<String, agent_host::RoleBindingSpec>, String> {
+) -> Result<BTreeMap<String, agent_host::RoleAssignment>, String> {
     let mut values = Map::new();
     for (role, target) in roles {
         if values.insert(role, target).is_some() {

@@ -39,6 +39,57 @@ fn request(
 }
 
 #[test]
+fn reuse_compares_shape_order_and_member_options_without_duplicating_routes() {
+    let pool = BrokerPool::default();
+    let base = BrokerConfig::new(vec![endpoint("a", "http://localhost:8000", None)]);
+    let list = |members| base.clone().with_role_list(role("clerks"), members);
+    let low = ("a/m", ModelBindingOptions::new().with_effort("low"));
+    let high = ("a/m", ModelBindingOptions::new().with_effort("high"));
+    let config = list(vec![low.clone(), high.clone()]);
+    let current = pool.prepare(config.clone(), None).unwrap();
+    assert_eq!(current.routes().count(), 1);
+    assert!(Arc::ptr_eq(
+        &current,
+        &pool.prepare(config, Some(&current)).unwrap()
+    ));
+    for changed in [
+        list(vec![high.clone(), low.clone()]),
+        list(vec![low.clone(), low.clone()]),
+    ] {
+        assert!(!Arc::ptr_eq(
+            &current,
+            &pool.prepare(changed, Some(&current)).unwrap()
+        ));
+    }
+    let single = pool.prepare(list(vec![low.clone()]), None).unwrap();
+    let scalar = base
+        .clone()
+        .with_role_options(role("clerks"), low.0, low.1.clone());
+    assert!(!Arc::ptr_eq(
+        &single,
+        &pool.prepare(scalar, Some(&single)).unwrap()
+    ));
+    for n in [0, 1, 100] {
+        let config = list(vec![low.clone(); n]);
+        let broker = config.clone().build().unwrap();
+        assert_eq!(
+            config.local_models().unwrap(),
+            (broker.model_selection(), broker.catalog())
+        );
+        assert!(
+            matches!(&broker.model_selection().roles["clerks"], RoleAssignment::List(v) if v.len() == n)
+        );
+    }
+    let bad = list(vec![low.clone(), ("missing/b", ModelBindingOptions::new())]);
+    assert!(bad.build().unwrap_err().message.contains("clerks[2]"));
+    assert!(
+        base.with_role_list(ModelRole::default_role(), [low])
+            .build()
+            .is_err()
+    );
+}
+
+#[test]
 fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
     let config = Broker::builder()
         .with_role(ModelRole::default_role(), "google/gemini-2.5-pro")

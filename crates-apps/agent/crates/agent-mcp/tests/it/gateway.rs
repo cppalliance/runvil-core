@@ -1339,12 +1339,14 @@ async fn declared_custom_jobs_writer_and_judge_route_over_gateway_v1_models() {
 
     let mut req = agent_host::RunRequest::file(&prompt_file);
     req.plugins.no_default = true;
-    req.model
-        .role_models
-        .insert("writer".into(), "mock-jobs/writer-m".into());
-    req.model
-        .role_models
-        .insert("judge".into(), "mock-jobs/judge-m".into());
+    req.model.role_models.insert(
+        "writer".into(),
+        runvil_types::RoleAssignment::Scalar("mock-jobs/writer-m".into()),
+    );
+    req.model.role_models.insert(
+        "judge".into(),
+        runvil_types::RoleAssignment::Scalar("mock-jobs/judge-m".into()),
+    );
     let agent_host::RunOutcome::Completed { output, .. } =
         runtime.execute(req).await.expect("gateway run")
     else {

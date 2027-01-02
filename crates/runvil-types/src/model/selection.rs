@@ -268,7 +268,8 @@ impl ModelTarget {
 }
 
 /// Preserves the caller's assignment shape until the prompt is known.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum RoleAssignment<T> {
     /// Assigns one scalar value.
     Scalar(T),

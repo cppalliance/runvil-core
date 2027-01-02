@@ -1,5 +1,4 @@
-//! Caller-supplied scalar role binding (`<endpoint>/<model>` plus optional
-//! per-binding invocation defaults).
+//! Caller-supplied role assignments and per-member invocation defaults.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -7,6 +6,25 @@ use std::num::NonZeroU32;
 use runvil_types::{ModelBindingOptions, SamplingTemperature, ThinkingEffort};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Assigns one selector or an ordered list to a role, preserving empty lists.
+pub type RoleAssignment = runvil_types::RoleAssignment<RoleBindingSpec>;
+
+pub(super) fn members(assignment: &RoleAssignment) -> &[RoleBindingSpec] {
+    match assignment {
+        RoleAssignment::Scalar(spec) => std::slice::from_ref(spec),
+        RoleAssignment::List(specs) => specs,
+    }
+}
+
+pub(super) fn indexed(
+    mut error: runvil_types::Error,
+    role: &runvil_types::ModelRole,
+    i: usize,
+) -> runvil_types::Error {
+    error.message = format!("{role}[{}]: {}", i + 1, error.message);
+    error
+}
 
 /// One caller-supplied scalar role binding in `runvil.toml` `[models]`, MCP
 /// `roles`, or CLI `--role`: a required `<endpoint>/<model>` selector paired

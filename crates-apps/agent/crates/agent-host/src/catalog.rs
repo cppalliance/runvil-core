@@ -108,7 +108,7 @@ pub enum OptionKind {
     Uuid,
     /// Free text or an object of prompt arguments.
     Input,
-    /// Object mapping model roles to model selectors or per-binding option objects.
+    /// Maps model roles to single bindings or ordered arrays of bindings.
     Roles,
     /// Boolean switch.
     Boolean {
@@ -156,10 +156,15 @@ impl OperationOption {
             OptionKind::Choice(values) => json!({"type": "string", "enum": values}),
             OptionKind::Uuid => json!({"type": "string", "format": "uuid"}),
             OptionKind::Input => json!({"type": ["string", "object"]}),
-            OptionKind::Roles => json!({
-                "type": "object",
-                "additionalProperties": {"type": ["string", "object"]}
-            }),
+            OptionKind::Roles => {
+                // Tool schemas stay flat for clients that reject combinators.
+                let binding = json!({"type": ["string", "object"]});
+                json!({
+                    "type": "object",
+                    "properties": {"default": binding},
+                    "additionalProperties": {"type": ["string", "object", "array"], "items": binding}
+                })
+            }
             OptionKind::Boolean { .. } => json!({"type": "boolean"}),
             OptionKind::Integer { min, max, .. } => {
                 json!({"type": "integer", "minimum": min, "maximum": max})
