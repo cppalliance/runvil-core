@@ -1,5 +1,5 @@
 //! Start tests that reach engine-only items: the separate stores of two
-//! runs over one handle, the caller's role map filling the model set, and
+//! runs over one handle, the caller's role map filling the snapshot, and
 //! the run's first step refusing an unsatisfiable prompt with the
 //! model-readable notice or running a satisfiable one. The rest of the
 //! suite runs against the `runvil-engine` facade.
@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use runvil_context::InferenceResponse;
 use runvil_engine_types::event::Event;
+use runvil_models::ModelSnapshot;
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::parse_ok;
 use runvil_types::{
@@ -107,10 +108,12 @@ fn declaring(front: &str, lua: &str) -> Scenario {
     Scenario::declaring(front, lua)
 }
 
-/// The state a run of `prompt` builds over `params`, as `Run::new` builds
-/// it.
-fn state_of(prompt: &Prompt, params: RunParams) -> ChainState {
-    ChainState::root(Arc::new(prompt.clone()), "{}", params)
+/// The model snapshot of an accepted run, as `Run::new` builds it.
+#[track_caller]
+fn prepared_models(prompt: Prompt, params: RunParams) -> ModelSnapshot {
+    let (state, models) = ChainState::prepare(Arc::new(prompt), "{}", params);
+    assert_eq!(state.refusal(), None);
+    models
 }
 
 /// The refusal notice of `scenario`'s run, after asserting that its first
@@ -133,29 +136,27 @@ fn refusal(scenario: Scenario) -> String {
 #[test]
 fn a_one_model_map_binds_default_and_declared_roles_with_fallback_default() {
     let model = model_named("only", 32_000, ThinkingSupport::Switchable);
-    let state = state_of(
-        &parse_ok(DECLARES_NOTHING),
+    let models = prepared_models(
+        parse_ok(DECLARES_NOTHING),
         test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
     );
-    assert_eq!(state.refusal(), None);
-    let set = state.model_set();
+    let bindings = models.bindings().bindings();
     assert_eq!(
-        aliases(set.bindings()),
+        aliases(bindings),
         ["default"],
         "a prompt with no models block binds only default"
     );
-    assert_eq!(set.bindings()[0].id(), model.id());
+    assert_eq!(bindings[0].id(), model.id());
 
     let declared = parse_ok(&runvil_prompt::test_support::prompt(
         "models: { writer: { fallback: default }, editor: { fallback: default } }",
         &[("Only", "return 'x'")],
     ));
-    let state = state_of(
-        &declared,
+    let models = prepared_models(
+        declared,
         test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
     );
-    assert_eq!(state.refusal(), None);
-    let bindings = state.model_set().bindings();
+    let bindings = models.bindings().bindings();
     assert_eq!(aliases(bindings), ["editor", "writer", "default"]);
     for binding in bindings {
         assert_eq!(binding.id(), model.id(), "role {}", binding.alias());
@@ -170,15 +171,14 @@ fn a_map_with_a_strong_entry_gives_strong_that_model_and_fallback_roles_the_defa
         "models: { strong: { fallback: default }, fast: { fallback: default } }",
         &[("Only", "return 'x'")],
     ));
-    let state = state_of(
-        &prompt,
+    let models = prepared_models(
+        prompt,
         test_params().with_roles(role_map([
             (ModelRole::default_role(), default.clone()),
             (role("strong"), strong.clone()),
         ])),
     );
-    assert_eq!(state.refusal(), None);
-    for binding in state.model_set().bindings() {
+    for binding in models.bindings().bindings() {
         let expected = if binding.alias() == "strong" {
             &strong
         } else {
@@ -281,18 +281,16 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
         "models: { strong: { fallback: default } }",
         &[("Only", "return 'x'")],
     ));
-    let state = state_of(
-        &prompt,
+    let models = prepared_models(
+        prompt,
         test_params().with_roles(role_map([(
             ModelRole::default_role(),
             current_model(32_000, ThinkingSupport::Never),
         )])),
     );
-    assert_eq!(state.refusal(), None);
-    let set = state.model_set();
-    let strong = set.binding("strong").expect("the strong role is bound");
+    let strong = models.get("strong").expect("the strong role is bound");
     assert_eq!(strong.description(), "A model for the prepare tests");
-    assert_eq!(set.bindings().len(), 2);
+    assert_eq!(models.bindings().bindings().len(), 2);
 }
 
 #[test]
@@ -330,26 +328,21 @@ fn default_stays_unbound_when_only_strong_is_selected() {
         "models: { strong: {} }",
         &[("Only", "return 'x'")],
     ));
-    let state = state_of(
-        &prompt,
+    let models = prepared_models(
+        prompt,
         test_params().with_roles(role_map([(role("strong"), strong.clone())])),
     );
-    assert!(state.default_binding().is_none());
-    assert_eq!(
-        state.model_set().binding("strong").unwrap().id(),
-        strong.id()
-    );
-    assert!(state.refusal().is_none());
+    assert!(models.assigned_default().is_none());
+    assert_eq!(models.get("strong").unwrap().id(), strong.id());
 }
 
 #[test]
 fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_required() {
-    let state = state_of(
-        &parse_ok(DECLARES_NOTHING),
+    let models = prepared_models(
+        parse_ok(DECLARES_NOTHING),
         test_params().with_roles(BTreeMap::new()),
     );
-    assert_eq!(state.refusal(), None);
-    assert!(state.model_set().bindings().is_empty());
+    assert!(models.bindings().bindings().is_empty());
 
     let trace = declaring("", "return models.infer('ping')").run();
     let error = trace.error();

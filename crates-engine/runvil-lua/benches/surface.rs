@@ -19,7 +19,7 @@ use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{LuaProgram, SectionVm, ToolSet};
-use runvil_types::{ModelBindings, ToolCall, ToolReply};
+use runvil_types::{ToolCall, ToolReply};
 use serde_json::json;
 
 const SECTION: &str = "Bench";
@@ -39,7 +39,6 @@ fn builder_vm() -> SectionVm {
     SectionVm::new_for_section(
         &GuardNonce::from_seed(&RunSeed::from_bytes([1; 32])),
         &Arc::new(ToolSet::default()),
-        &Arc::new(ModelBindings::default()),
         &emitter(),
         SECTION,
     )

@@ -6,12 +6,14 @@ use runvil_types::{ErrorCode, ModelCatalog, ModelSelection, ThinkingSupport, Too
 
 #[test]
 fn replacement_reaches_call_execute_and_spawned_children() {
-    let inspect = "return models.current().model_id .. ':' .. models.get('judge').model_id";
+    let inspect = "local current = models.current()
+        return current.model_id .. ':' .. models.get('judge').model_id .. ':' .. tostring(current.max_tokens)";
     let source = PromptSource::new()
         .front("prompts: [child.md]\nmodels: { judge: { fallback: default } }")
         .section(
             "Main",
             "
+            models.use('judge', { max_tokens = 512 })
             models.infer('pause')
             local called = call('../Child')
             local linked = execute('child.md')
@@ -42,7 +44,11 @@ fn replacement_reaches_call_execute_and_spawned_children() {
     run.set_models(ModelCatalog::new([next]).unwrap(), selection)
         .unwrap();
     run.resume(effects[0].id, chat_answer(&text("done")));
-    assert_eq!(run.finished().unwrap(), "new:new|new:new|new:new");
+    assert_eq!(
+        run.finished().unwrap(),
+        "new:new:512|new:new:nil|new:new:512",
+        "call and spawn inherit the parent's cap; execute starts on the active default"
+    );
 }
 
 #[test]

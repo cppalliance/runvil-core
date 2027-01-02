@@ -56,7 +56,7 @@ impl Scheduler {
                 .start_chain(
                     lineage,
                     child_ctx,
-                    self.ctx.default_binding().cloned(),
+                    self.models.assigned_default(),
                     Arc::new(access),
                     SectionPos::top(SectionIndex::FIRST),
                     ChainKind::Task { owner },
@@ -218,7 +218,7 @@ impl Scheduler {
         self.start_chain(
             ChainId::root(),
             self.ctx.clone(),
-            self.ctx.default_binding().cloned(),
+            self.models.assigned_default(),
             Arc::new(access),
             SectionPos::top(SectionIndex::new(index)),
             ChainKind::Root,

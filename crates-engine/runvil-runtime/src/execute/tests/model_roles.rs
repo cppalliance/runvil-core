@@ -1,7 +1,7 @@
-//! Tests for reading a section's current model through the VM and the shared model set.
+//! Tests for reading a section's current model through the VM.
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::untrusted::GuardNonce;
@@ -57,31 +57,27 @@ fn bound_role(
     ))
 }
 
-fn shared_models(bindings: Vec<ModelBinding>) -> Arc<ModelBindings> {
+fn role_bindings(bindings: Vec<ModelBinding>) -> ModelBindings {
     let mut set = ModelBindings::default();
     for binding in bindings {
         set.push(binding);
     }
-    Arc::new(set)
-}
-
-fn shared_tools() -> Arc<ToolSet> {
-    Arc::new(ToolSet::default())
+    set
 }
 
 fn section_vm_with_models(
-    models: &Arc<ModelBindings>,
+    models: &ModelBindings,
     emitter: &Emitter,
     section: &str,
 ) -> Result<SectionVm> {
+    let selection = Arc::new(Mutex::new(models.binding(ModelRole::DEFAULT).cloned()));
     let mut vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
-        &shared_tools(),
-        models,
+        &Arc::new(ToolSet::default()),
         emitter,
         section,
     )?
-    .inject_test_values(&json!({}), &json!({}))
+    .inject_values(&json!({}), json!({}), None, &selection)
     .map_err(|failure| failure.teardown(emitter, section))?;
     vm.install_engine_globals(emitter, section)?;
     vm.install_coro_shims(24)?;

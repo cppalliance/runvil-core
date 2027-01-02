@@ -1,6 +1,6 @@
 //! The run-level test driver. A [`Scenario`] holds a run's setup as data:
 //! its source, the sources its prompt can link, args, seed, params edits,
-//! store, tools, model, the sets it fills in before the run starts, the
+//! store, tools, model fixtures, the
 //! effects it holds, and the effect that cancels it. It parses the source,
 //! builds the run, and steps it on the calling thread, answering every
 //! effect it does not hold the moment it is issued, and returns a
@@ -286,11 +286,12 @@ pub(crate) struct Scenario {
     tools: Vec<FnTool>,
     /// The catalog's tools with no implementation behind them.
     listed: Vec<ToolDescriptor>,
-    prefill: Prefill,
+    raw_shims: bool,
     chat: Option<Chat>,
     hold: Option<Matcher>,
     signal: Option<Matcher>,
-    /// The role map the run fills its model set from.
+    /// Fixture descriptors fill only roles that the test did not set explicitly.
+    models: ModelBindings,
     roles: BTreeMap<ModelRole, ModelDescriptor>,
     /// The cancel flag the run's params take, which the scenario keeps.
     cancel: CancelHandle,
@@ -325,10 +326,11 @@ impl Scenario {
             store: TestStore::new(),
             tools: Vec::new(),
             listed: Vec::new(),
-            prefill: Prefill::default(),
+            raw_shims: false,
             chat: None,
             hold: None,
             signal: None,
+            models: ModelBindings::default(),
             roles: BTreeMap::new(),
             cancel: CancelHandle::new(),
         }
@@ -428,10 +430,9 @@ impl Scenario {
         self
     }
 
-    /// Fills the model set of the run's own prompt with `set` before the
-    /// run starts, in place of the set the role map fills.
+    /// Seeds role descriptors from `set`. Lua chooses invocation settings.
     pub(crate) fn models(mut self, set: ModelBindings) -> Scenario {
-        self.prefill.models = Some(set);
+        self.models = set;
         self
     }
 
@@ -461,7 +462,7 @@ impl Scenario {
     /// Exposes the raw `tools.call_as_model` shim in every section VM, so
     /// a section can issue a model-issued tool call itself.
     pub(crate) fn raw_shims(mut self) -> Scenario {
-        self.prefill.raw_shims = true;
+        self.raw_shims = true;
         self
     }
 
@@ -511,7 +512,7 @@ impl Scenario {
     /// When the source fails to parse, naming the error.
     #[track_caller]
     pub(crate) fn start(mut self) -> Driving {
-        let (prompt, ctx) = self.params_of();
+        let run = self.build_run();
         let (signal, signalled) = match self.signal {
             Some(signal) => {
                 let (sender, receiver) = mpsc::channel();
@@ -530,7 +531,6 @@ impl Scenario {
             signal,
             signalled: Cell::new(false),
         };
-        let run = self.prefill.start(Arc::new(prompt), &self.args, ctx);
         self.store.bind(run.store_for_test());
         let canceller = signalled.map(|signalled| {
             let cancel = self.cancel.clone();
@@ -571,22 +571,18 @@ impl Scenario {
     /// When the source fails to parse, naming the error.
     #[track_caller]
     pub(crate) fn into_run(mut self) -> Run {
-        let (prompt, ctx) = self.params_of();
-        self.prefill.start(Arc::new(prompt), &self.args, ctx)
+        self.build_run()
     }
 
     /// Builds the run and wraps it in a [`StepRig`] for boundary stepping.
     #[track_caller]
-    pub(crate) fn into_rig(mut self) -> StepRig {
-        let (prompt, ctx) = self.params_of();
-        let run = self.prefill.start(Arc::new(prompt), &self.args, ctx);
-        StepRig::new(run)
+    pub(crate) fn into_rig(self) -> StepRig {
+        StepRig::new(self.into_run())
     }
 
-    /// Parses the source, with every prompt it links, and builds the run's
-    /// params.
+    /// Parses the source and linked prompts, then consumes the run inputs.
     #[track_caller]
-    fn params_of(&mut self) -> (Prompt, RunParams) {
+    fn build_run(&mut self) -> Run {
         let finder = |name: &str| -> Result<String, Error> {
             if name == MAIN_PROMPT {
                 return Ok(self.source.clone());
@@ -600,16 +596,14 @@ impl Scenario {
             })
         };
         let prompt = match Prompt::parse(&finder, MAIN_PROMPT) {
-            Ok(prompt) => prompt,
+            Ok(prompt) => Arc::new(prompt),
             Err(error) => panic!("expected the scenario source to parse, got {error}"),
         };
-        if let Some(prefill) = &self.prefill.models {
-            for binding in prefill.bindings() {
-                if let Some(role) = binding.target().as_role() {
-                    self.roles
-                        .entry(role.clone())
-                        .or_insert_with(|| binding.render_info());
-                }
+        for binding in self.models.bindings() {
+            if let Some(role) = binding.target().as_role() {
+                self.roles
+                    .entry(role.clone())
+                    .or_insert_with(|| binding.render_info());
             }
         }
         let mut ctx = RunParams::new(self.seed, TEST_STARTED_AT)
@@ -623,32 +617,12 @@ impl Scenario {
             ctx = ctx.with_tools(catalog);
         }
         let edit = std::mem::replace(&mut self.params, Box::new(|ctx| ctx));
-        (prompt, edit(ctx))
-    }
-}
-
-/// What a scenario fills into its run's state before the run starts, in
-/// place of what the role map would leave there.
-#[derive(Default)]
-struct Prefill {
-    models: Option<ModelBindings>,
-    raw_shims: bool,
-}
-
-impl Prefill {
-    /// Builds the run of `prompt` under `params` with the state filled in,
-    /// or as [`Run::new`] builds it when there is nothing to fill.
-    fn start(self, prompt: Arc<Prompt>, args: &str, params: RunParams) -> Run {
-        if self.models.is_none() && !self.raw_shims {
-            return Run::new(prompt, args, params);
+        let params = edit(ctx);
+        if !self.raw_shims {
+            return Run::new(prompt, &self.args, params);
         }
-        Run::new_for_test(prompt, args, params, |mut state| {
-            if let Some(set) = self.models {
-                state = state.with_models_for_test(set);
-            }
-            if self.raw_shims {
-                state.expose_raw_shims_for_test();
-            }
+        Run::new_for_test(prompt, &self.args, params, |mut state| {
+            state.expose_raw_shims_for_test();
             state
         })
     }

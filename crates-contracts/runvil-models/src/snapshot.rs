@@ -203,7 +203,7 @@ impl ModelSnapshot {
         &self.selection
     }
 
-    /// Shares the role bindings with every section initialized from this snapshot.
+    /// Returns the ordered role bindings at this checkpoint.
     #[must_use]
     pub fn bindings(&self) -> &Arc<ModelBindings> {
         &self.bindings
@@ -215,24 +215,17 @@ impl ModelSnapshot {
         &self.gaps
     }
 
+    /// Starts a prompt on the active default, leaving an unassigned role unbound.
+    #[must_use]
+    pub fn assigned_default(&self) -> Option<ModelBinding> {
+        self.bindings.binding(ModelRole::DEFAULT).cloned()
+    }
+
     /// Returns the active role or an anonymous default after an empty replacement.
     #[must_use]
     pub fn default_binding(&self) -> ModelBinding {
-        self.bindings
-            .binding(ModelRole::DEFAULT)
-            .cloned()
+        self.assigned_default()
             .unwrap_or_else(|| anonymous(&ModelRole::default_role(), &self.requirements))
-    }
-
-    /// Starts a chain with the active default and any initial invocation overrides.
-    /// Only the invocation survives a change of deployment or caller settings.
-    #[must_use]
-    pub fn initial_default(&self, startup: &ModelBindings) -> Option<ModelBinding> {
-        let current = self.bindings.binding(ModelRole::DEFAULT)?.clone();
-        Some(match startup.binding(ModelRole::DEFAULT) {
-            Some(base) => current.with_invocation(base.invocation().clone()),
-            None => current,
-        })
     }
 
     /// Returns the only member of a role.

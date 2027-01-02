@@ -9,14 +9,14 @@
 
 use runvil_prompt::test_support::{one_section, prompt};
 use runvil_types::{
-    ContextWindowLayout, InferenceMetrics, ModelBinding, ModelBindingOptions, ModelControlSupport,
-    ModelControls, ModelDescriptor, ModelId, ModelRole, ModelTarget, ThinkingEffort,
-    ThinkingRequest, ThinkingSupport, TokenUsage,
+    ContextWindowLayout, InferenceMetrics, ModelBinding, ModelBindingOptions, ModelCatalog,
+    ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+    ModelTarget, ThinkingEffort, ThinkingRequest, ThinkingSupport, TokenUsage,
 };
 
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
-use crate::test_support::scenario::role;
+use crate::test_support::scenario::only_effect;
 
 #[path = "precheck_anchor-resend.rs"]
 mod resend;
@@ -181,24 +181,6 @@ fn a_rewritten_history_falls_back_to_the_estimate() {
     assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
-/// [`run_rounds`] with a third binding, `small`: the default model under
-/// other invocation settings, so it shares `default`'s tokenizer. `strong`
-/// names a different model.
-#[track_caller]
-fn run_rounds_with_small(lua: &str, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) {
-    let mut set = loop_models();
-    let default = set.bindings()[0].clone();
-    let small = ModelBinding::new(
-        ModelTarget::role(role("small")),
-        "The default model with other settings",
-        default.id().clone(),
-        ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(512)),
-        default.context(),
-    );
-    set.push(small);
-    run_over_front("models: { small: {} }", set, lua, replies)
-}
-
 #[test]
 fn a_model_switch_leaves_the_second_round_on_the_estimate() {
     // The first round on `default` anchors at 3500 tokens, which would
@@ -231,12 +213,16 @@ fn another_alias_of_the_same_model_keeps_the_anchor() {
     let section = "context:user('xxxxx')\n\
          models.loop()\n\
          context:user(string.rep('y', 400))\n\
-         models.use('small')\n\
+         models.use('small', { max_tokens = 512 })\n\
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, scripted) =
-        run_rounds_with_small(section, vec![reply_with_usage("ok", 3400, 100, None)]);
+    let (out, scripted) = run_over_front(
+        "models: { small: { fallback: default } }",
+        loop_models(),
+        section,
+        vec![reply_with_usage("ok", 3400, 100, None)],
+    );
     assert_eq!(out, "context_exhausted:precheck");
     assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
@@ -290,21 +276,15 @@ fn an_author_assistant_message_after_the_measured_reply_counts_in_full() {
     assert_eq!(scripted.call_count(), 1, "precheck stops before round 2");
 }
 
-/// Runs `lua` on a binding that sets `max_tokens`, over the 4096-token
-/// window, against `replies`.
+/// Selects a cap in Lua before running `lua` on the 4096-token window.
 #[track_caller]
 fn run_with_max_tokens(
     lua: &str,
     max_tokens: u32,
     replies: Vec<ScriptedReply>,
 ) -> (String, ScriptedChat) {
-    let loop_set = loop_models();
-    let capped = ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(max_tokens));
-    let mut models = ModelBindings::default();
-    for binding in loop_set.bindings() {
-        models.push(binding.clone().with_invocation(capped.clone()));
-    }
-    run_over(models, lua, replies)
+    let lua = format!("models.use('default', {{ max_tokens = {max_tokens} }})\n{lua}");
+    run_rounds(&lua, replies)
 }
 
 /// A one-round section over `size` characters of user text, returning
@@ -354,15 +334,38 @@ fn explicit_caps_above_half_the_shared_window_are_reserved_in_full() {
 
 #[test]
 fn invalid_caps_are_refused_before_loop_or_infer_dispatch() {
-    for lua in [
-        one_round(4),
-        "local ok, err = pcall(models.infer, 'hi')
-         return err.kind .. ':' .. err.reason"
-            .to_owned(),
-    ] {
-        let (out, scripted) = run_with_max_tokens(&lua, 4096, vec![]);
-        assert_eq!(out, "lua:invalid_value");
-        assert_eq!(scripted.call_count(), 0);
+    for call in ["models.loop", "models.infer, 'hi'"] {
+        let lua = format!(
+            "models.use('default', {{ max_tokens = 4096 }})
+             assert(models.current().max_tokens == 4096)
+             tools.call('tools/echo', {{ value = 'pause' }})
+             context:user('hi')
+             local ok, err = pcall({call})
+             assert(not ok)
+             return err.kind .. ':' .. err.reason"
+        );
+        let model = |window| deployment(Some(window), ModelControls::default());
+        let mut run = Scenario::declaring("uses: [tools]", &lua)
+            .tool(super::fixtures::echo_tool())
+            .current_model(model(8192))
+            .into_run();
+        let (id, effect) = only_effect(run.step());
+        assert!(matches!(effect, Effect::ToolCall { .. }));
+        let shrunk = model(4096);
+        let selection = ModelSelection {
+            selected_model: Some(shrunk.id().clone()),
+            ..Default::default()
+        };
+        run.set_models(ModelCatalog::new([shrunk]).unwrap(), selection)
+            .unwrap();
+        run.resume(id, EffectAnswer::ToolCall(Ok(ToolOutput::trusted("ok"))));
+
+        // A scripted provider can reject an issued chat before counting it.
+        let step = run.step();
+        let Step::Done { result, .. } = step else {
+            panic!("{call} must finish without issuing Effect::Chat, got {step:?}");
+        };
+        assert_eq!(result.unwrap(), "lua:invalid_value", "{call}");
     }
 }
 

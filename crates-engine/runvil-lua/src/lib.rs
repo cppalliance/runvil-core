@@ -30,11 +30,12 @@
 //!   every-10,000-instruction cancel hook to the VM.
 //!   [`SectionVm::start_block_coro`] then attaches that cancel hook to each
 //!   block coroutine it starts.
-//! - **What the caller does:** Attach optional configuration (model catalog,
-//!   model checks, prompt file name, memory limit, and cancel handle) and call
+//! - **What the caller does:** Attach optional configuration (prompt file
+//!   name, memory limit, and cancel handle) and call
 //!   [`SectionVm::seed_random`] with the run's seed (until then the VM uses a
-//!   fixed initial seed). Call [`SectionVm::inject_values`] to install `args`,
-//!   `sys`, `var`, `tools`, `models`, and `context`; then call
+//!   fixed initial seed). Pass the chain's current selection to
+//!   [`SectionVm::inject_values`] to install `args`, `sys`, `var`, `tools`,
+//!   `models`, and `context`; then call
 //!   [`SectionVm::install_engine_globals`],
 //!   [`SectionVm::install_control_globals`],
 //!   [`SectionVm::install_coro_shims`] (which also replaces `pcall` and

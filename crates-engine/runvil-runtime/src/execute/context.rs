@@ -29,11 +29,7 @@ use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
 use runvil_models::{ModelDeclarationSite, ModelSnapshot};
 use runvil_prompt::Prompt;
-use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBindings, PackId, is_reserved_pack_id, place,
-};
-#[cfg(test)]
-use runvil_types::{ModelBinding, ModelRole};
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId, is_reserved_pack_id, place};
 use runvil_vfs::{Store, VfsRef};
 
 use super::params::{RunLimits, RunParams};
@@ -55,7 +51,7 @@ pub(super) struct ReportingHandles {
 /// Every field is the same for every chain. Its handles are fixed for the
 /// run, though the cancel flag and the event buffer change behind them.
 struct SharedState {
-    /// Each prompt of the run with its sets, under the name
+    /// Each prompt of the run with its tools and preludes, under the name
     /// [`Prompt::file`] gives it: the run's own prompt and every prompt
     /// that one links.
     prompts: BTreeMap<String, Arc<PromptState>>,
@@ -97,22 +93,14 @@ struct SharedState {
     raw_shims: bool,
 }
 
-/// One prompt of a run with the sets its sections run over: built once
-/// with the run, for the run's own prompt and for each prompt that one
-/// links, and shared by every chain that runs the prompt.
-///
-/// Nothing changes a set during the run, so every reader, every section
-/// VM among them, shares it with no lock and no copy.
-#[derive(Clone)]
+/// The fixed inputs shared by every chain running one prompt. Model
+/// assignments can change between steps and belong to the scheduler.
 struct PromptState {
     /// The prompt.
     prompt: Arc<Prompt>,
     /// The prompt's tool set: the run's catalog and roster, with the Packs
     /// this prompt declares as the declared ones.
     tool_set: Arc<ToolSet>,
-    /// The shared startup bindings for section initialization. The scheduler
-    /// uses its active snapshot for lookups after a replacement.
-    model_set: Arc<ModelBindings>,
     /// The preludes of the Packs the prompt declares, in declaration
     /// order: every section VM of the prompt installs each one before
     /// `require`.
@@ -130,7 +118,6 @@ impl PromptState {
         prompt: Arc<Prompt>,
         prompt_order: usize,
         linked: bool,
-        model_set: Arc<ModelBindings>,
         params: &RunParams,
         requirements: &mut Requirements,
     ) -> Self {
@@ -159,7 +146,6 @@ impl PromptState {
         Self {
             prompt,
             tool_set: Arc::new(tool_set),
-            model_set,
             preludes,
         }
     }
@@ -204,7 +190,7 @@ impl ChainStore {
 pub(crate) struct ChainState {
     /// The run-wide state every chain of the run shares.
     shared: Arc<SharedState>,
-    /// The prompt this chain runs, with its sets: the run's own prompt for
+    /// The prompt this chain runs: the run's own prompt for
     /// the root chain, and the prompt of the chain it was forked from
     /// unless [`with_prompt`](Self::with_prompt) replaced it.
     prompt: Arc<PromptState>,
@@ -253,7 +239,6 @@ impl ChainState {
             std::mem::take(&mut params.selection),
             model_requirements,
         );
-        let model_set = initial.bindings();
         for gap in initial.gaps() {
             let file = gap
                 .site
@@ -283,7 +268,6 @@ impl ChainState {
             prompt,
             0,
             false,
-            Arc::clone(model_set),
             &params,
             &mut requirements,
         ));
@@ -293,7 +277,6 @@ impl ChainState {
                 Arc::clone(linked),
                 index + 1,
                 true,
-                Arc::clone(model_set),
                 &params,
                 &mut requirements,
             );
@@ -346,42 +329,14 @@ impl ChainState {
         )
     }
 
-    /// The run-wide state, for a test hook that writes it.
-    ///
-    /// # Panics
-    /// Panics once the state has been cloned, because every clone shares
-    /// the one [`SharedState`]. The hooks run before the run starts, when
-    /// nothing has cloned it yet.
-    #[cfg(test)]
-    fn shared_mut_for_test(&mut self) -> &mut SharedState {
-        Arc::get_mut(&mut self.shared)
-            .expect("a test hook writes the run-wide state before anything clones it")
-    }
-
     /// Exposes the raw `tools.call_as_model` shim in every section VM this
     /// run starts, so a test fixture can drive the scheduler's `tool_call`
     /// arm with one model-issued call.
     #[cfg(test)]
     pub(crate) fn expose_raw_shims_for_test(&mut self) {
-        self.shared_mut_for_test().raw_shims = true;
-    }
-
-    /// Sets the model set of the run's own prompt to `set`, so a test can
-    /// run a prompt over bindings it builds by hand. Call it on the root
-    /// chain's state before the run starts: every section VM of that
-    /// prompt shares the set it finds here.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_models_for_test(mut self, set: ModelBindings) -> Self {
-        let own = Arc::new(PromptState {
-            model_set: Arc::new(set),
-            ..PromptState::clone(&self.prompt)
-        });
-        self.shared_mut_for_test()
-            .prompts
-            .insert(own.prompt.file().to_owned(), Arc::clone(&own));
-        self.prompt = own;
-        self
+        Arc::get_mut(&mut self.shared)
+            .expect("raw shims are installed before the run starts")
+            .raw_shims = true;
     }
 
     /// The prompt this chain runs.
@@ -526,20 +481,6 @@ impl ChainState {
         &self.prompt.tool_set
     }
 
-    /// The binding of the `default` role in the model set of the prompt
-    /// this chain runs: the model a chain that starts that prompt starts
-    /// on. It is `None` when the caller supplied no model.
-    #[cfg(test)]
-    pub(super) fn default_binding(&self) -> Option<&ModelBinding> {
-        self.prompt.model_set.binding(ModelRole::DEFAULT)
-    }
-
-    /// The model set of the prompt this chain runs, shared with every
-    /// section VM of that prompt.
-    pub(super) fn model_set(&self) -> &Arc<ModelBindings> {
-        &self.prompt.model_set
-    }
-
     /// The first argument or requirements failure, if any.
     pub(super) fn refusal(&self) -> Option<&Error> {
         self.shared.refusal.as_ref()
@@ -562,7 +503,7 @@ impl ChainState {
     }
 
     /// The context the chain of an `execute` runs under: the prompt the
-    /// run holds under `name`, with that prompt's own sets; `args`, a JSON
+    /// run holds under `name`, with its tools and preludes; `args`, a JSON
     /// object, as the chain's arguments; and a new, empty store made for
     /// the chain `made_for`, in place of this chain's. The reporting
     /// handles stay, as does everything the run shares. `None` when the
@@ -665,7 +606,6 @@ impl fmt::Debug for PromptState {
         f.debug_struct("PromptState")
             .field("prompt", &self.prompt)
             .field("tool_set", &self.tool_set)
-            .field("model_set", &self.model_set)
             .field(
                 "preludes",
                 &self.preludes.iter().map(Prelude::pack).collect::<Vec<_>>(),

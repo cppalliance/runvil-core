@@ -88,32 +88,21 @@ pub(crate) fn fresh_access() -> ScopedAccess {
     ScopedAccess::acquire(Origin::new("lua test fixture"))
 }
 
-/// Runs `program` as a block on `vm` to its end, answering each store
-/// request the block yields through `access`'s store view, the way the
-/// executor answers one: the operation's outcome, or its failure under the
-/// model-facing message, placed on the calling line.
+/// Runs `program` to its end, answering store requests through `access`'s
+/// view and model lookups from the driver's fixtures.
 ///
 /// # Errors
 /// Returns the block's own failure, a store failure it did not catch
 /// included.
 ///
 /// # Panics
-/// Panics when the block yields any request but a store one: the driver
-/// answers no other.
+/// Panics on requests other than store operations and model lookups.
 #[track_caller]
-pub(crate) fn drive_block(
+fn drive_block(
     vm: &SectionVm,
     program: &LuaProgram,
     access: &ScopedAccess,
-) -> Result<LuaBlockResult> {
-    drive_block_with_catalog(vm, program, access, &ModelCatalog::empty())
-}
-
-#[track_caller]
-pub(crate) fn drive_block_with_catalog(
-    vm: &SectionVm,
-    program: &LuaProgram,
-    access: &ScopedAccess,
+    models: &ModelBindings,
     catalog: &ModelCatalog,
 ) -> Result<LuaBlockResult> {
     let view = access.store_view();
@@ -149,7 +138,7 @@ pub(crate) fn drive_block_with_catalog(
             }) => (|| -> Result<Answer> {
                 let base = match target {
                     ModelSelectTarget::Name(name) => {
-                        vm.bound_models.binding(&name).cloned().ok_or_else(|| {
+                        models.binding(&name).cloned().ok_or_else(|| {
                             make_lua_runtime_error(format!(
                                 "the caller supplied no model for the {name} role"
                             ))
@@ -247,7 +236,13 @@ pub(crate) fn run_chunk(
     })?;
     vm.install_coro_shims(1)?;
     let program = LuaProgram::compile(source, UNNAMED_FILE, "test program", NonZeroU32::MIN)?;
-    let returned = returned_text(drive_block(&vm, &program, access)?)?;
+    let returned = returned_text(drive_block(
+        &vm,
+        &program,
+        access,
+        &ModelBindings::default(),
+        &ModelCatalog::empty(),
+    )?)?;
     let var = vm.var()?;
     Ok(LuaOutcome { returned, var })
 }
@@ -393,13 +388,12 @@ type Selection = Arc<Mutex<Option<ModelBinding>>>;
 /// resolves to.
 pub(crate) type LibraryEntry = (&'static str, crate::Library);
 
-/// A section VM's setup as data. Unset, the VM shares an empty tool and
-/// model set, reports nowhere under [`TEST_SECTION`], is driven over a
-/// fresh store, and gets an empty `args`, `sys`, and `var`.
+/// A section VM's setup as data. Defaults to empty tools and model
+/// fixtures, a fresh store, and empty `args`, `sys`, and `var`.
 pub(crate) struct TestVm<'a> {
     tools: ToolSet,
     models: ModelBindings,
-    catalog: runvil_types::ModelCatalog,
+    catalog: ModelCatalog,
     access: Option<ScopedAccess>,
     emitter: Emitter,
     section: &'a str,
@@ -425,7 +419,7 @@ impl<'a> TestVm<'a> {
         Self {
             tools: ToolSet::default(),
             models: ModelBindings::default(),
-            catalog: runvil_types::ModelCatalog::empty(),
+            catalog: ModelCatalog::empty(),
             access: None,
             emitter: null_emitter(),
             section: TEST_SECTION,
@@ -446,7 +440,7 @@ impl<'a> TestVm<'a> {
         self
     }
 
-    /// The run's model set, shared with the VM.
+    /// The role bindings the driver uses for selection and lookups.
     #[track_caller]
     pub(crate) fn models(mut self, models: ModelBindings) -> Self {
         self.models = models;
@@ -455,7 +449,7 @@ impl<'a> TestVm<'a> {
 
     /// The caller's model catalog exposed through `models.available`.
     #[track_caller]
-    pub(crate) fn catalog(mut self, catalog: runvil_types::ModelCatalog) -> Self {
+    pub(crate) fn catalog(mut self, catalog: ModelCatalog) -> Self {
         self.catalog = catalog;
         self
     }
@@ -575,7 +569,7 @@ impl<'a> TestVm<'a> {
     /// Builds the VM, failing the test at the first setup step that fails.
     #[track_caller]
     pub(crate) fn build(mut self) -> BuiltVm {
-        let (mut vm, selection, access, catalog) = self.run_injection();
+        let (mut vm, selection) = self.run_injection();
         vm.install_engine_globals(&self.emitter, self.section)
             .expect("the Engine globals install");
         if let Some(item) = self.item {
@@ -624,8 +618,9 @@ impl<'a> TestVm<'a> {
         BuiltVm {
             vm,
             selection,
-            access,
-            catalog,
+            access: self.access.unwrap_or_else(fresh_access),
+            models: self.models,
+            catalog: self.catalog,
             emitter: self.emitter,
             section: self.section.to_owned(),
             shims,
@@ -633,18 +628,13 @@ impl<'a> TestVm<'a> {
     }
 
     /// Construction, the limits, and Engine injection, handing back the VM
-    /// beside its selection (which starts on the default binding, if any)
-    /// and the access it shares.
+    /// beside its selection (which starts on the default binding, if any).
     #[track_caller]
-    fn run_injection(&mut self) -> (SectionVm, Selection, ScopedAccess, Arc<ModelCatalog>) {
+    fn run_injection(&mut self) -> (SectionVm, Selection) {
         let tools = Arc::new(std::mem::take(&mut self.tools));
-        let set = Arc::new(std::mem::take(&mut self.models));
-        let catalog = Arc::new(std::mem::take(&mut self.catalog));
-        let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
-        let access = self.access.take().unwrap_or_else(fresh_access);
-        let fresh =
-            SectionVm::new_for_section(&test_nonce(), &tools, &set, &self.emitter, self.section)
-                .expect("the test VM builds");
+        let selection = Arc::new(Mutex::new(self.models.binding("default").cloned()));
+        let fresh = SectionVm::new_for_section(&test_nonce(), &tools, &self.emitter, self.section)
+            .expect("the test VM builds");
         if let Some(memory_bytes) = self.limits {
             fresh
                 .apply_lua_limits(memory_bytes)
@@ -659,7 +649,7 @@ impl<'a> TestVm<'a> {
                 &selection,
             )
             .expect("the Engine values inject");
-        (vm, selection, access, catalog)
+        (vm, selection)
     }
 }
 
@@ -672,7 +662,8 @@ pub(crate) struct BuiltVm {
     /// The store the block driver answers the VM's store requests in,
     /// beside the access whose identity views it.
     pub(crate) access: ScopedAccess,
-    catalog: Arc<ModelCatalog>,
+    models: ModelBindings,
+    catalog: ModelCatalog,
     emitter: Emitter,
     section: String,
     shims: bool,
@@ -686,7 +677,7 @@ impl BuiltVm {
     /// Returns the block's own failure.
     #[track_caller]
     pub(crate) fn drive(&self, program: &LuaProgram) -> Result<LuaBlockResult> {
-        drive_block_with_catalog(&self.vm, program, &self.access, &self.catalog)
+        drive_block(&self.vm, program, &self.access, &self.models, &self.catalog)
     }
 
     /// Runs `source` inside a block coroutine when shims are installed,

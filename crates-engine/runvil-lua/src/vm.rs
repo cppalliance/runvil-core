@@ -46,9 +46,7 @@ use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_types::{
-    Error, ErrorCode, ModelBinding, ModelBindings, PackId, ToolDescriptor, ToolId, place,
-};
+use runvil_types::{Error, ErrorCode, ModelBinding, PackId, ToolDescriptor, ToolId, place};
 use serde_json::Value as Json;
 
 use crate::bindings::{
@@ -89,8 +87,8 @@ const JUMP_SLOT_POISONED: &str = "jump slot poisoned";
 /// Typestate marker for a [`SectionVm`] between construction and
 /// [`SectionVm::inject_values`].
 ///
-/// While in this stage, the caller configures optional catalog, model checks,
-/// prompt file name, heap limits, RNG seed, and cancellation. Methods that
+/// While in this stage, the caller configures the prompt file name, heap
+/// limits, RNG seed, and cancellation. Methods that
 /// install Engine globals or run block coroutines require
 /// `SectionVm<`[`Injected`]`>` instead so missing injection is caught at
 /// compile time.
@@ -179,8 +177,8 @@ pub enum CoroStep {
 /// Parameterized by its injection stage: [`Uninjected`] after
 /// [`SectionVm::new_for_section`], transitioning to [`Injected`] (the default)
 /// on [`SectionVm::inject_values`]. One instance owns the underlying [`Lua`]
-/// state together with the section's shared tool set, model bindings, model
-/// catalog, tool offers, adhoc tool registry, conversation [`MessageList`],
+/// state together with the section's shared tool set, tool offers,
+/// adhoc tool registry, conversation [`MessageList`],
 /// cancel hook, jump slot, and started block/library programs (retained for
 /// traceback line mapping).
 ///
@@ -192,7 +190,6 @@ pub enum CoroStep {
 pub struct SectionVm<S = Injected> {
     lua: Lua,
     pub(crate) tool_set: Arc<ToolSet>,
-    pub(crate) bound_models: Arc<ModelBindings>,
     offers: Offers,
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
@@ -226,7 +223,6 @@ impl SectionVm<Uninjected> {
         let mut vm = Self {
             lua,
             tool_set: Arc::new(ToolSet::default()),
-            bound_models: Arc::new(ModelBindings::default()),
             offers: Offers::default(),
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
@@ -254,8 +250,7 @@ impl SectionVm<Uninjected> {
         Ok(vm)
     }
 
-    /// Creates a hardened, uninjected section VM sharing the prompt's `tools`
-    /// and `models`.
+    /// Creates a hardened, uninjected section VM sharing the prompt's `tools`.
     ///
     /// Automatically loads only `string`, `table`, `math`, and `utf8`, sets the
     /// 64 MiB default heap limit (`DEFAULT_LUA_MEMORY_BYTES`), strips unsafe base
@@ -274,13 +269,11 @@ impl SectionVm<Uninjected> {
     pub fn new_for_section(
         nonce: &GuardNonce,
         tools: &Arc<ToolSet>,
-        models: &Arc<ModelBindings>,
         emitter: &Emitter,
         section: &str,
     ) -> Result<Self> {
         let mut vm = Self::new(nonce, emitter, section)?;
         vm.tool_set = Arc::clone(tools);
-        vm.bound_models = Arc::clone(models);
         Ok(vm)
     }
 
@@ -380,7 +373,6 @@ impl SectionVm<Uninjected> {
         let SectionVm {
             lua,
             tool_set,
-            bound_models,
             offers,
             jump_slot,
             adhoc_handler_depth,
@@ -397,7 +389,6 @@ impl SectionVm<Uninjected> {
         Ok(SectionVm {
             lua,
             tool_set,
-            bound_models,
             offers,
             jump_slot,
             adhoc_handler_depth,

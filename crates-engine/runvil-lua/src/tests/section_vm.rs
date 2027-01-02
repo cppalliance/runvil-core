@@ -160,16 +160,11 @@ fn section_vm_value_injection_bypasses_chunk_global_metatables() {
          args.text .. ',' .. type(fixtures_search) .. ',' .. tools.get('fixtures/search').id",
     );
     let bindings = fixture_set(&[("search", "search the web")]);
-    let vm = SectionVm::new_for_section(
-        &test_nonce(),
-        &Arc::new(bindings),
-        &Arc::new(ModelBindings::default()),
-        &null_emitter(),
-        "Test",
-    )
-    .expect("VM must build")
-    .inject_test_values(&json!({ "text": "private input" }), &json!({}))
-    .expect("Engine values must inject");
+    let vm =
+        SectionVm::new_for_section(&test_nonce(), &Arc::new(bindings), &null_emitter(), "Test")
+            .expect("VM must build")
+            .inject_test_values(&json!({ "text": "private input" }), &json!({}))
+            .expect("Engine values must inject");
     let observer = null_emitter();
     vm.install_engine_globals(&observer, "Test")
         .expect("Engine globals must install");

@@ -155,9 +155,8 @@ impl LuaProgram {
 
 impl SectionVm<Uninjected> {
     /// Installs the section's Engine values, ahead of the Pack preludes,
-    /// with `args` as the chain's arguments, an empty `var`, and a
-    /// selection that starts on the `default` binding, if the model set
-    /// has one.
+    /// with `args` as the chain's arguments, an empty `var`, and an
+    /// unbound selection.
     ///
     /// # Errors
     /// Returns the [`InjectFailure`] holding the bridging failure if Engine
@@ -168,9 +167,7 @@ impl SectionVm<Uninjected> {
         args: &serde_json::Value,
         sys: &serde_json::Value,
     ) -> std::result::Result<SectionVm, InjectFailure> {
-        let set = &self.bound_models;
-        let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
-        self.inject_values(args, sys.clone(), None, &selection)
+        self.inject_values(args, sys.clone(), None, &Arc::new(Mutex::new(None)))
     }
 }
 

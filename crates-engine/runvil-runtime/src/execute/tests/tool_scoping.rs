@@ -33,7 +33,6 @@ fn advertised(
     let vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
         &tools,
-        &Arc::new(ModelBindings::default()),
         &null_emitter(),
         "Only",
     )

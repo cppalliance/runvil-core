@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Value};
 use runvil_engine_types::emitter::Emitter;
-use runvil_types::{Error, ErrorCode, ModelBindings, ToolDescriptor, ToolId};
+use runvil_types::{Error, ErrorCode, ToolDescriptor, ToolId};
 use runvil_vfs::{Access, VfsOp, VfsOutcome};
 use serde_json::{Value as Json, json};
 

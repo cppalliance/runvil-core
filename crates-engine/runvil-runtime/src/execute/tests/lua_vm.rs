@@ -107,15 +107,13 @@ fn set_up_named_vm(binds: &VmBinds<'_>, name: &Arc<str>) -> SectionVm {
     let vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
         &Arc::new(binds.tools.clone()),
-        &Arc::new(binds.models.clone()),
         &emitter,
         binds.section,
     )
     .expect("the section VM builds");
     let args = json!({});
     let sys = json!({});
-    let set = binds.models;
-    let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
+    let selection = Arc::new(Mutex::new(binds.models.binding("default").cloned()));
     let read = |path: String, _| -> std::result::Result<SectionRead, runvil_types::Error> {
         Ok(SectionRead::Missing(crate::error::make_lua_runtime_error(
             format!("section `{path}` not found"),

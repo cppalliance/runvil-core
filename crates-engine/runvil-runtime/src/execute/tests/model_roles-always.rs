@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn a_section_starts_on_the_default_role_without_use() {
-    let models = shared_models(vec![bound_role(
+    let models = role_bindings(vec![bound_role(
         "default",
         "A tiny model",
         "small",
@@ -15,7 +15,7 @@ fn a_section_starts_on_the_default_role_without_use() {
     )]);
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    let model = resolve_section_model(&vm).expect("the resolution reads the shared set");
+    let model = resolve_section_model(&vm).expect("the VM reports the selection");
     assert_eq!(model.as_ref().map(ModelBinding::alias), Some("default"));
     assert_eq!(model.as_ref().map(|m| m.id().name()), Some("small"));
     let opts = model
@@ -31,7 +31,7 @@ fn a_section_starts_on_the_default_role_without_use() {
 
 #[test]
 fn models_get_returns_an_inspectable_handle_without_selecting() {
-    let models = shared_models(vec![
+    let models = role_bindings(vec![
         bound_role("default", "A tiny model", "small", 8_192, Some(false)),
         bound_role(
             "strong",
@@ -57,7 +57,7 @@ fn models_get_returns_an_inspectable_handle_without_selecting() {
     )
     .expect("the handle exposes the role label and its fields");
     let current = resolve_section_model(&vm)
-        .expect("the resolution reads the shared set")
+        .expect("the VM reports the selection")
         .expect("the section has a current model");
     assert_eq!(
         current.alias(),

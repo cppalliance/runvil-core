@@ -939,11 +939,10 @@ impl Scheduler {
                         "the run holds the prompt whose arguments it just checked",
                     )
                 })?;
-            let model = self.models.initial_default(child_ctx.model_set());
             self.start_chain(
                 lineage,
                 child_ctx,
-                model,
+                self.models.assigned_default(),
                 access,
                 SectionPos::top(SectionIndex::FIRST),
                 ChainKind::Call { parent: id },

@@ -14,7 +14,7 @@ use crate::test_support::scripted_chat::{ScriptedChat, text};
 
 #[test]
 fn models_use_selects_a_role_by_label() {
-    let models = shared_models(vec![
+    let models = role_bindings(vec![
         bound_role("default", "A tiny model", "small", 8_192, None),
         bound_role(
             "strong",
@@ -36,10 +36,10 @@ fn models_use_selects_a_role_by_label() {
 
 #[test]
 fn a_section_with_no_models_has_no_current_model() {
-    let models = shared_models(Vec::new());
+    let models = ModelBindings::default();
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
-    let model = resolve_section_model(&vm).expect("the resolution reads the shared set");
+    let model = resolve_section_model(&vm).expect("the VM reports the selection");
     assert!(model.is_none());
     vm.teardown(&null_emitter(), "Section");
 }
@@ -62,7 +62,7 @@ fn models_use_rejects_an_undeclared_role_listing_valid_roles() {
 
 #[test]
 fn models_use_with_no_model_for_the_role_says_the_caller_supplied_none() {
-    let models = shared_models(Vec::new());
+    let models = ModelBindings::default();
     let vm =
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
     let error = run_model_chunk(&vm, &models, r#"models.use("default")"#)

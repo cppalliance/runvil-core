@@ -289,13 +289,8 @@ impl SectionContext {
         })?;
         ctx.emitter()
             .report(section.name(), event_lifecycle::SECTION_STARTED);
-        let vm = SectionVm::new_for_section(
-            ctx.nonce(),
-            ctx.tool_set(),
-            ctx.model_set(),
-            ctx.emitter(),
-            section.name(),
-        )?;
+        let vm =
+            SectionVm::new_for_section(ctx.nonce(), ctx.tool_set(), ctx.emitter(), section.name())?;
         vm.set_cancel(ctx.cancel().clone());
         vm.seed_random(ctx.lua_random().entry_seed(&section_id))?;
         vm.apply_lua_limits(ctx.limits().lua_memory_bytes.get())?;

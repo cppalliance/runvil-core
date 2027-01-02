@@ -1,6 +1,5 @@
 //! Tests for `ChainState` construction, forking, task sequence seeding,
-//! the model set a run binds from its filled roles, the sets each
-//! prompt of a run gets, and startup requirements checking.
+//! the run's model snapshot, per-prompt tools and startup requirements.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -230,7 +229,7 @@ fn linked_prompts_share_one_pack_roster_even_for_undeclared_packs() {
 }
 
 #[test]
-fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_models() {
+fn preparation_merges_models_but_keeps_tools_and_preludes_per_prompt() {
     let prompt = linking_prompt(
         "uses: [web]\nmodels: { strong: { thinking: true, fallback: default } }\n",
         "uses: [kit, web]\nmodels: { fast: { thinking: false, fallback: default } }\nmax_tool_iterations: 3\n",
@@ -240,8 +239,9 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_mod
     let preludes = ["web", "stray", "kit"]
         .map(|id| Prelude::new(pack(id), format!("{id}_loaded = true")))
         .to_vec();
-    let ctx = state_over(
-        &prompt,
+    let (ctx, models) = ChainState::prepare(
+        Arc::new(prompt),
+        "{}",
         RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
             .with_roles(BTreeMap::from([(
                 ModelRole::default_role(),
@@ -256,17 +256,14 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_and_preludes_and_shares_merged_mod
     assert_eq!(review.prompt().file(), "review.md");
     assert_eq!(ctx.tool_set().declared(), [pack("web")]);
     assert_eq!(review.tool_set().declared(), [pack("kit"), pack("web")]);
-    let thinking = |ctx: &ChainState, name: &str| {
-        let set = ctx.model_set();
-        let binding = set.binding(name).expect("the role map fills the role");
-        binding.required_thinking()
-    };
-    assert_eq!(thinking(&ctx, "strong"), Some(true));
-    assert_eq!(thinking(&ctx, "fast"), Some(false));
-    assert_eq!(thinking(&review, "strong"), Some(true));
-    assert_eq!(thinking(&review, "fast"), Some(false));
     assert_eq!(
-        ctx.default_binding()
+        models.get("strong").unwrap().required_thinking(),
+        Some(true)
+    );
+    assert_eq!(models.get("fast").unwrap().required_thinking(), Some(false));
+    assert_eq!(
+        models
+            .assigned_default()
             .expect("the role map fills the role")
             .required_thinking(),
         None,
@@ -388,19 +385,6 @@ fn a_run_holds_its_own_prompt_and_each_prompt_it_links_under_their_names() {
 }
 
 #[test]
-fn a_test_model_set_replaces_the_set_of_the_runs_own_prompt_alone() {
-    let ctx = test_state(&linking_prompt("", "")).with_models_for_test(ModelBindings::default());
-    assert!(ctx.model_set().bindings().is_empty());
-    let back = ctx
-        .with_prompt("prompt", json!({}), ChainId::root().child(0))
-        .expect("the run holds its own prompt under its name");
-    assert!(
-        Arc::ptr_eq(ctx.model_set(), back.model_set()),
-        "a fork onto the run's own prompt finds the replaced set"
-    );
-}
-
-#[test]
 fn a_task_fork_reports_into_the_shared_buffer_under_its_own_task() {
     let ctx = test_state(&test_prompt());
     let task: TaskId = "0.1".parse().expect("a task id parses");
@@ -426,11 +410,10 @@ fn a_filled_role_binds_with_the_catalog_info_its_render_receives() {
     let prompt = test_prompt();
     let info =
         test_model_with("catalog-model", 65_536, ThinkingSupport::Switchable).with_provider("acme");
-    let ctx = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+    let params = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
         .with_roles(BTreeMap::from([(ModelRole::default_role(), info.clone())]));
-    let state = state_over(&prompt, ctx);
-    let set = state.model_set();
-    let binding = set.binding("default").expect("the filled role binds");
+    let (state, models) = ChainState::prepare(Arc::new(prompt), "{}", params);
+    let binding = models.assigned_default().expect("the filled role binds");
     assert_eq!(binding.render_info(), info);
     assert_eq!(state.refusal(), None, "the prompt requires nothing");
 }
