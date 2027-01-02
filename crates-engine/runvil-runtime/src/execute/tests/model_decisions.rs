@@ -1,8 +1,12 @@
 //! Catalog reads are local and handles are immutable.
 use super::*;
-use crate::test_support::scenario::{chat_answer, test_model, test_model_with};
+use crate::test_support::scenario::{chat_answer, only_effect, test_model, test_model_with};
+use runvil_context::{Compaction, TokenBudget};
 use runvil_prompt::test_support::{PromptSource, one_section};
-use runvil_types::{ErrorCode, ModelCatalog, ModelSelection, ThinkingSupport, ToolOutput};
+use runvil_types::{
+    ErrorCode, ErrorFact, InferenceRoundOrigin, ModelCatalog, ModelDescriptor, ModelSelection,
+    ThinkingSupport, ToolOutput, make_context_overflow_error,
+};
 
 #[test]
 fn replacement_reaches_call_execute_and_spawned_children() {
@@ -227,6 +231,100 @@ fn installed_sys_changes_without_rewriting_prose() {
     assert_eq!(run.finished().unwrap(), "old:new");
 }
 
+fn replace_default(run: &mut Run, model: ModelDescriptor) {
+    let selection = ModelSelection {
+        selected_model: Some(model.id().clone()),
+        ..Default::default()
+    };
+    run.set_models(ModelCatalog::new([model]).unwrap(), selection)
+        .unwrap();
+}
+
+#[test]
+fn redirected_overflow_compacts_with_the_issued_limit_and_rebinds_each_request() {
+    let mut run = Scenario::one(
+        "local saved = models.get('default', {max_tokens=1024})
+         models.infer('pause')
+         context:user(string.rep('x', 1350))
+         context:assistant(string.rep('y', 1350))
+         context:user('q2')
+         context:assistant('a2')
+         context:user('q3')
+         return models.loop(saved)",
+    )
+    .current_model(test_model("original"))
+    .into_rig();
+    let (pause, _) = only_effect(run.step());
+    let issued = test_model_with("issued", 2048, ThinkingSupport::Never);
+    replace_default(&mut run, issued.clone());
+    run.resume(pause, chat_answer(&text("ready")));
+
+    let (id, effect) = only_effect(run.step());
+    let Effect::Chat {
+        binding,
+        messages: sent,
+        round,
+        ..
+    } = effect
+    else {
+        panic!("expected the original chat");
+    };
+    assert_eq!(round.origin, InferenceRoundOrigin::Chat);
+    assert_eq!(binding.render_info(), issued);
+    let redirected = test_model("redirected");
+    replace_default(&mut run, redirected.clone());
+    let overflow = make_context_overflow_error(None, None, "provider overflow");
+    run.resume(id, EffectAnswer::Chat(Err(overflow)));
+    assert_eq!(run.turns_for_test(), 1, "only the pause was served");
+
+    let (summary, effect) = only_effect(run.step());
+    let Effect::Chat {
+        binding,
+        messages,
+        round,
+        ..
+    } = effect
+    else {
+        panic!("expected summary inference");
+    };
+    assert_eq!(round.origin, InferenceRoundOrigin::Infer);
+    assert_eq!(binding.render_info(), redirected);
+    assert_eq!(binding.invocation().max_tokens, NonZeroU32::new(1024));
+    // The issued window reserves generation once. Neither the saved handle
+    // nor the redirected deployment uses this smaller summary budget.
+    let Compaction::Summarize(plan) = sent.compact(TokenBudget::from_input_limit(Some(1024)))
+    else {
+        panic!("expected a summarizable conversation");
+    };
+    assert_eq!(messages[0].content(), plan.prompt());
+    assert!(plan.prompt().ends_with("- Open items"));
+
+    let current = test_model("current");
+    replace_default(&mut run, current.clone());
+    run.resume(summary, chat_answer(&text("condensed")));
+    let (retry, effect) = only_effect(run.step());
+    let Effect::Chat {
+        binding,
+        messages,
+        round,
+        ..
+    } = effect
+    else {
+        panic!("expected the compacted retry");
+    };
+    assert_eq!(round.origin, InferenceRoundOrigin::Chat);
+    assert_eq!(binding.render_info(), current);
+    assert_eq!(binding.invocation().max_tokens, NonZeroU32::new(1024));
+    assert_eq!(
+        messages[0].content(),
+        "Summary of the earlier conversation: condensed\n\nq2"
+    );
+    assert_eq!(messages.last().unwrap().content(), "q3");
+    run.resume(retry, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "done");
+    assert_eq!(run.turns_for_test(), 3);
+}
+
 #[test]
 fn compaction_retry_rechecks_changed_limits_under_the_same_id() {
     let source = one_section(
@@ -246,13 +344,7 @@ fn compaction_retry_rechecks_changed_limits_under_the_same_id() {
     else {
         panic!()
     };
-    let shrunk = model(8);
-    let shrunk_selection = ModelSelection {
-        selected_model: Some(shrunk.id().clone()),
-        ..Default::default()
-    };
-    run.set_models(ModelCatalog::new([shrunk]).unwrap(), shrunk_selection)
-        .unwrap();
+    replace_default(&mut run, model(8));
     assert_eq!(binding.context(), NonZeroU32::new(4096));
     assert!(
         messages[0]
@@ -260,8 +352,7 @@ fn compaction_retry_rechecks_changed_limits_under_the_same_id() {
             .starts_with("Summarize this conversation:")
     );
     run.resume(effects[0].id, chat_answer(&text("summary")));
-    assert_eq!(
-        run.finished().unwrap_err().code,
-        ErrorCode::ContextExhausted
-    );
+    let error = run.finished().unwrap_err();
+    assert_eq!(error.code, ErrorCode::ContextExhausted);
+    assert_eq!(error.facts[&ErrorFact::Reason], "precheck");
 }

@@ -195,13 +195,15 @@ pub(super) fn accept_infer(
     }
 }
 
-/// The answer for a round refused as too large by `reason`'s gate.
-fn overflow_result(reason: OverflowReason, turn: u32, binding: Option<ModelBinding>) -> ChatResult {
+/// Both gates compact against the allowance computed at admission.
+fn overflow_result(reason: OverflowReason, turn: u32, input_limit: Option<u32>) -> ChatResult {
     ChatResult {
-        outcome: ChatOutcome::Overflow(reason),
+        outcome: ChatOutcome::Overflow {
+            reason,
+            input_limit,
+        },
         finish_reason: None,
         turn,
-        binding,
     }
 }
 
@@ -211,12 +213,13 @@ impl Chain {
         binding: &ModelBinding,
         conversation: &Projection,
         tools: &[Arc<ToolDescriptor>],
-    ) -> Result<ContextAdmission> {
+    ) -> Result<(ContextAdmission, Option<u32>)> {
         binding.effective_options(chat_has_tools(conversation, tools))?;
         let info = binding.render_info();
         let budget = TokenBudget::new(&info, binding.merged_options().max_tokens);
         let anchor = self.anchor.measured(binding.id());
-        Ok(conversation.admission(binding.id(), budget, anchor))
+        let admission = conversation.admission(binding.id(), budget, anchor);
+        Ok((admission, budget.input_limit()))
     }
 
     /// Applies a section entry's render: merges the rendered tools into
@@ -366,7 +369,7 @@ impl Scheduler {
             }
         };
         runvil_context::validate_history(&conversation)?;
-        let admission = chain.admit_chat(&binding, &conversation, &tools)?;
+        let (admission, input_limit) = chain.admit_chat(&binding, &conversation, &tools)?;
         if admission != ContextAdmission::Fit {
             if admission == ContextAdmission::Hard {
                 emitter.report(section, event_lifecycle::MODEL_TURN_FAILED);
@@ -374,7 +377,7 @@ impl Scheduler {
             return Ok(Some(Answer::Chat(Box::new(overflow_result(
                 OverflowReason::Precheck,
                 handles.turns.load(Ordering::Relaxed),
-                Some(binding),
+                input_limit,
             )))));
         }
         let frozen_tools = frozen_tools(frame.entry_id(), &rendered, chain.ctx.tool_set())?;
@@ -388,7 +391,7 @@ impl Scheduler {
         let info = binding.deployment().map(|_| binding.render_info());
         let after = list.commit(round.id, info, &conversation);
         let effect = Effect::Chat {
-            binding: binding.clone(),
+            binding,
             messages: conversation,
             after,
             tools,
@@ -401,7 +404,7 @@ impl Scheduler {
             Continuation::Chat {
                 round: round.id,
                 debug_request,
-                binding: Box::new(binding),
+                input_limit,
             },
         )
         .ok_or_else(error::make_stamp_limit_error)?;
@@ -415,7 +418,7 @@ impl Scheduler {
         id: ChainIndex,
         round: InferenceRoundId,
         debug_request: Option<Box<Value>>,
-        binding: ModelBinding,
+        input_limit: Option<u32>,
         result: Result<(Box<InferenceResponse>, Box<ModelDescriptor>)>,
     ) -> Result<Result<Answer>> {
         let (mut completion, dispatch_model) = match result {
@@ -441,7 +444,7 @@ impl Scheduler {
                             Ok(Box::new(overflow_result(
                                 OverflowReason::Provider,
                                 turn,
-                                Some(binding),
+                                input_limit,
                             )))
                         }
                         ErrorCode::EmptyReply => {
@@ -464,7 +467,6 @@ impl Scheduler {
                                 outcome: ChatOutcome::Empty(Some(error.prose)),
                                 finish_reason,
                                 turn,
-                                binding: Some(binding),
                             }))
                         }
                         _ => {
@@ -487,7 +489,6 @@ impl Scheduler {
                 return Ok(failure.map(Answer::Chat));
             }
         };
-        let resolved = self.models.completed(&binding, (*dispatch_model).clone());
         let turn = {
             let chain = &self.chains[id];
             let section = chain.section_name();
@@ -582,7 +583,6 @@ impl Scheduler {
             finish_reason: Some(completion.stop_reason().as_str().to_owned()),
             outcome: ChatOutcome::Reply(completion),
             turn,
-            binding: Some(resolved),
         }))))
     }
 }

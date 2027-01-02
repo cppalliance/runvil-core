@@ -13,12 +13,11 @@
 //! rendering, Lua table/sequence marking, and typed error retention happen
 //! automatically when the coroutine resumes.
 
-use runvil_context::InferenceResponse;
+use runvil_context::{InferenceResponse, OverflowReason};
 use runvil_engine_types::ids::TaskId;
 use runvil_types::{Error, ErrorCode, ModelBinding, ToolReply};
 use runvil_vfs::VfsOutcome;
 
-use crate::compactors::OverflowReason;
 use crate::error::Result;
 use crate::json::json_of_text;
 
@@ -97,15 +96,19 @@ impl ToolCallOutcome {
 pub enum ChatOutcome {
     /// The request exceeded the context limit (at precheck or at the provider).
     ///
-    /// The [`OverflowReason`](runvil_context::OverflowReason) identifies
-    /// whether the pre-dispatch precheck or the provider reported the overflow.
     /// On the first overflow, `models_loop` plans compaction and retries once;
     /// if compaction makes no change, fails `plan.finish`, fails its check, or
     /// overflows a second time, `models_loop` restores the saved conversation
     /// snapshot and raises a context-exhausted error. If a summary `Infer`
     /// request fails, `models_loop` restores the snapshot and raises that
     /// failure; if `list.apply` fails, it raises the error without restoring.
-    Overflow(OverflowReason),
+    Overflow {
+        /// Whether the precheck or the provider refused the request.
+        reason: OverflowReason,
+        /// Input tokens available at admission after reserving generation.
+        /// `None` means unknown, `Some(0)` means exhausted.
+        input_limit: Option<u32>,
+    },
     /// The model's complete ordered output, including any pending client calls.
     Reply(Box<InferenceResponse>),
     /// The round finished with neither visible text nor tool calls.
@@ -140,9 +143,6 @@ pub struct ChatResult {
     /// `models_loop` stores this value when dispatching pending client calls so
     /// each tool call reports under the round that requested it.
     pub turn: u32,
-    /// The resolved binding used for this round, carried back so `models.loop`
-    /// compaction budgets deterministically from the exact deployment.
-    pub binding: Option<ModelBinding>,
 }
 
 impl mlua::UserData for ChatResult {}

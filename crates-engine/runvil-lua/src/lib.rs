@@ -147,6 +147,7 @@
 
 mod bindings;
 mod collection;
+#[cfg(test)]
 mod compactors;
 mod coro;
 mod data;

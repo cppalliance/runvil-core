@@ -1037,10 +1037,10 @@ impl Scheduler {
                 Continuation::Chat {
                     round,
                     debug_request,
-                    binding,
+                    input_limit,
                 },
                 EffectAnswer::Chat(result),
-            ) => self.accept_chat(chain, round, debug_request, *binding, result)?,
+            ) => self.accept_chat(chain, round, debug_request, input_limit, result)?,
             (Continuation::Render(_), EffectAnswer::RenderFailed(error)) => return Err(error),
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {

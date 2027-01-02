@@ -15,7 +15,6 @@ fn empty_round(finish_reason: Option<&str>) -> Answer {
         outcome: ChatOutcome::Empty(None),
         finish_reason: finish_reason.map(str::to_owned),
         turn: 1,
-        binding: None,
     }))
 }
 

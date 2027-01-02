@@ -1,4 +1,4 @@
-//! Keeps live bindings and catalog pins separate from completed dispatches.
+//! Resolves active role bindings and saved catalog pins at a checkpoint.
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -306,20 +306,6 @@ impl ModelSnapshot {
                 },
             ),
         }
-    }
-
-    /// Uses the answered deployment for accounting even after a replacement.
-    #[must_use]
-    pub fn completed(&self, base: &ModelBinding, dispatch: ModelDescriptor) -> ModelBinding {
-        let opts = match base.target() {
-            ModelTarget::Role { role } => self
-                .bindings
-                .binding(role.as_str())
-                .map(|b| b.binding_options().clone())
-                .unwrap_or_default(),
-            _ => base.binding_options().clone(),
-        };
-        rebuild_binding(base, Some(dispatch), opts)
     }
 
     /// Applies resets and overrides before checking the resulting selection.

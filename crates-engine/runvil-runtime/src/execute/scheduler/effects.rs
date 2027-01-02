@@ -97,7 +97,8 @@ pub(super) enum Continuation {
     Chat {
         round: InferenceRoundId,
         debug_request: Option<Box<serde_json::Value>>,
-        binding: Box<ModelBinding>,
+        // A pending round can be redirected before the provider reports overflow.
+        input_limit: Option<u32>,
     },
     /// The render a section entry's first `chat` round issued: the
     /// rendered tools are merged into the entry's frozen sets, with the
@@ -448,10 +449,7 @@ mod tests {
             Continuation::Chat {
                 round: InferenceRoundId::new(0),
                 debug_request: None,
-                binding: Box::new(runvil_types::ModelBinding::anonymous(
-                    runvil_types::ModelRole::default_role(),
-                    None,
-                )),
+                input_limit: None,
             },
         )
     }

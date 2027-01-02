@@ -112,7 +112,7 @@ pub fn make_lua_runtime_error(message: impl Into<String>) -> Error {
 pub fn make_context_exhausted_error(reason: &str) -> Error {
     let text = format!(
         "context exhausted: {}",
-        crate::compactors::exhaustion_detail(reason)
+        runvil_context::exhaustion_detail(reason)
     );
     with_fact(
         make_failure_error(ErrorCode::ContextExhausted, text),

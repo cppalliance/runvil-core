@@ -6,11 +6,11 @@
 use super::{
     Input, answered, arrived, batch, batched, chatting, from_operator, records, reply, settle, show,
 };
-use crate::compactors::OverflowReason;
 use crate::messages::MessageList;
 use crate::models_loop::tests::round;
 use crate::protocol::{ChatOutcome, ChatResult};
 use crate::tests::{assistant, user};
+use runvil_context::OverflowReason;
 
 /// The precheck's and the provider's exhaustion, as the machine raises it.
 const PRECHECK: &str = "new context_exhausted|context exhausted: the request precheck overflowed \
@@ -20,8 +20,15 @@ const PROVIDER: &str = "new context_exhausted|context exhausted: the provider re
 
 /// The round answer that overflowed for `reason`.
 fn overflow(reason: OverflowReason) -> Input<&'static str> {
+    overflow_with_limit(reason, Some(3584))
+}
+
+fn overflow_with_limit(reason: OverflowReason, input_limit: Option<u32>) -> Input<&'static str> {
     answered(ChatResult {
-        outcome: ChatOutcome::Overflow(reason),
+        outcome: ChatOutcome::Overflow {
+            reason,
+            input_limit,
+        },
         ..round()
     })
 }
@@ -36,6 +43,19 @@ fn long_list() -> MessageList {
     list.push(assistant("a2")).unwrap();
     list.push(user("q3")).unwrap();
     list
+}
+
+#[test]
+fn an_unknown_allowance_permits_a_summary_but_zero_is_exhausted() {
+    let list = long_list();
+    let before = records(&list);
+    let attempt = |limit| {
+        let mut machine = chatting(2, &list);
+        show(&machine.step(overflow_with_limit(OverflowReason::Provider, limit)))
+    };
+    assert_eq!(attempt(Some(0)), PROVIDER);
+    assert_eq!(records(&list), before);
+    assert!(attempt(None).starts_with("infer -|Summarize this conversation:\n"));
 }
 
 #[test]

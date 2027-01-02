@@ -12,8 +12,9 @@ use super::*;
 use crate::test_support::scenario::ChatAnswerRecord;
 
 #[test]
-fn outstanding_chat_budgets_the_answered_deployment_after_replacement() {
-    use crate::test_support::scenario::{Scenario, test_model, test_model_with};
+fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_anchor() {
+    use crate::execute::EffectAnswer;
+    use crate::test_support::scenario::{Scenario, only_effect, test_model, test_model_with};
     use runvil_types::{
         ModelBindingOptions, ModelCatalog, ModelRole, ModelSelection, ThinkingSupport,
     };
@@ -24,10 +25,12 @@ fn outstanding_chat_budgets_the_answered_deployment_after_replacement() {
     )
     .current_model(test_model("original"))
     .into_rig();
-    let (effects, _, _) = run.pending();
-    let Effect::Chat { binding, round, .. } = &effects[0].effect else {
+    let (id, effect) = only_effect(run.step());
+    let Effect::Chat { binding, .. } = effect else {
         panic!("expected Chat")
     };
+    assert_eq!(binding.id().name(), "original");
+    assert_eq!(binding.invocation().max_tokens, NonZeroU32::new(128));
     let live = test_model_with("live", 8192, ThinkingSupport::Never);
     let caller = ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(512));
     let selection = ModelSelection {
@@ -46,42 +49,23 @@ fn outstanding_chat_budgets_the_answered_deployment_after_replacement() {
 
     // A pending request may itself have been redirected at handoff.
     let dispatch = test_model_with("dispatched", 4096, ThinkingSupport::Never);
+    let reply = canned().with_metrics(usage_metrics(3400, 100));
+    run.resume(
+        id,
+        EffectAnswer::Chat(Ok((Box::new(reply), Box::new(dispatch.clone())))),
+    );
     let scheduler = run.scheduler_for_test();
-    let id = scheduler.chains.iter().next().unwrap().0;
-    let answer = scheduler
-        .accept_chat(
-            id,
-            round.id,
-            None,
-            binding.clone(),
-            Ok((Box::new(canned()), Box::new(dispatch.clone()))),
-        )
-        .unwrap()
-        .unwrap();
-    let Answer::Chat(reply) = answer else {
-        panic!("expected Chat result")
-    };
-    let completed = reply.binding.unwrap();
-    assert_eq!(
-        scheduler.chains[id]
-            .frame()
-            .unwrap()
-            .vm()
-            .messages()
-            .last_model(),
-        Some(dispatch.clone())
-    );
-    assert_eq!(completed.render_info(), dispatch);
-    assert_eq!(completed.binding_options(), &caller);
-    assert_eq!(completed.invocation().max_tokens, NonZeroU32::new(128));
-    assert_eq!(
-        runvil_context::input_limit(
-            &completed.render_info(),
-            completed.merged_options().max_tokens
-        ),
-        Some(4096 - 128)
-    );
+    let (_, chain) = scheduler.chains.iter().next().unwrap();
+    let vm = chain.frame().unwrap().vm();
+    assert_eq!(vm.messages().last_model(), Some(dispatch));
+    assert!(!chain.anchor.has_data_for_test());
+    let current = vm.current_model().unwrap().unwrap();
+    assert_eq!(current.render_info(), live);
+    assert_eq!(current.binding_options(), &caller);
+    assert_eq!(current.invocation().max_tokens, None);
     assert_eq!(scheduler.models.get("default").unwrap().render_info(), live);
+    assert_eq!(run.turns_for_test(), 1);
+    assert_eq!(run.finished().unwrap(), "hi");
 }
 
 /// A text completion `hi` as a wire client hands it over: served by

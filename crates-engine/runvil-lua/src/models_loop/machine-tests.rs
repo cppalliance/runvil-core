@@ -10,13 +10,12 @@ use serde_json::json;
 use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
 use super::round;
 use crate::bindings::RenderedTools;
-use crate::compactors::OverflowReason;
 use crate::error;
 use crate::error_value::error_kind;
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
 use crate::protocol::{ChatOutcome, ChatResult};
-use runvil_context::{InferenceResponse, Record};
+use runvil_context::{InferenceResponse, OverflowReason, Record};
 
 #[path = "machine-tests-compaction.rs"]
 mod compaction;
@@ -325,7 +324,10 @@ fn each_round_outcome_is_judged_overflow_calls_reply_or_empty() {
     };
     let cases = [
         (
-            finished(ChatOutcome::Overflow(OverflowReason::Precheck)),
+            finished(ChatOutcome::Overflow {
+                reason: OverflowReason::Precheck,
+                input_limit: Some(0),
+            }),
             "new context_exhausted|context exhausted: the request precheck overflowed the model's context window",
         ),
         (finished(tool_turn(&["c1"])), "tool_calls c1@7"),

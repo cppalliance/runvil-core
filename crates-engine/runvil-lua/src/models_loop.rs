@@ -3,8 +3,8 @@
 //! `models.loop` is a one-line entry over a Lua trampoline in
 //! `__impl_coro.lua` over `loop_begin`, which this module builds, and the
 //! step closure each call returns, which owns that call's machine.
-//! `models.loop` takes an optional leading model handle, which runs every
-//! round on that handle's frozen binding. Adhoc tools declared with
+//! `models.loop` freezes the supplied or current handle. The scheduler
+//! revalidates it for each round, summary and retry. Adhoc tools declared with
 //! `stop = true` end `models.loop` cleanly once their turn commits and
 //! return their accepted scalar value (or `nil` on a bare `return`), while
 //! `(nil, reason)` or `(false, reason)` sends `reason` back to the model and
@@ -29,7 +29,6 @@ use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceStopReason, ModelBinding, ToolReply, ToolReplyPart,
 };
 
-use crate::compactors::RecordedBudget;
 use crate::error::{
     self, Result, authored, make_context_exhausted_error, make_lua_runtime_error,
     make_tool_loop_exhausted_error,
@@ -40,8 +39,8 @@ use crate::messages::MessageList;
 use crate::models::{LuaModelHandle, selection_poisoned};
 use crate::protocol::{ChatOutcome, ChatResult, ModelResult, ToolCallRecord};
 use runvil_context::{
-    Authored, Compaction as CompactionPlan, Conversation, InferenceResponse, MessageContent,
-    OverflowReason, Record, SummaryPlan,
+    Authored, Compaction, Conversation, InferenceResponse, MessageContent, OverflowReason, Record,
+    Rewrite, SummaryPlan, TokenBudget,
 };
 
 /// The invariant an input the machine's phase does not await breaks.
@@ -175,41 +174,21 @@ fn parse_optional_handle(mut args: MultiValue) -> std::result::Result<Option<Val
 
 /// Freeze the selection, not the budget. A tool can change the chain's model,
 /// but retries and summaries belong to this loop.
-fn resolve_model(
+fn freeze_handle(
     lua: &Lua,
     handle: Option<Value>,
     selection: &Mutex<Option<ModelBinding>>,
-) -> mlua::Result<(Option<Value>, Compaction)> {
-    let binding = if let Some(Value::UserData(userdata)) = &handle {
-        Some(userdata.borrow::<LuaModelHandle>()?.binding().clone())
-    } else {
-        selection.lock().map_err(|_| selection_poisoned())?.clone()
-    };
-    let handle = match (handle, &binding) {
-        (None, Some(model)) => Some(Value::UserData(
-            lua.create_userdata(LuaModelHandle::from_binding(model.clone()))?,
-        )),
-        (handle, _) => handle,
-    };
-    Ok((handle, Compaction { binding }))
-}
-
-#[derive(Debug, Default)]
-struct Compaction {
-    binding: Option<ModelBinding>,
-}
-
-impl Compaction {
-    fn plan(&self, list: &MessageList, _reason: Option<OverflowReason>) -> Result<CompactionPlan> {
-        let binding = self.binding.as_ref();
-        if let Some(model) = binding
-            && model.deployment().is_some()
-        {
-            model.effective_options(false)?;
-        }
-        let budget = RecordedBudget::from_binding(binding);
-        Ok(list.project()?.compact(budget.budget()))
+) -> mlua::Result<Option<Value>> {
+    if handle.is_some() {
+        return Ok(handle);
     }
+    let current = selection.lock().map_err(|_| selection_poisoned())?.clone();
+    current
+        .map(|model| {
+            lua.create_userdata(LuaModelHandle::from_binding(model))
+                .map(Value::UserData)
+        })
+        .transpose()
 }
 
 /// `loop_begin`'s body.
@@ -226,7 +205,7 @@ fn begin(
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
-    let (handle, compaction) = resolve_model(lua, handle, selection)?;
+    let handle = freeze_handle(lua, handle, selection)?;
     let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
     let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
     if running.load(Ordering::Relaxed) {
@@ -240,7 +219,6 @@ fn begin(
     let messages = Value::UserData(messages);
     let (mut machine, first) =
         Machine::begin(max_rounds, list, messages, handle, on_task, hook.clone());
-    machine.compaction = compaction;
     let started = !matches!(machine.phase, Phase::Done);
     let guard = if started {
         let guard = lua.create_userdata(LoopGuard {
@@ -501,7 +479,6 @@ pub(super) struct Machine<V> {
     list: MessageList,
     messages: V,
     handle: Option<V>,
-    compaction: Compaction,
     turn: u32,
     pending: Option<Box<InferenceResponse>>,
     results: Vec<ToolReply>,
@@ -679,7 +656,6 @@ impl<V: Clone> Machine<V> {
             list,
             messages,
             handle,
-            compaction: Compaction::default(),
             turn: 0,
             pending: None,
             results: Vec::new(),
@@ -741,10 +717,19 @@ impl<V: Clone> Machine<V> {
             self.list.restore(snapshot);
             return Then::RaiseNew(make_context_exhausted_error(reason.tag()));
         };
+        self.retry(reason, snapshot, compacted)
+    }
+
+    fn retry(
+        &mut self,
+        reason: OverflowReason,
+        snapshot: Conversation,
+        compacted: Rewrite,
+    ) -> Then<V> {
         if let Err(error) = self.list.apply(compacted) {
             return Then::RaiseNew(error);
         }
-        match check(&self.list, &snapshot, Some(reason)) {
+        match check_shrink(&self.list, &snapshot, reason) {
             Ok(()) => self.chat(Some(snapshot)),
             Err(refused) => {
                 self.list.restore(snapshot);
@@ -878,11 +863,11 @@ impl<V: Clone> Machine<V> {
 
     /// Judges a round's answer.
     fn judge(&mut self, round: ChatResult, compacted: Option<Conversation>) -> Then<V> {
-        if let Some(binding) = round.binding {
-            self.compaction.binding = Some(binding);
-        }
         let detail = match round.outcome {
-            ChatOutcome::Overflow(reason) => return self.overflow(reason, compacted),
+            ChatOutcome::Overflow {
+                reason,
+                input_limit,
+            } => return self.overflow(reason, input_limit, compacted),
             ChatOutcome::Reply(reply) => {
                 if reply.iter_pending_calls().next().is_some() {
                     self.turn = round.turn;
@@ -946,31 +931,28 @@ impl<V: Clone> Machine<V> {
     }
 
     /// Starts the round's compaction.
-    fn overflow(&mut self, reason: OverflowReason, compacted: Option<Conversation>) -> Then<V> {
+    fn overflow(
+        &mut self,
+        reason: OverflowReason,
+        input_limit: Option<u32>,
+        compacted: Option<Conversation>,
+    ) -> Then<V> {
         if let Some(snapshot) = compacted {
             self.list.restore(snapshot);
             return Then::RaiseNew(make_context_exhausted_error(reason.tag()));
         }
         let snapshot = self.list.snapshot();
-        match self.compaction.plan(&self.list, Some(reason)) {
-            Err(error) => Then::RaiseNew(error),
-            Ok(CompactionPlan::Unchanged) => {
+        let projection = match self.list.project() {
+            Ok(projection) => projection,
+            Err(error) => return Then::RaiseNew(error),
+        };
+        match projection.compact(TokenBudget::from_input_limit(input_limit)) {
+            Compaction::Unchanged => {
                 self.list.restore(snapshot);
                 Then::RaiseNew(make_context_exhausted_error(reason.tag()))
             }
-            Ok(CompactionPlan::Rewrite(records)) => {
-                if let Err(error) = self.list.apply(records) {
-                    return Then::RaiseNew(error);
-                }
-                match check(&self.list, &snapshot, Some(reason)) {
-                    Ok(()) => self.chat(Some(snapshot)),
-                    Err(refused) => {
-                        self.list.restore(snapshot);
-                        Then::RaiseNew(refused)
-                    }
-                }
-            }
-            Ok(CompactionPlan::Summarize(plan)) => {
+            Compaction::Rewrite(records) => self.retry(reason, snapshot, records),
+            Compaction::Summarize(plan) => {
                 let prompt = plan.prompt().to_owned();
                 self.phase = Phase::Compacting {
                     reason,
@@ -1059,17 +1041,13 @@ impl<V: Clone> Machine<V> {
     }
 }
 
-/// Checks a compacted `list` against the structural rules and, after an
-/// `overflow`, the shrink rule.
-fn check(
+/// A retry must shrink the projected conversation.
+fn check_shrink(
     list: &MessageList,
     snapshot: &Conversation,
-    overflow: Option<OverflowReason>,
+    reason: OverflowReason,
 ) -> std::result::Result<(), Error> {
     let projected = list.project()?;
-    let Some(reason) = overflow else {
-        return Ok(());
-    };
     let before = snapshot.project()?.estimate_tokens();
     if projected.estimate_tokens() < before {
         Ok(())

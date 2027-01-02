@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
+use runvil_context::OverflowReason;
 use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelId};
 use serde_json::json;
 
@@ -13,7 +14,6 @@ use super::{
     LOOP_RUNNING, LoopGeneration, Machine, Phase, ReportKind, Then, act, engine_type_name,
     envelope_failure, loop_begin,
 };
-use crate::compactors::OverflowReason;
 use crate::error_value::{ErrorKind, error_kind, error_table, retained_error};
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
@@ -38,7 +38,6 @@ pub(super) fn round() -> ChatResult {
         outcome: ChatOutcome::Empty(None),
         finish_reason: None,
         turn: 7,
-        binding: None,
     }
 }
 
@@ -244,7 +243,10 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
     for headroom in (0..64 * 1024).step_by(8) {
         let (_guard, step, _, _): (Value, Function, Value, Value) = begin.call(()).unwrap();
         let overflowed = ChatResult {
-            outcome: ChatOutcome::Overflow(OverflowReason::Precheck),
+            outcome: ChatOutcome::Overflow {
+                reason: OverflowReason::Precheck,
+                input_limit: Some(4096),
+            },
             ..round()
         };
         let (envelope, _) = answer_envelope(&lua, Ok(Answer::Chat(Box::new(overflowed)))).unwrap();

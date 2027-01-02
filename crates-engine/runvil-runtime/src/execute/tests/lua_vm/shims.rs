@@ -309,7 +309,6 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
         )),
         finish_reason: Some("tool_calls".to_owned()),
         turn: 7,
-        binding: None,
     };
     let yielded = resume_with(&vm, &thread, Answer::Chat(Box::new(round)));
     match parse_request(&vm, yielded) {
