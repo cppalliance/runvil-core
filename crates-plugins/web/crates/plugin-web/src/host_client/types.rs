@@ -75,7 +75,7 @@ pub(crate) fn with_fact(err: Error, _fact: ErrorFact, _value: &str) -> Error {
 
 /// Non-empty API key wrapper that never prints its contents in `Debug`.
 #[derive(Clone)]
-pub(crate) struct SecretString(String);
+pub(crate) struct SecretString(zeroize::Zeroizing<String>);
 
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -85,6 +85,7 @@ impl fmt::Debug for SecretString {
 
 impl SecretString {
     pub(crate) fn new(value: String) -> Result<Self, Error> {
+        let value = zeroize::Zeroizing::new(value);
         if value.trim().is_empty() {
             return Err(Error::setup("invalid_config", "secret must not be empty"));
         }

@@ -10,11 +10,13 @@ publish = false
 [dependencies]
 runvil-types.workspace = true
 serde.workspace = true
-serde_yaml_ng.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
 
 [build-dependencies]
 serde.workspace = true
-serde_yaml_ng.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
 
 [lints]
 workspace = true

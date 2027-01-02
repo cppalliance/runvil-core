@@ -116,7 +116,7 @@ pub(crate) fn location(error: &Error) -> Option<(&str, u32, u32, u32, u32)> {
 
 #[test]
 fn frontmatter_syntax_errors_report_a_position_without_a_name() {
-    // A malformed-YAML frontmatter is located at the serde_yaml_ng position
+    // A malformed-YAML frontmatter is located at the serde_saphyr position
     // (1-based, file-absolute), a point at the line and column; the failure
     // predates the prompt's name, so none is reported.
     let error = parse_err("---\nname: p\ndescription: d\n: : :\n---\n\n## S\n\nhi\n");

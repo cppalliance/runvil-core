@@ -81,41 +81,18 @@ fn a_file_a_filter_drops_is_neither_searched_nor_a_skip() {
 }
 
 #[test]
-fn a_zero_match_search_with_a_brace_glob_adds_the_hint_line() {
+fn filters_accept_alternatives_classes_and_question_marks() {
     let tree = seeded(&[("/a.ts", "x\n")]);
-    let output =
-        grep(&tree, &json!({ "pattern": "x", "glob": "*.{ts,tsx}" })).expect("the search succeeds");
-    assert_eq!(
-        output.text(),
-        "No matches found. Searched 0 files.\n\n\
-         [No ignore rules ran: .gitignore is not applied, and only entries named .git are \
-         skipped.]\n\
-         {, [ and ? in glob match themselves; there is no alternation or character class. Call \
-         Grep once per alternative, or filter with type."
-    );
-}
-
-#[test]
-fn a_bracket_or_a_question_mark_in_the_glob_also_adds_the_hint_and_a_plain_glob_does_not() {
-    let tree = seeded(&[("/a.ts", "x\n")]);
-    for glob in ["*.[jt]s", "*.t?"] {
-        let output =
-            grep(&tree, &json!({ "pattern": "x", "glob": glob })).expect("the search succeeds");
+    for glob in ["*.{ts,tsx}", "*.[jt]s", "*.t?"] {
+        let output = grep(&tree, &json!({"pattern":"x","glob":glob})).expect("valid filter");
         assert!(
-            output
-                .text()
-                .contains("{, [ and ? in glob match themselves"),
+            output.text().starts_with("/a.ts"),
             "{glob}: {}",
             output.text()
         );
     }
-    let plain =
-        grep(&tree, &json!({ "pattern": "zzz", "glob": "*.ts" })).expect("the search succeeds");
-    assert!(
-        !plain.text().contains("match themselves"),
-        "{}",
-        plain.text()
-    );
+    let empty = grep(&tree, &json!({"pattern":"x","glob":"*.{rs,toml}"})).expect("valid filter");
+    assert!(empty.text().contains("literal punctuation"));
 }
 
 #[test]

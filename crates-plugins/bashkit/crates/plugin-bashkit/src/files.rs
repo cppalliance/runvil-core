@@ -267,6 +267,9 @@ fn metadata(stat: Stat) -> Metadata {
         _ => (bashkit::FileType::File, FILE_MODE, 0),
     };
     Metadata {
+        // Run files share a synthetic owner, independent of the host account.
+        uid: 0,
+        gid: 0,
         file_type,
         size,
         mode,

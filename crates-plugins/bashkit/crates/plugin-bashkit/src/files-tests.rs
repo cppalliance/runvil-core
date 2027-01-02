@@ -11,15 +11,13 @@ use std::task::{Context, Poll, Waker};
 use bashkit::FileSystem;
 use runvil_plugin_sdk::sys::RV_MAX_WRITE;
 use runvil_plugin_sdk::testing::Files;
-use runvil_plugin_sdk::{
-    Caller, FileError, FileErrorKind, FileType, Stat, ToolError, ToolErrorKind,
-};
+use runvil_plugin_sdk::{FileError, FileErrorKind, FileType, Stat};
 use serde_json::json;
 
 use super::{
     FIXED_MODE, FileRequest, MAX_FILE_BYTES, NO_DEVICE, RunFiles, host_path, io_error, metadata,
 };
-use crate::fixture::{answer, loaded, over, run, shell, shell_as, stepped};
+use crate::fixture::{answer, loaded, over, run, shell, stepped};
 
 /// What the Host answers for `/secret`, a path the run's policy denies.
 fn denied() -> FileError {
@@ -379,10 +377,7 @@ fn a_change_the_policy_denies_shows_the_policys_reason() {
         ("echo hi > /secret", "bash: line 1: /secret"),
         ("echo hi >> /secret/in", "bash: line 1: /secret/in"),
         ("cp /notes/a.md /secret", "cp: cannot copy '/notes/a.md'"),
-        (
-            "mv /notes/a.md /secret",
-            "mv: cannot move '/notes/a.md': io error",
-        ),
+        ("mv /notes/a.md /secret", "mv: cannot move '/notes/a.md'"),
         (
             "mkdir /secret/made",
             "mkdir: cannot create directory '/secret/made'",
@@ -399,7 +394,7 @@ fn a_change_the_policy_denies_shows_the_policys_reason() {
 }
 
 #[test]
-fn sed_in_place_fails_its_own_command_and_tee_ends_the_call_when_a_write_fails() {
+fn sed_and_tee_report_write_failures_without_ending_the_call() {
     let loaded = loaded();
     // The shell reads a file under `/dev/`, and it writes none there.
     let tree = || files().file("/dev/x.md", "one\n");
@@ -413,19 +408,17 @@ fn sed_in_place_fails_its_own_command_and_tee_ends_the_call_when_a_write_fails()
             &format!("exit 4\nsed: /dev/x.md: cannot write '/dev/x.md': io error: {NO_DEVICE}\n")
         )
     );
-    // bashkit treats the failed write of `tee` as a failure of the script,
-    // so the call fails, and the output before the write is lost.
+    // tee still copies stdin to stdout when the destination is denied.
     for command in [
-        "echo before; echo hi | tee /secret; echo after",
-        "echo before; echo hi | tee -a /secret; echo after",
+        "echo before; echo hi | tee /secret; echo after $?",
+        "echo before; echo hi | tee -a /secret; echo after $?",
     ] {
         assert_eq!(
-            shell_as(&pack, Caller::Script, &json!({ "command": command })),
-            Err(ToolError::new(
-                ToolErrorKind::Backend,
-                "Shell: the shell did not finish the command: io error: the mode allows only \
-                 /notes"
-            )),
+            run(&pack, command),
+            answer(
+                0,
+                "before\nhi\nafter 1\ntee: /secret: the mode allows only /notes\n"
+            ),
             "{command}"
         );
     }
@@ -476,7 +469,7 @@ fn chmod_succeeds_for_the_mode_a_path_has_and_fails_for_another() {
         run(&pack, "chmod +x /run.sh; echo \"exit $?\""),
         answer(
             0,
-            &format!("exit 1\nchmod: changing permissions of '/run.sh': io error: {FIXED_MODE}\n")
+            &format!("exit 1\nchmod: changing permissions of '/run.sh': {FIXED_MODE}\n")
         )
     );
     // No file has an execute bit, and a script runs without one.
@@ -519,10 +512,7 @@ fn a_directory_moved_onto_one_with_entries_fails_in_a_shells_words() {
     let pack = over(&loaded, tree());
     assert_eq!(
         run(&pack, "mv /work /other; echo \"exit $?\""),
-        answer(
-            0,
-            "exit 1\nmv: cannot move '/work': io error: Directory not empty\n"
-        )
+        answer(0, "exit 1\nmv: cannot move '/work': Directory not empty\n")
     );
     assert_eq!(*pack.files(), tree());
 }

@@ -455,6 +455,11 @@ pub(crate) fn assert_backend_crud_parity(
         access.glob("/a/**/*.txt")?,
         vec!["/a/b/g.txt", "/a/c/h.txt"]
     );
+    assert_eq!(
+        access.glob("/a/{b,c}/?.{txt,rs}")?,
+        vec!["/a/b/g.txt", "/a/c/h.txt"]
+    );
+    assert!(access.glob("/a/{b/g,c/h}.txt").is_err());
     assert_eq!(access.glob("/a/c/h.txt")?, vec!["/a/c/h.txt"]);
     assert_eq!(access.glob("/a/c/missing.txt")?, Vec::<String>::new());
     assert_eq!(access.glob("/a/c")?, vec!["/a/c"]);

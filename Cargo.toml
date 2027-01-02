@@ -83,6 +83,7 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled", 
 bytes = "1"
 percent-encoding = "2"
 url = "2"
+zeroize = "1.9"
 thiserror = "2"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # default-features off: all three users (the Markdown parser, the prompt
@@ -90,7 +91,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 # never the `html` renderer or the `getopts` binary.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 # `float_roundtrip` makes `from_str` reproduce the exact `f64` that
 # `to_string` printed, so a payload a recorder stores reads back
 # bit-for-bit.
@@ -135,7 +136,7 @@ agent-auth = { path = "crates-apps/agent/crates/agent-auth", version = "0.3.0" }
 agent-host = { path = "crates-apps/agent/crates/agent-host", version = "0.3.0" }
 agent-mcp = { path = "crates-apps/agent/crates/agent-mcp", version = "0.3.0" }
 agent-service = { path = "crates-apps/agent/crates/agent-service", version = "0.3.0" }
-bashkit = { version = "0.21", default-features = false, features = ["jq"] }
+bashkit = { version = "0.26", default-features = false, features = ["jq"] }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "string"] }
 encoding_rs = "0.8"
 fluent-uri = "0.4"

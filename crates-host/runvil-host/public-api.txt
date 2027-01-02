@@ -542,11 +542,13 @@ pub fn runvil_host::daemon::DaemonConfig::effective_run_dir(&self) -> std::path:
 pub fn runvil_host::daemon::DaemonConfig::resolve_exe_path(&self) -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
 pub fn runvil_host::daemon::DaemonConfig::validate(&self) -> core::result::Result<(), runvil_host::daemon::DaemonError>
 pub fn runvil_host::daemon::DaemonInfo::base_url(&self) -> alloc::string::String
+pub fn runvil_host::daemon::DaemonInfo::current_start_time() -> core::option::Option<u64>
+pub fn runvil_host::daemon::DaemonInfo::is_current(&self) -> bool
 pub fn runvil_host::daemon::DaemonInfo::mcp_url(&self) -> alloc::string::String
 pub fn runvil_host::daemon::current_build_id() -> alloc::string::String
 pub fn runvil_host::daemon::default_port() -> u16
 pub fn runvil_host::daemon::read_daemon_file(dir: &std::path::Path) -> core::result::Result<core::option::Option<runvil_host::daemon::DaemonInfo>, runvil_host::daemon::DaemonError>
-pub fn runvil_host::daemon::remove_daemon_file(dir: &std::path::Path, expected_pid: core::option::Option<u32>) -> core::result::Result<(), runvil_host::daemon::DaemonError>
+pub fn runvil_host::daemon::remove_daemon_file(dir: &std::path::Path, expected: core::option::Option<&runvil_host::daemon::DaemonInfo>) -> core::result::Result<(), runvil_host::daemon::DaemonError>
 pub fn runvil_host::daemon::resolve_runvil_binary() -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
 pub fn runvil_host::daemon::run_dir() -> std::path::PathBuf
 pub fn runvil_host::daemon::write_daemon_file(dir: &std::path::Path, info: &runvil_host::daemon::DaemonInfo) -> core::result::Result<std::path::PathBuf, runvil_host::daemon::DaemonError>
@@ -887,6 +889,7 @@ pub runvil_host::daemon::DaemonError::Timeout::0: alloc::string::String
 pub runvil_host::daemon::DaemonInfo::build_id: alloc::string::String
 pub runvil_host::daemon::DaemonInfo::pid: u32
 pub runvil_host::daemon::DaemonInfo::port: u16
+pub runvil_host::daemon::DaemonInfo::process_start_time: core::option::Option<u64>
 pub runvil_host::daemon::DaemonInfo::started_at: alloc::string::String
 pub runvil_host::daemon::DaemonInfo::token: alloc::string::String
 pub runvil_host::daemon::DaemonInfo::version: alloc::string::String

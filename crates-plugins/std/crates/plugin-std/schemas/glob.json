@@ -6,7 +6,7 @@
     "properties": {
       "glob_pattern": {
         "type": "string",
-        "description": "The glob pattern to match files against"
+        "description": "Case-sensitive. *.rs matches at any depth; /*.rs matches only at the filesystem root. Use / between segments. * stays in one segment, ** spans levels, ? matches one byte and [ab] matches a or b. Use **/*.{rs,toml} for recursive alternatives and [*] for a literal star. Keep braces within a segment."
       },
       "target_directory": {
         "type": "string",

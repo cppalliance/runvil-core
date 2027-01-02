@@ -525,6 +525,7 @@ async fn probe_client_never_resubmits_or_exposes_private_replies() {
             }
         });
         let daemon = DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port: server.addr.port(),
             token: "private-token".into(),
             pid: 1,

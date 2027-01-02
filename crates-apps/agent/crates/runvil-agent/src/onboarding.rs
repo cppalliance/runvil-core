@@ -426,6 +426,7 @@ mod tests {
 
     fn sample_daemon_info(port: u16, token: &str) -> DaemonInfo {
         DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port,
             pid: 4242,
             token: token.to_owned(),

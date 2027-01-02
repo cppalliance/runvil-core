@@ -7,9 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Sole library dependency rule: the library depends only on std and serde
+# Limit library dependencies to serde and globset
 # (keeping JSON formatting in callers). The manifest test enforces this.
 [dependencies]
+globset = { version = "0.4.22", default-features = false }
 serde.workspace = true
 
 [dev-dependencies]

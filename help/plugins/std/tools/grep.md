@@ -16,3 +16,5 @@ local counts = tools.call("std/grep", {
 - When the Host asks for review, Grep shows the root, pattern, filters and output options before checking the path. A named file is searched even if it fails the directory filters. Refusal fails the call for both Lua and models. The Host's access rules always apply.
 - After every 32 files considered or subdirectories listed, Grep reports the cumulative number of files searched to the Host. Filtered and skipped files do not count. The Host can ignore updates without changing the result.
 - An unreadable root or invalid arguments raise in Lua and return error text to a model. Skipped entries include names with control characters, conflicts and policy denials.
+
+Patterns match at any depth unless anchored with `/` at the filesystem root. `*.rs` searches recursively; `/*.rs` selects root files. Use / between segments. `*` stays in one segment, `**` spans levels, ? matches one byte and [ab] matches a or b. Use `**/*.{rs,toml}` for recursive alternatives and `[*]` for a literal star. Keep braces within a segment.

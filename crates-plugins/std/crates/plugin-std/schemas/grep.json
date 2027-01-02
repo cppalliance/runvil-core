@@ -14,7 +14,7 @@
       },
       "glob": {
         "type": "string",
-        "description": "Glob pattern to filter files, for example \"*.js\" or \"**/*.tsx\". Only * and ** are special, and matching is case-sensitive. A pattern that does not start with \"/\" is matched at any depth. A pattern that starts with \"/\" is a full path."
+        "description": "Glob pattern to filter files, for example \"*.js\" or \"**/*.tsx\". Use / between segments. * stays in one segment, ** spans levels, ? matches one byte and [ab] matches a or b. Use **/*.{rs,toml} for recursive alternatives and [*] for a literal star. Keep braces within a segment. Matching is case-sensitive. A pattern that does not start with \"/\" is matched at any depth. A pattern that starts with \"/\" is a full path."
       },
       "output_mode": {
         "type": "string",

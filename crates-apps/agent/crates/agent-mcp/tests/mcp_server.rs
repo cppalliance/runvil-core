@@ -341,6 +341,7 @@ async fn call_daemon_distinguishes_missing_daemon_from_lost_reply() {
     agent_service::write_daemon_file(
         &agent_service::run_dir(),
         &DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port: server.addr.port(),
             pid: std::process::id(),
             token: "fixture".into(),

@@ -438,7 +438,7 @@ fn the_grep_glob_and_path_texts_say_what_they_take() {
         .expect("glob has a description");
     assert!(glob.contains("\"*.js\""), "{glob}");
     assert!(glob.contains("\"**/*.tsx\""), "{glob}");
-    assert!(!glob.contains('{'), "{glob}");
+    assert!(glob.contains("**/*.{rs,toml}"), "{glob}");
     let path = properties["path"]["description"]
         .as_str()
         .expect("path has a description");

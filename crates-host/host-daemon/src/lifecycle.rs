@@ -3,11 +3,10 @@
 
 use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write as _};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
@@ -19,11 +18,8 @@ use crate::error::DaemonError;
 use crate::probe::{HealthSnapshot, Shutdown, probe_health, request_reload, shutdown};
 
 const LOCK_FILE_NAME: &str = "daemon.lock";
-const LOCK_STALE_AGE: Duration = Duration::from_secs(30);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(15);
-
-static LOCK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // Windows can take over two seconds to report a refused loopback connection.
 const HEALTH_PROBE_TIMEOUT: Duration = if cfg!(windows) {
@@ -41,9 +37,20 @@ const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Returns `true` if a non-zombie OS process with `id` currently exists.
 #[must_use]
 pub fn process_running(id: u32) -> bool {
+    running_process_start(id).is_some()
+}
+
+pub(crate) fn process_start_time(id: u32) -> Option<u64> {
+    running_process_start(id).filter(|time| *time > 0)
+}
+
+fn running_process_start(id: u32) -> Option<u64> {
+    if id == 0 {
+        return None;
+    }
     let pid = Pid::from_u32(id);
     let Ok(mut system) = System::new() else {
-        return false;
+        return None;
     };
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
@@ -52,7 +59,8 @@ pub fn process_running(id: u32) -> bool {
     );
     system
         .process(pid)
-        .is_some_and(|p| p.status() != ProcessStatus::Zombie)
+        .filter(|p| p.status() != ProcessStatus::Zombie)
+        .map(sysinfo::Process::start_time)
 }
 
 /// Reads `daemon.json` from `dir`, probes `/health`, and verifies that the
@@ -82,12 +90,19 @@ pub async fn read_live_daemon(
         Ok(health) if health.status != "ok" => {
             return Err(DaemonError::Protocol("daemon is not healthy".into()));
         }
-        Ok(health) if health.pid == info.pid => return Ok(Some((info, health))),
+        Ok(health) if health.pid == info.pid => {
+            if !info.is_current() {
+                return Err(DaemonError::Protocol(
+                    "cannot verify daemon process start time".into(),
+                ));
+            }
+            return Ok(Some((info, health)));
+        }
         Ok(_) => {}
         Err(DaemonError::Io(err)) if err.kind() == ErrorKind::ConnectionRefused => {}
         Err(err) => return Err(err),
     }
-    remove_daemon_file(dir, Some(info.pid))?;
+    remove_daemon_file(dir, Some(&info))?;
     Ok(None)
 }
 
@@ -98,9 +113,7 @@ pub async fn read_live_daemon(
 /// it immediately when its `build_id` matches the target `runvil` binary, it
 /// has active jobs, or its semantic version is newer than this package.
 ///
-/// Slow path: waits up to 15 seconds for `daemon.lock` and reclaims locks
-/// at least 30 seconds old. If a recent crash left a lock, the first attempt
-/// can time out. Retry once the lock reaches 30 seconds of age.
+/// Slow path: waits up to 15 seconds for the exclusive lock on `daemon.lock`.
 ///
 /// With the lock held, re-checks the live daemon, gracefully stops an idle
 /// older build if present, spawns a detached `runvil serve` process, and polls
@@ -223,16 +236,16 @@ async fn stop_verified_daemon(
     info: &DaemonInfo,
     mode: Shutdown,
 ) -> Result<bool, DaemonError> {
-    if read_daemon_file(dir)?.as_ref() != Some(info) {
+    if !info.is_current() || read_daemon_file(dir)?.as_ref() != Some(info) {
         return Err(DaemonError::Protocol(
             "daemon changed during shutdown; check service status and retry".into(),
         ));
     }
     let accepted = shutdown(info.port, &info.token, SHUTDOWN_REQUEST_TIMEOUT, mode).await?;
     if accepted {
-        wait_for_daemon_exit(info.port, info.pid, SHUTDOWN_WAIT_TIMEOUT).await?;
+        wait_for_daemon_exit(info.port, info, SHUTDOWN_WAIT_TIMEOUT).await?;
     }
-    remove_daemon_file(dir, Some(info.pid))?;
+    remove_daemon_file(dir, Some(info))?;
     Ok(accepted)
 }
 
@@ -350,18 +363,19 @@ fn compare_pre_ident(left: &str, right: &str) -> Ordering {
 
 async fn wait_for_daemon_exit(
     port: u16,
-    expected_pid: u32,
+    info: &DaemonInfo,
     timeout: Duration,
 ) -> Result<(), DaemonError> {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match probe_health(port, HEALTH_PROBE_TIMEOUT.min(remaining)).await {
-            Ok(health) if health.pid != expected_pid && !process_running(expected_pid) => {
+            // A replacement can reuse both the port and the PID.
+            Ok(_) if !info.is_current() => {
                 return Ok(());
             }
             Err(DaemonError::Io(err))
-                if err.kind() == ErrorKind::ConnectionRefused && !process_running(expected_pid) =>
+                if err.kind() == ErrorKind::ConnectionRefused && !info.is_current() =>
             {
                 return Ok(());
             }
@@ -369,7 +383,8 @@ async fn wait_for_daemon_exit(
         }
         if Instant::now() >= deadline {
             return Err(DaemonError::Timeout(format!(
-                "daemon (pid {expected_pid}) on 127.0.0.1:{port} did not stop within {}s",
+                "daemon (pid {}) on 127.0.0.1:{port} did not stop within {}s",
+                info.pid,
                 timeout.as_secs()
             )));
         }
@@ -578,18 +593,23 @@ fn startup_timeout(port: u16) -> DaemonError {
     ))
 }
 
-/// Exclusive cross-process startup lock backed by `daemon.lock` with stale-lock
-/// reclamation.
+/// Exclusive startup lock. Keep the file in place so waiters and new callers
+/// always lock the same file, even after the previous owner exits.
 #[derive(Debug)]
 #[must_use = "dropping the guard releases daemon.lock"]
 pub struct DaemonLock {
-    path: PathBuf,
-    owner_tag: String,
+    file: fs::File,
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        // Closing the handle also releases the lock if explicit unlock fails.
+        let _ = self.file.unlock();
+    }
 }
 
 impl DaemonLock {
-    /// Acquires `dir/daemon.lock` using default stale age (30s), retry
-    /// interval (50ms), and timeout (15s).
+    /// Retries every 50 ms for up to 15 seconds.
     ///
     /// # Errors
     ///
@@ -598,15 +618,16 @@ impl DaemonLock {
     pub async fn acquire(dir: &Path) -> Result<Self, DaemonError> {
         Self::acquire_with(
             dir,
-            LOCK_STALE_AGE,
+            Duration::ZERO,
             LOCK_RETRY_INTERVAL,
             LOCK_ACQUIRE_TIMEOUT,
         )
         .await
     }
 
-    /// Acquires `dir/daemon.lock` with explicit `stale_age`, `retry_interval`,
-    /// and `timeout`.
+    /// Acquires `dir/daemon.lock` with an explicit retry interval and timeout.
+    /// `stale_age` remains for compatibility and is ignored. Only closing the
+    /// owning handle or process exit releases the lock.
     ///
     /// # Errors
     ///
@@ -618,32 +639,29 @@ impl DaemonLock {
         retry_interval: Duration,
         timeout: Duration,
     ) -> Result<Self, DaemonError> {
+        let _ = stale_age;
         ensure_private_dir(dir)?;
         let lock_path = dir.join(LOCK_FILE_NAME);
         let deadline = Instant::now() + timeout;
-        let seq = LOCK_SEQ.fetch_add(1, AtomicOrd::Relaxed);
-        let owner_tag = format!("pid={}\nseq={seq}\n", std::process::id());
-
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let io_error = |operation: &str, err: std::io::Error| {
+            DaemonError::Io(std::io::Error::new(
+                err.kind(),
+                format!("{operation} {}: {err}", lock_path.display()),
+            ))
+        };
+        let file = opts.open(&lock_path).map_err(|err| io_error("open", err))?;
         loop {
-            match try_create_lock(&lock_path, &owner_tag) {
-                Ok(()) => {
-                    return Ok(Self {
-                        path: lock_path,
-                        owner_tag,
-                    });
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    let removal_error = if is_lock_stale(&lock_path, stale_age) {
-                        fs::remove_file(&lock_path)
-                            .err()
-                            .filter(|err| err.kind() != ErrorKind::NotFound)
-                    } else {
-                        None
-                    };
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
-                        if let Some(err) = removal_error {
-                            return Err(DaemonError::Io(err));
-                        }
                         return Err(DaemonError::Timeout(format!(
                             "timed out acquiring lockfile {}",
                             lock_path.display()
@@ -654,48 +672,16 @@ impl DaemonLock {
                     )
                     .await;
                 }
-                Err(err) => return Err(DaemonError::Io(err)),
+                Err(fs::TryLockError::Error(err)) => return Err(io_error("lock", err)),
             }
         }
     }
 }
 
-impl Drop for DaemonLock {
-    fn drop(&mut self) {
-        if fs::read_to_string(&self.path).ok().as_deref() == Some(self.owner_tag.as_str()) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn try_create_lock(path: &Path, owner_tag: &str) -> Result<(), std::io::Error> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(owner_tag.as_bytes())?;
-    Ok(())
-}
-
-fn is_lock_stale(path: &Path, stale_age: Duration) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    let Ok(age) = SystemTime::now().duration_since(modified) else {
-        return false;
-    };
-    age >= stale_age
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
     use std::time::Duration;
@@ -707,6 +693,23 @@ mod tests {
 
     use super::*;
     use crate::discovery::{current_build_id, write_daemon_file};
+
+    #[test]
+    fn fixture_wait_for_input() {
+        if std::env::var_os("RUNVIL_TEST_CHILD").is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }
+    }
+
+    fn fixture_process() -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("fixture_wait_for_input")
+            .env("RUNVIL_TEST_CHILD", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
 
     fn make_health(version: &str, build_id: &str, active_jobs: u64, pid: u32) -> HealthSnapshot {
         HealthSnapshot {
@@ -770,55 +773,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_lock_removal_failure_yields_and_returns_io_at_deadline() {
+    async fn daemon_lock_reports_open_errors() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join(LOCK_FILE_NAME);
-        #[cfg(not(windows))]
-        fs::create_dir(&path).expect("unremovable lock");
-        // Windows rejects create_new on a directory before reaching stale removal.
-        #[cfg(windows)]
-        let _held = {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            fs::write(&path, "stale").expect("seed lock");
-            OpenOptions::new()
-                .read(true)
-                .share_mode(1)
-                .open(&path)
-                .expect("deny delete sharing")
-        };
-        let timeout = Duration::from_millis(100);
-        let start = Instant::now();
+        fs::create_dir(dir.path().join(LOCK_FILE_NAME)).expect("invalid lock path");
+        assert!(matches!(
+            DaemonLock::acquire(dir.path()).await,
+            Err(DaemonError::Io(_))
+        ));
+    }
+
+    async fn assert_busy(dir: &Path) {
         let result = DaemonLock::acquire_with(
-            dir.path(),
+            dir,
             Duration::ZERO,
-            Duration::from_millis(10),
-            timeout,
+            Duration::from_millis(5),
+            Duration::from_millis(30),
         )
         .await;
-        assert!(matches!(result, Err(DaemonError::Io(_))));
-        assert!((timeout..Duration::from_millis(500)).contains(&start.elapsed()));
+        assert!(matches!(result, Err(DaemonError::Timeout(_))));
     }
 
     #[tokio::test]
-    async fn daemon_lock_reclaims_stale_lock_and_enforces_mutual_exclusion() {
+    async fn daemon_lock_survives_contention_and_recovers_after_kill() {
+        const CHILD: &str = "RUNVIL_TEST_LOCK_DIR";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(path);
+            let _guard = DaemonLock::acquire(&dir).await.expect("child lock");
+            fs::write(dir.join("ready"), b"").expect("signal parent");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            return;
+        }
+        let dir = TempDir::new().expect("tempdir");
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("daemon_lock_survives_contention_and_recovers_after_kill")
+            .env(CHILD, dir.path())
+            .spawn()
+            .expect("spawn child");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !dir.path().join("ready").exists() {
+            assert!(Instant::now() < deadline && child.try_wait().expect("status").is_none());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_busy(dir.path()).await;
+        child.kill().expect("kill lock owner");
+        child.wait().expect("reap child");
+        let _guard =
+            DaemonLock::acquire_with(dir.path(), Duration::ZERO, Duration::ZERO, Duration::ZERO)
+                .await
+                .expect("immediate recovery");
+    }
+
+    #[tokio::test]
+    async fn daemon_lock_serializes_concurrent_startup() {
         let dir = TempDir::new().expect("tempdir");
         let lock_path = dir.path().join(LOCK_FILE_NAME);
-
-        // Stale lockfile reclaim.
-        fs::write(&lock_path, "pid=999999\n").expect("seed stale lock");
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        {
-            let _guard = DaemonLock::acquire_with(
-                dir.path(),
-                Duration::from_millis(30),
-                Duration::from_millis(10),
-                Duration::from_secs(1),
-            )
-            .await
-            .expect("must reclaim stale lock");
-            assert!(lock_path.exists());
-        }
-        assert!(!lock_path.exists(), "Drop must remove lockfile");
+        fs::write(&lock_path, "pid=999999").expect("legacy file");
 
         // Concurrent mutual exclusion test.
         let dir_path = dir.path().to_path_buf();
@@ -835,7 +844,7 @@ mod tests {
             handles.push(tokio::spawn(async move {
                 let _guard = DaemonLock::acquire_with(
                     &p,
-                    Duration::from_secs(10),
+                    Duration::ZERO,
                     Duration::from_millis(10),
                     Duration::from_secs(3),
                 )
@@ -854,7 +863,7 @@ mod tests {
         }
         assert_eq!(entered.load(AtomicOrdering::SeqCst), 4);
         assert_eq!(max_concurrent.load(AtomicOrdering::SeqCst), 1);
-        assert!(!lock_path.exists());
+        assert!(lock_path.exists());
     }
 
     #[tokio::test]
@@ -862,12 +871,14 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let expected_pid = 7777;
+        let mut child = fixture_process();
+        let expected_pid = child.id();
         let token = String::from("stop-token-123");
 
         let info = DaemonInfo {
             port,
             pid: expected_pid,
+            process_start_time: super::process_start_time(expected_pid),
             token: token.clone(),
             version: String::from("0.2.0"),
             build_id: String::from("build-live"),
@@ -915,6 +926,8 @@ mod tests {
                         .await;
                 }
             }
+            child.kill().unwrap();
+            child.wait().unwrap();
         });
 
         let live = read_live_daemon(dir.path())
@@ -949,6 +962,7 @@ mod tests {
         let stale_info = DaemonInfo {
             port,
             pid: 1001,
+            process_start_time: super::process_start_time(1001),
             token: String::from("old-token"),
             version: String::from("0.2.0"),
             build_id: String::from("build-old"),
@@ -988,15 +1002,17 @@ mod tests {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let info = DaemonInfo {
+                process_start_time: DaemonInfo::current_start_time(),
                 port: listener.local_addr().expect("addr").port(),
-                pid: 77,
+                pid: std::process::id(),
                 token: "fixture".into(),
                 version: "0.0.0".into(),
                 build_id: "old".into(),
                 started_at: "0".into(),
             };
             write_daemon_file(dir.path(), &info).expect("write");
-            let health = serde_json::to_string(&make_health("0.0.0", "old", 0, 77)).expect("json");
+            let health = serde_json::to_string(&make_health("0.0.0", "old", 0, std::process::id()))
+                .expect("json");
             let expected = statuses.last().expect("status").to_string();
             let server = tokio::spawn(async move {
                 for status in statuses {
@@ -1043,8 +1059,10 @@ mod tests {
         ] {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let pid = (u32::from(u16::MAX) + 1) * 1000;
+            let mut child = fixture_process();
+            let pid = child.id();
             let info = DaemonInfo {
+                process_start_time: super::process_start_time(pid),
                 port: listener.local_addr().expect("addr").port(),
                 pid,
                 token: "fixture".into(),
@@ -1068,11 +1086,13 @@ mod tests {
                     let reply = format!("HTTP/1.1 {status} fixture\r\nContent-Length: 0\r\n\r\n");
                     sock.write_all(reply.as_bytes()).await.expect("write");
                 }
+                child.kill().unwrap();
+                child.wait().unwrap();
             });
             let result = prepare_service_install(dir.path()).await;
             if shutdown_status == Some(200) {
                 let _lock = result.expect("idle daemon stopped");
-                assert!(dir.path().join(LOCK_FILE_NAME).exists());
+                assert_busy(dir.path()).await;
                 assert!(read_daemon_file(dir.path()).expect("read").is_none());
             } else {
                 assert!(matches!(
@@ -1080,7 +1100,9 @@ mod tests {
                     Err(DaemonError::ReplacementRefused(_) | DaemonError::Protocol(_))
                 ));
                 assert_eq!(read_daemon_file(dir.path()).expect("read"), Some(info));
-                assert!(!dir.path().join(LOCK_FILE_NAME).exists());
+                let _released = DaemonLock::acquire(dir.path())
+                    .await
+                    .expect("lock released");
             }
             tokio::time::timeout(STARTUP_WAIT_TIMEOUT, server)
                 .await
@@ -1106,19 +1128,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_wait_accepts_reused_pid_on_the_same_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let info = DaemonInfo {
+            port: listener.local_addr().expect("addr").port(),
+            pid: std::process::id(),
+            process_start_time: Some(0),
+            token: "fixture".into(),
+            version: "0.3.0".into(),
+            build_id: "old".into(),
+            started_at: "0".into(),
+        };
+        let health = make_health("0.3.0", "new", 0, info.pid);
+        let (result, ()) = tokio::join!(
+            super::wait_for_daemon_exit(info.port, &info, Duration::from_secs(2)),
+            answer_health(&listener, &health)
+        );
+        result.expect("the original daemon exited");
+    }
+
+    #[tokio::test]
     async fn service_readiness_waits_for_discovery_and_checks_the_port() {
         let dir = TempDir::new().expect("tempdir");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let info = DaemonInfo {
             port,
-            pid: 99,
+            pid: std::process::id(),
+            process_start_time: super::process_start_time(std::process::id()),
             token: "fixture".into(),
             version: "0.3.0".into(),
             build_id: "build".into(),
             started_at: "0".into(),
         };
-        let health = make_health("0.3.0", "build", 0, 99);
+        let health = make_health("0.3.0", "build", 0, std::process::id());
         let publish = async {
             tokio::time::sleep(STARTUP_POLL_INTERVAL).await;
             write_daemon_file(dir.path(), &info).expect("publish");
@@ -1145,11 +1188,12 @@ mod tests {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let port = listener.local_addr().expect("addr").port();
-            let pid = 3333;
+            let pid = std::process::id();
 
             let info = DaemonInfo {
                 port,
                 pid,
+                process_start_time: super::process_start_time(pid),
                 token: String::from("live-tok"),
                 version: ver.to_owned(),
                 build_id: build_id.clone(),
@@ -1187,11 +1231,12 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let pid = 4444;
+        let pid = std::process::id();
 
         let info = DaemonInfo {
             port,
             pid,
+            process_start_time: super::process_start_time(pid),
             token: String::from("live-tok"),
             version: String::from("0.0.0"),
             build_id: String::from("older-build"),

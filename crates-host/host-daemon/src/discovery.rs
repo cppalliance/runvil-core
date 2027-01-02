@@ -288,6 +288,9 @@ pub struct DaemonInfo {
     pub port: u16,
     /// OS process identifier of the running daemon.
     pub pid: u32,
+    /// OS start time in seconds since the Unix epoch, absent on legacy records.
+    #[serde(default)]
+    pub process_start_time: Option<u64>,
     /// Per-session bearer token required for internal daemon endpoints.
     pub token: String,
     /// Package semantic version of the running daemon.
@@ -303,6 +306,7 @@ impl fmt::Debug for DaemonInfo {
         f.debug_struct("DaemonInfo")
             .field("port", &self.port)
             .field("pid", &self.pid)
+            .field("process_start_time", &self.process_start_time)
             .field("token", &"[REDACTED]")
             .field("version", &self.version)
             .field("build_id", &self.build_id)
@@ -312,6 +316,19 @@ impl fmt::Debug for DaemonInfo {
 }
 
 impl DaemonInfo {
+    /// Return the OS start time for the publishing process.
+    #[must_use]
+    pub fn current_start_time() -> Option<u64> {
+        crate::lifecycle::process_start_time(std::process::id())
+    }
+
+    /// True only when the recorded process identity can be verified.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.process_start_time.is_some()
+            && self.process_start_time == crate::lifecycle::process_start_time(self.pid)
+    }
+
     /// Returns the loopback HTTP base URL (`http://127.0.0.1:<port>`).
     #[must_use]
     pub fn base_url(&self) -> String {
@@ -427,8 +444,8 @@ pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, Daemo
 
 /// Removes `daemon.json` inside `dir`.
 ///
-/// When `expected_pid` is `Some(pid)`, the file is removed only if it currently
-/// contains a valid [`DaemonInfo`] whose `pid` equals `pid`. If `daemon.json`
+/// When `expected` is `Some(owner)`, the file is removed only if it currently
+/// contains a valid [`DaemonInfo`] equal to `owner`. If `daemon.json`
 /// is already absent, or belongs to a different PID, this function returns
 /// `Ok(())` without modifying the file.
 ///
@@ -436,15 +453,15 @@ pub fn write_daemon_file(dir: &Path, info: &DaemonInfo) -> Result<PathBuf, Daemo
 ///
 /// Returns [`DaemonError::Io`] if reading or removing the file fails with an
 /// error other than `NotFound`.
-pub fn remove_daemon_file(dir: &Path, expected_pid: Option<u32>) -> Result<(), DaemonError> {
+pub fn remove_daemon_file(dir: &Path, expected: Option<&DaemonInfo>) -> Result<(), DaemonError> {
     let path = daemon_file_path(dir);
-    if let Some(pid) = expected_pid {
+    if let Some(owner) = expected {
         match fs::read_to_string(&path) {
             Ok(raw) => {
                 let Ok(info) = serde_json::from_str::<DaemonInfo>(&raw) else {
                     return Ok(());
                 };
-                if info.pid != pid {
+                if &info != owner {
                     return Ok(());
                 }
             }
@@ -634,8 +651,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn process_identity_requires_matching_start_time() {
+        let mut info = sample_info(std::process::id());
+        assert!(info.is_current());
+        info.process_start_time = Some(1);
+        assert!(!info.is_current());
+        info.process_start_time = None;
+        assert!(!info.is_current());
+        assert!(!sample_info(0).is_current());
+    }
+
     fn sample_info(pid: u32) -> DaemonInfo {
         DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port: 8190,
             pid,
             token: String::from("super-secret-bearer-token-999"),
@@ -692,18 +721,18 @@ mod tests {
         );
 
         // Dying old daemon (pid 1111) must NOT remove pid 2222's daemon.json.
-        remove_daemon_file(&run_path, Some(1111)).expect("guarded remove mismatch");
+        remove_daemon_file(&run_path, Some(&sample_info(1111))).expect("guarded remove mismatch");
         assert_eq!(
             read_daemon_file(&run_path).expect("still present"),
             Some(second)
         );
 
         // Matching PID removes daemon.json.
-        remove_daemon_file(&run_path, Some(2222)).expect("guarded remove match");
+        remove_daemon_file(&run_path, Some(&sample_info(2222))).expect("guarded remove match");
         assert_eq!(read_daemon_file(&run_path).expect("removed"), None);
 
         // Removing an absent file succeeds idempotently.
-        remove_daemon_file(&run_path, Some(2222)).expect("absent remove");
+        remove_daemon_file(&run_path, Some(&sample_info(2222))).expect("absent remove");
         remove_daemon_file(&run_path, None).expect("absent unconditional remove");
     }
 
