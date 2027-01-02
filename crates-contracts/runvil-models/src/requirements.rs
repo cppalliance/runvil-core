@@ -1,10 +1,14 @@
 //! Merges declarations in caller order and checks the resulting fallback graph.
 
-use runvil_types::ModelRole;
 use std::collections::{BTreeMap, btree_map};
+use std::fmt;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
-/// One prompt file and line declaring a model role under `models:`.
+use runvil_types::ModelRole;
+
+/// The file and optional line that imposed a constraint. Use it to point to
+/// the declaration, not the later call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelDeclarationSite {
     file: String,
@@ -25,7 +29,32 @@ impl ModelDeclarationSite {
     }
 }
 
-/// Merged graph-wide requirements for one declared model role.
+impl fmt::Display for ModelDeclarationSite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.file)?;
+        if let Some(line) = self.line {
+            write!(f, ":{line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A positive ability a role needs after merging prompts. It describes the job,
+/// not the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCapability {
+    /// Produces text in chat.
+    TextOutput,
+    /// Calls tools.
+    Tools,
+    /// Reads images.
+    ImageInput,
+    /// Produces images.
+    ImageOutput,
+}
+
+/// Everything one role needs across the linked prompts. Use it to explain a
+/// choice, not to store the chosen deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequirement {
     list: Option<ListBounds>,
@@ -39,8 +68,8 @@ pub struct ModelRequirement {
     locations: Vec<ModelDeclarationSite>,
 }
 
-// Indices into the role's append-only locations keep the first source of
-// each requirement without copying the same file name for every capability.
+// First declaration index for each required ability. The role owns the
+// locations, so repeated requirements need no extra file names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CapabilitySites {
     text_output: Option<usize>,
@@ -98,51 +127,37 @@ impl ListBounds {
 }
 
 impl ModelRequirement {
-    /// Returns the first declaration requiring text output, or `None` if optional.
+    /// Pairs each required ability with the first declaration that imposed it.
+    ///
+    /// Includes defaults in text, tools, image input, image output order.
+    /// The iterator can be empty. When tools and image input come from different
+    /// prompts, the model must still support them together.
     ///
     /// # Examples
     /// ```text
-    /// assert!(reviewer.text_output_site().is_some());
+    /// for (ability, site) in reviewer.capabilities() {
+    ///     println!("{ability:?} required at {site}");
+    /// }
     /// ```
-    #[must_use]
-    pub fn text_output_site(&self) -> Option<&ModelDeclarationSite> {
-        self.locations.get(self.capabilities.text_output?)
+    pub fn capabilities(&self) -> impl Iterator<Item = (ModelCapability, &ModelDeclarationSite)> {
+        use ModelCapability::{ImageInput, ImageOutput, TextOutput, Tools};
+
+        [TextOutput, Tools, ImageInput, ImageOutput]
+            .into_iter()
+            .filter_map(|ability| self.capability_site(ability).map(|site| (ability, site)))
     }
 
-    /// Returns the first declaration requiring tool calls, or `None` if optional.
-    ///
-    /// When image input is also required, the model must support both together,
-    /// even when the two requirements come from different prompts.
-    ///
-    /// # Examples
-    /// ```text
-    /// let combined = reviewer.tools_site().is_some() && reviewer.image_input_site().is_some();
-    /// ```
-    #[must_use]
-    pub fn tools_site(&self) -> Option<&ModelDeclarationSite> {
-        self.locations.get(self.capabilities.tools?)
-    }
-
-    /// Returns the first declaration requiring image input, or `None` if optional.
-    ///
-    /// # Examples
-    /// ```text
-    /// let file = reviewer.image_input_site().map(|site| site.file());
-    /// ```
-    #[must_use]
-    pub fn image_input_site(&self) -> Option<&ModelDeclarationSite> {
-        self.locations.get(self.capabilities.image_input?)
-    }
-
-    /// Returns the first declaration requiring image output, or `None` if optional.
-    ///
-    /// # Examples
-    /// ```text
-    /// assert!(artist.image_output_site().is_some());
-    /// ```
-    #[must_use]
-    pub fn image_output_site(&self) -> Option<&ModelDeclarationSite> {
-        self.locations.get(self.capabilities.image_output?)
+    pub(crate) fn capability_site(
+        &self,
+        ability: ModelCapability,
+    ) -> Option<&ModelDeclarationSite> {
+        let index = match ability {
+            ModelCapability::TextOutput => self.capabilities.text_output,
+            ModelCapability::Tools => self.capabilities.tools,
+            ModelCapability::ImageInput => self.capabilities.image_input,
+            ModelCapability::ImageOutput => self.capabilities.image_output,
+        }?;
+        self.locations.get(index)
     }
 
     /// Returns whether the role accepts an ordered list instead of a scalar.
@@ -229,11 +244,11 @@ impl ModelRequirement {
     }
 }
 
-/// Graph-wide model requirements merged across the entry prompt and every
-/// reachable linked prompt.
+/// The roles declared across a linked prompt graph. Share these rules, never
+/// a run's choices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelRequirements {
-    roles: BTreeMap<ModelRole, ModelRequirement>,
+    roles: Arc<BTreeMap<ModelRole, ModelRequirement>>,
 }
 
 impl ModelRequirements {
@@ -262,20 +277,9 @@ impl ModelRequirements {
         self.roles.len()
     }
 
-    /// Returns the declared fallback role for `role`, when one is declared.
-    #[must_use]
-    pub fn fallback_of(&self, role: &ModelRole) -> Option<&ModelRole> {
-        self.roles.get(role).and_then(ModelRequirement::fallback)
-    }
-
     /// Iterates over every `(role, requirement)` pair in lexicographic order.
     pub fn iter(&self) -> btree_map::Iter<'_, ModelRole, ModelRequirement> {
         self.roles.iter()
-    }
-
-    /// Iterates over every declared [`ModelRole`] in lexicographic order.
-    pub fn roles(&self) -> btree_map::Keys<'_, ModelRole, ModelRequirement> {
-        self.roles.keys()
     }
 
     /// Returns every valid role name accepted by runtime lookups and per-run
@@ -310,7 +314,8 @@ impl<'a> IntoIterator for &'a ModelRequirements {
     }
 }
 
-/// Changes one declaration's default requirements for text output and tool calls.
+/// One author's change to the defaults for this declaration. It cannot cancel
+/// a need from another file.
 ///
 /// # Examples
 /// ```text
@@ -328,7 +333,8 @@ pub enum CapabilityDirective {
     OptionalText,
 }
 
-/// Supplies one decoded declaration and its source coordinates.
+/// One prompt's requirements for a role, with its source. Merge declarations
+/// before choosing a model.
 #[derive(Debug)]
 pub struct Declaration<'a> {
     /// Adjusts this declaration's defaults before merging with other prompts.
@@ -606,7 +612,9 @@ pub fn merge_requirements<'a>(
         }
     }
 
-    Ok(ModelRequirements { roles })
+    Ok(ModelRequirements {
+        roles: Arc::new(roles),
+    })
 }
 
 #[cfg(test)]
@@ -636,6 +644,7 @@ mod tests {
     #[test]
     fn each_list_declaration_adds_its_own_defaults_and_keeps_the_first_site() {
         use CapabilityDirective::{ImageInput, ImageOutput, OptionalText, OptionalTools};
+        use ModelCapability as Cap;
 
         let role = ModelRole::new("reviewers").unwrap();
         let visual = || Declaration {
@@ -646,17 +655,20 @@ mod tests {
         };
         let default = || list(&role, None, None);
         for declarations in [[visual(), default()], [default(), visual()]] {
-            let first = declarations[0].file;
             let merged = merge_requirements(declarations).unwrap();
             let reviewer = merged.get("reviewers").unwrap();
-            assert_eq!(reviewer.text_output_site().unwrap().file(), first);
-            assert_eq!(reviewer.tools_site().unwrap().file(), "root");
-            let site = reviewer.image_input_site().unwrap();
+            let first = &reviewer.locations()[0];
             assert_eq!(
-                (site.file(), site.line()),
-                ("review.md", NonZeroU32::new(6))
+                reviewer
+                    .capabilities()
+                    .map(|(ability, site)| (ability, site.to_string()))
+                    .collect::<Vec<_>>(),
+                [
+                    (Cap::TextOutput, first.to_string()),
+                    (Cap::Tools, "root".to_owned()),
+                    (Cap::ImageInput, "review.md:6".to_owned()),
+                ]
             );
-            assert!(reviewer.image_output_site().is_none());
         }
         let merged = merge_requirements([Declaration {
             requires: &[ImageOutput, OptionalText],
@@ -664,10 +676,17 @@ mod tests {
         }])
         .unwrap();
         let artist = merged.get("reviewers").unwrap();
-        assert!(artist.image_output_site().is_some());
-        assert!(artist.image_input_site().is_none());
-        assert!(artist.text_output_site().is_none());
-        assert!(artist.tools_site().is_none());
+        assert!(
+            artist
+                .capabilities()
+                .eq([(Cap::ImageOutput, &artist.locations()[0])])
+        );
+        let merged = merge_requirements([Declaration {
+            requires: &[OptionalText],
+            ..default()
+        }])
+        .unwrap();
+        assert_eq!(merged.get("reviewers").unwrap().capabilities().next(), None);
     }
 
     #[test]
@@ -772,7 +791,7 @@ mod tests {
         let catalog =
             ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
         let mut selection = ModelSelection::default();
-        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
         let gap = &omitted.gaps()[0];
         assert!(gap.reason.contains("omitted"));
         assert_eq!(gap.site.as_ref().unwrap().file(), "lower");
@@ -816,7 +835,7 @@ mod tests {
         selection
             .roles
             .insert(role, RoleAssignment::List(vec![member]));
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
         assert!(snapshot.gaps()[0].reason.contains("requires a scalar"));
         assert!(snapshot.get("writer").is_err());
         assert!(snapshot.replacement(catalog, selection).is_err());
@@ -837,7 +856,7 @@ mod tests {
                 options: runvil_types::ModelBindingOptions::new(),
             }),
         );
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
         assert!(snapshot.gaps()[0].reason.contains("requires a list"));
         assert!(snapshot.get("clerks").is_err());
         assert!(snapshot.replacement(catalog, selection).is_err());

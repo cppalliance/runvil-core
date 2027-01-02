@@ -45,6 +45,7 @@ auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, Un
 auto runvil_engine::packs::Prelude: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::RosterEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::prompt::ModelCapability: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::ModelDeclarationSite: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::ModelRequirement: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::ModelRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -100,6 +101,7 @@ derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::packs::Prelude: Clone, Debug, Eq, PartialEq
 derives runvil_engine::packs::RosterEntry: Clone, Debug, Eq, PartialEq
 derives runvil_engine::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_engine::prompt::ModelCapability: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_engine::prompt::ModelDeclarationSite: Clone, Debug, Eq, PartialEq
 derives runvil_engine::prompt::ModelRequirement: Clone, Debug, Eq, PartialEq
 derives runvil_engine::prompt::ModelRequirements: Clone, Debug, Default, Eq, PartialEq
@@ -136,6 +138,7 @@ impl core::fmt::Display for runvil_engine::RunSeed
 impl core::fmt::Display for runvil_engine::effect::EffectId
 impl core::fmt::Display for runvil_engine::ids::ChainId
 impl core::fmt::Display for runvil_engine::ids::TaskId
+impl core::fmt::Display for runvil_engine::prompt::ModelDeclarationSite
 impl core::fmt::Display for runvil_engine::vfs::PathReason
 impl core::fmt::Display for runvil_engine::vfs::VfsError
 impl core::fmt::Display for runvil_engine::vfs::VfsPath
@@ -182,6 +185,7 @@ pub enum runvil_engine::effect::Effect
 pub enum runvil_engine::effect::EffectAnswer
 pub enum runvil_engine::effect::VfsAsker
 pub enum runvil_engine::packs::RosterEntry
+pub enum runvil_engine::prompt::ModelCapability
 pub enum runvil_engine::vfs::VfsOp
 pub enum runvil_engine::vfs::VfsOutcome
 pub fn runvil_engine::Prompt::check_version(&self) -> core::result::Result<(), runvil_types::Error>
@@ -256,27 +260,22 @@ pub fn runvil_engine::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Arc
 pub fn runvil_engine::prompt::Frontmatter::uses(&self) -> &[runvil_engine::packs::PackRef]
 pub fn runvil_engine::prompt::ModelDeclarationSite::file(&self) -> &str
 pub fn runvil_engine::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_engine::prompt::ModelRequirement::capabilities(&self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_engine::prompt::ModelCapability, &runvil_engine::prompt::ModelDeclarationSite)>
 pub fn runvil_engine::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
-pub fn runvil_engine::prompt::ModelRequirement::image_input_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
-pub fn runvil_engine::prompt::ModelRequirement::image_output_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
 pub fn runvil_engine::prompt::ModelRequirement::locations(&self) -> &[runvil_engine::prompt::ModelDeclarationSite]
 pub fn runvil_engine::prompt::ModelRequirement::max(&self) -> core::option::Option<u32>
 pub fn runvil_engine::prompt::ModelRequirement::min(&self) -> core::option::Option<u32>
 pub fn runvil_engine::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
 pub fn runvil_engine::prompt::ModelRequirement::multiple(&self) -> bool
-pub fn runvil_engine::prompt::ModelRequirement::text_output_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
 pub fn runvil_engine::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_engine::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
-pub fn runvil_engine::prompt::ModelRequirement::tools_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
 pub fn runvil_engine::prompt::ModelRequirements::contains(&self, role: &str) -> bool
-pub fn runvil_engine::prompt::ModelRequirements::fallback_of(&self, role: &runvil_types::ModelRole) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_engine::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_engine::prompt::ModelRequirement>
 pub fn runvil_engine::prompt::ModelRequirements::is_empty(&self) -> bool
 pub fn runvil_engine::prompt::ModelRequirements::iter(&self) -> alloc::collections::btree::map::Iter<'_, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement>
 pub fn runvil_engine::prompt::ModelRequirements::len(&self) -> usize
-pub fn runvil_engine::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_engine::prompt::ModelRequirement>
 pub fn runvil_engine::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
 pub fn runvil_engine::prompt::RoleRequirements::description(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
@@ -651,6 +650,10 @@ pub runvil_engine::packs::RosterEntry::Unavailable { .. }
 pub runvil_engine::packs::RosterEntry::Unavailable::reason: alloc::string::String
 pub runvil_engine::packs::RosterEntry::Usable { .. }
 pub runvil_engine::packs::RosterEntry::Usable::vendor: alloc::string::String
+pub runvil_engine::prompt::ModelCapability::ImageInput
+pub runvil_engine::prompt::ModelCapability::ImageOutput
+pub runvil_engine::prompt::ModelCapability::TextOutput
+pub runvil_engine::prompt::ModelCapability::Tools
 pub runvil_engine::vfs::Entry::description: core::option::Option<alloc::string::String>
 pub runvil_engine::vfs::Entry::name: alloc::string::String
 pub runvil_engine::vfs::Entry::stat: runvil_engine::vfs::Stat

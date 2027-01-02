@@ -1,15 +1,18 @@
 //! Resolves active role bindings and saved catalog pins at a checkpoint.
 
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::collections::BTreeMap;
 
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
+    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelCatalog,
     ModelControlSupport, ModelDescriptor, ModelId, ModelRole, ModelSelection, ModelTarget,
     RoleAssignment, ThinkingSupport, place,
 };
 
 use crate::resolution::member_index;
-use crate::{ModelDeclarationSite, ModelRequirement, ModelRequirements, lookup_catalog_model};
+use crate::{
+    ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements,
+    lookup_catalog_model,
+};
 
 /// Reports one startup requirement that the supplied models cannot satisfy.
 #[derive(Clone, Debug)]
@@ -39,13 +42,13 @@ impl ModelGap {
 }
 
 /// Pairs a catalog with the roles and settings active at one checkpoint.
+/// Lookups use only these local assignments, without discovery or dispatch.
 #[derive(Clone, Debug, Default)]
 pub struct ModelSnapshot {
     catalog: ModelCatalog,
     selection: ModelSelection,
-    requirements: Arc<ModelRequirements>,
-    bindings: Arc<ModelBindings>,
-    ranges: BTreeMap<ModelRole, Range<usize>>,
+    requirements: ModelRequirements,
+    bindings: BTreeMap<ModelRole, Vec<ModelBinding>>,
     gaps: Vec<ModelGap>,
 }
 
@@ -56,7 +59,7 @@ impl ModelSnapshot {
     pub fn new(
         catalog: ModelCatalog,
         selection: ModelSelection,
-        requirements: Arc<ModelRequirements>,
+        requirements: ModelRequirements,
     ) -> Self {
         Self::build(catalog, selection, requirements, true)
     }
@@ -64,16 +67,17 @@ impl ModelSnapshot {
     fn build(
         catalog: ModelCatalog,
         selection: ModelSelection,
-        requirements: Arc<ModelRequirements>,
+        requirements: ModelRequirements,
         startup: bool,
     ) -> Self {
         let mut gaps = Vec::new();
-        let mut bindings = ModelBindings::default();
-        let mut ranges = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
         let declared = requirements.iter().map(|(role, req)| (role, Some(req)));
         let default = ModelRole::default_role();
         let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some((&default, None));
         for (role, req) in declared.chain(implicit) {
+            // Every valid name has a slot, even when the role is unbound.
+            let assigned = bindings.entry(role.clone()).or_insert_with(Vec::new);
             let multiple = req.is_some_and(ModelRequirement::multiple);
             let supplied = selection.roles.get(role);
             if let (Some(req), Some(value)) = (req, supplied)
@@ -108,7 +112,7 @@ impl ModelSnapshot {
                     reason: format!("{reason}, got {actual}"),
                 });
             }
-            let start = bindings.bindings().len();
+            assigned.reserve_exact(members.len());
             let mut append = |target, id: &ModelId, options: Option<&ModelBindingOptions>| {
                 // Selection errors take priority over requirement gaps. During
                 // replay even a missing live deployment must wait for handoff.
@@ -129,7 +133,7 @@ impl ModelSnapshot {
                 if startup || multiple {
                     check_binding(role, req, &binding, &mut gaps);
                 }
-                bindings.push(binding);
+                assigned.push(binding);
             };
             if multiple {
                 for (offset, member) in members.iter().enumerate() {
@@ -157,15 +161,13 @@ impl ModelSnapshot {
                     ),
                 });
             }
-            ranges.insert(role.clone(), start..bindings.bindings().len());
         }
         gaps.sort_by(|a, b| a.role.cmp(&b.role));
         Self {
             catalog,
             selection,
             requirements,
-            bindings: Arc::new(bindings),
-            ranges,
+            bindings,
             gaps,
         }
     }
@@ -190,7 +192,7 @@ impl ModelSnapshot {
         selection: ModelSelection,
     ) -> Result<Self, Error> {
         self.requirements.check_selection(&catalog, &selection)?;
-        let next = Self::build(catalog, selection, Arc::clone(&self.requirements), false);
+        let next = Self::build(catalog, selection, self.requirements.clone(), false);
         if let Some(gap) = next.gaps.first() {
             return Err(gap.refusal());
         }
@@ -209,12 +211,6 @@ impl ModelSnapshot {
         &self.selection
     }
 
-    /// Returns the ordered role bindings at this checkpoint.
-    #[must_use]
-    pub fn bindings(&self) -> &Arc<ModelBindings> {
-        &self.bindings
-    }
-
     /// Lists startup gaps in role order, checking prompt constraints before caller options.
     #[must_use]
     pub fn gaps(&self) -> &[ModelGap] {
@@ -224,7 +220,7 @@ impl ModelSnapshot {
     /// Starts a prompt on the active default, leaving an unassigned role unbound.
     #[must_use]
     pub fn assigned_default(&self) -> Option<ModelBinding> {
-        self.bindings.binding(ModelRole::DEFAULT).cloned()
+        self.bindings.get(ModelRole::DEFAULT)?.first().cloned()
     }
 
     /// Returns the active role or an anonymous default after an empty replacement.
@@ -257,17 +253,17 @@ impl ModelSnapshot {
     /// # Errors
     /// Rejects unknown names. An unassigned role yields an empty slice.
     pub fn get_all(&self, name: &str) -> Result<&[ModelBinding], Error> {
-        if name != ModelRole::DEFAULT && !self.requirements.contains(name) {
-            let valid = self.requirements.valid_role_names().join(", ");
-            return Err(Error::setup(
-                "invalid_value",
-                format!("unknown model role `{name}` (valid roles for this prompt: {valid})"),
-            ));
+        if let Some(bindings) = self.bindings.get(name) {
+            return Ok(bindings);
         }
-        Ok(self
-            .ranges
-            .get(name)
-            .map_or(&[], |range| &self.bindings.bindings()[range.clone()]))
+        if name == ModelRole::DEFAULT {
+            return Ok(&[]);
+        }
+        let valid = self.requirements.valid_role_names().join(", ");
+        Err(Error::setup(
+            "invalid_value",
+            format!("unknown model role `{name}` (valid roles for this prompt: {valid})"),
+        ))
     }
 
     fn resolve<'a>(
@@ -496,13 +492,6 @@ fn check_binding(
     }
 }
 
-fn location(site: &ModelDeclarationSite) -> String {
-    match site.line() {
-        Some(line) => format!("{}:{line}", site.file()),
-        None => site.file().to_owned(),
-    }
-}
-
 // Check the role's possibilities, not a particular turn. Lua may replace the
 // reasoning group before offering tools, but cannot repair invalid defaults.
 fn check_capabilities(
@@ -520,32 +509,31 @@ fn check_capabilities(
         ModelGap {
             role: role.clone(),
             site: Some(site.clone()),
-            reason: format!("{label}{}: {}", location(site), error.message),
+            reason: format!("{label}{site}: {}", error.message),
         }
     };
-    if let Some(site) = req.text_output_site() {
+    // Refusal priority is independent of the inspection order.
+    if let Some(site) = req.capability_site(ModelCapability::TextOutput) {
         info.validate_chat().map_err(|e| gap(site, e))?;
     } else {
         info.validate_available()
             .map_err(|e| gap(&req.locations()[0], e))?;
     }
-    if let Some(site) = req.image_output_site() {
+    if let Some(site) = req.capability_site(ModelCapability::ImageOutput) {
         info.validate_image_output().map_err(|e| gap(site, e))?;
     }
-    if let Some(site) = req.image_input_site() {
+    let image_input = req.capability_site(ModelCapability::ImageInput);
+    if let Some(site) = image_input {
         info.validate_image_input().map_err(|e| gap(site, e))?;
     }
-    if let Some(tools) = req.tools_site() {
+    if let Some(tools) = req.capability_site(ModelCapability::Tools) {
         check_role_tools(req, bound, info).map_err(|e| gap(tools, e))?;
-        if let Some(images) = req.image_input_site() {
+        if let Some(images) = image_input {
             info.validate_tools_with_image_input()
                 .map_err(|mut error| {
                     if images != tools {
-                        error.message = format!(
-                            "{}; image input required at {}",
-                            error.message,
-                            location(images)
-                        );
+                        error.message =
+                            format!("{}; image input required at {images}", error.message);
                     }
                     gap(tools, error)
                 })?;
@@ -567,7 +555,7 @@ fn check_role_tools(
     }
     if req.thinking() == Some(true) {
         if let Some(site) = req.thinking_site() {
-            error.message = format!("{}; thinking required at {}", error.message, location(site));
+            error.message = format!("{}; thinking required at {site}", error.message);
         }
     } else if info.thinking() == Some(ThinkingSupport::Always) {
         error

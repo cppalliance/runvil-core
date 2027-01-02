@@ -17,14 +17,14 @@ pub(crate) enum LiveRouting {
     Unavailable(Error),
 }
 impl LiveRouting {
-    pub(crate) fn new(setup: &RunSetup, requirements: Arc<ModelRequirements>) -> Self {
+    pub(crate) fn new(setup: &RunSetup, requirements: &ModelRequirements) -> Self {
         match setup.broker() {
             Ok(broker) => Self::Ready {
                 broker: Arc::clone(broker),
                 models: Arc::new(ModelSnapshot::new(
                     broker.catalog(),
                     setup.selection(),
-                    requirements,
+                    requirements.clone(),
                 )),
             },
             Err(e) => Self::Unavailable(e.clone()),
@@ -143,7 +143,7 @@ mod tests {
             models:\n  writer: { fallback: default }\n  judge: { fallback: writer }\n  isolated: {}\n---\n\n\
             ## Only\n\n```lua\nreturn 'ok'\n```\n";
         let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "jobs.md").unwrap();
-        let requirements: Arc<ModelRequirements> = Arc::new(prompt.model_requirements().clone());
+        let requirements: &ModelRequirements = prompt.model_requirements();
         let judge: &ModelRequirement = requirements.get("judge").unwrap();
         let site: &ModelDeclarationSite = &judge.locations()[0];
         assert_eq!(site.file(), "jobs.md");
@@ -166,7 +166,7 @@ mod tests {
             broker,
             Arc::new(UnusedTimer),
         );
-        let routing = LiveRouting::new(&setup, Arc::clone(&requirements));
+        let routing = LiveRouting::new(&setup, requirements);
 
         // `judge` is unbound -> follows declared fallback `writer` -> `beta`.
         let judge = ModelBinding::anonymous(ModelRole::new("judge").unwrap(), None);
@@ -179,7 +179,7 @@ mod tests {
 
         // Removing `writer` makes `judge` walk two hops: `judge -> writer -> default` -> `alpha`.
         let fallback_setup = setup.role_models(BTreeMap::new());
-        let fallback_routing = LiveRouting::new(&fallback_setup, Arc::clone(&requirements));
+        let fallback_routing = LiveRouting::new(&fallback_setup, requirements);
         assert_eq!(fallback_routing.bind(&judge).unwrap().id(), &alpha);
 
         // `isolated` declares no fallback -> stays unbound with ModelRequired.

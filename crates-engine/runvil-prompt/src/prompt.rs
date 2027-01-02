@@ -630,49 +630,40 @@ impl Prompt {
             });
         merge_requirements(declarations).map_err(|failure| {
             let site = failure.site;
-            let coordinates = |s: &runvil_models::ModelDeclarationSite| {
-                s.line().map_or_else(
-                    || s.file().to_owned(),
-                    |line| format!("{}:{line}", s.file()),
-                )
-            };
             let role = failure.role;
-            let here = coordinates(&site);
             let message = match failure.issue {
                 DeclarationIssue::Shape { first, multiple } => format!(
-                    "conflicting shape for role `{role}`: {here} declares `multiple: {multiple}` but {} declares `multiple: {}`",
-                    coordinates(&first), !multiple
+                    "conflicting shape for role `{role}`: {site} declares `multiple: {multiple}` but {first} declares `multiple: {}`",
+                    !multiple
                 ),
                 DeclarationIssue::Disjoint { min: (min, lower), max: (max, upper) } => format!(
-                    "incompatible counts for role `{role}`: {} requires min {min} but {} allows max {max}",
-                    coordinates(&lower), coordinates(&upper)
+                    "incompatible counts for role `{role}`: {lower} requires min {min} but {upper} allows max {max}"
                 ),
                 DeclarationIssue::ListTarget(target, other) => format!(
-                    "role `{role}` at {here} requires a scalar fallback but `{target}` at {} is a list",
-                    coordinates(&other)
+                    "role `{role}` at {site} requires a scalar fallback but `{target}` at {other} is a list"
                 ),
                 DeclarationIssue::Thinking { first, requested } => format!(
-                    "conflicting thinking requirement for role `{role}`: {here} sets `thinking: {requested}` but {} sets `thinking: {}`",
-                    coordinates(&first), !requested
+                    "conflicting thinking requirement for role `{role}`: {site} sets `thinking: {requested}` but {first} sets `thinking: {}`",
+                    !requested
                 ),
                 DeclarationIssue::Fallback { first, previous, requested } => {
                     let describe = |target: Option<ModelRole>| {
                         target.map_or_else(|| "none".to_owned(), |r| format!("`{r}`"))
                     };
                     format!(
-                        "conflicting fallback declaration for role `{role}`: {here} declares fallback {} but {} declares fallback {}",
-                        describe(requested), coordinates(&first), describe(previous)
+                        "conflicting fallback declaration for role `{role}`: {site} declares fallback {} but {first} declares fallback {}",
+                        describe(requested), describe(previous)
                     )
                 }
                 DeclarationIssue::Invalid(issue) => {
                     frontmatter::declaration_message(&role, issue)
                 }
                 DeclarationIssue::Unknown(target) => format!(
-                    "role `{role}` declared at {here} specifies fallback `{target}`, which is not declared in this prompt graph"
+                    "role `{role}` declared at {site} specifies fallback `{target}`, which is not declared in this prompt graph"
                 ),
                 DeclarationIssue::Cycle(roles) => {
                     let cycle = roles.iter().map(ModelRole::as_str).collect::<Vec<_>>().join(" -> ");
-                    format!("cyclic model fallback for role `{role}` at {here}: {cycle}")
+                    format!("cyclic model fallback for role `{role}` at {site}: {cycle}")
                 }
             };
             let prompt = root.linked.get(site.file()).map_or(root, Arc::as_ref);

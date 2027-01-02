@@ -227,7 +227,6 @@ impl ChainState {
         args: &str,
         mut params: RunParams,
     ) -> (Self, ModelSnapshot) {
-        let model_requirements = Arc::new(prompt.model_requirements().clone());
         let mut prompt_order = BTreeMap::from([(prompt.file().to_owned(), 0usize)]);
         for (index, linked) in prompt.linked().enumerate() {
             prompt_order.insert(linked.file().to_owned(), index + 1);
@@ -237,7 +236,7 @@ impl ChainState {
         let initial = ModelSnapshot::new(
             std::mem::take(&mut params.catalog),
             std::mem::take(&mut params.selection),
-            model_requirements,
+            prompt.model_requirements().clone(),
         );
         for gap in initial.gaps() {
             let file = gap

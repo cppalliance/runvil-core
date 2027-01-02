@@ -102,6 +102,23 @@ fn linked_roles_require_tools_and_images_together_at_both_sites() {
 }
 
 #[test]
+fn image_output_refusal_precedes_image_input_despite_inspection_order() {
+    let mut model = test_model("artist");
+    model.input.image = Some(false);
+    model.output.image = Some(false);
+    let trace = Scenario::declaring(
+        "models: { artist: { requires: [vision, images, no-text] } }",
+        MARK_AND_CALL,
+    )
+    .role_model(role("artist"), model)
+    .run();
+    let error = trace.error();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert!(error.message.contains("cannot produce images"), "{error}");
+    assert!(!error.message.contains("cannot read images"), "{error}");
+}
+
+#[test]
 fn an_artist_requires_output_and_an_image_model_cannot_answer_chat() {
     let header = "models: { artist: { requires: [images, no-text] } }";
     let mut model = test_model("artist");

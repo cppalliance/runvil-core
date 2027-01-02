@@ -98,9 +98,13 @@ fn under_model(source: &str, model: ModelDescriptor) -> Scenario {
     Scenario::new(source).current_model(model)
 }
 
-/// The aliases of the bindings in `bindings`, in order.
-fn aliases(bindings: &[ModelBinding]) -> Vec<&str> {
-    bindings.iter().map(ModelBinding::alias).collect()
+#[track_caller]
+fn sole_binding<'a>(models: &'a ModelSnapshot, name: &str) -> &'a ModelBinding {
+    let [binding] = models.get_all(name).unwrap() else {
+        panic!("expected one binding for {name}");
+    };
+    assert_eq!(binding.alias(), name);
+    binding
 }
 
 /// A scenario declaring `front` and one section that returns `lua`.
@@ -140,13 +144,8 @@ fn a_one_model_map_binds_default_and_declared_roles_with_fallback_default() {
         parse_ok(DECLARES_NOTHING),
         test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
     );
-    let bindings = models.bindings().bindings();
-    assert_eq!(
-        aliases(bindings),
-        ["default"],
-        "a prompt with no models block binds only default"
-    );
-    assert_eq!(bindings[0].id(), model.id());
+    assert_eq!(sole_binding(&models, "default").id(), model.id());
+    assert!(models.get_all("writer").is_err());
 
     let declared = parse_ok(&runvil_prompt::test_support::prompt(
         "models: { writer: { fallback: default }, editor: { fallback: default } }",
@@ -156,10 +155,8 @@ fn a_one_model_map_binds_default_and_declared_roles_with_fallback_default() {
         declared,
         test_params().with_roles(role_map([(ModelRole::default_role(), model.clone())])),
     );
-    let bindings = models.bindings().bindings();
-    assert_eq!(aliases(bindings), ["editor", "writer", "default"]);
-    for binding in bindings {
-        assert_eq!(binding.id(), model.id(), "role {}", binding.alias());
+    for name in ["editor", "writer", "default"] {
+        assert_eq!(sole_binding(&models, name).id(), model.id(), "role {name}");
     }
 }
 
@@ -178,19 +175,14 @@ fn a_map_with_a_strong_entry_gives_strong_that_model_and_fallback_roles_the_defa
             (role("strong"), strong.clone()),
         ])),
     );
-    for binding in models.bindings().bindings() {
-        let expected = if binding.alias() == "strong" {
-            &strong
-        } else {
-            &default
-        };
-        assert_eq!(binding.id(), expected.id(), "role {}", binding.alias());
-        assert_eq!(
-            binding.context(),
-            expected.context(),
-            "role {}",
-            binding.alias()
-        );
+    for (name, expected) in [
+        ("strong", &strong),
+        ("fast", &default),
+        ("default", &default),
+    ] {
+        let binding = sole_binding(&models, name);
+        assert_eq!(binding.id(), expected.id(), "role {name}");
+        assert_eq!(binding.context(), expected.context(), "role {name}");
     }
 }
 
@@ -288,9 +280,9 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
             current_model(32_000, ThinkingSupport::Never),
         )])),
     );
-    let strong = models.get("strong").expect("the strong role is bound");
+    let strong = sole_binding(&models, "strong");
     assert_eq!(strong.description(), "A model for the prepare tests");
-    assert_eq!(models.bindings().bindings().len(), 2);
+    assert_eq!(sole_binding(&models, "default").id(), strong.id());
 }
 
 #[test]
@@ -333,7 +325,7 @@ fn default_stays_unbound_when_only_strong_is_selected() {
         test_params().with_roles(role_map([(role("strong"), strong.clone())])),
     );
     assert!(models.assigned_default().is_none());
-    assert_eq!(models.get("strong").unwrap().id(), strong.id());
+    assert_eq!(sole_binding(&models, "strong").id(), strong.id());
 }
 
 #[test]
@@ -342,7 +334,7 @@ fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_require
         parse_ok(DECLARES_NOTHING),
         test_params().with_roles(BTreeMap::new()),
     );
-    assert!(models.bindings().bindings().is_empty());
+    assert!(models.get_all("default").unwrap().is_empty());
 
     let trace = declaring("", "return models.infer('ping')").run();
     let error = trace.error();

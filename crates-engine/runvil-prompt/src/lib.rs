@@ -113,7 +113,9 @@ pub mod test_support;
 use error::Result;
 pub use frontmatter::{Frontmatter, MAX_TOOL_ITERATIONS, RoleRequirements};
 pub use prompt::{Block, BodyText, Prompt, PromptFinder, Section};
-pub use runvil_models::{ModelDeclarationSite, ModelRequirement, ModelRequirements};
+pub use runvil_models::{
+    ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements,
+};
 
 /// Returns the embedded Markdown body of the Runvil prompt language reference
 /// manual index (`help/manual/index.md`).

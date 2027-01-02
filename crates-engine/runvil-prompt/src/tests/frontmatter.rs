@@ -933,6 +933,8 @@ fn parse_graph(files: &[(&str, &str)], entry: &str) -> Result<Prompt> {
 
 #[test]
 fn linked_capabilities_keep_each_first_role_line_and_locate_bad_list_items() {
+    use crate::ModelCapability::{ImageInput, ImageOutput, TextOutput, Tools};
+
     let root = "---\nname: root\ndescription: d\nprompts: [branch.md, leaf.md]\nmodels:\n  reviewer: { requires: [vision, no-tools] }\n---\n";
     let branch = "---\nname: branch\ndescription: d\nprompts: [leaf.md]\n---\n";
     let parse = |declaration: &str| {
@@ -961,19 +963,28 @@ fn linked_capabilities_keep_each_first_role_line_and_locate_bad_list_items() {
         let graph = parse(declaration).unwrap();
         let reviewer = graph.model_requirements().get("reviewer").unwrap();
         assert_eq!(reviewer.locations().len(), 2);
-        assert_eq!(reviewer.text_output_site(), reviewer.image_input_site());
-        let image = reviewer.image_input_site().unwrap();
-        assert_eq!(
-            (image.file(), image.line()),
-            ("root.md", NonZeroU32::new(6))
+        assert!(
+            reviewer
+                .capabilities()
+                .map(|(ability, site)| { (ability, site.file(), site.line()) })
+                .eq([
+                    (TextOutput, "root.md", NonZeroU32::new(6)),
+                    (Tools, "leaf.md", NonZeroU32::new(7)),
+                    (ImageInput, "root.md", NonZeroU32::new(6)),
+                ])
         );
-        let tools = reviewer.tools_site().unwrap();
-        assert_eq!(
-            (tools.file(), tools.line()),
-            ("leaf.md", NonZeroU32::new(7))
-        );
-        assert!(reviewer.image_output_site().is_none());
     }
+    let graph = parse("{ requires: [images, vision] }").unwrap();
+    let reviewer = graph.model_requirements().get("reviewer").unwrap();
+    let [root, leaf] = reviewer.locations() else {
+        panic!("expected the root and linked declarations");
+    };
+    assert!(reviewer.capabilities().eq([
+        (TextOutput, root),
+        (Tools, leaf),
+        (ImageInput, root),
+        (ImageOutput, leaf),
+    ]));
 }
 
 #[test]

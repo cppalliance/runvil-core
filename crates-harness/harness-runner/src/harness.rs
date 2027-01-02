@@ -663,7 +663,7 @@ impl Harness {
             return finish(Error::canceled());
         }
         let Ok(live) = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            LiveRouting::new(&setup, Arc::new(prompt.model_requirements().clone()))
+            LiveRouting::new(&setup, prompt.model_requirements())
         })) else {
             return finish(Error::from_text(
                 ErrorCode::Internal,

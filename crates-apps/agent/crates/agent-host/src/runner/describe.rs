@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use runvil_harness::Prompt;
+use runvil_harness::prompt::ModelCapability;
 use runvil_types::{Error, ModelRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -285,15 +286,15 @@ fn build_signature(parsed: &Prompt, entry_name: String, warnings: Vec<String>) -
 
     let mut models = BTreeMap::new();
     for (role, req) in parsed.model_requirements() {
-        let required_capabilities = [
-            (req.text_output_site(), DescribedCapability::Text),
-            (req.tools_site(), DescribedCapability::Tools),
-            (req.image_input_site(), DescribedCapability::Vision),
-            (req.image_output_site(), DescribedCapability::Images),
-        ]
-        .into_iter()
-        .filter_map(|(site, capability)| site.map(|_| capability))
-        .collect();
+        let required_capabilities = req
+            .capabilities()
+            .map(|(ability, _)| match ability {
+                ModelCapability::TextOutput => DescribedCapability::Text,
+                ModelCapability::Tools => DescribedCapability::Tools,
+                ModelCapability::ImageInput => DescribedCapability::Vision,
+                ModelCapability::ImageOutput => DescribedCapability::Images,
+            })
+            .collect();
         let locations = req
             .locations()
             .iter()

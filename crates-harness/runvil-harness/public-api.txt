@@ -83,6 +83,7 @@ auto runvil_harness::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, U
 auto runvil_harness::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_harness::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::prompt::ModelCapability: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::prompt::ModelDeclarationSite: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::prompt::ModelRequirement: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_harness::prompt::ModelRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -175,6 +176,7 @@ derives runvil_harness::plugin::RenderContext: Debug
 derives runvil_harness::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil_harness::plugin::ToolContext: Debug
 derives runvil_harness::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::prompt::ModelCapability: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_harness::prompt::ModelDeclarationSite: Clone, Debug, Eq, PartialEq
 derives runvil_harness::prompt::ModelRequirement: Clone, Debug, Eq, PartialEq
 derives runvil_harness::prompt::ModelRequirements: Clone, Debug, Default, Eq, PartialEq
@@ -212,6 +214,7 @@ impl core::fmt::Display for runvil_harness::effect::EffectId
 impl core::fmt::Display for runvil_harness::harness::RunId
 impl core::fmt::Display for runvil_harness::ids::ChainId
 impl core::fmt::Display for runvil_harness::ids::TaskId
+impl core::fmt::Display for runvil_harness::prompt::ModelDeclarationSite
 impl core::fmt::Display for runvil_harness::vfs::PathReason
 impl core::fmt::Display for runvil_harness::vfs::VfsError
 impl core::fmt::Display for runvil_harness::vfs::VfsPath
@@ -280,6 +283,7 @@ pub enum runvil_harness::harness::RecordKind
 pub enum runvil_harness::harness::Replay
 pub enum runvil_harness::harness::StopCheck
 pub enum runvil_harness::plugin::Approval
+pub enum runvil_harness::prompt::ModelCapability
 pub enum runvil_harness::vfs::VfsOp
 pub enum runvil_harness::vfs::VfsOutcome
 pub fn runvil_harness::Harness::control(&self) -> runvil_harness::RunControl
@@ -496,27 +500,22 @@ pub fn runvil_harness::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Ar
 pub fn runvil_harness::prompt::Frontmatter::uses(&self) -> &[runvil_harness::packs::PackRef]
 pub fn runvil_harness::prompt::ModelDeclarationSite::file(&self) -> &str
 pub fn runvil_harness::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::ModelRequirement::capabilities(&self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_harness::prompt::ModelCapability, &runvil_harness::prompt::ModelDeclarationSite)>
 pub fn runvil_harness::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
-pub fn runvil_harness::prompt::ModelRequirement::image_input_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
-pub fn runvil_harness::prompt::ModelRequirement::image_output_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::locations(&self) -> &[runvil_harness::prompt::ModelDeclarationSite]
 pub fn runvil_harness::prompt::ModelRequirement::max(&self) -> core::option::Option<u32>
 pub fn runvil_harness::prompt::ModelRequirement::min(&self) -> core::option::Option<u32>
 pub fn runvil_harness::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_harness::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::multiple(&self) -> bool
-pub fn runvil_harness::prompt::ModelRequirement::text_output_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_harness::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
-pub fn runvil_harness::prompt::ModelRequirement::tools_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirements::contains(&self, role: &str) -> bool
-pub fn runvil_harness::prompt::ModelRequirements::fallback_of(&self, role: &runvil_types::ModelRole) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_harness::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_harness::prompt::ModelRequirement>
 pub fn runvil_harness::prompt::ModelRequirements::is_empty(&self) -> bool
 pub fn runvil_harness::prompt::ModelRequirements::iter(&self) -> alloc::collections::btree::map::Iter<'_, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement>
 pub fn runvil_harness::prompt::ModelRequirements::len(&self) -> usize
-pub fn runvil_harness::prompt::ModelRequirements::roles(&self) -> alloc::collections::btree::map::Keys<'_, runvil_types::ModelRole, runvil_harness::prompt::ModelRequirement>
 pub fn runvil_harness::prompt::ModelRequirements::valid_role_names(&self) -> alloc::vec::Vec<&str>
 pub fn runvil_harness::prompt::RoleRequirements::description(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::RoleRequirements::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
@@ -971,6 +970,10 @@ pub runvil_harness::plugin::ReplayCall::model: core::option::Option<&'a runvil_t
 pub runvil_harness::plugin::ReplayCall::origin: &'a runvil_types::ToolCallOrigin
 pub runvil_harness::plugin::ReplayCall::result: core::option::Option<&'a core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
 pub runvil_harness::plugin::ReplayCall::tool: &'a runvil_types::ToolId
+pub runvil_harness::prompt::ModelCapability::ImageInput
+pub runvil_harness::prompt::ModelCapability::ImageOutput
+pub runvil_harness::prompt::ModelCapability::TextOutput
+pub runvil_harness::prompt::ModelCapability::Tools
 pub runvil_harness::vfs::Entry::description: core::option::Option<alloc::string::String>
 pub runvil_harness::vfs::Entry::name: alloc::string::String
 pub runvil_harness::vfs::Entry::stat: runvil_harness::vfs::Stat

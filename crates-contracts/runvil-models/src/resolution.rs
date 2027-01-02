@@ -7,7 +7,7 @@ use runvil_types::{
     ModelDescriptor, ModelId, ModelRole, ModelSelection, RoleAssignment,
 };
 
-use crate::ModelRequirements;
+use crate::{ModelRequirement, ModelRequirements};
 
 /// Looks up `id` in `catalog` and reports a structured `RequirementsUnmet`
 /// error when absent.
@@ -155,7 +155,9 @@ impl ModelRequirements {
             if current.is_default() {
                 return selection.selected_model.as_ref().map(|id| (id, None));
             }
-            current = self.fallback_of(current)?;
+            current = self
+                .get(current.as_str())
+                .and_then(ModelRequirement::fallback)?;
         }
     }
 }
