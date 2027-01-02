@@ -552,29 +552,29 @@ function canTestDraft(draft, isCreate) {
 
 function statusDescriptor(server, probe) {
   if (!server.spec.enabled) {
-    return { led: 'led', chip: 'chip', label: 'Disabled', text: 'Disabled (credentials preserved).' };
+    return { led: 'rv-led', chip: 'rv-badge', label: 'Disabled', text: 'Disabled (credentials preserved).' };
   }
   if (probe) {
     if (probe.status === 'valid' || probe.status === 'valid_rate_limited') {
-      return { led: 'led led--amber', chip: 'chip chip--warn', label: 'Reachable', text: probe.message };
+      return { led: 'rv-led rv-led--amber', chip: 'rv-badge rv-badge--accent', label: 'Reachable', text: probe.message };
     }
-    return { led: 'led led--red', chip: 'chip chip--bad', label: 'Ping failed', text: probe.message };
+    return { led: 'rv-led rv-led--red', chip: 'rv-badge rv-badge--danger', label: 'Ping failed', text: probe.message };
   }
   if (server.saved_for_other_target) {
     return {
-      led: 'led led--amber',
-      chip: 'chip chip--warn',
+      led: 'rv-led rv-led--amber',
+      chip: 'rv-badge rv-badge--accent',
       label: 'Re-enter secrets',
       text: 'Stored credentials are bound to a different target and are withheld.',
     };
   }
   if (server.target_error) {
-    return { led: 'led led--red', chip: 'chip chip--bad', label: 'Error', text: server.target_error };
+    return { led: 'rv-led rv-led--red', chip: 'rv-badge rv-badge--danger', label: 'Error', text: server.target_error };
   }
   if ((server.warnings ?? []).length > 0) {
-    return { led: 'led led--amber', chip: 'chip chip--warn', label: 'Warning', text: server.warnings.join(' ') };
+    return { led: 'rv-led rv-led--amber', chip: 'rv-badge rv-badge--accent', label: 'Warning', text: server.warnings.join(' ') };
   }
-  return { led: 'led', chip: 'chip', label: 'Untested', text: 'Not probed yet.' };
+  return { led: 'rv-led', chip: 'rv-badge', label: 'Untested', text: 'Not probed yet.' };
 }
 
 function buildLimitFields(draft, feedbackId, onMutate) {
@@ -589,7 +589,7 @@ function buildLimitFields(draft, feedbackId, onMutate) {
   for (const { key, label, min, max, placeholder } of LIMIT_FIELDS) {
     const group = el('div', 'field-group');
     const caption = el('label', '', label);
-    const input = el('input', 'url-input');
+    const input = el('input', 'rv-input');
     input.id = uid(`mcp-${key}`);
     caption.htmlFor = input.id;
     input.type = 'number';
@@ -610,7 +610,7 @@ function buildLimitFields(draft, feedbackId, onMutate) {
     grid.append(group);
   }
 
-  const reset = el('button', 'button button-outline', 'Reset to defaults');
+  const reset = el('button', 'rv-btn rv-btn--secondary', 'Reset to defaults');
   reset.type = 'button';
   reset.addEventListener('click', () => {
     draft.limits = {};
@@ -661,7 +661,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
     const nameId = uid('mcp-name');
     const lbl = el('label', '', 'Server name (namespace)');
     lbl.htmlFor = nameId;
-    const inp = el('input', 'plain-input');
+    const inp = el('input', 'rv-input');
     inp.id = nameId;
     inp.type = 'text';
     inp.autocomplete = 'off';
@@ -699,7 +699,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
   const transId = uid('mcp-trans');
   const transLbl = el('label', '', 'Transport');
   transLbl.htmlFor = transId;
-  const transSel = el('select', 'select-input');
+  const transSel = el('select', 'rv-select');
   transSel.id = transId;
   const optRemote = el('option', '', 'Remote HTTP (Streamable HTTP)');
   optRemote.value = 'remote';
@@ -721,7 +721,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
       const urlId = uid('mcp-url');
       const urlLbl = el('label', '', 'Endpoint URL');
       urlLbl.htmlFor = urlId;
-      const urlInp = el('input', 'url-input mcp-url-input');
+      const urlInp = el('input', 'rv-input mcp-endpoint-input');
       urlInp.id = urlId;
       urlInp.type = 'url';
       urlInp.style.width = '100%';
@@ -745,7 +745,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
       const cmdId = uid('mcp-cmd');
       const cmdLbl = el('label', '', 'Executable (direct binary; .exe required on Windows)');
       cmdLbl.htmlFor = cmdId;
-      const cmdInp = el('input', 'url-input');
+      const cmdInp = el('input', 'rv-input');
       cmdInp.id = cmdId;
       cmdInp.type = 'text';
       cmdInp.style.width = '100%';
@@ -766,7 +766,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
       const argsId = uid('mcp-args');
       const argsLbl = el('label', '', 'Arguments (one literal argument per line)');
       argsLbl.htmlFor = argsId;
-      const argsArea = el('textarea', 'mcp-textarea');
+      const argsArea = el('textarea', 'rv-textarea');
       argsArea.id = argsId;
       argsArea.rows = 3;
       argsArea.spellcheck = false;
@@ -782,7 +782,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
       const cwdId = uid('mcp-cwd');
       const cwdLbl = el('label', '', 'Working directory (optional)');
       cwdLbl.htmlFor = cwdId;
-      const cwdInp = el('input', 'url-input');
+      const cwdInp = el('input', 'rv-input');
       cwdInp.id = cwdId;
       cwdInp.type = 'text';
       cwdInp.style.width = '100%';
@@ -816,7 +816,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
       for (let i = 0; i < draft.rows.length; i += 1) {
         const row = draft.rows[i];
         const rowEl = el('div', 'mcp-kv-row');
-        const kInp = el('input', 'url-input mcp-kv-key');
+        const kInp = el('input', 'rv-input mcp-kv-key');
         kInp.type = 'text';
         kInp.autocomplete = 'off';
         kInp.spellcheck = false;
@@ -830,8 +830,8 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
           onMutate();
         });
 
-        const valWrap = el('div', 'key-input-wrap mcp-kv-val');
-        const vInp = el('input', `key-input${row.revealed ? ' revealed' : ''}`);
+        const valWrap = el('div', 'rv-secret-wrap mcp-kv-val');
+        const vInp = el('input', `rv-input--secret${row.revealed ? ' revealed' : ''}`);
         vInp.type = 'text';
         vInp.autocomplete = 'off';
         vInp.spellcheck = false;
@@ -849,7 +849,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
           firstAttention = vInp;
         }
 
-        const eye = el('button', 'key-eye', row.revealed ? 'Hide' : 'Show');
+        const eye = el('button', 'rv-secret-eye', row.revealed ? 'Hide' : 'Show');
         eye.type = 'button';
         eye.addEventListener('click', () => {
           row.revealed = !row.revealed;
@@ -858,7 +858,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
         });
         valWrap.append(vInp, eye);
 
-        const rm = el('button', 'button button-ghost mcp-kv-rm', 'Remove');
+        const rm = el('button', 'rv-btn rv-btn--ghost mcp-kv-rm', 'Remove');
         rm.type = 'button';
         rm.addEventListener('click', () => {
           draft.rows.splice(i, 1);
@@ -876,7 +876,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
     const addFooter = el('div', 'mcp-kv-footer');
     const addBtn = el(
       'button',
-      'button button-outline mcp-kv-add',
+      'rv-btn rv-btn--secondary mcp-kv-add',
       draft.transport === 'remote' ? '+ Add header' : '+ Add variable',
     );
     addBtn.type = 'button';
@@ -989,14 +989,14 @@ export function createMcpController(ctx) {
     const summary = el('summary', 'mcp-paste-summary', 'Paste JSON to fill fields');
     const inner = el('div', 'mcp-editor-fields');
     inner.style.marginBottom = '0';
-    const area = el('textarea', 'mcp-textarea');
+    const area = el('textarea', 'rv-textarea');
     area.rows = 3;
     area.spellcheck = false;
     area.autocomplete = 'off';
     area.placeholder = '"my-server": { "url": "https://example.test/mcp", "headers": { "Authorization": "Bearer ..." } }';
     const pasteFb = el('div', 'mcp-feedback mcp-feedback--err');
     pasteFb.hidden = true;
-    const fillBtn = el('button', 'button button-outline', 'Fill fields');
+    const fillBtn = el('button', 'rv-btn rv-btn--secondary', 'Fill fields');
     fillBtn.type = 'button';
 
     const editorHost = el('div');
@@ -1171,7 +1171,7 @@ export function createMcpController(ctx) {
   });
 
   function buildPasteCard(state) {
-    const card = el('div', 'glass-card mcp-paste-card');
+    const card = el('div', 'rv-panel mcp-paste-card');
     const head = el('div', 'mcp-paste-head');
     head.append(
       el('span', 'mcp-paste-title', 'Paste JSON'),
@@ -1181,7 +1181,7 @@ export function createMcpController(ctx) {
         'Accepts mcp.json, "mcpServers", one entry, or multiple entries. Tolerates a missing outer brace or trailing comma.',
       ),
     );
-    const area = el('textarea', 'mcp-textarea');
+    const area = el('textarea', 'rv-textarea');
     area.id = 'mcpPasteInput';
     area.rows = 3;
     area.spellcheck = false;
@@ -1198,12 +1198,12 @@ export function createMcpController(ctx) {
     });
 
     const actions = el('div', 'mcp-paste-actions');
-    const parseBtn = el('button', 'button button-outline', 'Fill from JSON');
+    const parseBtn = el('button', 'rv-btn rv-btn--secondary', 'Fill from JSON');
     parseBtn.type = 'button';
     parseBtn.id = 'mcpPasteParseBtn';
     parseBtn.disabled = pasteBusy;
 
-    const clearBtn = el('button', 'button button-ghost', 'Clear');
+    const clearBtn = el('button', 'rv-btn rv-btn--ghost', 'Clear');
     clearBtn.type = 'button';
     clearBtn.id = 'mcpPasteClearBtn';
     clearBtn.hidden = !pasteText && pasteItems.length === 0 && !pasteError && !pasteNotice;
@@ -1293,7 +1293,7 @@ export function createMcpController(ctx) {
     if (pasteItems.length > 0) {
       const list = el('div', 'mcp-paste-list');
       list.id = 'mcpPastePreview';
-      const importBtn = el('button', 'button button-primary');
+      const importBtn = el('button', 'rv-btn rv-btn--primary');
       importBtn.type = 'button';
       importBtn.id = 'mcpPasteImportBtn';
 
@@ -1326,14 +1326,14 @@ export function createMcpController(ctx) {
         if (item.keys.length > 0) metaParts.push(`keys: ${item.keys.join(', ')}`);
         if (item.error) metaParts.push(item.error);
         const statusChip = item.error
-          ? el('span', 'chip chip--bad', 'Invalid')
+          ? el('span', 'rv-badge rv-badge--danger', 'Invalid')
           : item.exists
-            ? el('span', 'chip chip--warn', 'Update')
-            : el('span', 'chip', 'New');
+            ? el('span', 'rv-badge rv-badge--accent', 'Update')
+            : el('span', 'rv-badge', 'New');
         if (item.error) statusChip.title = item.error;
         row.append(
           chkWrap,
-          el('span', 'chip', kind),
+          el('span', 'rv-badge', kind),
           el('span', 'mcp-paste-meta', metaParts.join(' · ')),
           statusChip,
         );
@@ -1447,18 +1447,18 @@ export function createMcpController(ctx) {
   function buildLocalServiceCard(state) {
     const svc = state.localService;
     if (!svc) return null;
-    const card = el('div', 'glass-card mcp-service-card');
+    const card = el('div', 'rv-panel mcp-service-card');
     card.id = 'localServiceCard';
 
     const head = el('div', 'mcp-service-head');
     const left = el('div', 'mcp-service-title-row');
     left.append(
-      el('span', svc.running ? 'led led--green' : 'led'),
+      el('span', svc.running ? 'rv-led rv-led--ok' : 'rv-led'),
       el('span', 'mcp-paste-title', 'Local Runvil Service'),
-      el('span', `chip ${svc.running ? 'chip--ok' : ''}`, svc.running ? 'Running' : 'Stopped'),
-      el('span', 'chip', svc.installed ? 'Installed' : 'Not installed'),
+      el('span', `rv-badge ${svc.running ? 'rv-badge--ok' : ''}`, svc.running ? 'Running' : 'Stopped'),
+      el('span', 'rv-badge', svc.installed ? 'Installed' : 'Not installed'),
     );
-    const copyBtn = el('button', 'button button-outline mcp-copy-btn');
+    const copyBtn = el('button', 'rv-btn rv-btn--secondary mcp-copy-btn');
     copyBtn.type = 'button';
     copyBtn.id = 'copyLocalServiceBtn';
     copyBtn.setAttribute('aria-label', 'Copy JSON');
@@ -1506,7 +1506,7 @@ export function createMcpController(ctx) {
     if (state.mcpOverrideActive) {
       const banner = el(
         'div',
-        'glass-card mcp-banner',
+        'rv-panel mcp-banner',
         'RUNVIL_MCP_CONFIG is set. Startup uses that JSON file alone instead of the servers saved below.',
       );
       root.append(banner);
@@ -1536,15 +1536,15 @@ export function createMcpController(ctx) {
     });
 
     if (items.length === 0) {
-      const empty = el('div', 'glass-card empty-state');
-      empty.style.marginBottom = 'var(--space-4)';
+      const empty = el('div', 'rv-panel rv-empty');
+      empty.style.marginBottom = 'var(--rv-space-4)';
       empty.textContent = state.mcpServers.length === 0
         ? 'No outbound MCP servers configured yet. Click "+ Add MCP Server", browse the MCP Registry tab, or paste JSON below.'
         : 'No MCP servers match your filter.';
       root.append(empty);
     } else {
-      const card = el('div', 'glass-card');
-      card.style.marginBottom = 'var(--space-4)';
+      const card = el('div', 'rv-panel');
+      card.style.marginBottom = 'var(--rv-space-4)';
       for (const server of items) {
         card.append(renderServerRow(server));
       }
@@ -1581,7 +1581,7 @@ export function createMcpController(ctx) {
         toggleRow();
       }
     });
-    const led = el('span', desc.led);
+    const led = el('span', desc.rv-led);
     const title = el('span', 'prov-title', server.name);
     const targetPreview = el(
       'span',
@@ -1590,16 +1590,16 @@ export function createMcpController(ctx) {
     );
     const kindChip = el(
       'span',
-      'chip',
+      'rv-badge',
       server.spec.transport === 'remote' ? 'HTTP' : 'stdio',
     );
-    const stateChip = el('span', desc.chip, desc.label);
+    const stateChip = el('span', desc.rv-badge, desc.label);
     summary.append(led, title, targetPreview, kindChip, stateChip);
     row.append(summary);
 
     if (!isOpen) {
       if (server.spec.enabled && (probe || server.saved_for_other_target || server.target_error || (server.warnings ?? []).length > 0)) {
-        const isErr = desc.chip.includes('chip--bad');
+        const isErr = desc.rv-badge.includes('rv-badge--danger');
         const msg = el('div', `probe-msg ${isErr ? 'probe-msg--err' : 'probe-msg--warn'}`);
         msg.style.margin = '0 16px 10px 40px';
         msg.textContent = desc.text;
@@ -1617,7 +1617,7 @@ export function createMcpController(ctx) {
     const left = el('div', 'drawer-footer-left');
     const right = el('div', 'drawer-footer-right');
 
-    const delBtn = el('button', 'button button-danger', 'Delete');
+    const delBtn = el('button', 'rv-btn rv-btn--danger', 'Delete');
     delBtn.type = 'button';
     delBtn.disabled = isBusy;
     delBtn.addEventListener('click', () => {
@@ -1643,7 +1643,7 @@ export function createMcpController(ctx) {
 
     const toggleEnabledBtn = el(
       'button',
-      'button button-outline',
+      'rv-btn rv-btn--secondary',
       server.spec.enabled ? 'Disable' : 'Enable',
     );
     toggleEnabledBtn.type = 'button';
@@ -1671,16 +1671,16 @@ export function createMcpController(ctx) {
     });
     left.append(toggleEnabledBtn);
 
-    const testBtn = el('button', 'button button-secondary', 'Test');
+    const testBtn = el('button', 'rv-btn rv-btn--secondary', 'Test');
     testBtn.type = 'button';
-    const saveBtn = el('button', 'button button-save-idle', isBusy ? 'Saving...' : 'Save');
+    const saveBtn = el('button', 'rv-btn rv-btn--save-idle', isBusy ? 'Saving...' : 'Save');
     saveBtn.type = 'button';
 
     const syncButtons = (validation) => {
       const hasErrors = validation.errors.length > 0;
       const dirty = isDraftDirty(server, draft);
       saveBtn.disabled = isBusy || hasErrors || !dirty;
-      saveBtn.className = `button ${dirty && !hasErrors ? 'button-primary' : 'button-save-idle'}`;
+      saveBtn.className = `rv-btn ${dirty && !hasErrors ? 'rv-btn--primary' : 'rv-btn--save-idle'}`;
       testBtn.hidden = draft.transport !== 'remote';
       testBtn.disabled = isBusy || hasErrors || !canTestDraft(draft, false);
     };

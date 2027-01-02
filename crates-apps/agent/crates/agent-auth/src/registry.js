@@ -62,7 +62,7 @@ export function createRegistryController(ctx) {
     const form = el('form', 'registry-search-bar');
     const lbl = el('label', 'visually-hidden', 'Search the official MCP Registry');
     lbl.htmlFor = 'registrySearchInput';
-    const inp = el('input', 'url-input registry-search-input');
+    const inp = el('input', 'rv-input registry-search-input');
     inp.id = 'registrySearchInput';
     inp.type = 'search';
     inp.autocomplete = 'off';
@@ -71,7 +71,7 @@ export function createRegistryController(ctx) {
     inp.addEventListener('input', () => {
       inputDraft = inp.value;
     });
-    const submitBtn = el('button', 'button button-primary', loading ? 'Searching...' : 'Search');
+    const submitBtn = el('button', 'rv-btn rv-btn--primary', loading ? 'Searching...' : 'Search');
     submitBtn.type = 'submit';
     submitBtn.disabled = loading;
     form.addEventListener('submit', (e) => {
@@ -89,9 +89,9 @@ export function createRegistryController(ctx) {
     root.append(disclaimer);
 
     if (errorMessage) {
-      const errCard = el('div', 'glass-card mcp-banner mcp-banner--err');
+      const errCard = el('div', 'rv-panel mcp-banner mcp-banner--err');
       errCard.append(el('span', '', errorMessage));
-      const retry = el('button', 'button button-outline', 'Retry');
+      const retry = el('button', 'rv-btn rv-btn--secondary', 'Retry');
       retry.type = 'button';
       retry.addEventListener('click', () => void runSearch(activeQuery, null));
       errCard.append(retry);
@@ -99,7 +99,7 @@ export function createRegistryController(ctx) {
     }
 
     if (loading && entries.length === 0) {
-      root.append(el('div', 'glass-card empty-state', 'Searching registry.modelcontextprotocol.io...'));
+      root.append(el('div', 'rv-panel rv-empty', 'Searching registry.modelcontextprotocol.io...'));
       return;
     }
 
@@ -107,7 +107,7 @@ export function createRegistryController(ctx) {
       const text = activeQuery
         ? `No active listings matched "${activeQuery}".`
         : 'Enter a keyword above and click Search to browse active latest MCP Registry listings.';
-      root.append(el('div', 'glass-card empty-state', text));
+      root.append(el('div', 'rv-panel rv-empty', text));
       return;
     }
 
@@ -122,7 +122,7 @@ export function createRegistryController(ctx) {
     }
 
     if (nextCursor) {
-      const moreBtn = el('button', 'button button-outline', loading ? 'Loading...' : 'Load more');
+      const moreBtn = el('button', 'rv-btn rv-btn--secondary', loading ? 'Loading...' : 'Load more');
       moreBtn.type = 'button';
       moreBtn.disabled = loading;
       moreBtn.addEventListener('click', () => void runSearch(activeQuery, nextCursor));
@@ -131,12 +131,12 @@ export function createRegistryController(ctx) {
   }
 
   function renderEntryCard(entry) {
-    const card = el('article', 'glass-card registry-card');
+    const card = el('article', 'rv-panel registry-card');
     const head = el('div', 'registry-card-head');
     const titleWrap = el('div', 'registry-title-wrap');
     titleWrap.append(el('h3', 'registry-entry-title', entry.title ?? entry.name));
     titleWrap.append(el('code', 'prov-env', entry.name));
-    const versionChip = el('span', 'chip chip-mono', `v${entry.version}`);
+    const versionChip = el('span', 'rv-badge rv-tag', `v${entry.version}`);
     head.append(titleWrap, versionChip);
     card.append(head);
 
@@ -146,14 +146,14 @@ export function createRegistryController(ctx) {
 
     const links = el('div', 'registry-links');
     if (entry.website_url) {
-      const site = el('a', 'drawer-link', 'Website (opens in a new tab)');
+      const site = el('a', 'rv-link', 'Website (opens in a new tab)');
       site.href = entry.website_url;
       site.target = '_blank';
       site.rel = 'noopener noreferrer';
       links.append(site);
     }
     if (entry.repository_url) {
-      const repo = el('a', 'drawer-link', 'Repository (opens in a new tab)');
+      const repo = el('a', 'rv-link', 'Repository (opens in a new tab)');
       repo.href = entry.repository_url;
       repo.target = '_blank';
       repo.rel = 'noopener noreferrer';
@@ -165,19 +165,19 @@ export function createRegistryController(ctx) {
     for (const choice of entry.choices ?? []) {
       const row = el('div', 'registry-choice-row');
       const info = el('div', 'registry-choice-info');
-      info.append(el('span', 'chip', choice.label));
+      info.append(el('span', 'rv-badge', choice.label));
       if (choice.detail) info.append(el('code', 'prov-env mcp-target-preview', choice.detail));
       if (choice.unsupported_reason) {
         info.append(el('span', 'registry-choice-note', choice.unsupported_reason));
       }
       row.append(info);
       if (choice.draft) {
-        const addBtn = el('button', 'button button-primary', 'Review & Add');
+        const addBtn = el('button', 'rv-btn rv-btn--primary', 'Review & Add');
         addBtn.type = 'button';
         addBtn.addEventListener('click', () => ctx.openMcpEditor(choice.draft, addBtn));
         row.append(addBtn);
       } else {
-        row.append(el('span', 'chip', 'Manual setup'));
+        row.append(el('span', 'rv-badge', 'Manual setup'));
       }
       choicesBox.append(row);
     }

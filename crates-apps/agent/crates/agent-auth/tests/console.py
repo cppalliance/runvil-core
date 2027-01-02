@@ -146,7 +146,7 @@ class ConsoleTest(unittest.TestCase):
     def assert_focused(self, name):
         row = self.page.locator("#row-" + name)
         self.assertEqual(row.locator(".row-summary").get_attribute("aria-expanded"), "true")
-        row.locator("input.key-input:focus").wait_for()
+        row.locator("input.rv-input--secret:focus").wait_for()
 
     def test_server_focus(self):
         self.assert_focused("alpha")
@@ -167,8 +167,8 @@ class ConsoleTest(unittest.TestCase):
         return held
 
     def save_pair(self):
-        self.page.locator("#row-alpha .url-input").fill("https://alpha.test/v1")
-        self.page.locator("#row-alpha .key-input").fill("test-only")
+        self.page.locator("#row-alpha .rv-input").fill("https://alpha.test/v1")
+        self.page.locator("#row-alpha .rv-input--secret").fill("test-only")
         self.page.get_by_role("button", name="Save", exact=True).click()
 
     def click_done_while_saving(self, selector="#doneTopBtn"):
@@ -202,7 +202,7 @@ class ConsoleTest(unittest.TestCase):
         roles = self.hold_request("roles")
         self.save_pair()
         self.page.locator('#navList [data-filter="roles"]').click()
-        self.page.locator(".row-top .chip").wait_for()
+        self.page.locator(".row-top .rv-badge").wait_for()
         self.page.locator(".row-controls input").first.fill("alpha/test")
         self.page.get_by_role("button", name="Save Default").click()
         self.click_done_while_saving("#doneSidebarBtn")
@@ -228,19 +228,19 @@ class ConsoleTest(unittest.TestCase):
         save[0].fulfill(status=400, json={"error": "Unable to store key"})
         expect(self.page.locator("#toastStack")).to_contain_text("Unable to store key")
         expect(self.page.locator("#doneTopBtn")).to_be_enabled()
-        expect(self.page.locator("#row-alpha .key-input")).to_have_value("test-only")
-        expect(self.page.locator("#row-alpha .url-input")).to_have_value("https://alpha.test/v1")
-        expect(self.page.locator(".toast--success")).to_have_count(0)
+        expect(self.page.locator("#row-alpha .rv-input--secret")).to_have_value("test-only")
+        expect(self.page.locator("#row-alpha .rv-input")).to_have_value("https://alpha.test/v1")
+        expect(self.page.locator(".rv-toast--ok")).to_have_count(0)
         self.assertEqual(self.done_requests, 0)
-        self.page.locator("#row-alpha .key-input").press("Enter")
-        expect(self.page.locator(".toast--success")).to_contain_text("Saved Alpha")
+        self.page.locator("#row-alpha .rv-input--secret").press("Enter")
+        expect(self.page.locator(".rv-toast--ok")).to_contain_text("Saved Alpha")
         self.page.locator("#doneTopBtn").click()
         self.assert_closed()
 
     def test_verification_error_before_done_requires_acknowledgment(self):
         save = self.hold_request("credentials/alpha")
         self.save_pair()
-        expect(self.page.locator("#row-alpha .key-input")).to_be_disabled()
+        expect(self.page.locator("#row-alpha .rv-input--secret")).to_be_disabled()
         save[0].fulfill(json={
             "status": self.providers[0], "stored_in": "Memory",
             "verify": {"status": "invalid_credentials", "message": "Key rejected"},
@@ -248,7 +248,7 @@ class ConsoleTest(unittest.TestCase):
         expect(self.page.locator("#toastStack")).to_contain_text("Key rejected")
         self.page.locator("#doneTopBtn").click()
         expect(self.page.locator("#toastStack")).to_contain_text("click Done again")
-        expect(self.page.locator(".toast--success")).to_have_count(0)
+        expect(self.page.locator(".rv-toast--ok")).to_have_count(0)
         self.assertEqual(self.done_requests, 0)
         self.page.locator("#doneTopBtn").click()
         self.assert_closed()
@@ -258,7 +258,7 @@ class ConsoleTest(unittest.TestCase):
         self.page.route("**/api/done", lambda route: route.fulfill(
             status=500, json={"error": "Shutdown failed"}), times=1)
         self.page.locator("#doneSidebarBtn").click()
-        expect(self.page.locator(".toast--error")).to_have_text("Shutdown failed")
+        expect(self.page.locator(".rv-toast--danger")).to_have_text("Shutdown failed")
         expect(self.page.locator("#doneTopBtn")).to_be_enabled()
         expect(self.page.locator("body")).not_to_contain_text("Credentials saved")
         self.page.locator("#doneTopBtn").click()
@@ -273,12 +273,12 @@ class ConsoleTest(unittest.TestCase):
     def test_custom_focus_from_filtered_roles(self):
         self.page.locator("#searchInput").fill("alpha")
         self.page.locator('#navList [data-filter="roles"]').click()
-        self.page.locator(".row-top .chip").wait_for()
+        self.page.locator(".row-top .rv-badge").wait_for()
         self.create_endpoint()
 
     def test_role_and_discovery_headers(self):
         self.page.locator('#navList [data-filter="roles"]').click()
-        self.page.locator(".row-top .chip").wait_for()
+        self.page.locator(".row-top .rv-badge").wait_for()
         for selector in [".row-top", ".row-identity"]:
             headers = self.page.locator(selector)
             self.assertGreater(headers.count(), 1)
@@ -509,7 +509,7 @@ class ConsoleTest(unittest.TestCase):
         expect(save).to_be_enabled()
         expect(modal.get_by_label("Queue capacity")).to_have_value("0")
         self.page.set_viewport_size({"width": 375, "height": 800})
-        self.assertTrue(modal.locator(".modal-body").evaluate("el => el.scrollWidth <= el.clientWidth"))
+        self.assertTrue(modal.locator(".rv-dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth"))
 
     def test_mcp_paste_limits_and_reject_invalid_entries(self):
         self.page.locator('#navList [data-filter="mcp"]').click()
@@ -610,7 +610,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertGreater(paste_box["y"], list_box["y"])
         wg_row.locator(".mcp-summary").click()
         expect(wg_row.get_by_role("button", name="Save", exact=True)).to_be_disabled()
-        expect(wg_row.get_by_role("button", name="Save", exact=True)).to_have_class("button button-save-idle")
+        expect(wg_row.get_by_role("button", name="Save", exact=True)).to_have_class("rv-btn rv-btn--save-idle")
         url_box = wg_row.locator('input[type="url"]').bounding_box()
         self.assertIsNotNone(url_box)
         self.assertGreaterEqual(url_box["height"], 32)
@@ -621,8 +621,8 @@ class ConsoleTest(unittest.TestCase):
         self.page.reload()
         self.page.locator('button.nav-item[data-filter="mcp"]').click()
         err_row = self.page.locator('[data-mcp-name="local-tool"]')
-        expect(err_row.locator(".led--red")).to_be_visible()
-        expect(err_row.locator(".chip--bad")).to_have_text("Error")
+        expect(err_row.locator(".rv-led--red")).to_be_visible()
+        expect(err_row.locator(".rv-badge--danger")).to_have_text("Error")
         err_row.locator(".mcp-summary").click()
         expect(err_row.locator(".row-drawer .probe-msg--err")).to_contain_text("MCP command was not found on PATH")
 
@@ -632,7 +632,7 @@ class ConsoleTest(unittest.TestCase):
         self.page.locator("#mcpModal .mcp-paste-details textarea").fill(
             '"docs": {"url": "https://docs.example.test/mcp", "startupTimeout": 15,}')
         self.page.locator("#mcpModal .mcp-paste-details").get_by_role("button", name="Fill fields").click()
-        expect(self.page.locator("#mcpModal input.plain-input")).to_have_value("docs")
+        expect(self.page.locator("#mcpModal input.rv-input")).to_have_value("docs")
         expect(self.page.locator('#mcpModal input[type="url"]')).to_have_value("https://docs.example.test/mcp")
         expect(self.page.locator("#mcpModal").get_by_label("Startup timeout")).to_have_value("15")
 
@@ -757,40 +757,40 @@ class CatalogTest(unittest.TestCase):
         mirror = f"http://127.0.0.1:{hub.server_port}/hub"
         page, server = self.open_console()
         row = page.locator("#row-huggingface")
-        expect(row.locator(".key-input")).to_be_focused()
+        expect(row.locator(".rv-input--secret")).to_be_focused()
         self.assertCountEqual(page.locator(".prov-title").all_text_contents(),
                               [p["display_name"] for p in catalog])
         page.locator('[data-filter="tools"]').click()
         expect(row).to_contain_text("HF_TOKEN")
         expect(row).to_contain_text("HF_ENDPOINT")
-        expect(row.locator(".url-input")).to_have_value("https://huggingface.co")
-        expect(row.locator(".drawer-link")).to_have_attribute(
+        expect(row.locator(".rv-input")).to_have_value("https://huggingface.co")
+        expect(row.locator(".rv-link")).to_have_attribute(
             "href", "https://huggingface.co/settings/tokens")
         token = "hf_synthetic_test_1234"
         test = row.get_by_role("button", name="Test", exact=True)
         save = row.get_by_role("button", name="Save", exact=True)
-        row.locator(".url-input").fill("")
-        row.locator(".key-input").fill(token)
+        row.locator(".rv-input").fill("")
+        row.locator(".rv-input--secret").fill(token)
         expect(test).to_be_disabled()
         expect(save).to_be_disabled()
-        row.locator(".url-input").fill(mirror)
+        row.locator(".rv-input").fill(mirror)
         save.click()
-        expect(row.locator(".chip-mono")).to_have_text("hf_…1234")
-        expect(row.locator(".key-input")).to_have_value("")
+        expect(row.locator(".rv-tag")).to_have_text("hf_…1234")
+        expect(row.locator(".rv-input--secret")).to_have_value("")
         expect(row.locator(".probe-msg--ok")).to_be_visible()
         with page.expect_response("**/huggingface/verify"):
             test.click()
         self.assertEqual(requests, [("/hub/api/whoami-v2", "Bearer " + token)] * 2)
-        row.locator(".url-input").fill(mirror + "/other")
+        row.locator(".rv-input").fill(mirror + "/other")
         expect(test).to_be_disabled()
         save.click()
         expect(row).to_contain_text("Saved for another URL")
-        expect(row.locator(".chip-mono")).to_have_text("-")
+        expect(row.locator(".rv-tag")).to_have_text("-")
         expect(row.locator(".probe-msg--ok")).to_have_count(0)
         expect(test).to_be_disabled()
         row.get_by_role("button", name="Remove", exact=True).click()
         expect(row).not_to_contain_text("Saved for another URL")
-        expect(row.locator(".url-input")).to_have_value(mirror + "/other")
+        expect(row.locator(".rv-input")).to_have_value(mirror + "/other")
         self.assertEqual(len(requests), 2)
         page.locator("#doneTopBtn").click()
         self.assertEqual(server.wait(timeout=5), 0)

@@ -29,6 +29,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "runvil-host",
+ "runvil-look",
  "runvil-types",
  "serde",
  "serde_json",
@@ -3201,6 +3202,11 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "runvil-look"
+version = "0.1.0"
+source = "git+https://github.com/cppalliance/runvil-look?rev=3c939670739922bc0e87aac249e883724762fa55#3c939670739922bc0e87aac249e883724762fa55"
 
 [[package]]
 name = "runvil-lua"

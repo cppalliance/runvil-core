@@ -36,6 +36,7 @@ runvil-context = { version = "0.3.0", path = "../../crates-contracts/runvil-cont
 runvil-harness = { version = "0.3.0", path = "../../crates-harness/runvil-harness" }
 runvil-host = { version = "0.3.0", path = "../../crates-host/runvil-host" }
 runvil-harness-journal = { version = "0.3.0", path = "../../crates-harness/runvil-harness-journal" }
+runvil-look = { git = "https://github.com/cppalliance/runvil-look", rev = "3c939670739922bc0e87aac249e883724762fa55" }
 runvil-types = { version = "0.3.0", path = "../../crates/runvil-types" }
 runvil-plugin-sdk = { path = "../../crates-plugin-api/crates/runvil-plugin-sdk", version = "0.16.0" }
 rag-plugin = { package = "plugin-rag", version = "0.1.0", path = "../../crates-plugins/rag/crates/plugin-rag", default-features = false }

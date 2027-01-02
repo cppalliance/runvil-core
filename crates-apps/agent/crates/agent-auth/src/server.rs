@@ -43,7 +43,7 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CALLBACK_READERS: usize = 8;
 const MAX_CONSOLE_HANDLERS: usize = 32;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_mins(15);
-const CSP_HEADER: &str = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'";
+const CSP_HEADER: &str = "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'";
 
 /// Display-safe snapshot of the local Runvil MCP HTTP service shown in the
 /// console's **MCP Servers** tab.
@@ -594,6 +594,18 @@ async fn dispatch_request(req: &RawRequest, state: &ServerState) -> HttpResponse
 
     if req.method == "GET" && path == "/" {
         return html_response(200, "OK", UI_HTML);
+    }
+    if req.method == "GET" && path == "/look/tokens.css" {
+        return css_response(runvil_look::TOKENS_CSS);
+    }
+    if req.method == "GET" && path == "/look/surfaces.css" {
+        return css_response(runvil_look::SURFACES_CSS);
+    }
+    if req.method == "GET" && path == "/look/controls.css" {
+        return css_response(runvil_look::CONTROLS_CSS);
+    }
+    if req.method == "GET" && path == "/look/overlays.css" {
+        return css_response(runvil_look::OVERLAYS_CSS);
     }
     if req.method == "GET" && path == "/mcp.js" {
         return js_response(MCP_JS);
@@ -1175,6 +1187,19 @@ fn html_response(status: u16, reason: &'static str, html: &str) -> HttpResponse 
             String::from(CSP_HEADER),
         )],
         body: html.as_bytes().to_vec(),
+    }
+}
+
+fn css_response(css: &str) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type: "text/css; charset=utf-8",
+        extra_headers: vec![(
+            String::from("Cache-Control"),
+            String::from("public, max-age=86400"),
+        )],
+        body: css.as_bytes().to_vec(),
     }
 }
 
@@ -2322,6 +2347,49 @@ mod tests {
             .unwrap();
         assert_eq!(role.status().as_u16(), 200);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn console_serves_runvil_look_stylesheets_under_csp() {
+        let store = CredentialStore::in_memory();
+        let handle = start_console(
+            &store,
+            ConsoleOptions {
+                open_browser: false,
+                ..ConsoleOptions::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", handle.addr());
+        let client = reqwest::Client::new();
+
+        let root = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(root.status().as_u16(), 200);
+        let csp = root
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("style-src 'self'"), "{csp}");
+        let html = root.text().await.unwrap();
+        for path in [
+            "/look/tokens.css",
+            "/look/surfaces.css",
+            "/look/controls.css",
+            "/look/overlays.css",
+        ] {
+            assert!(html.contains(path), "missing link to {path}");
+            let res = client.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(res.status().as_u16(), 200, "{path}");
+            let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+            assert!(ct.starts_with("text/css"), "{path}: {ct}");
+            assert!(!res.text().await.unwrap().is_empty(), "{path}");
+        }
 
         handle.shutdown().await.unwrap();
     }
