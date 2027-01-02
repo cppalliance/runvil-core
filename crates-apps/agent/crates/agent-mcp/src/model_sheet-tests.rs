@@ -69,7 +69,7 @@ async fn spawn_mock_sheet_server(
                 304 => "Not Modified",
                 _ => "Internal Server Error",
             };
-            let etag_hdr = etag.map(|v| format!("ETag: {v}\r\n")).unwrap_or_default();
+            let etag_hdr = etag.map_or_default(|v| format!("ETag: {v}\r\n"));
             let head = format!(
                 "HTTP/1.1 {status} {reason}\r\n{etag_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()

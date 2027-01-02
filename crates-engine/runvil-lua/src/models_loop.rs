@@ -819,16 +819,13 @@ impl<V: Clone> Machine<V> {
     /// Wire names of the `stop = true` tools in the section's frozen Static
     /// Set, in Static Set order.
     fn stop_tools(&self) -> Vec<String> {
-        self.list
-            .rendered_tools()
-            .map(|rendered| {
-                rendered
-                    .stop_tool_names()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list.rendered_tools().map_or_default(|rendered| {
+            rendered
+                .stop_tool_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
     }
 
     /// Completes a plain-text or post-tool empty `"stop"` reply: exits through

@@ -4,7 +4,7 @@ version = "0.16.0"
 description = "Write a runvil Plugin in safe Rust, over runvil-plugin-sys"
 edition.workspace = true
 # The floor a Plugin author's toolchain needs; CI's msrv job builds it.
-rust-version = "1.85"
+rust-version = "1.100.1"
 license.workspace = true
 repository.workspace = true
 publish = false

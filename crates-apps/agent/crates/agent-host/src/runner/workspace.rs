@@ -721,8 +721,7 @@ impl SharedRuntime {
     #[must_use]
     pub fn role_defaults(&self) -> BTreeMap<String, String> {
         self.current_application()
-            .map(|app| app.defaults())
-            .unwrap_or_default()
+            .map_or_default(|app| app.defaults())
     }
 
     /// Read one directory and bind its immutable prompt, Plugin and policy view.

@@ -146,10 +146,10 @@ fn validate_tool(
     if !tool.input_schema.is_object() {
         return Err("the tool's input schema is not a JSON object");
     }
-    if let Some(schema) = &tool.output_schema {
-        if !schema.is_object() {
-            return Err("the tool's output schema is not a JSON object");
-        }
+    if let Some(schema) = &tool.output_schema
+        && !schema.is_object()
+    {
+        return Err("the tool's output schema is not a JSON object");
     }
     Ok(())
 }

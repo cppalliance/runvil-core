@@ -6,9 +6,8 @@ exclude = ["crates-apps", "crates-build", "crates-plugin-api", "crates-plugins",
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-# The Engine crates' floor, which CI's msrv job builds them at:
-# `runvil-lua` calls the atomics' `try_update`, stable since 1.95.
-rust-version = "1.95"
+# The Engine crates' floor, which CI's msrv job builds them at.
+rust-version = "1.100.1"
 license = "BSL-1.0"
 repository = "https://github.com/cppalliance/runvil-core"
 

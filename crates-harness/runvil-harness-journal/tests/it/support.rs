@@ -657,8 +657,7 @@ impl InferenceBroker for Script {
             .iter()
             .find(|tool| tool.name.ends_with("_read"))
             .or_else(|| request.tools().first())
-            .map(|tool| tool.name.clone())
-            .unwrap_or_default();
+            .map_or_default(|tool| tool.name.clone());
         let write_tool = request
             .tools()
             .iter()

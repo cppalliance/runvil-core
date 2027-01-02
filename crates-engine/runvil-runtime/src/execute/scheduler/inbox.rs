@@ -74,7 +74,7 @@ impl Inboxes {
 
     /// Takes every message in `task`'s inbox, oldest first.
     pub(super) fn take_all(&mut self, task: &TaskId) -> Vec<String> {
-        self.queues.remove(task).map(Vec::from).unwrap_or_default()
+        self.queues.remove(task).map_or_default(Vec::from)
     }
 
     /// Drops `task`'s inbox with every message still in it, once the task

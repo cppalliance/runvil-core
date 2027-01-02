@@ -61,13 +61,11 @@ impl AgentPromptFinder {
         prompt: &Path,
         cli_prompt_dirs: &[PathBuf],
     ) -> Result<PromptDiscovery, Error> {
-        let env_dirs = env::var_os("RUNVIL_INCLUDE_DIRS")
-            .map(|value| {
-                env::split_paths(&value)
-                    .filter(|dir| !dir.as_os_str().is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let env_dirs = env::var_os("RUNVIL_INCLUDE_DIRS").map_or_default(|value| {
+            env::split_paths(&value)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+        });
         Self::discover_with_env_dirs(prompt, cli_prompt_dirs, &env_dirs)
     }
 

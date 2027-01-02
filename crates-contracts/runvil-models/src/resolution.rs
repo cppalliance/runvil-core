@@ -113,8 +113,7 @@ impl ModelRequirements {
             .get(&ErrorFact::Name)
             .and_then(|value| value.as_str())
             .filter(|_| error.code != ErrorCode::RequirementsUnmet)
-            .map(|name| format!(".{name}"))
-            .unwrap_or_default();
+            .map_or_default(|name| format!(".{name}"));
         error.message = format!("{role}[{index}]{field}: {}", error.message);
         if let Some(req) = self.get(role.as_str()) {
             let site = &req.locations()[0];

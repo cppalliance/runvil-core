@@ -110,14 +110,13 @@ fn parse_public_catalogs(doc: &Value) -> Vec<MountedCatalog> {
         let tools = entry
             .get("tools")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|tool| tool.get("name").and_then(Value::as_str))
                     .map(ToOwned::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         catalogs.push(MountedCatalog {
             slug: slug.clone(),
             path,

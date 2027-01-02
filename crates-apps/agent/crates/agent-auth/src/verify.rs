@@ -679,13 +679,11 @@ async fn classify_ping_2xx(
 ) -> VerifyOutcome {
     let body = read_bounded_body(resp).await.unwrap_or_default();
     if let Some((code, msg)) = parse_jsonrpc_error(&body) {
-        let suffix = msg
-            .map(|m| {
-                let scrubbed = scrub_text(&m, target);
-                let bounded: String = scrubbed.chars().take(160).collect();
-                format!(": {bounded}")
-            })
-            .unwrap_or_default();
+        let suffix = msg.map_or_default(|m| {
+            let scrubbed = scrub_text(&m, target);
+            let bounded: String = scrubbed.chars().take(160).collect();
+            format!(": {bounded}")
+        });
         return VerifyOutcome::Unreachable {
             message: scrub_text(
                 &format!(
@@ -921,9 +919,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                let sid_hdr = sid
-                    .map(|s| format!("Mcp-Session-Id: {s}\r\n"))
-                    .unwrap_or_default();
+                let sid_hdr = sid.map_or_default(|s| format!("Mcp-Session-Id: {s}\r\n"));
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\n{sid_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

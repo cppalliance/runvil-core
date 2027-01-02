@@ -541,11 +541,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install 1.85
-        run: rustup toolchain install 1.85 --profile minimal
+      - name: Install 1.100.1
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Check
-        run: cargo +1.85 check --locked -p runvil-plugin-sys -p runvil-plugin-sdk --all-features
+        run: cargo +1.100.1 check --locked -p runvil-plugin-sys -p runvil-plugin-sdk --all-features
 
   # Standalone Plugin workspaces: runs only for Plugins that changed
   # or whose shared build inputs changed.

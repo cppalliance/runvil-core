@@ -1,6 +1,6 @@
 # Runvil terminal
 
-Run a native command from Lua or offer `exec_command` and `write_stdin` to a model. The Plugin requires Runvil Plugin API 0.16. It ships as a shared library and a separate `terminal-sandbox` helper. Build with stable Rust 1.90 or newer. The `dll` feature exports the entry point by default. Disable it when linking `plugin_terminal::Terminal` into a Host.
+Run a native command from Lua or offer `exec_command` and `write_stdin` to a model. The Plugin requires Runvil Plugin API 0.16. It ships as a shared library and a separate `terminal-sandbox` helper. Build with stable Rust 1.100.1 or newer. The `dll` feature exports the entry point by default. Disable it when linking `plugin_terminal::Terminal` into a Host.
 
 ## Windows
 

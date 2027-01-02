@@ -355,8 +355,7 @@ fn string_field(error: &Error, name: &str, key: ErrorFact) -> Vec<(String, Error
         .facts
         .get(&key)
         .and_then(Json::as_str)
-        .map(|value| vec![(name.to_owned(), ErrorField::String(value.to_owned()))])
-        .unwrap_or_default()
+        .map_or_default(|value| vec![(name.to_owned(), ErrorField::String(value.to_owned()))])
 }
 
 /// The `Tasks` fact's ids as one string joined by `, `, the `tasks` field
@@ -418,12 +417,9 @@ pub fn error_fields(error: &Error) -> Vec<(String, ErrorField)> {
             fields
         }
         ErrorCode::TasksLive => joined_tasks(error)
-            .map(|joined| vec![("tasks".to_owned(), ErrorField::String(joined))])
-            .unwrap_or_default(),
+            .map_or_default(|joined| vec![("tasks".to_owned(), ErrorField::String(joined))]),
         code if kind_of(code) == ErrorKind::Store => store_fact_fields(error),
-        code => string_fact(code)
-            .map(|(name, key)| string_field(error, name, key))
-            .unwrap_or_default(),
+        code => string_fact(code).map_or_default(|(name, key)| string_field(error, name, key)),
     }
 }
 

@@ -94,8 +94,7 @@ impl<V: Clone> Machine<V> {
                             .and_then(|reply| {
                                 reply.iter_pending_calls().nth(self.results.len() + offset)
                             })
-                            .map(|call| call.id.clone())
-                            .unwrap_or_default(),
+                            .map_or_default(|call| call.id.clone()),
                         is_error: false,
                         content: vec![ToolReplyPart::Text { text }],
                     })

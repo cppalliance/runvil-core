@@ -401,8 +401,7 @@ impl Path {
         let step = number
             .checked_sub(1)
             .and_then(|at| self.steps.get(at))
-            .map(Step::to_string)
-            .unwrap_or_default();
+            .map_or_default(Step::to_string);
         format!(
             "path \"{}\" matches no section; step {number}, \"{step}\", matches nothing",
             given.trim()
