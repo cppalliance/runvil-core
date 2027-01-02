@@ -511,6 +511,7 @@ pub fn runvil_harness::prompt::ModelRequirement::min_context_site(&self) -> core
 pub fn runvil_harness::prompt::ModelRequirement::multiple(&self) -> bool
 pub fn runvil_harness::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_harness::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
+pub fn runvil_harness::prompt::ModelRequirements::check_selection(&self, catalog: &runvil_types::ModelCatalog, selection: &runvil_types::ModelSelection) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_harness::prompt::ModelRequirements::contains(&self, role: &str) -> bool
 pub fn runvil_harness::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_harness::prompt::ModelRequirement>
 pub fn runvil_harness::prompt::ModelRequirements::is_empty(&self) -> bool

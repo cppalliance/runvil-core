@@ -27,6 +27,7 @@ use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::event_lifecycle::{self as lifecycle, Lifecycle};
 use runvil_engine_types::ids::AbandonReason;
 use runvil_lua::{Answer, Blocked, CoroStep, LibraryKey, LuaBlockResult, Request, YieldParse};
+use runvil_models::ModelSnapshot;
 use runvil_prompt::{Block, Prompt, Section};
 use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
@@ -220,7 +221,8 @@ fn finished(result: Result<String>) -> Result<String> {
 /// The coroutine protocol's driver: the chain arena, ready queue, effect
 /// table, task arena, and admission, owned outright by the run.
 pub(crate) struct Scheduler {
-    models: runvil_models::ModelSnapshot,
+    /// Absent when startup refused the models, until a recorded replacement.
+    models: Option<ModelSnapshot>,
     pub(super) inference_refusal: Option<Error>,
     /// The root chain's state: cloned to start the root walk, and read for
     /// the root task's emitter, which reports the run's end.
@@ -264,7 +266,7 @@ impl Drop for Scheduler {
 impl Scheduler {
     /// Builds the scheduler for one run over `ctx`'s prompt. Nothing runs
     /// or reports until the first step.
-    pub(super) fn new(ctx: ChainState, models: runvil_models::ModelSnapshot) -> Self {
+    pub(super) fn new(ctx: ChainState, models: Option<ModelSnapshot>) -> Self {
         Self {
             models,
             inference_refusal: None,
@@ -381,16 +383,9 @@ impl Scheduler {
                     if self.chains[chain].access.is_none() {
                         continue;
                     }
-                    if self.models.catalog().models().is_empty()
-                        && let Some(error) = self.inference_refusal.clone()
-                    {
-                        self.pending_renders.clear();
-                        self.end(Err(error));
-                        break;
-                    }
-                    if let Err(error) =
+                    if let Err(error) = self.check_inference().and_then(|()| {
                         self.dispatch_round(chain, &list, Some(*binding), Some(frozen))
-                    {
+                    }) {
                         self.end(Err(error));
                         break;
                     }
@@ -760,8 +755,7 @@ impl Scheduler {
         }
         self.chains[id].parked = parked_on(&request);
         if matches!(request, Request::Infer { .. } | Request::Chat { .. })
-            && self.models.catalog().models().is_empty()
-            && let Some(error) = self.inference_refusal.clone()
+            && let Err(error) = self.check_inference()
         {
             self.end(Err(error));
             return Ok(());
@@ -840,7 +834,7 @@ impl Scheduler {
             Request::Chat { list, binding } => self.dispatch_round(id, &list, binding, None),
             Request::ModelGetAll { name } => {
                 let answer = self
-                    .models
+                    .models()?
                     .get_all(&name)
                     .map(|bindings| Answer::ModelHandleList(bindings.to_vec()));
                 self.answer_inline(id, answer)
@@ -942,7 +936,7 @@ impl Scheduler {
             self.start_chain(
                 lineage,
                 child_ctx,
-                self.models.assigned_default(),
+                self.models()?.assigned_default(),
                 access,
                 SectionPos::top(SectionIndex::FIRST),
                 ChainKind::Call { parent: id },

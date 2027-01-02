@@ -115,7 +115,7 @@ fn declaring(front: &str, lua: &str) -> Scenario {
 fn prepared_models(prompt: Prompt, params: RunParams) -> ModelSnapshot {
     let (state, models) = ChainState::prepare(Arc::new(prompt), "{}", params);
     assert_eq!(state.refusal(), None);
-    models
+    models.expect("an accepted run has prepared models")
 }
 
 /// The refusal notice of `scenario`'s run, after asserting that its first

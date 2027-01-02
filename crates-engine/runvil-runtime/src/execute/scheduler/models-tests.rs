@@ -96,7 +96,10 @@ fn live_model(chain: &Chain) -> String {
 }
 
 fn assert_unchanged(scheduler: &Scheduler, before: &[Option<ModelBinding>; 5]) {
-    assert_eq!(scheduler.models.catalog().models(), &[test_model("old")]);
+    assert_eq!(
+        scheduler.models().unwrap().catalog().models(),
+        &[test_model("old")]
+    );
     assert_eq!(scheduler.inference_refusal, Some(Error::unavailable()));
     let chains = slots(scheduler);
     let [root, _, worker, _, leaf] = chains;
@@ -159,7 +162,10 @@ fn installation_updates_only_active_slots_and_clears_measured_and_pending_usage(
     let (mut run, id) = suspended_run();
     replace(&mut run).unwrap();
     let scheduler = run.scheduler_for_test();
-    assert_eq!(scheduler.models.catalog().models(), &[test_model("new")]);
+    assert_eq!(
+        scheduler.models().unwrap().catalog().models(),
+        &[test_model("new")]
+    );
     assert!(scheduler.inference_refusal.is_none());
     let [root, released, worker, queued, leaf] = slots(scheduler);
     assert!(released.current_model().unwrap().is_none());

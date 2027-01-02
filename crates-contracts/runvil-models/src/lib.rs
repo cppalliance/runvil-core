@@ -11,5 +11,4 @@ pub use requirements::{
     CapabilityDirective, Declaration, DeclarationError, DeclarationIssue, InvalidDeclaration,
     ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements, merge_requirements,
 };
-pub use resolution::{lookup_catalog_model, resolve_model_selection};
-pub use snapshot::{ModelChanges, ModelGap, ModelSnapshot};
+pub use snapshot::{ModelChanges, ModelGap, ModelSetupError, ModelSnapshot};

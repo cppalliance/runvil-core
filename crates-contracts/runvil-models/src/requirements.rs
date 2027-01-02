@@ -620,7 +620,7 @@ pub fn merge_requirements<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ModelChanges, ModelSnapshot};
+    use crate::{ModelChanges, ModelSetupError, ModelSnapshot};
     use runvil_types::{
         ModelCatalog, ModelDescriptor, ModelId, ModelRoleMember, ModelSelection, RoleAssignment,
     };
@@ -791,8 +791,12 @@ mod tests {
         let catalog =
             ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
         let mut selection = ModelSelection::default();
-        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
-        let gap = &omitted.gaps()[0];
+        let Err(ModelSetupError::Requirements(gaps)) =
+            ModelSnapshot::prepare(&catalog, &selection, &reqs)
+        else {
+            panic!("omitting a required list must report its lower bound");
+        };
+        let gap = &gaps[0];
         assert!(gap.reason.contains("omitted"));
         assert_eq!(gap.site.as_ref().unwrap().file(), "lower");
         selection
@@ -833,9 +837,12 @@ mod tests {
         selection
             .roles
             .insert(role, RoleAssignment::List(vec![member]));
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
-        assert!(snapshot.gaps()[0].reason.contains("requires a scalar"));
-        assert!(snapshot.select("writer", ModelChanges::default()).is_err());
+        let Err(ModelSetupError::Requirements(gaps)) =
+            ModelSnapshot::prepare(&catalog, &selection, &reqs)
+        else {
+            panic!("a singleton list cannot fill a scalar role");
+        };
+        assert!(gaps[0].reason.contains("requires a scalar"));
         assert!(ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).is_err());
     }
 
@@ -854,9 +861,52 @@ mod tests {
                 options: runvil_types::ModelBindingOptions::new(),
             }),
         );
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
-        assert!(snapshot.gaps()[0].reason.contains("requires a list"));
-        assert!(snapshot.select("clerks", ModelChanges::default()).is_err());
+        let Err(ModelSetupError::Requirements(gaps)) =
+            ModelSnapshot::prepare(&catalog, &selection, &reqs)
+        else {
+            panic!("a scalar cannot fill a list role");
+        };
+        assert!(gaps[0].reason.contains("requires a list"));
         assert!(ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).is_err());
+    }
+
+    #[test]
+    fn missing_first_clerk_never_becomes_a_singleton_and_retry_keeps_both_members() {
+        let role = ModelRole::new("clerks").unwrap();
+        let needs = merge_requirements([Declaration {
+            file: "review.md",
+            line: NonZeroU32::new(7),
+            ..list(&role, None, None)
+        }])
+        .unwrap();
+        let member = |name: &str| ModelRoleMember {
+            id: ModelId::new("lab", name).unwrap(),
+            options: runvil_types::ModelBindingOptions::new(),
+        };
+        let good = member("good");
+        let catalog =
+            ModelCatalog::new([ModelDescriptor::new(good.id.clone(), "Good", None, None)]).unwrap();
+        let mut choices = ModelSelection::default();
+        choices.roles.insert(
+            role.clone(),
+            RoleAssignment::List(vec![member("missing"), good.clone()]),
+        );
+        let Err(ModelSetupError::Selection(error)) =
+            ModelSnapshot::prepare(&catalog, &choices, &needs)
+        else {
+            panic!("the invalid first member must prevent startup");
+        };
+        assert!(error.message.contains("clerks[1]"));
+        let site = error.at.unwrap();
+        assert_eq!(
+            (site.file.as_str(), site.start_line.get()),
+            ("review.md", 7)
+        );
+        choices
+            .roles
+            .insert(role, RoleAssignment::List(vec![good; 2]));
+        let models = ModelSnapshot::prepare(&catalog, &choices, &needs).unwrap();
+        assert_eq!(models.get_all("clerks").unwrap().len(), 2);
+        assert!(models.select("clerks", ModelChanges::default()).is_err());
     }
 }

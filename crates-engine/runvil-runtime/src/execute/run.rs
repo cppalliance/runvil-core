@@ -15,7 +15,7 @@
 //!
 //! ## Automatic vs. Caller Duties
 //!
-//! - **Automatic:** [`Run`] validates startup requirements on the first
+//! - **Automatic:** [`Run`] reports startup failures on the first
 //!   [`Run::step`], steps all chains deterministically, creates isolated run
 //!   stores, derives [`Access`] views for Lua `store` operations at
 //!   [`Effect::Vfs`] dispatch and for tool calls at [`Effect::ToolCall`]
@@ -53,6 +53,7 @@ use std::time::Duration;
 use runvil_context::{InferenceResponse, chat_has_tools};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance};
+use runvil_models::ModelSnapshot;
 use runvil_prompt::Prompt;
 use runvil_types::{
     Error, InferenceRound, InferenceRoundId, ModelBinding, ModelDescriptor, PackId,
@@ -187,8 +188,9 @@ impl Run {
     /// configuration `params`.
     ///
     /// Pass `{}` when the prompt takes no arguments. Construction does not
-    /// execute the prompt or emit events; startup validation (prompt version,
-    /// arguments, Packs, and model roles) happens on the first [`Run::step`].
+    /// execute the prompt or emit events. The first [`Run::step`] reports
+    /// startup failures (prompt version, arguments, model choices, Packs and
+    /// model roles) before starting the root walk.
     #[must_use]
     pub fn new(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Run {
         let (state, models) = ChainState::prepare(prompt, args, params);
@@ -210,7 +212,7 @@ impl Run {
 
     /// Builds the run over its assembled state.
     #[must_use]
-    fn from_state(state: ChainState, models: runvil_models::ModelSnapshot) -> Run {
+    fn from_state(state: ChainState, models: Option<ModelSnapshot>) -> Run {
         Run {
             scheduler: Box::new(Scheduler::new(state, models)),
         }
@@ -245,6 +247,11 @@ impl Run {
 
     /// Replaces the active catalog between steps, preserving issued effects.
     ///
+    /// Apply recorded changes at their recorded points, even before the first
+    /// step. Install today's changes only after replay verifies the recording
+    /// and only if work remains. A replacement preserves any startup refusal
+    /// from [`Run::new`]; start a new run to correct its inputs.
+    ///
     /// Scalars follow their new assignments. A saved list member keeps its
     /// deployment and settings. Its one-based index records where it came
     /// from, even if the new list is shorter or in a different order.
@@ -262,6 +269,29 @@ impl Run {
         selection: runvil_types::ModelSelection,
     ) -> Result<(), Error> {
         self.scheduler.set_models(catalog, selection)
+    }
+
+    /// Returns the binding to use for one unanswered chat or render after replay.
+    ///
+    /// Pass the binding from [`Effect::Chat`] or [`Effect::Render`]. Use the
+    /// returned binding even when the catalog and choices compare equal.
+    /// A scalar follows its active assignment. A list member keeps its original
+    /// deployment and settings, even if its position in the list changed.
+    ///
+    /// # Errors
+    /// Returns the startup refusal if model preparation failed and the caller
+    /// has yet to install a replacement. A missing or incompatible target
+    /// returns a binding error. Answer the effect with that error. The active
+    /// catalog and selections stay unchanged.
+    ///
+    /// # Examples
+    /// For a pending chat, use the returned binding to prepare the request:
+    /// ```text
+    /// let rebound = run.rebind_model(&binding)?;
+    /// let deployment = rebound.render_info();
+    /// ```
+    pub fn rebind_model(&self, binding: &ModelBinding) -> Result<ModelBinding, Error> {
+        self.scheduler.models()?.rebind(binding)
     }
 
     /// Sets a terminal error for inference attempted against an empty catalog.

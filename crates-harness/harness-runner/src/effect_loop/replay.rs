@@ -124,7 +124,7 @@ impl Driver<'_> {
                     self.run
                         .set_models(catalog.clone(), selection.clone())
                         .map_err(|_| self.invalid_history("invalid archived catalog"))?;
-                    self.active = (catalog.clone(), selection.clone());
+                    self.active = (catalog, selection);
                     self.active_refusal = None;
                 }
                 Control::Refusal(reason) => {
@@ -171,8 +171,10 @@ impl Driver<'_> {
             }
             self.replay = None;
             if !self.run.is_ended() {
-                if let Some((catalog, selection)) = self.models.snapshot()
-                    && (catalog != self.active.0 || selection != self.active.1)
+                if let LiveRouting::Ready {
+                    catalog, selection, ..
+                } = self.models
+                    && (catalog, selection) != self.active
                 {
                     if let Err(error) = self.run.set_models(catalog.clone(), selection.clone()) {
                         return self.refuse(point, error);
@@ -200,7 +202,7 @@ impl Driver<'_> {
         if self.run.is_ended() {
             return Ok(());
         }
-        if let LiveRouting::Unavailable(error) = &self.models {
+        if let LiveRouting::Unavailable(error) = self.models {
             let error = error.clone();
             if self.flights.slots.values().any(|slot| {
                 matches!(&slot.kind, FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Chat { .. } | Effect::Render { .. }))
@@ -213,6 +215,8 @@ impl Driver<'_> {
             .slots
             .extract_if(.., |_, s| matches!(s.kind, FlightKind::Pending(_)))
             .collect::<Vec<_>>();
+        // Even equal inputs can follow a recorded catalog change made after
+        // a request was issued. Check every unanswered Chat and Render again.
         for (id, slot) in pending {
             let FlightKind::Pending(effect) = slot.kind else {
                 unreachable!()

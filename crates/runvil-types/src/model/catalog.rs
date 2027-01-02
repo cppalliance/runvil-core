@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -674,7 +675,8 @@ impl ModelDescriptor {
 /// determines listing order. Only an explicit selection binds a default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelCatalog {
-    models: Vec<ModelDescriptor>,
+    // A run and its replay driver can keep the same immutable catalog.
+    models: Arc<[ModelDescriptor]>,
 }
 
 impl ModelCatalog {
@@ -699,13 +701,15 @@ impl ModelCatalog {
                 ));
             }
         }
-        Ok(Self { models })
+        Ok(Self {
+            models: models.into(),
+        })
     }
 
     /// Returns an empty catalog.
     #[must_use]
     pub fn empty() -> Self {
-        Self { models: Vec::new() }
+        Self::default()
     }
 
     /// Returns every model info.
@@ -934,6 +938,8 @@ mod tests {
             .collect();
         let catalog = ModelCatalog::new(models.clone()).expect("distinct models build catalog");
         assert_eq!(catalog.models().len(), count);
+        assert_eq!(catalog, ModelCatalog::new(models.clone()).unwrap());
+        assert!(Arc::ptr_eq(&catalog.models, &catalog.clone().models));
 
         let mut dup = models;
         dup.push(ModelDescriptor::new(

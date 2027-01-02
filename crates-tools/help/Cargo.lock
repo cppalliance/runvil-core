@@ -1037,7 +1037,6 @@ dependencies = [
  "runvil-context",
  "runvil-engine",
  "runvil-help-pages",
- "runvil-models",
  "runvil-plugin",
  "runvil-plugin-sys",
  "runvil-scheduler",

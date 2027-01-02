@@ -9,6 +9,32 @@ use runvil_types::{
 };
 
 #[test]
+fn a_recorded_change_before_the_first_step_seeds_the_root_and_its_fallback() {
+    let mut run = Scenario::declaring(
+        "models: { judge: { fallback: default } }",
+        "assert(tasks.receive() == 'early')
+         assert(models.current().model_id == 'first')
+         return models.infer(models.get('judge'), 'review')",
+    )
+    .current_model(test_model("original"))
+    .into_rig();
+    let _ = run.deliver("early".to_owned());
+    replace_default(&mut run, test_model("first"));
+    let (id, effect) = only_effect(run.step());
+    let Effect::Chat { binding, .. } = effect else {
+        panic!("expected the judge's chat");
+    };
+    assert_eq!(binding.id().name(), "first");
+    assert_eq!(run.rebind_model(&binding).unwrap(), binding);
+    replace_default(&mut run, test_model("live"));
+    let rebound = run.rebind_model(&binding).unwrap();
+    assert_eq!(rebound.alias(), "judge");
+    assert_eq!(rebound.id().name(), "live");
+    run.resume(id, chat_answer(&text("reviewed")));
+    assert_eq!(run.finished().unwrap(), "reviewed");
+}
+
+#[test]
 fn replacement_reaches_call_execute_and_spawned_children() {
     let inspect = "local current = models.current()
         return current.model_id .. ':' .. models.get('judge').model_id .. ':' .. tostring(current.max_tokens)";

@@ -1307,6 +1307,15 @@ async fn completed_prefix_ignores_invalid_live_choices_but_pending_pin_requires_
         .iter()
         .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
         .unwrap();
+    let available = SharedBroker::new(PRO, PRO);
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let setup = fork.setup(available.clone(), Arc::new(FixedTimer));
+    let child = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(child.result.unwrap(), FLASH);
+    assert_eq!(*available.calls.lock().unwrap(), [id(FLASH)]);
+
     let pending = journal
         .fork(parent.run_id, ForkPoint::Record(cut), None)
         .unwrap();
@@ -1727,8 +1736,7 @@ async fn unanswered_custom_role_rebinds_through_declared_fallback_on_fork_handof
         .unwrap();
     assert_eq!(parent.result.unwrap(), FLASH);
 
-    // Cut right before the Chat answer so `judge`'s binding was already emitted
-    // by the Engine during replay and must be rebound by `LiveRouting::bind`.
+    // Cut before the Chat answer so the Engine must rebind a saved judge.
     let records = journal.stored_records(parent.run_id).unwrap();
     let cut = records
         .iter()
@@ -1749,6 +1757,12 @@ async fn unanswered_custom_role_rebinds_through_declared_fallback_on_fork_handof
         .unwrap();
     assert_eq!(one_hop.result.unwrap(), "alternate");
     assert_eq!(*one_hop_broker.calls.lock().unwrap(), [alternate]);
+    let rows = journal.stored_records(one_hop.run_id).unwrap();
+    assert_eq!(rows[..cut], records[..cut]);
+    assert_eq!(
+        rows[cut].answer.as_ref().unwrap()["attribution"]["role"],
+        "judge"
+    );
 
     // 2. Live broker unbinds both `judge` and `writer` -> two hops to `default` (`PRO`).
     let two_hop_broker = SharedBroker::new(PRO, FLASH);

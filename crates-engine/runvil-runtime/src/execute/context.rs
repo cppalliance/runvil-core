@@ -27,7 +27,7 @@ use runvil_engine_types::packs::Prelude;
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
-use runvil_models::{ModelDeclarationSite, ModelSnapshot};
+use runvil_models::{ModelDeclarationSite, ModelGap, ModelSetupError, ModelSnapshot};
 use runvil_prompt::Prompt;
 use runvil_types::{Error, ErrorCode, ErrorFact, PackId, is_reserved_pack_id, place};
 use runvil_vfs::{Store, VfsRef};
@@ -222,46 +222,26 @@ impl ChainState {
         Self::prepare(prompt, args, params).0
     }
 
+    /// Keeps the checked models even when arguments or Packs prevent startup.
+    /// A replacement can change the models, but not the run's first-step refusal.
     pub(super) fn prepare(
         prompt: Arc<Prompt>,
         args: &str,
-        mut params: RunParams,
-    ) -> (Self, ModelSnapshot) {
-        let mut prompt_order = BTreeMap::from([(prompt.file().to_owned(), 0usize)]);
-        for (index, linked) in prompt.linked().enumerate() {
-            prompt_order.insert(linked.file().to_owned(), index + 1);
-        }
+        params: RunParams,
+    ) -> (Self, Option<ModelSnapshot>) {
         let mut requirements = Requirements::default();
-
-        let initial = ModelSnapshot::new(
-            std::mem::take(&mut params.catalog),
-            std::mem::take(&mut params.selection),
-            prompt.model_requirements().clone(),
-        );
-        for gap in initial.gaps() {
-            let file = gap
-                .site
-                .as_ref()
-                .map_or(prompt.file(), ModelDeclarationSite::file);
-            let order = prompt_order.get(file).copied().unwrap_or(usize::MAX);
-            requirements.record_site(
-                (order, true),
-                FirstSite::Location {
-                    file: file.to_owned(),
-                    line: gap.site.as_ref().and_then(ModelDeclarationSite::line),
-                },
-            );
-            let prefix = if file == prompt.file() {
-                String::new()
-            } else {
-                format!("{file}: ")
-            };
-            let _ = write!(
-                requirements.models,
-                "\n- {prefix}role '{}': {}",
-                gap.role, gap.reason
-            );
-        }
+        let (initial, selection_error) = match ModelSnapshot::prepare(
+            &params.catalog,
+            &params.selection,
+            prompt.model_requirements(),
+        ) {
+            Ok(models) => (Some(models), None),
+            Err(ModelSetupError::Selection(error)) => (None, Some(error)),
+            Err(ModelSetupError::Requirements(gaps)) => {
+                requirements.record_models(&prompt, &gaps);
+                (None, None)
+            }
+        };
         // Check the main prompt first, then linked prompts in name order.
         let own = Arc::new(PromptState::build(
             prompt,
@@ -284,10 +264,7 @@ impl ChainState {
         let (args, refusal) = match runvil_prompt::detail::accept_args(&own.prompt, args) {
             Ok(args) => (
                 Arc::new(args),
-                initial
-                    .check_selection()
-                    .err()
-                    .or_else(|| requirements.refusal(&params)),
+                selection_error.or_else(|| requirements.refusal(&params)),
             ),
             Err(error) => (empty_args(), Some(error)),
         };
@@ -636,6 +613,32 @@ struct Requirements {
 }
 
 impl Requirements {
+    fn record_models(&mut self, prompt: &Prompt, gaps: &[ModelGap]) {
+        let mut prompt_order = BTreeMap::from([(prompt.file(), 0usize)]);
+        for (index, linked) in prompt.linked().enumerate() {
+            prompt_order.insert(linked.file(), index + 1);
+        }
+        for gap in gaps {
+            let file = gap
+                .site
+                .as_ref()
+                .map_or(prompt.file(), ModelDeclarationSite::file);
+            let order = prompt_order.get(file).copied().unwrap_or(usize::MAX);
+            self.record_site(
+                (order, true),
+                FirstSite::Location {
+                    file: file.to_owned(),
+                    line: gap.site.as_ref().and_then(ModelDeclarationSite::line),
+                },
+            );
+            self.models.push_str("\n- ");
+            if file != prompt.file() {
+                let _ = write!(self.models, "{file}: ");
+            }
+            let _ = write!(self.models, "role '{}': {}", gap.role, gap.reason);
+        }
+    }
+
     fn record_site(&mut self, priority: (usize, bool), site: FirstSite) {
         if self
             .first

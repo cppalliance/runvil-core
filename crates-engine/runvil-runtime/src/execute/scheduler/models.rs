@@ -11,6 +11,24 @@ use super::{ChainIndex, Phase, Scheduler};
 use crate::Result;
 
 impl Scheduler {
+    pub(in crate::execute) fn models(&self) -> Result<&ModelSnapshot> {
+        self.models.as_ref().ok_or_else(|| {
+            self.ctx.refusal().cloned().unwrap_or_else(|| {
+                crate::error::make_internal_error("a runnable prompt requires prepared models")
+            })
+        })
+    }
+
+    /// The caller's terminal refusal applies both before and after a render.
+    pub(super) fn check_inference(&self) -> Result<()> {
+        if let Some(error) = &self.inference_refusal
+            && self.models()?.catalog().models().is_empty()
+        {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
     pub(in crate::execute) fn set_models(
         &mut self,
         catalog: ModelCatalog,
@@ -73,7 +91,7 @@ impl Scheduler {
         for id in ids {
             self.chains[id].anchor = super::chain::ChatAnchor::default();
         }
-        self.models = candidate;
+        self.models = Some(candidate);
         self.inference_refusal = None;
         Ok(())
     }
@@ -84,7 +102,7 @@ impl Scheduler {
         kind: Option<ModelWorkload>,
     ) -> Result<()> {
         let list = self
-            .models
+            .models()?
             .catalog()
             .models()
             .iter()
@@ -109,8 +127,8 @@ impl Scheduler {
                 reset_thinking,
             };
             let selected = match target {
-                ModelSelectTarget::Name(name) => self.models.select(&name, changes)?,
-                ModelSelectTarget::Handle(saved) => self.models.edit(&saved, changes)?,
+                ModelSelectTarget::Name(name) => self.models()?.select(&name, changes)?,
+                ModelSelectTarget::Handle(saved) => self.models()?.edit(&saved, changes)?,
             };
             if set_current {
                 self.chains[id]
@@ -124,11 +142,11 @@ impl Scheduler {
     }
 
     pub(super) fn dispatch_model_current(&mut self, id: ChainIndex) -> Result<()> {
+        let models = self.models()?;
         let base = self.chains[id]
             .current_model()?
-            .unwrap_or_else(|| self.models.default_binding());
-        let answer = self
-            .models
+            .unwrap_or_else(|| models.default_binding());
+        let answer = models
             .rebind(&base)
             .map(|b| Answer::ModelHandle(Box::new(b)));
         self.answer_inline(id, answer)

@@ -1,13 +1,13 @@
 //! Ordered role lookups through the production scheduler.
 
 use super::test_id;
-use crate::execute::Effect;
+use crate::execute::{Effect, Step};
 use crate::test_support::scenario::{Scenario, chat_answer, role, test_model, test_model_with};
 use crate::test_support::scripted_chat::{ScriptedChat, text};
 use runvil_prompt::test_support::PromptSource;
 use runvil_types::{
-    ErrorCode, ErrorFact, ModelBindingOptions, ModelCatalog, ModelRoleMember, ModelSelection,
-    ModelTarget, RoleAssignment, ThinkingEffort, ThinkingSupport,
+    ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelCatalog, ModelRoleMember,
+    ModelSelection, ModelTarget, RoleAssignment, ThinkingEffort, ThinkingSupport,
 };
 
 fn member(id: &str, effort: &str) -> ModelRoleMember {
@@ -38,18 +38,53 @@ fn scenario(source: String, selection: ModelSelection) -> Scenario {
 }
 
 #[test]
-fn incompatible_second_member_leaves_the_list_and_selection_intact() {
-    let header = "models: { clerks: { multiple: true, requires: [vision] } }";
+fn a_replacement_before_the_first_step_preserves_the_missing_first_member_refusal() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true } }")
+        .section("Only", "return models.get('clerks').model_id")
+        .build();
+    let missing = panel(vec![member("missing", "low"), member("b", "high")]);
+    let mut run = scenario(source, missing).into_run();
+    let saved = ModelBinding::catalog(test_model("b"));
+    let refusal = run.rebind_model(&saved).unwrap_err();
+    assert_eq!(refusal.facts[&ErrorFact::Reason], "model_absent");
+    assert_eq!(refusal.facts[&ErrorFact::Name], "test/missing");
+    assert!(refusal.message.contains("clerks[1]"), "{refusal}");
+    let at = refusal.at.as_ref().unwrap();
+    assert_eq!((at.file.as_str(), at.start_line.get()), ("prompt", 5));
+
+    let _ = run.deliver("early".to_owned());
+    run.set_models(catalog(&["b"]), panel(vec![member("b", "high")]))
+        .unwrap();
+    assert_eq!(run.rebind_model(&saved).unwrap().id(), saved.id());
+    let Step::Done {
+        result,
+        events,
+        unread,
+    } = run.step()
+    else {
+        panic!("startup must fail before Lua runs")
+    };
+    assert_eq!(result.unwrap_err(), refusal);
+    assert!(events.is_empty());
+    assert_eq!(unread, ["early"]);
+}
+
+#[test]
+fn rejected_members_and_counts_leave_the_list_and_selection_intact() {
+    let header = "models: { clerks: { multiple: true, min: 2, requires: [vision] } }";
     let source = PromptSource::new()
         .front(header)
         .section(
             "Only",
             r#"
             models.use(models.get_all("clerks")[2])
-            models.infer("pause")
-            assert(models.current().effort == "high")
-            local clerks = models.get_all("clerks")
-            assert(clerks[1].effort == "low" and clerks[2].model_id == "a")
+            for i = 1, 3 do
+                models.infer("pause")
+                assert(models.current().effort == "high" and models.current().model_id == "a")
+                local clerks = models.get_all("clerks")
+                assert(#clerks == 2 and clerks[1].effort == "low" and clerks[2].model_id == "a")
+            end
             return models.current().model_id
         "#,
         )
@@ -78,6 +113,18 @@ fn incompatible_second_member_leaves_the_list_and_selection_intact() {
     assert!(trace.read("started.txt").is_err());
     assert!(trace.effects().is_empty());
     let mut run = scenario(source, panel(vec![member("a", "low"), member("a", "high")])).into_rig();
+    for (invalid, detail) in [
+        (
+            panel(vec![member("missing", "low"), member("b", "high")]),
+            "clerks[1]",
+        ),
+        (panel(vec![member("a", "low")]), "at least 2 members, got 1"),
+    ] {
+        let (effects, _, _) = run.pending();
+        let failure = run.set_models(models.clone(), invalid).unwrap_err();
+        assert!(failure.message.contains(detail), "{failure}");
+        run.resume(effects[0].id, chat_answer(&text("ok")));
+    }
     let (effects, _, _) = run.pending();
     let failure = run.set_models(models, selection).unwrap_err();
     for error in [trace.error(), &failure] {
@@ -346,8 +393,12 @@ fn last_active_pin_keeps_its_original_index_after_reordering_and_shrinking() {
         vec![member("a", "low")],
     ] {
         let (effects, _, _) = run.pending();
+        let Effect::Chat { binding, .. } = &effects[0].effect else {
+            panic!("expected the pinned member's chat");
+        };
         run.set_models(catalog(&["a", "b"]), choices("b", members))
             .unwrap();
+        assert_eq!(&run.rebind_model(binding).unwrap(), binding);
         run.resume(effects[0].id, chat_answer(&text("ok")));
     }
     let (effects, _, _) = run.pending();
@@ -388,6 +439,11 @@ fn a_removed_saved_member_fails_before_another_dispatch() {
     let (effects, _, _) = run.pending();
     run.set_models(catalog(&["b"]), panel(vec![member("b", "low")]))
         .unwrap();
+    let Effect::Chat { binding, .. } = &effects[0].effect else {
+        panic!("expected the saved member's chat");
+    };
+    let error = run.rebind_model(binding).unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
     run.resume(effects[0].id, chat_answer(&text("ok")));
     assert_eq!(run.finished().unwrap(), "model_absent");
 }

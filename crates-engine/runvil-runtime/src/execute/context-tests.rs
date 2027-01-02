@@ -249,6 +249,7 @@ fn preparation_merges_models_but_keeps_tools_and_preludes_per_prompt() {
             )]))
             .with_preludes(preludes),
     );
+    let models = models.expect("the default satisfies both prompts");
     let review = ctx
         .with_prompt("review.md", json!({}), ChainId::root().child(0))
         .expect("the run holds the prompt its prompt links");
@@ -414,7 +415,10 @@ fn a_filled_role_binds_with_the_catalog_info_its_render_receives() {
     let params = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
         .with_roles(BTreeMap::from([(ModelRole::default_role(), info.clone())]));
     let (state, models) = ChainState::prepare(Arc::new(prompt), "{}", params);
-    let binding = models.assigned_default().expect("the filled role binds");
+    let binding = models
+        .expect("the implicit default is valid")
+        .assigned_default()
+        .expect("the filled role binds");
     assert_eq!(binding.render_info(), info);
     assert_eq!(state.refusal(), None, "the prompt requires nothing");
 }

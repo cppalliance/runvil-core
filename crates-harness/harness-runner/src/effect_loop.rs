@@ -166,7 +166,7 @@ use crate::recorder::{FileObservation, StopAt, StopCheck, make_recorder_error, r
 use crate::tool_files::{Asked, CallDesk};
 pub(crate) use commit_log::CommitLog;
 use runvil_engine::effect::PackToolSets;
-use runvil_types::{ModelCatalog, ModelSelection, ToolDescriptor};
+use runvil_types::{ModelBinding, ModelCatalog, ModelSelection, ToolDescriptor};
 fn check_render(
     id: EffectId,
     services: &dyn LiveServices,
@@ -447,8 +447,8 @@ pub(crate) async fn drive(
     run: Run,
     log: CommitLog<'_>,
     packs: RunPacks,
-    models: LiveRouting,
-    active: (ModelCatalog, ModelSelection),
+    models: &LiveRouting,
+    active: (&ModelCatalog, &ModelSelection),
     active_refusal: Option<Error>,
     control: &RunControl,
 ) -> Result<RunReport, DriveError> {
@@ -492,8 +492,8 @@ struct Driver<'a> {
     log: CommitLog<'a>,
     replay: Option<ReplayDriver>,
     packs: Arc<RunPacks>,
-    models: LiveRouting,
-    active: (ModelCatalog, ModelSelection),
+    models: &'a LiveRouting,
+    active: (&'a ModelCatalog, &'a ModelSelection),
     active_refusal: Option<Error>,
     control: &'a RunControl,
     /// The chat, render, tool-call, and timer effects in flight and the
@@ -1076,6 +1076,16 @@ impl Driver<'_> {
     fn perform_live(&mut self, id: EffectId, provenance: Provenance, effect: Effect, rebind: bool) {
         let setup = self.log.setup;
         let is_round = matches!(effect, Effect::Chat { .. });
+        // Only the driver can borrow the Engine. Deliver the result, including
+        // any panic, under the scheduler's guard after checking cancellation.
+        let prepare_binding = |binding: ModelBinding| {
+            let result = if rebind {
+                std::panic::catch_unwind(AssertUnwindSafe(|| self.run.rebind_model(&binding)))
+            } else {
+                Ok(Ok(binding))
+            };
+            move || result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        };
         let live: BoxFuture<'static, EffectAnswer> = match effect {
             Effect::Chat {
                 binding,
@@ -1084,7 +1094,11 @@ impl Driver<'_> {
                 round,
                 ..
             } => {
-                let models = self.models.clone();
+                let LiveRouting::Ready { broker, .. } = self.models else {
+                    unreachable!("handoff refuses pending inference without a broker")
+                };
+                let broker = Arc::clone(broker);
+                let binding = prepare_binding(binding);
                 let history = setup.history.clone();
                 let cancel = self.control.cancel.clone();
                 // An Infer round uses only the finished reply, so it gets None.
@@ -1103,11 +1117,7 @@ impl Driver<'_> {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let binding = match if rebind {
-                        models.bind(&binding)
-                    } else {
-                        Ok(binding)
-                    } {
+                    let binding = match binding() {
                         Ok(binding) => binding,
                         Err(error) => return EffectAnswer::Chat(Err(error)),
                     };
@@ -1128,9 +1138,6 @@ impl Driver<'_> {
                         history.dispatched(id, round.id, &binding, request.options());
                     }
                     let dispatch_model = Box::new(binding.render_info());
-                    let LiveRouting::Ready { broker, .. } = models else {
-                        unreachable!()
-                    };
                     EffectAnswer::Chat(
                         broker
                             .infer(request, on_event)
@@ -1146,7 +1153,7 @@ impl Driver<'_> {
                 offered,
             } => {
                 let services = setup.tool_services().cloned();
-                let models = self.models.clone();
+                let binding = prepare_binding(binding);
                 let cancel = self.control.cancel.clone();
                 let packs = Arc::clone(&self.packs);
                 let render = async move {
@@ -1155,21 +1162,19 @@ impl Driver<'_> {
                     }
                     // The saved offer was admitted against the recorded model.
                     // Check its live target before even preparing Pack services.
-                    let binding = if rebind {
-                        match models.bind(&binding).and_then(|live| {
+                    let binding = match binding().and_then(|live| {
+                        if rebind {
                             runvil_context::validate_chat_request(
                                 &live.render_info(),
                                 &[],
                                 &offered,
                                 &live.effective_options(false)?,
                             )?;
-                            Ok(live)
-                        }) {
-                            Ok(live) => live,
-                            Err(error) => return EffectAnswer::RenderFailed(error),
                         }
-                    } else {
-                        binding
+                        Ok(live)
+                    }) {
+                        Ok(live) => live,
+                        Err(error) => return EffectAnswer::RenderFailed(error),
                     };
                     if let Some(services) = services
                         && let Err(error) = check_render(id, services.as_ref(), &offered)

@@ -240,10 +240,10 @@ impl RunSetup {
         self.live_services.as_ref()
     }
 
-    pub(crate) fn selection(&self) -> ModelSelection {
+    fn take_selection(&mut self) -> ModelSelection {
         ModelSelection {
-            selected_model: self.selected_model.clone(),
-            roles: self.roles.clone(),
+            selected_model: self.selected_model.take(),
+            roles: std::mem::take(&mut self.roles),
         }
     }
 
@@ -638,6 +638,7 @@ impl Harness {
             .seed
             .unwrap_or_else(|| RunSeed::from_bytes(rand::random()));
         let started_at = restored_start.unwrap_or_else(|| setup.timer.now());
+        let choices = setup.take_selection();
         let mut log =
             CommitLog::begin(&setup, &RunMeta { seed, started_at }).map_err(before_start)?;
         let run_id = log.run_id;
@@ -662,45 +663,53 @@ impl Harness {
         if control.cancel.is_canceled() {
             return finish(Error::canceled());
         }
-        let Ok(live) = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            LiveRouting::new(&setup, prompt.model_requirements())
-        })) else {
+        let Ok(live) =
+            std::panic::catch_unwind(AssertUnwindSafe(|| LiveRouting::new(&setup, choices)))
+        else {
             return finish(Error::from_text(
                 ErrorCode::Internal,
                 "the inference broker panicked while providing its catalog",
             ));
         };
-        let (saved, catalog, selection, active_refusal) = if let Some((packs, catalog, selection)) =
-            saved
-        {
-            let refusal = setup
-                .history
-                .as_ref()
-                .map(|history| history.recorded_refusal())
-                .transpose()
-                .map_err(refused)?
-                .flatten();
-            (Some(packs), catalog, selection, refusal)
-        } else {
-            let (catalog, selection) = match &live {
-                LiveRouting::Ready { models, .. } => {
-                    if let Err(error) = models.check_selection() {
-                        return finish(error);
+        let offline;
+        let (saved, catalog, selection, active_refusal) =
+            if let Some((packs, ref catalog, ref selection)) = saved {
+                let refusal = setup
+                    .history
+                    .as_ref()
+                    .map(|history| history.recorded_refusal())
+                    .transpose()
+                    .map_err(refused)?
+                    .flatten();
+                (Some(packs), catalog, selection, refusal)
+            } else {
+                let (catalog, selection) = match &live {
+                    LiveRouting::Ready {
+                        catalog, selection, ..
+                    } => {
+                        if let Err(error) = prompt
+                            .model_requirements()
+                            .check_selection(catalog, selection)
+                        {
+                            return finish(error);
+                        }
+                        (catalog, selection)
                     }
-                    (models.catalog().clone(), models.selection().clone())
-                }
-                LiveRouting::Unavailable(_) => (ModelCatalog::empty(), ModelSelection::default()),
+                    LiveRouting::Unavailable(_) => {
+                        offline = (ModelCatalog::empty(), ModelSelection::default());
+                        (&offline.0, &offline.1)
+                    }
+                };
+                (None, catalog, selection, live.refusal().cloned())
             };
-            (None, catalog, selection, live.refusal().cloned())
-        };
         let params = params.with_models(catalog.clone(), selection.clone());
         let Some((mut run, packs)) = prepare(
             &host,
             prompt,
             &setup,
             params,
-            &catalog,
-            &selection,
+            catalog,
+            selection,
             run_id,
             saved,
             &control.cancel,
@@ -717,7 +726,7 @@ impl Harness {
             run,
             log,
             packs,
-            live,
+            &live,
             (catalog, selection),
             active_refusal,
             &control,

@@ -9,26 +9,7 @@ use runvil_types::{
 
 use crate::{ModelRequirement, ModelRequirements};
 
-/// Looks up `id` in `catalog` and reports a structured `RequirementsUnmet`
-/// error when absent.
-///
-/// # Errors
-/// Returns [`Error`] with [`ErrorCode::RequirementsUnmet`],
-/// [`ErrorFact::Name`] set to `<server>/<name>`, and [`ErrorFact::Reason`] set
-/// to `"model_absent"` when `id` is not present in `catalog`.
-///
-/// # Examples
-/// ```text
-/// use runvil_models::lookup_catalog_model;
-/// use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelRole};
-///
-/// let id = ModelId::new("local", "alpha")?;
-/// let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "Alpha", None, None)])?;
-/// let role = ModelRole::default_role();
-/// let info = lookup_catalog_model(&catalog, &id, Some(&role))?;
-/// assert_eq!(info.id(), &id);
-/// ```
-pub fn lookup_catalog_model<'a>(
+pub(crate) fn lookup_catalog_model<'a>(
     catalog: &'a ModelCatalog,
     id: &ModelId,
     role: Option<&ModelRole>,
@@ -63,23 +44,21 @@ pub(crate) fn member_index(role: &ModelRole, offset: usize) -> Result<NonZeroU32
         })
 }
 
-/// Checks assignments against the catalog without discarding their supplied shape.
-///
-/// Checks `selected_model` only when the explicit default is absent.
-/// Scalar capability checks stay with prompt preflight and dispatch.
-///
-/// # Errors
-/// Reports missing IDs, invalid options, list index overflow or a list for
-/// `default`. Correct the named assignment before retrying.
-pub fn resolve_model_selection(
-    catalog: &ModelCatalog,
-    selection: &ModelSelection,
-) -> Result<(), Error> {
-    ModelRequirements::default().check_selection(catalog, selection)
-}
-
 impl ModelRequirements {
-    pub(crate) fn check_selection(
+    /// Checks submitted IDs and settings before the Harness prepares Packs for a fresh run.
+    ///
+    /// The Engine checks whether assignments suit the prompt at startup.
+    /// A supplied `default` takes precedence over `selected_model`.
+    ///
+    /// # Errors
+    /// Reports the first missing ID, invalid settings, list index overflow or list
+    /// for `default`. Correct the named assignment and retry with the same catalog.
+    ///
+    /// # Examples
+    /// ```text
+    /// prompt.model_requirements().check_selection(&catalog, &selection)?;
+    /// ```
+    pub fn check_selection(
         &self,
         catalog: &ModelCatalog,
         selection: &ModelSelection,
@@ -189,16 +168,13 @@ mod tests {
         };
         let mut selection = ModelSelection::default();
         let role = role("clerks");
+        let needs = ModelRequirements::default();
         for members in [vec![], vec![good.clone()], vec![good.clone(), good.clone()]] {
             selection
                 .roles
                 .insert(role.clone(), RoleAssignment::List(members));
-            resolve_model_selection(&catalog, &selection).unwrap();
-            assert!(
-                ModelRequirements::default()
-                    .assignment(&selection, &role)
-                    .is_none()
-            );
+            needs.check_selection(&catalog, &selection).unwrap();
+            assert!(needs.assignment(&selection, &role).is_none());
         }
         for bad in [
             ModelRoleMember {
@@ -213,14 +189,14 @@ mod tests {
             selection
                 .roles
                 .insert(role.clone(), RoleAssignment::List(vec![good.clone(), bad]));
-            let err = resolve_model_selection(&catalog, &selection).unwrap_err();
+            let err = needs.check_selection(&catalog, &selection).unwrap_err();
             assert!(err.message.contains("clerks[2]"), "{err}");
         }
         selection.roles.clear();
         selection
             .roles
             .insert(ModelRole::default_role(), RoleAssignment::List(vec![]));
-        assert!(resolve_model_selection(&catalog, &selection).is_err());
+        assert!(needs.check_selection(&catalog, &selection).is_err());
     }
     fn role(name: &str) -> ModelRole {
         ModelRole::new(name).expect("valid static role")
@@ -267,8 +243,10 @@ mod tests {
         let editor = role("editor");
 
         let empty = ModelSelection::default();
-        resolve_model_selection(&catalog, &empty).expect("empty selection succeeds");
         let plain = ModelRequirements::default();
+        plain
+            .check_selection(&catalog, &empty)
+            .expect("empty selection succeeds");
         assert_eq!(plain.assignment(&empty, &default), None);
         assert_eq!(plain.assignment(&empty, &writer), None);
 
@@ -276,7 +254,9 @@ mod tests {
             selected_model: Some(second.clone()),
             ..ModelSelection::default()
         };
-        resolve_model_selection(&catalog, &selected_only).expect("selected model resolves");
+        plain
+            .check_selection(&catalog, &selected_only)
+            .expect("selected model resolves");
         // Without explicit fallback, non-default roles do not inherit default.
         assert_eq!(plain.assignment(&selected_only, &writer), None);
         // With explicit fallback to default, selected_model resolves cleanly.
@@ -295,7 +275,9 @@ mod tests {
             selected_model: Some(second.clone()),
             roles: BTreeMap::from([(writer.clone(), scalar(first.clone()))]),
         };
-        resolve_model_selection(&catalog, &with_writer).expect("writer and default resolve");
+        requirements
+            .check_selection(&catalog, &with_writer)
+            .expect("writer and default resolve");
         assert_eq!(
             requirements.assignment(&with_writer, &editor),
             Some((&first, None))
@@ -332,7 +314,9 @@ mod tests {
             selected_model: None,
             roles: BTreeMap::from([(judge, scalar(missing))]),
         };
-        let err = resolve_model_selection(&catalog, &bad).expect_err("absent role fails");
+        let err = requirements
+            .check_selection(&catalog, &bad)
+            .expect_err("absent role fails");
         assert_eq!(err.code, ErrorCode::RequirementsUnmet);
         assert_eq!(
             err.facts.get(&ErrorFact::Name),

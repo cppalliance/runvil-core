@@ -136,8 +136,8 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
         lost_run(),
         log,
         RunPacks::default(),
-        LiveRouting::Unavailable(Error::unavailable()),
-        Default::default(),
+        &LiveRouting::Unavailable(Error::unavailable()),
+        (&ModelCatalog::empty(), &ModelSelection::default()),
         Some(Error::unavailable()),
         &control,
     )
@@ -188,8 +188,8 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
         lost_run(),
         log,
         RunPacks::default(),
-        LiveRouting::Unavailable(Error::unavailable()),
-        Default::default(),
+        &LiveRouting::Unavailable(Error::unavailable()),
+        (&ModelCatalog::empty(), &ModelSelection::default()),
         Some(Error::unavailable()),
         &control,
     )
@@ -550,8 +550,8 @@ async fn run_probe_lua(
             run,
             log,
             packs,
-            LiveRouting::Unavailable(Error::unavailable()),
-            Default::default(),
+            &LiveRouting::Unavailable(Error::unavailable()),
+            (&ModelCatalog::empty(), &ModelSelection::default()),
             None,
             &control,
         ),
@@ -1415,6 +1415,33 @@ async fn cancellation_in_the_poll_returning_the_catalog_prevents_dispatch() {
     assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
     assert!(resolver.history.dispatched.lock().unwrap().is_empty());
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pending_chat_predates_the_recorded_switch_even_when_live_inputs_match_it() {
+    let mut resolver = Resolver::new(Replay::Live, Lookup::Return);
+    Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+        .unwrap()
+        .prefix = 4;
+    let point = ControlPoint {
+        after: 4,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    // The Engine issued the request on `local`. A recorded switch installed
+    // the same choices that a separate broker supplies at handoff.
+    let recorded = RoundBroker::default();
+    let switch = Control::Catalog(recorded.catalog(), recorded.model_selection());
+    let report = inference(resolver.setup().controls(vec![(point, switch)]))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.result.unwrap(), "live reply");
+    assert_eq!(resolver.history.controls.lock().unwrap().len(), 1);
+    assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
+    let dispatched = resolver.history.dispatched.lock().unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].1.id(), &model("live"));
 }
 
 #[tokio::test]

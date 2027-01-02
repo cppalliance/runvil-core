@@ -202,6 +202,7 @@ pub fn runvil_engine::Run::deliver(&mut self, text: alloc::string::String) -> (a
 pub fn runvil_engine::Run::fail(&mut self, error: runvil_types::Error)
 pub fn runvil_engine::Run::is_ended(&self) -> bool
 pub fn runvil_engine::Run::new(prompt: alloc::sync::Arc<runvil_engine::Prompt>, args: &str, params: runvil_engine::RunParams) -> runvil_engine::Run
+pub fn runvil_engine::Run::rebind_model(&self, binding: &runvil_types::ModelBinding) -> core::result::Result<runvil_types::ModelBinding, runvil_types::Error>
 pub fn runvil_engine::Run::request_file(&mut self, call: runvil_engine::effect::EffectId, op: runvil_engine::vfs::VfsOp) -> core::result::Result<core::option::Option<runvil_engine::effect::EffectId>, runvil_engine::vfs::VfsError>
 pub fn runvil_engine::Run::resume(&mut self, id: runvil_engine::effect::EffectId, answer: runvil_engine::effect::EffectAnswer)
 pub fn runvil_engine::Run::set_inference_refusal(&mut self, reason: core::option::Option<runvil_types::Error>)
@@ -271,6 +272,7 @@ pub fn runvil_engine::prompt::ModelRequirement::min_context_site(&self) -> core:
 pub fn runvil_engine::prompt::ModelRequirement::multiple(&self) -> bool
 pub fn runvil_engine::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_engine::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
+pub fn runvil_engine::prompt::ModelRequirements::check_selection(&self, catalog: &runvil_types::ModelCatalog, selection: &runvil_types::ModelSelection) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_engine::prompt::ModelRequirements::contains(&self, role: &str) -> bool
 pub fn runvil_engine::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_engine::prompt::ModelRequirement>
 pub fn runvil_engine::prompt::ModelRequirements::is_empty(&self) -> bool

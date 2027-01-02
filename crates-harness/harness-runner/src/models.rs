@@ -1,53 +1,37 @@
 use std::sync::Arc;
 
 use runvil_context::{InferenceBroker, InferenceRequest};
-use runvil_models::{ModelRequirements, ModelSnapshot};
 use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelSelection};
 
 use crate::harness::RunSetup;
 
-/// Pre-resolved live routing so `Effect::Chat` binds synchronously and calls
-/// `broker.infer` on its first poll; keep async awaits out of `bind` and Chat dispatch.
-#[derive(Clone)]
+/// The broker and choices available for live work. The Engine owns the
+/// bindings that apply at this step.
 pub(crate) enum LiveRouting {
     Ready {
         broker: Arc<dyn InferenceBroker>,
-        models: Arc<ModelSnapshot>,
+        catalog: ModelCatalog,
+        selection: ModelSelection,
     },
     Unavailable(Error),
 }
+
 impl LiveRouting {
-    pub(crate) fn new(setup: &RunSetup, requirements: &ModelRequirements) -> Self {
+    pub(crate) fn new(setup: &RunSetup, selection: ModelSelection) -> Self {
         match setup.broker() {
             Ok(broker) => Self::Ready {
                 broker: Arc::clone(broker),
-                models: Arc::new(ModelSnapshot::new(
-                    broker.catalog(),
-                    setup.selection(),
-                    requirements.clone(),
-                )),
+                catalog: broker.catalog(),
+                selection,
             },
             Err(e) => Self::Unavailable(e.clone()),
         }
     }
-    pub(crate) fn snapshot(&self) -> Option<(ModelCatalog, ModelSelection)> {
-        match self {
-            Self::Ready { models, .. } => {
-                Some((models.catalog().clone(), models.selection().clone()))
-            }
-            Self::Unavailable(_) => None,
-        }
-    }
+
     pub(crate) fn refusal(&self) -> Option<&Error> {
         match self {
             Self::Ready { .. } => None,
             Self::Unavailable(error) => Some(error),
-        }
-    }
-    pub(crate) fn bind(&self, binding: &ModelBinding) -> Result<ModelBinding, Error> {
-        match self {
-            Self::Ready { models, .. } => models.rebind(binding),
-            Self::Unavailable(_) => Err(Error::unavailable()),
         }
     }
 }
@@ -79,59 +63,16 @@ pub(crate) fn check_context(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::Arc;
-    use std::time::Duration;
 
-    use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
-    use runvil_engine::Prompt;
+    use runvil_engine::{Prompt, Run, RunParams, RunSeed};
     use runvil_types::{
-        BoxFuture, Error, ErrorCode, ModelBinding, ModelCatalog, ModelDescriptor, ModelId,
-        ModelRole, ModelSelection, StreamEventSink,
+        ErrorCode, ModelBinding, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+        ModelRoleMember, ModelSelection, ModelTarget, RoleAssignment, Timestamp,
     };
 
-    use super::LiveRouting;
-    use crate::harness::RunSetup;
-    use crate::performers::Timer;
-    use crate::recorder::MemoryRecorder;
-
-    struct UnusedTimer;
-
-    impl Timer for UnusedTimer {
-        fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-            unreachable!()
-        }
-    }
-
-    struct StaticBroker {
-        catalog: ModelCatalog,
-        selection: ModelSelection,
-    }
-
-    impl InferenceBroker for StaticBroker {
-        fn model_selection(&self) -> ModelSelection {
-            self.selection.clone()
-        }
-
-        fn catalog(&self) -> ModelCatalog {
-            self.catalog.clone()
-        }
-
-        fn supports_streaming(&self) -> bool {
-            false
-        }
-
-        fn infer(
-            &self,
-            request: InferenceRequest,
-            on_event: Option<StreamEventSink>,
-        ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
-            OfflineBroker.infer(request, on_event)
-        }
-    }
-
     #[test]
-    fn live_routing_binds_custom_roles_fallbacks_and_pinned_catalog_targets() {
+    fn before_the_first_step_rebinding_follows_fallbacks_and_keeps_catalog_pins() {
         use runvil_engine::prompt::{ModelDeclarationSite, ModelRequirement, ModelRequirements};
 
         let alpha = ModelId::new("provider", "alpha").unwrap();
@@ -148,53 +89,56 @@ mod tests {
         let site: &ModelDeclarationSite = &judge.locations()[0];
         assert_eq!(site.file(), "jobs.md");
 
-        let broker = Arc::new(StaticBroker {
-            catalog: ModelCatalog::new([desc(&alpha), desc(&beta)]).unwrap(),
-            selection: ModelSelection {
-                selected_model: Some(alpha.clone()),
-                roles: BTreeMap::from([(
-                    ModelRole::new("writer").unwrap(),
-                    runvil_types::RoleAssignment::Scalar(runvil_types::ModelRoleMember {
+        let catalog = ModelCatalog::new([desc(&alpha), desc(&beta)]).unwrap();
+        let selection = ModelSelection {
+            selected_model: Some(alpha.clone()),
+            roles: ["writer", "isolated"]
+                .map(|name| {
+                    let member = ModelRoleMember {
                         id: beta.clone(),
                         options: runvil_types::ModelBindingOptions::new(),
-                    }),
-                )]),
-            },
-        });
-        let setup = RunSetup::new(
-            Arc::new(MemoryRecorder::new()),
-            broker,
-            Arc::new(UnusedTimer),
-        );
-        let routing = LiveRouting::new(&setup, requirements);
+                    };
+                    (
+                        ModelRole::new(name).unwrap(),
+                        RoleAssignment::Scalar(member),
+                    )
+                })
+                .into(),
+        };
+        let params = RunParams::new(RunSeed::from_bytes([7; 32]), Timestamp::UNIX_EPOCH)
+            .with_models(catalog.clone(), selection);
+        let mut run = Run::new(Arc::new(prompt), "{}", params);
 
-        // `judge` is unbound -> follows declared fallback `writer` -> `beta`.
         let judge = ModelBinding::anonymous(ModelRole::new("judge").unwrap(), None);
-        let bound_judge = routing.bind(&judge).unwrap();
+        let bound_judge = run.rebind_model(&judge).unwrap();
         assert_eq!(bound_judge.id(), &beta);
         assert_eq!(
             bound_judge.target(),
-            &runvil_types::ModelTarget::role(ModelRole::new("judge").unwrap())
+            &ModelTarget::role(ModelRole::new("judge").unwrap())
         );
 
-        // Removing `writer` makes `judge` walk two hops: `judge -> writer -> default` -> `alpha`.
-        let fallback_setup = setup.role_models(BTreeMap::new());
-        let fallback_routing = LiveRouting::new(&fallback_setup, requirements);
-        assert_eq!(fallback_routing.bind(&judge).unwrap().id(), &alpha);
+        // Removing `writer` redirects even the saved judge through both fallbacks.
+        run.set_models(
+            catalog,
+            ModelSelection {
+                selected_model: Some(alpha.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(run.rebind_model(&bound_judge).unwrap().id(), &alpha);
 
-        // `isolated` declares no fallback -> stays unbound with ModelRequired.
         let isolated = ModelBinding::anonymous(ModelRole::new("isolated").unwrap(), None);
         assert_eq!(
-            fallback_routing.bind(&isolated).unwrap_err().code,
+            run.rebind_model(&isolated).unwrap_err().code,
             ErrorCode::ModelRequired
         );
 
-        // Catalog target stays pinned to its exact ModelId and fails when absent.
         let pinned = ModelBinding::catalog(desc(&beta));
-        assert_eq!(fallback_routing.bind(&pinned).unwrap().id(), &beta);
+        assert_eq!(run.rebind_model(&pinned).unwrap().id(), &beta);
         let absent = ModelBinding::catalog(desc(&missing));
         assert_eq!(
-            fallback_routing.bind(&absent).unwrap_err().code,
+            run.rebind_model(&absent).unwrap_err().code,
             ErrorCode::RequirementsUnmet
         );
     }

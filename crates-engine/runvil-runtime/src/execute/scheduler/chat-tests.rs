@@ -46,6 +46,11 @@ fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_an
     };
     run.set_models(ModelCatalog::new([live.clone()]).unwrap(), selection)
         .unwrap();
+    let rebound = run.rebind_model(&binding).unwrap();
+    assert_eq!(rebound.render_info(), live);
+    assert_eq!(rebound.binding_options(), &caller);
+    assert_eq!(rebound.invocation().max_tokens, NonZeroU32::new(128));
+    assert_eq!(binding.id().name(), "original");
 
     // A pending request may itself have been redirected at handoff.
     let dispatch = test_model_with("dispatched", 4096, ThinkingSupport::Never);
@@ -63,10 +68,8 @@ fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_an
     assert_eq!(current.render_info(), live);
     assert_eq!(current.binding_options(), &caller);
     assert_eq!(current.invocation().max_tokens, None);
-    assert_eq!(
-        scheduler.models.assigned_default().unwrap().render_info(),
-        live
-    );
+    let default = scheduler.models().unwrap().assigned_default().unwrap();
+    assert_eq!(default.render_info(), live);
     assert_eq!(run.turns_for_test(), 1);
     assert_eq!(run.finished().unwrap(), "hi");
 }

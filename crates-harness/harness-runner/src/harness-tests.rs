@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_context::{InferenceRequest, InferenceResponse, OfflineBroker};
+use runvil_engine::prompt::ModelRequirements;
 use runvil_engine::vfs::Origin;
-use runvil_models::resolve_model_selection;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId,
     StreamEventSink, ThinkingSupport, Timestamp,
@@ -25,7 +25,7 @@ fn current_model(
         ..ModelSelection::default()
     };
     let catalog = broker.catalog();
-    resolve_model_selection(&catalog, &selection)?;
+    ModelRequirements::default().check_selection(&catalog, &selection)?;
     Ok(selected.and_then(|id| catalog.get(id)).cloned())
 }
 
@@ -196,7 +196,8 @@ fn current_model_resolves_catalog_selections_and_reports_absent_ids() {
         selected_model: None,
         roles,
     };
-    let role_err = resolve_model_selection(&gw_broker.catalog(), &role_selection)
+    let role_err = ModelRequirements::default()
+        .check_selection(&gw_broker.catalog(), &role_selection)
         .expect_err("absent role model fails");
     assert_eq!(role_err.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
@@ -224,20 +225,11 @@ fn setup_replaces_the_whole_assignment() {
         ModelBindingOptions::new().with_effort("high"),
     )
     .role_list(role.clone(), vec![member.clone()]);
-    assert_eq!(
-        setup.selection().roles[&role],
-        RoleAssignment::List(vec![member])
-    );
+    assert_eq!(setup.roles[&role], RoleAssignment::List(vec![member]));
     let setup = setup.role_model(role.clone(), id);
-    assert!(
-        setup.selection().roles[&role]
-            .as_scalar()
-            .unwrap()
-            .options
-            .is_empty()
-    );
+    assert!(setup.roles[&role].as_scalar().unwrap().options.is_empty());
     assert_eq!(
-        setup.role_list(role.clone(), vec![]).selection().roles[&role],
+        setup.role_list(role.clone(), vec![]).take_selection().roles[&role],
         RoleAssignment::List(vec![])
     );
 }

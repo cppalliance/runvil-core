@@ -9,11 +9,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use runvil_engine_types::tools::ToolCatalog;
-use runvil_types::{ErrorCode, ModelRole, PackId, ThinkingSupport, Timestamp, ToolId};
+use runvil_types::{
+    ErrorCode, ErrorFact, ModelBinding, ModelCatalog, ModelId, ModelRole, ModelSelection, PackId,
+    ThinkingSupport, Timestamp, ToolId,
+};
 use serde_json::json;
 
 use crate::execute::{Run, RunParams, Step};
-use crate::test_support::scenario::{TEST_SEED, role, test_model_with};
+use crate::test_support::scenario::{TEST_SEED, role, test_model, test_model_with};
 use runvil_lua::RosterEntry;
 use runvil_prompt::Prompt;
 
@@ -115,8 +118,6 @@ fn refusal(prompt: Prompt, ctx: RunParams) -> Option<String> {
 
 #[test]
 fn arguments_precede_selection_and_selection_precedes_pack_and_role_gaps() {
-    use runvil_types::{ErrorFact, ModelCatalog, ModelId, ModelSelection};
-
     let prompt = Arc::new(prompt("uses: [web]\nmodels: { writer: {} }\n"));
     let failure = |args: &str, selected_model| {
         let selection = ModelSelection {
@@ -130,22 +131,49 @@ fn arguments_precede_selection_and_selection_precedes_pack_and_role_gaps() {
                 .with_packs([])
                 .with_models(ModelCatalog::empty(), selection),
         );
+        let saved = ModelBinding::catalog(test_model("saved"));
+        let refusal = run.rebind_model(&saved).unwrap_err();
         let Step::Done { result, events, .. } = run.step() else {
             panic!("startup must fail")
         };
         assert!(events.is_empty());
-        result.unwrap_err()
+        assert_eq!(result.unwrap_err(), refusal);
+        refusal
     };
     let missing = Some(ModelId::new("test", "missing").unwrap());
     assert_eq!(failure("[]", missing.clone()).code, ErrorCode::ArgsInvalid);
     let absent = failure("{}", missing);
     assert_eq!(absent.facts[&ErrorFact::Reason], "model_absent");
     let gaps = failure("{}", None);
+    assert_eq!(gaps.facts[&ErrorFact::Reason], "packs_unavailable");
     assert_eq!(gaps.at.unwrap().start_line.get(), 5);
     assert!(
         gaps.message.find("missing required Pack: web").unwrap()
             < gaps.message.find("role 'writer'").unwrap()
     );
+}
+
+#[test]
+fn argument_and_pack_refusals_keep_successfully_prepared_models() {
+    let prompt = Arc::new(prompt("uses: [web]\n"));
+    let saved = ModelBinding::catalog(test_model("saved"));
+    for (args, expected) in [
+        ("[]", ErrorCode::ArgsInvalid),
+        ("{}", ErrorCode::RequirementsUnmet),
+    ] {
+        let roles = BTreeMap::from([(ModelRole::default_role(), saved.render_info())]);
+        let mut run = Run::new(
+            Arc::clone(&prompt),
+            args,
+            params().with_packs([]).with_roles(roles),
+        );
+        assert_eq!(run.rebind_model(&saved).unwrap(), saved);
+        let Step::Done { result, events, .. } = run.step() else {
+            panic!("startup must fail")
+        };
+        assert_eq!(result.unwrap_err().code, expected);
+        assert!(events.is_empty());
+    }
 }
 
 #[test]

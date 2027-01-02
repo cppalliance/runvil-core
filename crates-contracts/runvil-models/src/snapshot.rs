@@ -3,16 +3,13 @@
 use std::collections::BTreeMap;
 
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelCatalog,
+    Error, ErrorCode, ErrorFact, InferenceOptions, ModelBinding, ModelBindingOptions, ModelCatalog,
     ModelControlSupport, ModelDescriptor, ModelId, ModelRole, ModelSelection, ModelTarget,
     RoleAssignment, ThinkingSupport, place,
 };
 
-use crate::resolution::member_index;
-use crate::{
-    ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements,
-    lookup_catalog_model,
-};
+use crate::resolution::{lookup_catalog_model, member_index};
+use crate::{ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements};
 
 /// One unmet role constraint. The Engine combines these with Pack failures before Lua starts.
 #[derive(Clone, Debug)]
@@ -51,35 +48,52 @@ pub struct ModelChanges {
     pub reset_thinking: bool,
 }
 
-/// Pairs a catalog with the roles and settings active at one checkpoint.
-/// Lookups use only these local assignments, without discovery or dispatch.
-#[derive(Clone, Debug, Default)]
+/// Explains why startup failed. Fix invalid choices before reviewing role requirements.
+#[derive(Debug)]
+pub enum ModelSetupError {
+    /// The first missing deployment or invalid assignment, indexed for a list.
+    Selection(Error),
+    /// All unmet role requirements in role order, ready to combine with Pack failures.
+    Requirements(Vec<ModelGap>),
+}
+
+/// One checked set of local role bindings. Discovery and dispatch belong to the caller.
+#[derive(Debug)]
 pub struct ModelSnapshot {
     catalog: ModelCatalog,
-    selection: ModelSelection,
     requirements: ModelRequirements,
     bindings: BTreeMap<ModelRole, Vec<ModelBinding>>,
-    gaps: Vec<ModelGap>,
 }
 
 impl ModelSnapshot {
-    /// Captures choices without refusing a replay for an unusable live assignment.
-    /// Check membership before installation and inspect gaps only at startup.
-    #[must_use]
-    pub fn new(
-        catalog: ModelCatalog,
-        selection: ModelSelection,
-        requirements: ModelRequirements,
-    ) -> Self {
-        Self::build(catalog, selection, requirements, true)
+    /// Checks supplied choices and binds the roles for a fresh prompt.
+    ///
+    /// # Errors
+    /// Returns the first invalid selection or the ordered role failures.
+    /// Correct the choices and retry with the same catalog. A failed check
+    /// never returns a partial list.
+    ///
+    /// # Examples
+    /// ```text
+    /// let models = ModelSnapshot::prepare(&catalog, &choices, prompt.model_requirements())?;
+    /// ```
+    pub fn prepare(
+        catalog: &ModelCatalog,
+        choices: &ModelSelection,
+        needs: &ModelRequirements,
+    ) -> Result<Self, ModelSetupError> {
+        Self::build(catalog, choices, needs, true)
     }
 
     fn build(
-        catalog: ModelCatalog,
-        selection: ModelSelection,
-        requirements: ModelRequirements,
+        catalog: &ModelCatalog,
+        selection: &ModelSelection,
+        requirements: &ModelRequirements,
         startup: bool,
-    ) -> Self {
+    ) -> Result<Self, ModelSetupError> {
+        requirements
+            .check_selection(catalog, selection)
+            .map_err(ModelSetupError::Selection)?;
         let mut gaps = Vec::new();
         let mut bindings = BTreeMap::new();
         let declared = requirements.iter().map(|(role, req)| (role, Some(req)));
@@ -124,11 +138,8 @@ impl ModelSnapshot {
             }
             assigned.reserve_exact(members.len());
             let mut append = |target, id: &ModelId, options: Option<&ModelBindingOptions>| {
-                // Selection errors take priority over requirement gaps. During
-                // replay even a missing live deployment must wait for handoff.
-                let Some(info) = catalog.get(id) else {
-                    return;
-                };
+                let info = lookup_catalog_model(catalog, id, Some(role))
+                    .map_err(ModelSetupError::Selection)?;
                 let binding = ModelBinding::new(
                     target,
                     info.description(),
@@ -141,24 +152,22 @@ impl ModelSnapshot {
                 .with_minimum_context(req.and_then(ModelRequirement::min_context))
                 .with_binding_options(options.cloned().unwrap_or_default());
                 if startup || multiple {
-                    check_binding(role, req, &binding, &mut gaps);
+                    check_binding(role, req, &binding, info, &mut gaps);
                 }
                 assigned.push(binding);
+                Ok::<_, ModelSetupError>(())
             };
             if multiple {
                 for (offset, member) in members.iter().enumerate() {
-                    let Ok(index) = member_index(role, offset) else {
-                        break;
-                    };
                     let target = ModelTarget::RoleMember {
                         role: role.clone(),
-                        index,
+                        index: member_index(role, offset).map_err(ModelSetupError::Selection)?,
                         id: member.id.clone(),
                     };
-                    append(target, &member.id, Some(&member.options));
+                    append(target, &member.id, Some(&member.options))?;
                 }
-            } else if let Some((id, options)) = requirements.assignment(&selection, role) {
-                append(ModelTarget::role(role.clone()), id, options);
+            } else if let Some((id, options)) = requirements.assignment(selection, role) {
+                append(ModelTarget::role(role.clone()), id, options)?;
             } else if startup && let Some(req) = req {
                 gaps.push(ModelGap {
                     role: role.clone(),
@@ -172,24 +181,15 @@ impl ModelSnapshot {
                 });
             }
         }
-        gaps.sort_by(|a, b| a.role.cmp(&b.role));
-        Self {
-            catalog,
-            selection,
-            requirements,
-            bindings,
-            gaps,
+        if !gaps.is_empty() {
+            gaps.sort_by(|a, b| a.role.cmp(&b.role));
+            return Err(ModelSetupError::Requirements(gaps));
         }
-    }
-
-    /// Checks the original choices against the catalog, locating list errors at their declaration.
-    /// Call before accepting a fresh selection, separately from inspecting prompt gaps.
-    ///
-    /// # Errors
-    /// Reports missing deployments or invalid settings. Correct the named assignment before retrying.
-    pub fn check_selection(&self) -> Result<(), Error> {
-        self.requirements
-            .check_selection(&self.catalog, &self.selection)
+        Ok(Self {
+            catalog: catalog.clone(),
+            requirements: requirements.clone(),
+            bindings,
+        })
     }
 
     /// Stages a replacement and returns one binding per active chain in input order.
@@ -212,11 +212,11 @@ impl ModelSnapshot {
         needs: &ModelRequirements,
         active: &[Option<ModelBinding>],
     ) -> Result<(Self, Vec<ModelBinding>), Error> {
-        needs.check_selection(catalog, choices)?;
-        let next = Self::build(catalog.clone(), choices.clone(), needs.clone(), false);
-        if let Some(gap) = next.gaps.first() {
-            return Err(gap.refusal());
-        }
+        let next =
+            Self::build(catalog, choices, needs, false).map_err(|failure| match failure {
+                ModelSetupError::Selection(error) => error,
+                ModelSetupError::Requirements(gaps) => gaps[0].refusal(),
+            })?;
         let mut updated = Vec::with_capacity(active.len());
         for current in active {
             updated.push(match current {
@@ -234,18 +234,6 @@ impl ModelSnapshot {
     #[must_use]
     pub fn catalog(&self) -> &ModelCatalog {
         &self.catalog
-    }
-
-    /// Returns the original choices for recording, before following fallbacks.
-    #[must_use]
-    pub fn selection(&self) -> &ModelSelection {
-        &self.selection
-    }
-
-    /// Lists startup gaps in role order, checking prompt constraints before caller options.
-    #[must_use]
-    pub fn gaps(&self) -> &[ModelGap] {
-        &self.gaps
     }
 
     /// Seeds the root and an executed prompt. Returns `None` for an unassigned default.
@@ -282,9 +270,6 @@ impl ModelSnapshot {
     pub fn get_all(&self, name: &str) -> Result<&[ModelBinding], Error> {
         if let Some(bindings) = self.bindings.get(name) {
             return Ok(bindings);
-        }
-        if name == ModelRole::DEFAULT {
-            return Ok(&[]);
         }
         let valid = self.requirements.valid_role_names().join(", ");
         Err(Error::setup(
@@ -392,7 +377,7 @@ impl ModelSnapshot {
         if let Some(role) = role
             && let Some(req) = self.requirements.get(role.as_str())
         {
-            check_capabilities(role, req, &bound, info).map_err(|gap| gap.refusal())?;
+            check_capabilities(role, req, &bound, info, None).map_err(|gap| gap.refusal())?;
         } else {
             info.validate_available()?;
         }
@@ -454,6 +439,7 @@ fn check_binding(
     role: &ModelRole,
     req: Option<&ModelRequirement>,
     bound: &ModelBinding,
+    info: &ModelDescriptor,
     gaps: &mut Vec<ModelGap>,
 ) {
     let Some(req) = req else {
@@ -473,7 +459,6 @@ fn check_binding(
     // Report the window gap at its own site. It must not mask an
     // independent thinking or caller-settings failure.
     let settings = bound.clone().with_minimum_context(None);
-    let info = bound.render_info();
     let mut gap = |site: &ModelDeclarationSite, reason: std::fmt::Arguments<'_>| {
         gaps.push(ModelGap {
             role: role.clone(),
@@ -503,14 +488,13 @@ fn check_binding(
     let mode = info.thinking();
     // A switchable deployment can still require an active default
     // level or budget to honor the prompt's switch.
-    let mut role_thinking_failed = false;
-    if let Some(on) = thinking
-        && let Err(error) = settings
+    let role_settings = thinking.map(|_| {
+        settings
             .clone()
             .with_binding_options(ModelBindingOptions::new())
             .effective_options(false)
-    {
-        role_thinking_failed = true;
+    });
+    if let (Some(on), Some(Err(error))) = (thinking, &role_settings) {
         let site = req.thinking_site().unwrap_or(&req.locations()[0]);
         let mismatch = match (on, mode) {
             (true, Some(ThinkingSupport::Never)) => Some("Never"),
@@ -529,13 +513,18 @@ fn check_binding(
         } else {
             gap(site, format_args!("requires 'thinking: {on}'; {error}"));
         }
+        return;
     }
 
-    if !role_thinking_failed {
-        if let Err(error) = settings.effective_options(false) {
-            gap(&req.locations()[0], format_args!("{error}"));
-        } else if let Err(gap) = check_capabilities(role, req, &settings, &info) {
-            gaps.push(gap);
+    let effective = role_settings
+        .filter(|_| settings.binding_options().is_empty())
+        .unwrap_or_else(|| settings.effective_options(false));
+    match effective {
+        Err(error) => gap(&req.locations()[0], format_args!("{error}")),
+        Ok(options) => {
+            if let Err(gap) = check_capabilities(role, req, &settings, info, Some(&options)) {
+                gaps.push(gap);
+            }
         }
     }
 }
@@ -547,6 +536,7 @@ fn check_capabilities(
     req: &ModelRequirement,
     bound: &ModelBinding,
     info: &ModelDescriptor,
+    effective: Option<&InferenceOptions>,
 ) -> Result<(), ModelGap> {
     let gap = |site: &ModelDeclarationSite, error: Error| {
         let label = if req.multiple() {
@@ -575,7 +565,7 @@ fn check_capabilities(
         info.validate_image_input().map_err(|e| gap(site, e))?;
     }
     if let Some(tools) = req.capability_site(ModelCapability::Tools) {
-        check_role_tools(req, bound, info).map_err(|e| gap(tools, e))?;
+        check_role_tools(req, bound, info, effective).map_err(|e| gap(tools, e))?;
         if let Some(images) = image_input {
             info.validate_tools_with_image_input()
                 .map_err(|mut error| {
@@ -594,8 +584,13 @@ fn check_role_tools(
     req: &ModelRequirement,
     bound: &ModelBinding,
     info: &ModelDescriptor,
+    effective: Option<&InferenceOptions>,
 ) -> Result<(), Error> {
-    let Err(mut error) = bound.effective_options(true) else {
+    let support = match effective {
+        Some(options) => info.validate_tools(options),
+        None => bound.effective_options(true).map(|_| ()),
+    };
+    let Err(mut error) = support else {
         return Ok(());
     };
     if info.controls.tools != ModelControlSupport::WithoutThinking {

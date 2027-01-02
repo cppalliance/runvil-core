@@ -266,7 +266,7 @@ impl Scheduler {
                     runvil_types::Error::phrased(runvil_types::ErrorCode::ModelRequired)
                 })?
             };
-            let binding = self.models.rebind(&binding)?;
+            let binding = self.models()?.rebind(&binding)?;
             let info = binding.render_info();
             info.validate_chat()?;
             let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
@@ -341,7 +341,7 @@ impl Scheduler {
         let section = chain.section_name();
         let frame = chain.frame()?;
         let vm = frame.vm();
-        let binding = self.models.rebind(&requested)?;
+        let binding = self.models()?.rebind(&requested)?;
         let handles = frame.reporting_handles();
         let emitter = handles.emitter.as_ref();
         let rendered = if let Some(rendered) = frozen.or_else(|| list.rendered_tools()) {
