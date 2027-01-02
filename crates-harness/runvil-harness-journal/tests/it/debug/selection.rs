@@ -488,6 +488,7 @@ struct ProfileBroker {
     info: ModelDescriptor,
     catalogs: AtomicUsize,
     dispatched: AtomicUsize,
+    options: Mutex<Vec<serde_json::Value>>,
 }
 
 impl ProfileBroker {
@@ -507,6 +508,7 @@ impl ProfileBroker {
             }),
             catalogs: AtomicUsize::new(0),
             dispatched: AtomicUsize::new(0),
+            options: Mutex::default(),
         })
     }
 }
@@ -534,6 +536,7 @@ impl InferenceBroker for ProfileBroker {
         _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.dispatched.fetch_add(1, Ordering::SeqCst);
+        self.options.lock().unwrap().push(json!(request.options()));
         assert_eq!(
             request.options().max_tokens,
             self.info.controls.default_max_tokens
@@ -666,6 +669,16 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
             .map(|row| row.answer.as_ref().unwrap())
             .collect();
         assert_eq!(details.len(), 1 + chats);
+        let effective: Vec<_> = records
+            .iter()
+            .filter_map(|row| {
+                row.answer
+                    .as_ref()?
+                    .pointer("/attribution/effective")
+                    .cloned()
+            })
+            .collect();
+        assert_eq!(effective, *broker.options.lock().unwrap());
         let render = &details[0]["Render"]["binding"];
         assert_eq!(render["required_thinking"], true);
         assert_eq!(render["requested_options"], json!({"effort": "highest"}));

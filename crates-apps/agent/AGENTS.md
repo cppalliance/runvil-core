@@ -7,4 +7,5 @@ Compose the CLI and daemon Host for running, checking, recording, replaying and 
 - Keep protocol negotiation, framing, and wire types in the MCP library; own routing, limits, cancellation, recording, and replay here.
 - Keep startup credential snapshots distinct from credentials resolved for a workspace request. Restart the daemon to refresh startup keys or rates.
 - Keep credentials and private API paths out of diagnostics, traces, and journal metadata; record only model origin in traces.
-- Replay uses recorded decisions and answers; resolve any new calls from current settings, including unanswered requests at a cutoff.
+- Replay uses recorded decisions and answers. Supply current routes for live work, including unanswered requests at the cutoff. Let the shared resolver distinguish scalar reassignment from pinned list members.
+- Keep inspection consistent across local and daemon calls. Derive dispatch facts from the paired answer within the selected history.

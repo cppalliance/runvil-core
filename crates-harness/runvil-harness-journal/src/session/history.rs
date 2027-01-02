@@ -69,8 +69,16 @@ impl RunHistory for Shared {
     ) -> Result<(), Error> {
         self.prepare_inputs(run, packs, catalog, selection)
     }
-    fn dispatched(&self, id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
-        self.state().rounds.dispatched(id.get(), round, binding);
+    fn dispatched(
+        &self,
+        id: EffectId,
+        round: InferenceRoundId,
+        binding: &ModelBinding,
+        options: &runvil_types::InferenceOptions,
+    ) {
+        self.state()
+            .rounds
+            .dispatched(id.get(), round, binding, options);
     }
 
     fn replayed_prefix_len(&self) -> u64 {

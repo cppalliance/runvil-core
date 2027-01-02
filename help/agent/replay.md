@@ -40,3 +40,12 @@ For an interrupted run, inspect the last requests and check external effects bef
 Saved model answers replay with `offline: true`, while local tools and writes still run after the cutoff; unchanged playback of a finished run uses saved answers alone. Live continuations resolve model routing up front before replay starts; for live inference, supply current model settings and omit `offline`. If model routing fails on a continuation (for example `provider.config` or `provider.auth_failed`), replay can still verify and publish its prefix and run local tools or writes before failing at the first live render or model request. An unanswered request at the cutoff can run against today's provider and send it prior conversation. Inspect the failed child's `run_id` before retrying: if the child stopped before publishing its prefix, fix the issue and retry from its parent; if it published its prefix and completed live writes before the offline or model refusal, replaying from the original parent repeats or loses awareness of those confirmed writes, so replay from that published failed child with an explicit cutoff (such as `until_before`, `until_after` or `until_record`) before the refusal. Repeating work is unavoidable when writes occurred after the last safe cutoff before the refusal, unless you edit the prompt first. See `manual/errors` for what Lua can catch.
 
 Repeat `workdir` for live disk access. Offline still permits writes. See `cli` for Plugin and journal precautions.
+
+## Which model answers after the cutoff?
+
+The role declaration decides what happens to a saved handle, including one in an unanswered request:
+
+- A scalar such as `models.get_all("writer")[1]` follows the child's assignment and settings.
+- A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Reordering or shortening the list cannot redirect it. Even `models.get("clerks")` pins member 1 of a singleton list. If the saved deployment is missing from the child's catalog, the call fails with `model_absent` before dispatch.
+
+For example, reverse a list of low and high effort clerks. The saved second handle still uses high effort. A fresh `models.get_all("clerks")` during live work now returns the high effort clerk first. Use the rounds view in `cli` to check what actually ran.

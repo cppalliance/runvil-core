@@ -862,7 +862,7 @@ pub(crate) struct InspectArchiveArgs {
     pub(crate) source: Option<String>,
     #[arg(
         long,
-        help = "Show model bindings and tool definitions for recorded Chat requests"
+        help = "Show Chat bindings and tools; use JSON for dispatch labels, role members and effective settings"
     )]
     pub(crate) rounds: bool,
     #[arg(

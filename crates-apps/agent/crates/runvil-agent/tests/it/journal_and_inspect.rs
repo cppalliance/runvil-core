@@ -245,6 +245,7 @@ fn parallel_cut(parent: &Value) -> (u64, usize) {
             row["attribution"],
             json!({
                 "provider": "openai", "requested_model": "mock-model",
+                "role":"fast", "slug":"openai/mock-model", "display_name":"Mock Model",
                 "reported_model": "mock-model", "status": "answered"
             })
         );
@@ -281,6 +282,7 @@ fn assert_mixed_rounds(dir: &Path, parent: &Value, cut: u64, pending: usize) {
         resumed["attribution"],
         json!({
             "provider": "runpod", "requested_model": "current-fast",
+            "role":"fast", "slug":"runpod/current-fast", "display_name":"Current Fast",
             "reported_model": "served-revision", "status": "answered"
         })
     );
@@ -465,7 +467,8 @@ fn failed_and_dropped_live_attempts_name_the_current_model_without_a_reported_na
         assert_eq!(
             view["rounds"]["records"][0]["attribution"],
             json!({
-                "provider": "openai", "requested_model": "replacement", "status": status
+                "provider": "openai", "requested_model": "replacement", "status": status,
+                "role":"default", "slug":"openai/replacement", "display_name":"Replacement"
             })
         );
         assert_eq!(original.chat_count(), 4);

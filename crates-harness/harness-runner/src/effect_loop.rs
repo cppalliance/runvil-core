@@ -1110,7 +1110,7 @@ impl Driver<'_> {
                         return EffectAnswer::Dropped;
                     }
                     if let Some(history) = history {
-                        history.dispatched(id, round.id, &binding);
+                        history.dispatched(id, round.id, &binding, request.options());
                     }
                     let dispatch_model = Box::new(binding.render_info());
                     let LiveRouting::Ready { broker, .. } = models else {

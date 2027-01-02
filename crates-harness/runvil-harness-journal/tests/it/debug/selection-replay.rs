@@ -1,6 +1,7 @@
 //! A saved decision belongs to its task even if the current model would decide differently.
 
 use runvil_context::OfflineBroker;
+use runvil_types::{ModelBindingOptions, ModelRoleMember};
 
 use super::*;
 use crate::common::Capture;
@@ -535,7 +536,7 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
     assert!(request.get("attribution").is_none());
     assert_eq!(
         original[cut].answer.as_ref().unwrap()["attribution"],
-        json!({"provider": "gemini", "requested_model": FLASH, "status": "answered"})
+        json!({"role":"fast","slug":format!("gemini/{FLASH}"),"provider": "gemini", "requested_model": FLASH, "status": "answered"})
     );
 
     for fail in [false, true] {
@@ -559,14 +560,14 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
             assert_eq!(detail["Err"]["code"], ErrorCode::Transport.tag());
             assert_eq!(
                 detail["attribution"],
-                json!({"provider": "provider-b", "requested_model": PRO, "status": "failed"})
+                json!({"role":"fast","slug":format!("gemini/{PRO}"),"provider": "provider-b", "requested_model": PRO, "status": "failed"})
             );
         } else {
             assert_eq!(child.result.unwrap(), format!("{FLASH}:new reply"));
             assert_eq!(detail["Ok"]["model"], PRO);
             assert_eq!(
                 detail["attribution"],
-                json!({"provider": "provider-b", "requested_model": PRO,
+                json!({"role":"fast","slug":format!("gemini/{PRO}"),"provider": "provider-b", "requested_model": PRO,
                        "reported_model": "C", "status": "answered"})
             );
         }
@@ -580,6 +581,126 @@ async fn an_unanswered_request_keeps_its_binding_but_the_answer_names_the_live_p
         assert_eq!(journal.stored_records(replay.run_id).unwrap(), rows);
     }
     assert_eq!(journal.stored_records(parent.run_id).unwrap(), original);
+}
+
+#[tokio::test]
+async fn pending_member_keeps_its_effort_and_index_across_reorder_and_shrink() {
+    let source = "---\nname: roles\ndescription: Compare members\nrunvil: 0\n\
+        models:\n  clerks: { multiple: true }\n---\n\n\
+        ## Draft\n\n```lua\n\
+        local saved = models.get_all('clerks')[2]\n\
+        local pending = models.infer(saved, 'pending')\n\
+        local fresh = models.get_all('clerks')\n\
+        return pending .. ':' .. models.infer(saved, 'saved') .. ':' .. #fresh .. ':' .. models.infer(fresh[#fresh], 'fresh')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let clerks = ModelRole::new("clerks").unwrap();
+    let member = |level: &str| ModelRoleMember {
+        id: id(PRO),
+        options: ModelBindingOptions::new().with_effort(level),
+    };
+    let setup = journal
+        .start(launch())
+        .setup(ProfileBroker::new(2048), Arc::new(FixedTimer))
+        .role_list(clerks.clone(), vec![member("low"), member("high")]);
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "high:high:2:high");
+    let rows = journal.stored_records(parent.run_id).unwrap();
+    let cut = rows
+        .iter()
+        .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+    for list in [vec![member("high"), member("low")], vec![member("low")]] {
+        let count = list.len();
+        let fork = journal
+            .fork(parent.run_id, ForkPoint::Record(cut), None)
+            .unwrap();
+        let setup = fork
+            .setup(ProfileBroker::new(1024), Arc::new(FixedTimer))
+            .role_list(clerks.clone(), list);
+        let child = program("roles.md", source, setup).run().await.unwrap();
+        assert_eq!(child.result.unwrap(), format!("high:high:{count}:low"));
+        let copied = journal.stored_records(child.run_id).unwrap();
+        assert_eq!(rows[..cut], copied[..cut]);
+        let attempts: Vec<_> = copied
+            .iter()
+            .filter_map(|row| row.answer.as_ref()?.get("attribution"))
+            .collect();
+        assert_eq!(attempts.len(), 3);
+        for (attempt, (index, effort)) in
+            attempts
+                .into_iter()
+                .zip([(2, "high"), (2, "high"), (count, "low")])
+        {
+            assert_eq!(attempt["role"], "clerks");
+            assert_eq!(attempt["member_index"], index);
+            assert_eq!(attempt["slug"], format!("gemini/{PRO}"));
+            assert_eq!(attempt["effective"]["effort"], effort);
+            assert_eq!(attempt["effective"]["max_tokens"], 1024);
+        }
+        super::super::replay_complete(&journal, child.run_id).await;
+    }
+}
+
+#[tokio::test]
+async fn saved_singleton_and_scalar_follow_the_declaration_not_the_accessor() {
+    let source = "---\nname: roles\ndescription: Follow scalar only\nrunvil: 0\n\
+        models:\n  clerks: { multiple: true }\n  writer: {}\n---\n\n\
+        ## Draft\n\n```lua\n\
+        local clerk = models.get('clerks')\nlocal writer = models.get_all('writer')[1]\n\
+        local a = models.infer(clerk, 'pending')\n\
+        return a .. ':' .. models.infer(writer, 'writer') .. ':' .. models.infer(clerk, 'saved')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let assign = |setup: RunSetup, name| {
+        setup
+            .role_model(ModelRole::new("writer").unwrap(), id(name))
+            .role_list(
+                ModelRole::new("clerks").unwrap(),
+                vec![ModelRoleMember {
+                    id: id(name),
+                    options: ModelBindingOptions::new(),
+                }],
+            )
+    };
+    let setup = journal
+        .start(launch())
+        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
+    let parent = program("roles.md", source, assign(setup, FLASH))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(parent.result.unwrap(), format!("{FLASH}:{FLASH}:{FLASH}"));
+    let rows = journal.stored_records(parent.run_id).unwrap();
+    let cut = rows
+        .iter()
+        .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+    let fork = || {
+        journal
+            .fork(parent.run_id, ForkPoint::Record(cut), None)
+            .unwrap()
+    };
+    let setup = fork().setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
+    let child = program("roles.md", source, assign(setup, PRO))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(child.result.unwrap(), format!("{FLASH}:{PRO}:{FLASH}"));
+    let saved = journal.stored_records(child.run_id).unwrap();
+    assert_eq!(
+        saved[cut].answer.as_ref().unwrap()["attribution"]["member_index"],
+        1
+    );
+    let missing = Arc::new(ReplacementBroker::default());
+    let setup = fork().setup(missing.clone(), Arc::new(FixedTimer));
+    let error = program("roles.md", source, assign(setup, PRO))
+        .run()
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    assert_eq!(missing.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -649,6 +770,65 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     }
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 4);
     assert!(broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pending_member_is_checked_before_render_or_chat_runs() {
+    let source = "---\nname: roles\ndescription: Render for a member\nrunvil: 0\n\
+        uses: [acme/echo]\nmodels:\n  clerks: { multiple: true, min: 0 }\n---\n\n\
+        ## Draft\n\n```lua\n\
+        tools.offer('echo/say')\ncontext:user('go')\n\
+        return models.loop(models.get_all('clerks')[2])\n```\n";
+    let host = Echo {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    }
+    .host("roles.md", source);
+    let prompt = host.parse("roles.md").unwrap();
+    let run = |setup| Harness::new(host.clone(), prompt.clone(), setup);
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let members = ["low", "high"].map(|effort| ModelRoleMember {
+        id: id(PRO),
+        options: ModelBindingOptions::new().with_effort(effort),
+    });
+    let setup = journal
+        .start(launch())
+        .setup(ProfileBroker::new(2048), Arc::new(FixedTimer))
+        .role_list(ModelRole::new("clerks").unwrap(), members.into());
+    let parent = run(setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "high");
+    let rows = journal.records(parent.run_id).unwrap();
+    for kind in ["Render", "Chat"] {
+        let cut = rows
+            .iter()
+            .position(|r| r.kind == RecordKind::Answer && r.payload.get(kind).is_some())
+            .unwrap();
+        let fork = || {
+            journal
+                .fork(parent.run_id, ForkPoint::Record(cut), None)
+                .unwrap()
+        };
+        let renders = ECHO_RENDERS.get();
+        let missing = Arc::new(SmallBroker::default());
+        let child = run(fork().setup(missing.clone(), Arc::new(FixedTimer)))
+            .run()
+            .await
+            .unwrap();
+        let error = child.result.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+        assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+        assert_eq!(missing.calls.load(Ordering::SeqCst), 0);
+        let mut incompatible = ProfileBroker::new(2048);
+        Arc::get_mut(&mut incompatible).unwrap().info =
+            ModelDescriptor::new(id(PRO), "disabled", None, ThinkingSupport::Never);
+        let child = run(fork().setup(incompatible.clone(), Arc::new(FixedTimer)))
+            .run()
+            .await
+            .unwrap();
+        assert!(child.result.is_err());
+        assert_eq!(incompatible.dispatched.load(Ordering::SeqCst), 0);
+        assert_eq!(ECHO_RENDERS.get(), renders);
+    }
 }
 
 #[tokio::test]

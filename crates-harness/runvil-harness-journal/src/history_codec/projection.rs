@@ -94,12 +94,17 @@ fn bound_request(current: &Value, saved: &Value) -> bool {
     ];
     fields(current, saved, &[], |key, a, b| match key {
         "binding" => {
-            let role = a
-                .get("target")
-                .and_then(|target| target.get("kind"))
-                .and_then(Value::as_str)
-                == Some("role");
-            (role || a.get("id") == b.get("id")) && fields(a, b, DEPLOYMENT, |_, x, y| x == y)
+            let kind = a.pointer("/target/kind").and_then(Value::as_str);
+            if !matches!(kind, Some("role" | "role_member")) && a.get("id") != b.get("id") {
+                return false;
+            }
+            fields(a, b, DEPLOYMENT, |field, x, y| {
+                if field == "target" && kind == Some("role_member") {
+                    fields(x, y, &["id"], |_, left, right| left == right)
+                } else {
+                    x == y
+                }
+            })
         }
         _ => a == b,
     })

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use runvil_harness::harness::{Record, RecordKind};
-use runvil_types::{InferenceRoundId, ModelBinding};
+use runvil_types::{InferenceOptions, InferenceRoundId, ModelBinding, ModelTarget};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -18,14 +18,31 @@ impl Rounds {
         self.outstanding.insert(id, round);
     }
 
-    pub(super) fn dispatched(&mut self, id: u64, round: InferenceRoundId, binding: &ModelBinding) {
-        self.attempts.insert(
-            (id, round),
-            json!({
-                "provider": binding.provider().unwrap_or_else(|| binding.id().server()),
-                "requested_model": binding.id().name(),
-            }),
-        );
+    pub(super) fn dispatched(
+        &mut self,
+        id: u64,
+        round: InferenceRoundId,
+        binding: &ModelBinding,
+        options: &InferenceOptions,
+    ) {
+        let model = binding.id();
+        let mut attempt = json!({
+            "slug": format!("{}/{}", model.server(), model.name()),
+            "provider": binding.provider().unwrap_or_else(|| model.server()),
+            "requested_model": model.name(),
+        });
+        match binding.target() {
+            ModelTarget::Role { role } => attempt["role"] = json!(role),
+            ModelTarget::RoleMember { role, index, .. } => {
+                attempt["role"] = json!(role);
+                attempt["member_index"] = json!(index);
+            }
+            _ => {}
+        }
+        if !options.is_empty() {
+            attempt["effective"] = json!(options);
+        }
+        self.attempts.insert((id, round), attempt);
     }
 
     pub(super) fn observe(&mut self, record: &Record, detail: &mut Option<Value>) {

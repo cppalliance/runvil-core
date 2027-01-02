@@ -351,7 +351,13 @@ impl RunHistory for History {
         Ok(())
     }
 
-    fn dispatched(&self, _id: EffectId, round: InferenceRoundId, binding: &ModelBinding) {
+    fn dispatched(
+        &self,
+        _id: EffectId,
+        round: InferenceRoundId,
+        binding: &ModelBinding,
+        _options: &runvil_types::InferenceOptions,
+    ) {
         self.dispatched
             .lock()
             .unwrap()

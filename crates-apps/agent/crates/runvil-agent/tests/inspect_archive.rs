@@ -201,6 +201,10 @@ fn check_rounds(dir: &Path, rounds: &Value) {
     assert_eq!(
         second["attribution"],
         json!({
+            "role": "strong",
+            "slug": "openai/mock-model",
+            "display_name": "Mock Model",
+            "effective": {"max_tokens":64},
             "provider": "openai",
             "requested_model": "mock-model",
             "reported_model": "mock-model",

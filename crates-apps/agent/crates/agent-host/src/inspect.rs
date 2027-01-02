@@ -18,7 +18,9 @@ use runvil_harness_journal::{
     Journal, MaterializedFiles, RecordingOptions, RunInfo, RunStatus, RunUsageReport, SectionSpan,
     StoredRecord,
 };
-use runvil_types::Timestamp;
+use runvil_host::providers::format_model_label;
+use runvil_types::{InferenceOptions, ModelDescriptor, ModelId, Timestamp};
+use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
 
 use crate::diagnostics::{Diagnostic, ExitKind};
@@ -284,8 +286,12 @@ impl InspectQuery {
                 .iter()
                 .filter(|row| row.record.kind == RecordKind::Answer)
                 .filter_map(|row| {
-                    let target = row.answer.as_ref()?.get("attribution")?;
-                    Some(((row.record.task_id.as_str(), row.record.effect_id?), target))
+                    let answer = row.answer.as_ref()?;
+                    let target = answer.get("attribution")?;
+                    Some((
+                        (row.record.task_id.as_str(), row.record.effect_id?),
+                        (target, answer.pointer("/Ok/dispatch_model")),
+                    ))
                 })
                 .collect();
             let rounds = windowed_records(
@@ -362,10 +368,37 @@ fn bounded(value: Value, max_bytes: usize) -> Value {
     json!({"truncated": true, "total_bytes": total_bytes, "preview": preview})
 }
 
+fn dispatch_label(
+    target: &Value,
+    dispatch: Option<&Value>,
+    chat: Option<&Value>,
+) -> Option<String> {
+    let options = target
+        .get("effective")
+        .and_then(|value| InferenceOptions::deserialize(value).ok());
+    let slug = target.get("slug").and_then(Value::as_str);
+    let info = dispatch
+        .and_then(|value| ModelDescriptor::deserialize(value).ok())
+        .or_else(|| {
+            let info = ModelDescriptor::deserialize(chat?.pointer("/binding/render_info")?).ok()?;
+            let id = info.id();
+            (slug? == format!("{}/{}", id.server(), id.name())).then_some(info)
+        })
+        .or_else(|| {
+            // A failed rebound call can have only its dispatch identity. Use
+            // the shared formatter without borrowing the old context badge.
+            let (server, model) = slug?.split_once('/')?;
+            let id = ModelId::new(server, model).ok()?;
+            let info = ModelDescriptor::new(id, "", None, None);
+            Some(info.with_provider(target.get("provider")?.as_str()?))
+        })?;
+    Some(format_model_label(&info, options.as_ref()))
+}
+
 fn round_json(
     seq: usize,
     sr: &StoredRecord,
-    attribution: Option<&Value>,
+    attribution: Option<(&Value, Option<&Value>)>,
     redactor: &Redactor,
     max_bytes: usize,
 ) -> Value {
@@ -375,15 +408,19 @@ fn round_json(
         &sr.record,
         redactor.redact_str(&sr.record.task_id).into_owned(),
     );
-    if let Some(target) = attribution {
+    let chat = sr.answer.as_ref().and_then(|request| request.get("Chat"));
+    if let Some((target, dispatch)) = attribution {
+        let mut enriched = target.clone();
+        if let Some(label) = dispatch_label(target, dispatch, chat) {
+            enriched["display_name"] = Value::String(label);
+        }
         row.insert(
             "attribution".into(),
-            bounded(redactor.redact_json(target), max_bytes),
+            bounded(redactor.redact_json(&enriched), max_bytes),
         );
     }
     // When request detail is absent, fall back to the compact record. Never
     // resolve a missing binding against a current catalog or invent schemas.
-    let chat = sr.answer.as_ref().and_then(|request| request.get("Chat"));
     if let Some(round) = compact.get("round").or_else(|| chat?.get("round")) {
         row.insert(
             "round".into(),
@@ -1089,6 +1126,37 @@ fn record_json(seq: usize, sr: &StoredRecord, redactor: &Redactor, max_bytes: us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_follow_the_answer_and_only_use_matching_request_metadata() {
+        let descriptor = |name: &str| {
+            ModelDescriptor::new(
+                ModelId::new("local", "judge").unwrap(),
+                "",
+                std::num::NonZeroU32::new(1_048_576),
+                None,
+            )
+            .with_display_name(name)
+        };
+        let dispatch = json!(descriptor("Live"));
+        let chat = json!({"binding":{"render_info":descriptor("Saved")}});
+        for (effort, badge) in [("low", "Low"), ("high", "High")] {
+            let mut target = json!({"slug":"local/judge","provider":"local","requested_model":"judge","effective":{"effort":effort}});
+            assert_eq!(
+                dispatch_label(&target, Some(&dispatch), Some(&chat)).unwrap(),
+                format!("Live 1M {badge}")
+            );
+            assert_eq!(
+                dispatch_label(&target, None, Some(&chat)).unwrap(),
+                format!("Saved 1M {badge}")
+            );
+            target["slug"] = json!("other/judge");
+            assert_eq!(
+                dispatch_label(&target, None, Some(&chat)).unwrap(),
+                format!("Judge {badge}")
+            );
+        }
+    }
 
     #[test]
     fn compact_pages_preserve_task_sequence_and_unabridged_details() {

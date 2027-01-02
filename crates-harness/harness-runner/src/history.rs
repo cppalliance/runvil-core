@@ -103,9 +103,16 @@ pub trait RunHistory: Send + Sync {
         selection: &ModelSelection,
     ) -> Result<(), Error>;
 
-    /// Identify the actual target immediately before a live inference call.
+    /// Identifies the live target and final request options after tool validation.
     /// A dispatch marks an attempt. The answer determines its outcome.
-    fn dispatched(&self, _id: EffectId, _round: InferenceRoundId, _binding: &ModelBinding) {}
+    fn dispatched(
+        &self,
+        _id: EffectId,
+        _round: InferenceRoundId,
+        _binding: &ModelBinding,
+        _options: &runvil_types::InferenceOptions,
+    ) {
+    }
 
     /// Exact number of records to replay. The recorder must publish the
     /// verified prefix before accepting its final record. A write failure

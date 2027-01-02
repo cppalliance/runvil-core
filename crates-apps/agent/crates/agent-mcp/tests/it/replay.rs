@@ -153,16 +153,17 @@ async fn check_answer_history(server: &mut Daemon, child: &Value, retry: &Value,
     let mixed = server.rounds(child, json!({})).await;
     assert_eq!(mixed["returned"], 2);
     for row in mixed["records"].as_array().expect("rounds") {
-        let (provider, model) = if row["seq"] == retry["seq"] {
-            ("new-ep", "current")
+        let (provider, model, label) = if row["seq"] == retry["seq"] {
+            ("new-ep", "current", "Current")
         } else {
-            ("old-ep", "former")
+            ("old-ep", "former", "Former")
         };
         assert_eq!(row["request"]["binding"]["id"]["name"], "former");
         assert_eq!(
             row["attribution"],
             json!({
                 "provider":provider, "requested_model":model,
+                "role":"fast", "slug":format!("{provider}/{model}"), "display_name":label,
                 "reported_model":format!("served-{model}"), "status":"answered"
             })
         );
@@ -263,7 +264,8 @@ async fn only_the_unanswered_parallel_call_uses_the_current_role() {
     assert_eq!(
         last["records"][0]["attribution"],
         json!({
-            "provider":"new-ep", "requested_model":"refused", "status":"failed"
+            "provider":"new-ep", "requested_model":"refused", "status":"failed",
+            "role":"fast", "slug":"new-ep/refused", "display_name":"Refused"
         })
     );
     assert_eq!(

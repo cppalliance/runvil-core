@@ -95,6 +95,40 @@ fn tool() -> ToolDescriptor {
 }
 
 #[test]
+fn member_projection_checks_the_lua_choice_but_not_the_deployment() {
+    for effect in ["Chat", "Render"] {
+        let saved = json!({(effect): {"binding": {
+            "target":{"kind":"role_member","role":"clerks","index":2,"id":"old"},
+            "id":"old","binding_options":{"effort":"low"},"alias":"clerks[2]",
+            "requested_options":{"effort":"highest"},"min_context":4096,"required_thinking":true
+        }}});
+        let mut live = saved.clone();
+        let binding = &mut live[effect]["binding"];
+        binding["id"] = json!("new");
+        binding["target"]["id"] = json!("new");
+        binding["binding_options"]["effort"] = json!("high");
+        let matches =
+            |current: &Value| matches_detail(RecordKind::Effect, Some(current), Some(&saved));
+        assert!(matches(&live));
+        for path in [
+            "target/kind",
+            "target/role",
+            "target/index",
+            "alias",
+            "requested_options/effort",
+            "min_context",
+            "required_thinking",
+        ] {
+            let mut changed = live.clone();
+            *changed[effect]["binding"]
+                .pointer_mut(&format!("/{path}"))
+                .unwrap() = Value::Null;
+            assert!(!matches(&changed), "{effect} {path}");
+        }
+    }
+}
+
+#[test]
 fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
     let logical = ModelBinding::anonymous(ModelRole::new("writer").unwrap(), Some(true))
         .with_minimum_context(NonZeroU32::new(4096))
