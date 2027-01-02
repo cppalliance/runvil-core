@@ -898,7 +898,11 @@ pub(crate) struct Inputs {
 
 /// Only the driver can mark an external message. Lua also produces
 /// inbox events, and an adjacent pair need not belong to one batch.
-pub(crate) fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String> {
+pub(crate) fn inputs(
+    old: &[Stored],
+    manifest: &Value,
+    controls: &[(ControlPoint, Control)],
+) -> Result<Inputs, String> {
     let mut inputs = Inputs::default();
     let mut parents = HashMap::new();
     for (index, row) in old.iter().enumerate() {
@@ -1001,7 +1005,11 @@ pub(crate) fn inputs(old: &[Stored], manifest: &Value) -> Result<Inputs, String>
         }
         inputs.cancel = Some(point);
         if let Some(wake) = saved.get("wake") {
-            inputs.wake = Some(cancel::decode(wake, point, old, &parents, &inputs)?);
+            // An observer can cancel immediately after the driver records a stop.
+            let stopped = matches!(controls.last(), Some((at, Control::Stop(_))) if *at == point);
+            inputs.wake = Some(cancel::decode(
+                wake, point, old, &parents, &inputs, stopped,
+            )?);
         }
     }
     Ok(inputs)

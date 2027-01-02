@@ -501,7 +501,7 @@ impl Journal {
         }
         // Index only selected inputs, before pair validation clears the
         // answer payloads that identify a render deferring a send.
-        let inputs = inputs(&records, &manifest).map_err(JournalError::Corrupt)?;
+        let inputs = inputs(&records, &manifest, &controls).map_err(JournalError::Corrupt)?;
         replay::validate_pairs(
             row.id,
             &mut records,

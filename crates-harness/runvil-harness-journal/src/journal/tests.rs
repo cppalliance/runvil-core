@@ -496,6 +496,65 @@ fn cancel_wake_is_selected_by_the_cancellation_not_the_send_release() {
 }
 
 #[test]
+fn cancel_wake_after_a_stop_requires_the_root_render_and_matching_checkpoint() {
+    let journal = Journal::from_db(Db::memory());
+    let stop = StopAt {
+        after: 2,
+        check: 1,
+        at: StopCheck::BeforeStep,
+        reached: 0,
+    };
+    for (task, checks, preceding) in [
+        ("0", 1, None),
+        ("0", 1, Some(StopAt { after: 1, ..stop })),
+        (
+            "0",
+            1,
+            Some(StopAt {
+                at: StopCheck::Waiting,
+                ..stop
+            }),
+        ),
+        ("0", 1, Some(StopAt { check: 2, ..stop })),
+        ("0", 2, Some(StopAt { check: 2, ..stop })),
+        ("1", 1, Some(stop)),
+    ] {
+        let mut rows = [
+            effect(1, json!({"Render":{}})),
+            answer(1, json!({"Render":[]})),
+        ];
+        let mut writer = begin(&journal.db);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.record.task_id = task.into();
+            writer.append(i as u64, &row.record, None).unwrap();
+            if let Some(note) = preceding.filter(|note| note.after == i as u64 + 1) {
+                writer.stop(note).unwrap();
+            }
+        }
+        // Keep the boundary stop inside the selected prefix.
+        writer.append(2, &timer(2).record, None).unwrap();
+        let mut saved = setup();
+        saved.as_object_mut().unwrap().remove("sources");
+        saved["models"] = json!(writer.id());
+        saved["cancel"] = json!({
+            "after":2, "checks_done":checks, "at":"before_step",
+            "wake":{"kind":"send","released_after":1,"check":1,"texts":["pending"]}
+        });
+        writer.set_metadata(&saved).unwrap();
+        writer
+            .end_archive("canceled", "canceled", None, &[], None)
+            .unwrap();
+        let run = RunId::from_raw(writer.id());
+        drop(writer);
+        let result = journal.fork(run, ForkPoint::PauseOrEnd, None);
+        assert!(
+            matches!(&result, Err(JournalError::Corrupt(reason)) if reason.contains("invalid cancellation wake")),
+            "{task} {checks} {preceding:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn cancel_file_wake_must_name_the_first_selected_turn() {
     let journal = Journal::from_db(Db::memory());
     let records = [

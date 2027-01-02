@@ -45,7 +45,7 @@ fn meta() -> RunMeta {
 
 fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
     let selection = (!records.is_empty() || !stops.is_empty()).then(|| Selection {
-        inputs: super::inputs(&records, &Value::Null).unwrap(),
+        inputs: super::inputs(&records, &Value::Null, &[]).unwrap(),
         prefix: Prefix {
             parent: 1.try_into().unwrap(),
             revision: vec![1].try_into().unwrap(),
@@ -196,10 +196,10 @@ fn only_external_inbox_events_release_inputs_and_their_batch_must_be_possible() 
     let mut external = runtime.clone();
     external.record.task_seq = 2;
     external.answer = Some(json!({"send_after":1}));
-    let inputs = super::inputs(&[runtime, external.clone()], &Value::Null).unwrap();
+    let inputs = super::inputs(&[runtime, external.clone()], &Value::Null, &[]).unwrap();
     assert_eq!(inputs.releases, [(1, 1)]);
     assert!(
-        super::inputs(&[external], &Value::Null).is_err(),
+        super::inputs(&[external], &Value::Null, &[]).is_err(),
         "release after delivery"
     );
 }
@@ -217,20 +217,21 @@ fn record(kind: RecordKind, task_seq: u32, id: u64, payload: Value) -> Record {
 #[test]
 fn cancellation_survives_without_a_following_record_and_reads_legacy_zero_checks() {
     let saved = json!({"cancel":{"after":0,"checks_done":0,"at":"waiting"}});
-    let point = super::inputs(&[], &saved).unwrap().cancel.unwrap();
+    let point = super::inputs(&[], &saved, &[]).unwrap().cancel.unwrap();
     assert_eq!(point.check, 0);
     let old = Stored {
         record: record(RecordKind::Answer, 1, 1, json!("Dropped")),
         answer: Some(json!({"cancel":{"after":0,"check":0,"at":"waiting"}})),
     };
     assert_eq!(
-        super::inputs(&[old], &Value::Null).unwrap().cancel,
+        super::inputs(&[old], &Value::Null, &[]).unwrap().cancel,
         Some(point)
     );
     assert!(
         super::inputs(
             &[],
-            &json!({"cancel":{"after":1,"checks_done":0,"at":"waiting"}})
+            &json!({"cancel":{"after":1,"checks_done":0,"at":"waiting"}}),
+            &[],
         )
         .is_err()
     );
@@ -251,7 +252,7 @@ fn cancel_send_releases_at_a_wait_and_only_drains_adjacent_answers() {
         "after":3, "checks_done":0, "at":"before_step",
         "wake":{"kind":"send", "released_after":2, "check":1, "texts":["pending"]}
     }});
-    super::inputs(&rows, &saved).unwrap();
+    super::inputs(&rows, &saved, &[]).unwrap();
     for (field, value) in [
         ("/after", json!(1)),
         ("/after", json!(4)),
@@ -265,17 +266,17 @@ fn cancel_send_releases_at_a_wait_and_only_drains_adjacent_answers() {
     ] {
         let mut bad = saved.clone();
         *bad["cancel"].pointer_mut(field).unwrap() = value;
-        assert!(super::inputs(&rows, &bad).is_err(), "accepted {field}");
+        assert!(super::inputs(&rows, &bad, &[]).is_err(), "accepted {field}");
     }
 
     let mut same = saved;
     same["cancel"]["after"] = json!(2);
     same["cancel"]["checks_done"] = json!(1);
-    super::inputs(&rows[..2], &same).unwrap();
+    super::inputs(&rows[..2], &same, &[]).unwrap();
     same["cancel"]["at"] = json!("waiting");
-    super::inputs(&rows[..2], &same).unwrap();
+    super::inputs(&rows[..2], &same, &[]).unwrap();
     same["cancel"]["wake"]["check"] = json!(2);
-    assert!(super::inputs(&rows[..2], &same).is_err());
+    assert!(super::inputs(&rows[..2], &same, &[]).is_err());
 }
 
 #[test]

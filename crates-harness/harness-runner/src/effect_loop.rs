@@ -167,7 +167,8 @@ use crate::models::LiveRouting;
 use crate::packs::RunPacks;
 use crate::performers::panic_message;
 use crate::recorder::{
-    CancelWake, ControlPoint, FileObservation, StopAt, StopCheck, make_recorder_error, refused,
+    CancelWake, Control, ControlPoint, FileObservation, StopAt, StopCheck, make_recorder_error,
+    refused,
 };
 use crate::tool_files::{Asked, CallDesk};
 pub(crate) use commit_log::CommitLog;
@@ -458,7 +459,10 @@ pub(crate) async fn drive(
 ) -> Result<RunReport, DriveError> {
     let mut driver = Driver {
         run,
-        flights: Flights::new(log.setup.max_tool_calls_in_flight),
+        flights: Flights::new(
+            log.setup.max_tool_calls_in_flight,
+            log.setup.history.is_none() && log.remaining(),
+        ),
         replay: ReplayDriver::new(log.setup),
         log,
         packs: Arc::new(packs),
@@ -789,8 +793,54 @@ impl Driver<'_> {
             self.drop_in_flight(Reach::All)?;
             return Ok(None);
         }
-        self.log.validate_wait(waiting, &self.flights)?;
+        if self.wait_policy(waiting)? == WaitPolicy::ToolsOnly {
+            self.flights.hold_non_tools();
+        }
         Ok(Some(waiting))
+    }
+
+    fn wait_policy(&self, here: StopAt) -> Result<WaitPolicy, DriveError> {
+        let Some((next, action)) = self.log.next_control() else {
+            return Ok(WaitPolicy::All);
+        };
+        if next.after > here.after {
+            return Ok(WaitPolicy::All);
+        }
+        if let Some(stop) = self.log.next_stop() {
+            return Err(differs(stop, &place(here)));
+        }
+        // Routing is never applied after a step, even at a later check.
+        if next.at == StopCheck::AfterStep
+            && matches!(
+                action,
+                Control::Catalog(..) | Control::Refusal(_) | Control::Fail(_)
+            )
+        {
+            return Err(self.log.missed());
+        }
+        if next.after != here.after || next.check < here.check {
+            return Err(self.log.missed());
+        }
+        if next.check > here.check {
+            return Ok(WaitPolicy::All);
+        }
+        match (next.at, action) {
+            (StopCheck::BeforeStep, Control::Cancel | Control::CancelWithWake(_))
+            | (StopCheck::Waiting, Control::CancelWithWake(CancelWake::Send { .. })) => {
+                Ok(WaitPolicy::All)
+            }
+            (StopCheck::BeforeStep, _) if self.flights.can_request_file() => Ok(WaitPolicy::All),
+            // Only a nested file step skips both stop checks. Replay
+            // already keeps its effects inert until the recorded turn.
+            (StopCheck::AfterStep, Control::Cancel) if self.flights.can_request_file() => {
+                Ok(if self.replay.is_some() {
+                    WaitPolicy::All
+                } else {
+                    WaitPolicy::ToolsOnly
+                })
+            }
+            _ => Err(self.log.missed()),
+        }
     }
 
     /// Process a stop before an accompanying send, and accept already-ready
@@ -1516,11 +1566,20 @@ struct Flight {
     kind: FlightKind,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitPolicy {
+    All,
+    ToolsOnly,
+}
+
 /// The scheduler owns the futures. Keep their metadata here in effect
 /// order so a stop or withdrawal can select a whole group before refill.
 struct Flights {
     scheduler: Scheduler<EffectId, EffectAnswer>,
     slots: BTreeMap<EffectId, Flight>,
+    // Standalone controls can restrict a wait after submission. Once
+    // restricted, only cancellation or a mismatch can finish the wait.
+    tools_only: Option<Arc<AtomicBool>>,
 }
 
 /// The answer for a performer that panicked while polled.
@@ -1540,16 +1599,34 @@ fn panicked_answer(kind: &FlightKind) -> EffectAnswer {
 }
 
 impl Flights {
-    fn new(cap: NonZeroUsize) -> Self {
+    fn new(cap: NonZeroUsize, standalone: bool) -> Self {
         Self {
             scheduler: Scheduler::new(cap),
             slots: BTreeMap::new(),
+            tools_only: standalone.then(|| Arc::new(AtomicBool::new(false))),
         }
     }
 
+    fn hold_non_tools(&self) {
+        let Some(held) = &self.tools_only else {
+            unreachable!("only standalone controls restrict live polling")
+        };
+        held.store(true, Ordering::Relaxed);
+    }
+
+    fn tools_only(&self) -> bool {
+        self.tools_only
+            .as_ref()
+            .is_some_and(|held| held.load(Ordering::Relaxed))
+    }
+
     fn take_pending(&mut self) -> Vec<IssuedEffect> {
+        let tools_only = self.tools_only();
         self.slots
-            .extract_if(.., |_, slot| matches!(slot.kind, FlightKind::Pending(_)))
+            .extract_if(.., |_, slot| {
+                matches!(&slot.kind, FlightKind::Pending(issued)
+                if !tools_only || matches!(issued.effect(), Effect::ToolCall(_)))
+            })
             .map(|(_, slot)| match slot.kind {
                 FlightKind::Pending(issued) => *issued,
                 _ => unreachable!("only pending slots were extracted"),
@@ -1669,9 +1746,22 @@ impl Flights {
         kind: FlightKind,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
+        let mut answer = answer;
         let lane = if matches!(kind, FlightKind::Tool(_)) {
             Lane::Capped
         } else {
+            // Both the blocking poll and the ready-answer drain reach
+            // this wrapper. Keep held futures available for withdrawal.
+            if let Some(held) = self.tools_only.clone() {
+                let mut work = answer;
+                answer = Box::pin(poll_fn(move |cx| {
+                    if held.load(Ordering::Relaxed) {
+                        Poll::Pending
+                    } else {
+                        work.as_mut().poll(cx)
+                    }
+                }));
+            }
             Lane::Immediate
         };
         let span = tracing::info_span!(

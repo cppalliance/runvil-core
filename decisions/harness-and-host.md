@@ -155,7 +155,9 @@ For fresh runs and zero-record forks the Harness reads `InferenceBroker::catalog
 
 Replay starts from archived inputs. Stops, cancellation and catalog replacements share an ordered control stream. Each checkpoint identifies the accepted record count, checks since that record and phase. Order breaks ties even when steps emit zero records. A cut excludes notes at the cut. Only stops split drop groups. The adapter resolves snapshot attachments through the ancestor that owns them. Historical replacements update the Engine without releasing work.
 
-The Harness checks which controls can still occur before releasing work. At `Waiting`, an `AfterStep` catalog switch at the same record and check is overdue. Cancellation can still reach `AfterStep` at those counts: a tool can ask for a file while waiting and the next step can skip both stop checks. Comparing counts alone would either allow a late switch or reject a valid cancellation.
+The Harness checks which controls can still occur before releasing work. At `Waiting`, an `AfterStep` catalog switch, refusal or failure at the same record is overdue even if it names a higher check. Cancellation can still reach `AfterStep` at the current check: a tool can ask for a file while waiting and the next step can skip both stop checks.
+
+With standalone `RunSetup::controls`, the Harness then releases and polls only tools, in issue order under the usual cap. It holds other requests, including submitted model rounds, until cancellation or a mismatch. A tool that depends on a held round can wait until the Host calls `RunControl::cancel`. Work already performed remains observable. With journal history, the recorded turn determines what happens next.
 
 ### Bind live requests at dispatch
 

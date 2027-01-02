@@ -7,7 +7,8 @@ use crate::{ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus,
 use runvil_context::OfflineBroker;
 use runvil_harness::event::Event;
 use runvil_harness::harness::{
-    CancelWake, Control, FindTextPrompt, Record, RunHistory, RunId, RunMeta, Timer,
+    CancelWake, Control, ControlPoint, FindTextPrompt, Record, RunHistory, RunId, RunMeta,
+    StopCheck, Timer,
 };
 use runvil_harness::{Harness, Host, Prompt, RunSeed, RunSetup};
 use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
@@ -203,6 +204,59 @@ async fn an_empty_fork_must_verify_its_cancel_before_live_work_or_publication() 
             journal.manifest(parent).unwrap().unwrap()["cancel"],
             saved["cancel"]
         );
+    }
+}
+
+#[test]
+fn terminal_send_wake_gates_publication_at_the_exact_end() {
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let host = Host::builder(FindTextPrompt::new("test.md", PROMPT)).build();
+    let prompt = host.parse("test.md").unwrap();
+    let begin = |session: &Session| {
+        let recorder = session.test_recorder();
+        let mut options = setup(session);
+        recorder
+            .shared
+            .start(harness(setup(session)).control(), &prompt, &mut options)
+            .unwrap();
+        let run = recorder.begin_run(meta()).unwrap();
+        (recorder, run)
+    };
+    let point = ControlPoint {
+        after: 0,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let wake = CancelWake::Send {
+        released_after: point.after,
+        check: point.check,
+        texts: vec!["pending".to_owned()],
+    };
+    let cancel = Control::CancelWithWake(wake.clone());
+    let (root, parent) = begin(&journal.start(launch()));
+    root.record_control(parent, point, &cancel).unwrap();
+    root.end_run(parent, Err(Error::canceled())).unwrap();
+    let cut = journal.fork(parent, ForkPoint::Record(0), None).unwrap();
+    assert!(setup(&cut).controls.is_empty());
+
+    for matched in [false, true] {
+        let session = journal.fork(parent, ForkPoint::PauseOrEnd, None).unwrap();
+        let (child, run) = begin(&session);
+        assert!(session.replaying());
+        if matched {
+            child.record_control(run, point, &cancel).unwrap();
+            assert!(!session.replaying());
+            child.end_run(run, Err(Error::canceled())).unwrap();
+            let next = journal.fork(run, ForkPoint::PauseOrEnd, None).unwrap();
+            assert!(matches!(setup(&next).controls.as_slice(),
+                [(saved, Control::CancelWithWake(batch))] if *saved == point && *batch == wake));
+        } else {
+            let error = child.end_run(run, Err(Error::canceled())).unwrap_err();
+            assert_eq!(error.code, ErrorCode::RecorderFailed);
+            assert!(error.message.contains("before its recorded cancellation"));
+            assert!(matches!(journal.fork(run, ForkPoint::PauseOrEnd, None),
+                Err(JournalError::Corrupt(reason)) if reason.contains("incomplete fork")));
+        }
     }
 }
 

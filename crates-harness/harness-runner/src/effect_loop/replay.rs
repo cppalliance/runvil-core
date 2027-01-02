@@ -190,7 +190,9 @@ impl Driver<'_> {
         if self.run.is_ended() {
             return Ok(());
         }
-        if let LiveRouting::Unavailable(error) = self.models {
+        if !self.flights.tools_only()
+            && let LiveRouting::Unavailable(error) = self.models
+        {
             let error = error.clone();
             if self.flights.slots.values().any(|slot| {
                 matches!(&slot.kind, FlightKind::Pending(issued) if matches!(issued.effect(), Effect::Chat { .. } | Effect::Render { .. }))

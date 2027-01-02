@@ -4,9 +4,12 @@ use std::pin::pin;
 use std::sync::OnceLock;
 use std::task::{Context, Poll, Waker};
 
+use runvil_harness::harness::{Control, StopAt, StopCheck};
 use runvil_harness::vfs::VfsRef;
 use runvil_harness::{RunControl, RunSetup};
+use runvil_harness_journal::{JournalError, RunStatus};
 use runvil_plugin_sdk as sdk;
+use runvil_types::ErrorCode;
 use serde_json::json;
 
 use super::{
@@ -21,11 +24,13 @@ enum Wake {
     Read,
     Send(OnceLock<Waker>),
     Deferred,
+    Stop,
 }
 
 struct Probe {
     wake: Wake,
     control: OnceLock<RunControl>,
+    stop: OnceLock<StopAt>,
     calls: AtomicUsize,
     renders: AtomicUsize,
     operations: AtomicUsize,
@@ -33,15 +38,45 @@ struct Probe {
 
 impl RecordObserver for Probe {
     fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
-        if replayed || record.kind != RecordKind::Effect {
+        if replayed {
             return;
         }
         let Some(control) = self.control.get() else {
             panic!("missing run control")
         };
-        if record.payload.get("Render").is_some() {
-            assert!(control.send("msg".into()));
-        } else if record.payload.get("Chat").is_some() {
+        if record.kind == RecordKind::Effect && record.payload.get("Render").is_some() {
+            for &text in BATCH {
+                assert!(control.send(text.into()));
+            }
+        } else if matches!(self.wake, Wake::Stop)
+            && record.kind == RecordKind::Answer
+            && record.payload.get("Render").is_some()
+        {
+            control.stop_round();
+        } else if matches!(self.wake, Wake::Deferred) && record.payload.get("Chat").is_some() {
+            control.cancel();
+        }
+    }
+
+    fn on_stop(&self, _: RunId, stop: StopAt) {
+        assert!(self.stop.set(stop).is_ok());
+        let Some(control) = self.control.get() else {
+            panic!("missing run control")
+        };
+        control.cancel();
+    }
+}
+
+#[derive(Default)]
+struct Preempt(OnceLock<RunControl>);
+
+impl RecordObserver for Preempt {
+    fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+        if replayed && record.kind == RecordKind::Effect && record.payload.get("ToolCall").is_some()
+        {
+            let Some(control) = self.0.get() else {
+                panic!("missing replay control")
+            };
             control.cancel();
         }
     }
@@ -112,7 +147,7 @@ impl sdk::Pack for Tool {
                     })
                     .await
                 }
-                Wake::Deferred => panic!("the canceled Chat invoked the tool"),
+                Wake::Deferred | Wake::Stop => panic!("the canceled Chat invoked the tool"),
             }
         })
     }
@@ -125,7 +160,7 @@ fn dropped(record: &Record, id: u64) {
 }
 
 async fn exercise(wake: Wake, delivered: &[&str]) -> TestResult<()> {
-    let deferred = matches!(wake, Wake::Deferred);
+    let deferred = matches!(wake, Wake::Deferred | Wake::Stop);
     let script = if deferred {
         "tools.offer('probe/read')\ncontext:user('hi')\nreturn models.loop()"
     } else {
@@ -138,6 +173,7 @@ async fn exercise(wake: Wake, delivered: &[&str]) -> TestResult<()> {
     let probe = Arc::new(Probe {
         wake,
         control: OnceLock::new(),
+        stop: OnceLock::new(),
         calls: AtomicUsize::new(0),
         renders: AtomicUsize::new(0),
         operations: AtomicUsize::new(0),
@@ -206,7 +242,9 @@ async fn exercise(wake: Wake, delivered: &[&str]) -> TestResult<()> {
             })
             .ok_or_else(|| format!("missing {name} effect"))
     };
-    let (issued, phase, checks) = if deferred {
+    let (issued, phase, checks) = if matches!(probe.wake, Wake::Stop) {
+        (effect("Render")? + 1, "before_step", 1)
+    } else if deferred {
         (effect("Chat")?, "after_step", 0)
     } else {
         let tool = effect("ToolCall")?;
@@ -258,29 +296,75 @@ async fn exercise(wake: Wake, delivered: &[&str]) -> TestResult<()> {
             );
             json!({"kind":"send","released_after":after,"check":1,"texts":BATCH})
         }
-        Wake::Deferred => {
-            // The root Render answer defers delivery until Chat has been issued.
+        Wake::Deferred | Wake::Stop => {
             let render = effect("Render")?;
             let answer = &rows[render + 1].record;
-            assert!(render + 1 < issued);
             assert_eq!(answer.kind, RecordKind::Answer);
             assert_eq!(answer.effect_id, rows[render].record.effect_id);
             assert!(answer.payload.get("Render").is_some());
-            dropped(&rows[after].record, parent);
-            assert_eq!(report.unread, ["msg"]);
+            if matches!(probe.wake, Wake::Stop) {
+                let stop = probe.stop.get().ok_or("missing live stop")?;
+                assert_eq!(stop.after, after as u64);
+                assert_eq!((stop.at, stop.check), (StopCheck::BeforeStep, 1));
+                assert_eq!(stop.reached, 0);
+                assert!(effect("Chat").is_err());
+            } else {
+                assert!(render + 1 < issued);
+                dropped(&rows[after].record, parent);
+            }
+            assert_eq!(report.unread, BATCH);
             assert!(
                 rows.iter()
                     .all(|r| r.record.payload["kind"] != "inbox_message")
             );
-            json!({"kind":"send","released_after":render + 1,"check":1,"texts":["msg"]})
+            json!({"kind":"send","released_after":render + 1,"check":1,"texts":BATCH})
         }
     };
+
+    assert_eq!(saved["cancel"]["wake"], expected);
+    if matches!(probe.wake, Wake::Send(_)) && delivered.is_empty() {
+        let fork = journal.fork(report.run_id, ForkPoint::PauseOrEnd, None)?;
+        let observer = Arc::new(Preempt::default());
+        let child = build(
+            fork.setup_offline(Error::unavailable(), gate.clone())
+                .observe(observer.clone()),
+        );
+        assert!(observer.0.set(child.control()).is_ok());
+        let Err(error) = timeout(Duration::from_secs(5), child.run()).await? else {
+            panic!("live cancellation satisfied a recorded send")
+        };
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(
+            error.message.contains("unexpected cancellation"),
+            "{error:?}"
+        );
+        let failed = fork.run_id().ok_or("missing failed child")?;
+        assert_eq!(journal.run_info(failed)?.status, RunStatus::Failed);
+        assert!(matches!(journal.fork(failed, ForkPoint::PauseOrEnd, None),
+            Err(JournalError::Corrupt(reason)) if reason.contains("incomplete fork")));
+        check_dispatch();
+    }
 
     // Replay twice unchanged, then add fresh input to a separate child.
     let mut parent = report.run_id;
     for fresh in [&[][..], &[], &["same", "fresh"]] {
         let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None)?;
-        let child = build(fork.setup_offline(Error::unavailable(), gate.clone()));
+        let setup = fork.setup_offline(Error::unavailable(), gate.clone());
+        if let Some(stop) = probe.stop.get() {
+            let [
+                (point, Control::Stop(reached)),
+                (cancel, Control::CancelWithWake(_)),
+            ] = setup.controls.as_slice()
+            else {
+                panic!("expected stop followed by cancellation")
+            };
+            assert_eq!(point, cancel);
+            assert_eq!(
+                (point.after, point.check, point.at, *reached),
+                (stop.after, stop.check, stop.at, stop.reached)
+            );
+        }
+        let child = build(setup);
         let mut unread = report.unread.clone();
         for &text in fresh {
             assert!(child.control().send(text.into()));
@@ -296,7 +380,6 @@ async fn exercise(wake: Wake, delivered: &[&str]) -> TestResult<()> {
         check_dispatch();
         parent = replay.run_id;
     }
-    assert_eq!(saved["cancel"]["wake"], expected);
     Ok(())
 }
 
@@ -314,4 +397,9 @@ async fn cancel_wake_keeps_the_dequeued_send_unread_without_an_answer() -> TestR
 #[tokio::test]
 async fn cancel_wake_deferred_by_root_render_drops_chat_before_dispatch() -> TestResult<()> {
     exercise(Wake::Deferred, &[]).await
+}
+
+#[tokio::test]
+async fn cancel_wake_deferred_by_root_render_survives_stop_observer() -> TestResult<()> {
+    exercise(Wake::Stop, &[]).await
 }

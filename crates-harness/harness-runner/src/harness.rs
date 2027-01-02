@@ -425,6 +425,11 @@ impl RunSetup {
         self
     }
     /// Replay controls in their recorded order.
+    ///
+    /// Without a history, controls constrain live work. If only a tool's
+    /// file request can reach the next cancellation, the Harness polls
+    /// only tools. A tool waiting on a held model round can wait until
+    /// the Host cancels the run through [`RunControl::cancel`].
     #[must_use]
     pub fn controls(mut self, controls: Vec<(ControlPoint, Control)>) -> Self {
         self.controls = controls;

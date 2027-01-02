@@ -57,6 +57,7 @@ pub(super) fn decode(
     old: &[Stored],
     parents: &HashMap<u64, (usize, Key)>,
     inputs: &Inputs,
+    stopped: bool,
 ) -> Result<CancelWake, String> {
     // A serde error can quote a message. Report only the failing boundary.
     let invalid = || format!("invalid cancellation wake at record {}", point.after);
@@ -98,22 +99,27 @@ pub(super) fn decode(
             // Otherwise the driver checks for cancellation immediately
             // after taking the send and again after draining ready answers.
             let at_wait = drain.is_empty() && point.check == *check;
-            let reachable = match point.at {
-                StopCheck::Waiting => at_wait,
-                StopCheck::BeforeStep => {
-                    at_wait
-                        || (!drain.is_empty()
-                            && point.check == 0
-                            && drain
-                                .iter()
-                                .all(|row| row.record.kind == RecordKind::Answer))
-                }
-                StopCheck::AfterStep => drain
+            let deferred = || {
+                drain
                     .iter()
                     .take_while(|row| row.record.kind == RecordKind::Answer)
                     .any(|row| {
                         row.record.task_id == "0" && row.record.payload.get("Render").is_some()
-                    }),
+                    })
+            };
+            let reachable = match point.at {
+                StopCheck::Waiting => at_wait,
+                StopCheck::BeforeStep => {
+                    // Answers reset the count. A deferred batch can survive
+                    // the first stop check, which runs before its observer.
+                    at_wait
+                        || (!drain.is_empty()
+                            && (point.check == 0 || (point.check == 1 && stopped && deferred()))
+                            && drain
+                                .iter()
+                                .all(|row| row.record.kind == RecordKind::Answer))
+                }
+                StopCheck::AfterStep => deferred(),
             };
             if *check == 0
                 || texts.is_empty()

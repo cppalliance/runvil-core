@@ -43,6 +43,10 @@ const SEED: RunSeed = RunSeed::from_bytes([7; 32]);
 /// once with its tool call kept from the loop: the run waits on an effect
 /// the loop never sees.
 fn lost_run() -> Run {
+    parked_run().0
+}
+
+fn parked_run() -> (Run, EffectId, Provenance) {
     let source = "---\nname: lost\ndescription: d\nrunvil: 0\n---\n\n## Only\n\n\
         ```lua\nreturn tools.call('tests/runner/wait')\n```\n";
     let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "prompt");
@@ -59,7 +63,43 @@ fn lost_run() -> Run {
         panic!("the run parks on its tool call");
     };
     assert_eq!(effects.len(), 1, "the one tool call the loop never sees");
-    run
+    (run, effects[0].id(), effects[0].provenance().clone())
+}
+
+#[test]
+fn standalone_tools_only_holds_submitted_round_until_withdrawal() {
+    use super::{Flights, Reach};
+    use std::task::{Context, Waker};
+
+    for drain in [false, true] {
+        let (_run, id, provenance) = parked_run();
+        let mut flights = Flights::new(std::num::NonZeroUsize::MIN, true);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let count = polls.clone();
+        flights.start(
+            id,
+            provenance,
+            true,
+            Box::pin(async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                EffectAnswer::Dropped
+            }),
+        );
+        flights.hold_non_tools();
+        if drain {
+            assert!(flights.landed_now().is_none());
+        } else {
+            assert!(
+                flights
+                    .poll_landed(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        assert_eq!(flights.abort(Reach::Withdrawn(&[id]))[0].0, id);
+        assert!(flights.landed_now().is_none());
+        assert!(flights.is_empty());
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// Records into `inner`, and sends `text` through `control` as it takes
@@ -400,8 +440,17 @@ fn file_ops() -> [VfsOp; 2] {
     ]
 }
 
+#[derive(Default, Clone, Copy)]
+enum ProbeAction {
+    #[default]
+    Files,
+    Return,
+    Block,
+}
+
 #[derive(Default)]
 struct Probe {
+    action: ProbeAction,
     instances: AtomicUsize,
     calls: Arc<AtomicUsize>,
     renders: Mutex<Vec<ModelId>>,
@@ -444,6 +493,11 @@ impl sdk::Pack for LinkedProbe {
     ) -> BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            match self.0.action {
+                ProbeAction::Files => {}
+                ProbeAction::Return => return Ok(sdk::ToolOutput::trusted("done")),
+                ProbeAction::Block => return std::future::pending().await,
+            }
             cx.request_permission(|| sdk::PermissionRequest::new("files.append", "/data"))
                 .await?;
             cx.emit("writing");
@@ -1549,11 +1603,20 @@ fn with_probe(setup: RunSetup, probe: &Arc<Probe>, lua: &str) -> Harness {
     Harness::new(host, prompt, setup)
 }
 
-async fn reject_overdue_after_step(effect: &str, pack_lua: Option<&str>, action: Control) {
+#[path = "effect_loop-standalone-tests.rs"]
+mod standalone;
+
+async fn reject_overdue_after_step(
+    effect: &str,
+    pack_lua: Option<&str>,
+    check: u32,
+    action: Control,
+) {
     let recorder = Arc::new(History::default());
     let broker = Arc::new(RoundBroker::default());
     let probe = Arc::new(Probe::default());
     let overdue = ControlPoint {
+        check,
         at: StopCheck::AfterStep,
         ..FIRST_WAIT
     };
@@ -1566,7 +1629,20 @@ async fn reject_overdue_after_step(effect: &str, pack_lua: Option<&str>, action:
         Some(lua) => with_probe(setup, &probe, lua),
         None => inference(setup),
     };
-    let error = harness.run().await.unwrap_err();
+    let error = tokio::time::timeout(Duration::from_secs(5), harness.run())
+        .await
+        .expect("overdue control must fail before dispatch")
+        .unwrap_err();
+    assert_eq!(
+        (
+            broker.calls.lock().unwrap().len(),
+            broker.first_polls.load(Ordering::SeqCst),
+            probe.renders.lock().unwrap().len(),
+            probe.calls.load(Ordering::SeqCst)
+        ),
+        (0, 0, 0, 0),
+        "{effect} at {overdue:?}: inference attempts, polls, renders, tool calls"
+    );
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -1582,33 +1658,52 @@ async fn reject_overdue_after_step(effect: &str, pack_lua: Option<&str>, action:
         matches!(&details[..], [request] if request.get(effect).is_some()),
         "{details:?}"
     );
-    let calls = broker.calls.lock().unwrap();
-    let renders = probe.renders.lock().unwrap();
-    assert!(calls.is_empty(), "unexpected inference: {calls:?}");
-    assert!(renders.is_empty(), "unexpected Pack render: {renders:?}");
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
     assert!(recorder.prepared.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn standalone_overdue_catalog_blocks_inference() {
-    reject_overdue_after_step("Chat", None, switch_to("late")).await;
+macro_rules! standalone_routing {
+    ($name:ident, $action:expr) => {
+        mod $name {
+            use super::*;
+
+            #[tokio::test]
+            async fn blocks_inference() {
+                for check in [1, 2] {
+                    reject_overdue_after_step("Chat", None, check, $action).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn blocks_render() {
+                let lua = "tools.offer('probe/read')\ncontext:user('hello')\nmodels.loop()";
+                for check in [1, 2] {
+                    reject_overdue_after_step("Render", Some(lua), check, $action).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn blocks_tool_call() {
+                for check in [1, 2] {
+                    reject_overdue_after_step("ToolCall", Some(PROBE_CALL), check, $action).await;
+                }
+            }
+        }
+    };
 }
 
-#[tokio::test]
-async fn standalone_overdue_catalog_blocks_render() {
-    let lua = "tools.offer('probe/read')\ncontext:user('hello')\nmodels.loop()";
-    reject_overdue_after_step("Render", Some(lua), switch_to("late")).await;
-}
-
-#[tokio::test]
-async fn standalone_overdue_catalog_blocks_tool_call() {
-    reject_overdue_after_step("ToolCall", Some(PROBE_CALL), switch_to("late")).await;
-}
+standalone_routing!(standalone_overdue_catalog, switch_to("late"));
+standalone_routing!(
+    standalone_overdue_refusal,
+    Control::Refusal(Some(Error::unavailable()))
+);
+standalone_routing!(
+    standalone_overdue_failure,
+    Control::Fail(Error::unavailable())
+);
 
 #[tokio::test]
 async fn standalone_after_step_cancel_is_too_late_for_inference_alone() {
-    reject_overdue_after_step("Chat", None, Control::Cancel).await;
+    reject_overdue_after_step("Chat", None, 1, Control::Cancel).await;
 }
 
 #[tokio::test]

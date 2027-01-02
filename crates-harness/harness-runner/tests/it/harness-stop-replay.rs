@@ -306,37 +306,158 @@ async fn a_wait_that_takes_no_file_request_keeps_the_check_its_stop_is_noted_at(
     );
 }
 
+struct CapturesControls {
+    inner: MemoryRecorder,
+    controls: std::sync::Mutex<Vec<(ControlPoint, Control)>>,
+}
+
+impl RunRecorder for CapturesControls {
+    fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
+        self.inner.begin_run(meta)
+    }
+
+    fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
+        self.inner.append(run, record)
+    }
+
+    fn record_control(
+        &self,
+        run: RunId,
+        point: ControlPoint,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.controls.lock().unwrap().push((point, control.clone()));
+        self.inner.record_control(run, point, control)
+    }
+
+    fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
+        self.inner.end_run(run, result)
+    }
+}
+
+#[tokio::test]
+async fn a_canceled_send_at_the_exact_replay_end_precedes_live_input() {
+    use harness_runner::recorder::{CancelWake, Recording};
+    use harness_runner::{Replay, RunHistory, RunSetup};
+    use runvil_engine::{Prompt, ids::Provenance, vfs::VfsOp};
+    use runvil_types::{ModelCatalog, ModelSelection, Timestamp};
+
+    struct InboxHistory {
+        end: u64,
+        unread: OnceLock<Vec<String>>,
+    }
+
+    impl RunHistory for InboxHistory {
+        fn start(
+            &self,
+            _: RunControl,
+            _: &Prompt,
+            _: &mut RunSetup,
+        ) -> Result<Option<Timestamp>, Error> {
+            Ok(None)
+        }
+
+        fn recorded_inputs(
+            &self,
+        ) -> Result<Option<(serde_json::Value, ModelCatalog, ModelSelection)>, Error> {
+            Ok(Some((
+                json!({}),
+                ModelCatalog::empty(),
+                ModelSelection::default(),
+            )))
+        }
+
+        fn prepared(
+            &self,
+            _: RunId,
+            _: serde_json::Value,
+            _: &ModelCatalog,
+            _: &ModelSelection,
+        ) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn replayed_prefix_len(&self) -> u64 {
+            self.end
+        }
+
+        fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
+            panic!("the run waits only for input")
+        }
+
+        fn unread(&self, texts: &[String]) {
+            self.unread.set(texts.to_vec()).unwrap();
+        }
+    }
+
+    let capture = || {
+        Arc::new(CapturesControls {
+            inner: MemoryRecorder::new(),
+            controls: std::sync::Mutex::default(),
+        })
+    };
+    let first = capture();
+    let harness = launch(
+        bare_host(),
+        RECEIVES,
+        setup(first.clone(), ScriptedBroker::replying()),
+    );
+    let watched = &first.inner;
+    let original = run_beside(harness, |control| async move {
+        until("the main chain waits for input", || {
+            super::main_waits(&watched.records(FIRST_RUN)) == 1
+        })
+        .await;
+        control.cancel();
+    })
+    .await
+    .expect("the input wait is recorded");
+    assert_canceled(&original.result);
+    let records = first.inner.records(original.run_id);
+    let [(point, Control::Cancel)] = first.controls.lock().unwrap()[..] else {
+        panic!("expected one cancellation at the input wait");
+    };
+    assert_eq!(point.at, StopCheck::Waiting);
+    assert_eq!(
+        records[usize::try_from(point.after).unwrap() - 1].payload["kind"],
+        "inbox_waiting"
+    );
+
+    let history = Arc::new(InboxHistory {
+        end: point.after,
+        unread: OnceLock::new(),
+    });
+    let wake = CancelWake::Send {
+        released_after: history.end,
+        check: point.check,
+        texts: ["one", "two", "one"].map(String::from).into(),
+    };
+    let again = capture();
+    let restored = RunSetup::restored(
+        Recording::paired(again.clone(), history.clone()),
+        Ok(Arc::new(ScriptedBroker::replying())),
+        Arc::new(super::PendingTimer::default()),
+    )
+    .selected_model(runvil_types::ModelId::new("test", MODEL).unwrap())
+    .seed(first.inner.meta(original.run_id).unwrap().seed)
+    .controls(vec![(point, Control::CancelWithWake(wake.clone()))]);
+    let harness = launch(bare_host(), RECEIVES, restored);
+    assert!(harness.control().send("fresh".to_owned()));
+    let replayed = run_beside(harness, |_| async {})
+        .await
+        .expect("the terminal wake replays");
+    assert_canceled(&replayed.result);
+    assert_eq!(again.inner.records(replayed.run_id), records);
+    let controls = again.controls.lock().unwrap();
+    assert!(
+        matches!(controls.as_slice(), [(at, Control::CancelWithWake(saved))] if *at == point && *saved == wake)
+    );
+    assert_eq!(replayed.unread, ["one", "two", "one", "fresh"]);
+    assert_eq!(history.unread.get(), Some(&replayed.unread));
+}
+
 #[tokio::test]
 async fn a_denied_file_write_keeps_the_check_its_stop_and_cancel_are_noted_at() {
-    struct CapturesControls {
-        inner: MemoryRecorder,
-        controls: std::sync::Mutex<Vec<(ControlPoint, Control)>>,
-    }
-
-    impl RunRecorder for CapturesControls {
-        fn begin_run(&self, meta: RunMeta) -> Result<RunId, Error> {
-            self.inner.begin_run(meta)
-        }
-
-        fn append(&self, run: RunId, record: &Record) -> Result<(), Error> {
-            self.inner.append(run, record)
-        }
-
-        fn record_control(
-            &self,
-            run: RunId,
-            point: ControlPoint,
-            control: &Control,
-        ) -> Result<(), Error> {
-            self.controls.lock().unwrap().push((point, control.clone()));
-            self.inner.record_control(run, point, control)
-        }
-
-        fn end_run(&self, run: RunId, result: Result<String, Error>) -> Result<(), Error> {
-            self.inner.end_run(run, result)
-        }
-    }
-
     let asked = Arc::new(AtomicBool::new(false));
     let memory = Arc::new(MemoryRecorder::new());
     let harness = launch(
