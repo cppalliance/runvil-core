@@ -419,8 +419,16 @@ fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Res
     .configure(ModelBindingOptions::new().with_effort("highest"), false)?;
     let bound = InferenceRequest::from_binding(&handle, vec![SharedItem::user("hi")], &[])?;
     let request = InferenceRequest::prompt(info.id.clone(), "hi")
-        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest))
-        .resolve_for(&info)?;
+        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest));
+    let effective = InferenceRequest::resolve_parts(
+        &info,
+        request.model(),
+        request.messages(),
+        request.tools(),
+        request.options(),
+    )?;
+    let request = request.resolve_for(&info)?;
+    assert_eq!(&effective, request.options());
     assert_eq!(request, bound);
     assert_eq!(
         json!(request.options()),
@@ -435,6 +443,18 @@ fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Res
     assert_eq!(continued.options(), bound.options());
     live.effort_levels.push("new".into());
     refused(continued.resolve_for(&live), "requirement_conflict");
+    let fresh = bound
+        .clone()
+        .with_options(bound.requested_options().clone());
+    let updated = fresh.resolve_for(&live)?;
+    assert_eq!(updated.options().effort.as_ref().unwrap().as_str(), "new");
+    live = info.clone();
+    live.output.text = Some(false);
+    refused(bound.clone().resolve_for(&live), "requirement_conflict");
+    refused(
+        InferenceRequest::prompt(live.id.clone(), "hi").resolve_for(&live),
+        "unsupported_setting",
+    );
     live = info.clone();
     live.context = Some(ctx(16_384));
     refused(bound.clone().resolve_for(&live), "requirement_conflict");

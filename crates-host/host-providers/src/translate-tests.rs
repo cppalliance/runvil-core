@@ -300,11 +300,14 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
 }
 
 #[test]
-fn borrowed_parts_reject_images_with_history_or_offers_before_writing() {
+fn both_encoders_reject_images_with_history_or_offers_before_writing() {
     use crate::{Endpoint, provider_by_name};
+    use runvil_context::InferenceRequest;
     use runvil_types::{
         ImageSource, InferenceOptions, MessageRole, ModelDescriptor, ModelId, ToolCall, ToolOffer,
+        ToolReplyPart,
     };
+    use std::sync::Arc;
 
     let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
     let id = ModelId::new("openai", "review").unwrap();
@@ -316,11 +319,12 @@ fn borrowed_parts_reject_images_with_history_or_offers_before_writing() {
         description: "Check an image".into(),
         input_schema: json!({"type": "object", "properties": {}}),
     };
+    let image = ImageSource {
+        url: "data:image/png;base64,AA==".into(),
+    };
     let picture = SharedItem::new(
         MessageRole::User,
-        vec![MessageBlock::new(BlockContent::Image(ImageSource {
-            url: "data:image/png;base64,AA==".into(),
-        }))],
+        vec![MessageBlock::new(BlockContent::Image(image.clone()))],
     );
     let offers = std::slice::from_ref(&tool);
     endpoint
@@ -330,13 +334,22 @@ fn borrowed_parts_reject_images_with_history_or_offers_before_writing() {
         .encode_parts(&info, &id, std::slice::from_ref(&picture), &[], &options)
         .unwrap();
     let call = ToolCall::from_parts("a", "check", json!({})).unwrap();
+    let mut reply = ToolReply::text(&call, "image");
+    reply.content.push(ToolReplyPart::Image(image));
+    let assistant = SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]);
     let history = vec![
         picture.clone(),
-        SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
+        assistant.clone(),
         SharedItem::tool("a", "done"),
     ];
-    for (messages, tools) in [(vec![picture.clone()], offers), (history, &[][..])] {
-        let mut bytes = Vec::new();
+    let returned = vec![assistant, SharedItem::tool_reply(reply)];
+    let shared = Arc::new(info.clone());
+    for (messages, tools) in [
+        (vec![picture.clone()], offers),
+        (history, &[][..]),
+        (returned, &[][..]),
+    ] {
+        let mut bytes = b"prefix".to_vec();
         let error = endpoint
             .encode_parts_into(&info, &id, &messages, tools, &options, &mut bytes)
             .unwrap_err();
@@ -344,7 +357,14 @@ fn borrowed_parts_reject_images_with_history_or_offers_before_writing() {
             error.message.contains("call tools while reading images"),
             "{error}"
         );
-        assert!(bytes.is_empty());
+        assert_eq!(bytes, b"prefix");
+        let owned =
+            InferenceRequest::new(id.clone(), messages, tools.to_vec(), options.clone()).unwrap();
+        let owned_error = endpoint
+            .encode_request_shared_into(&shared, owned, &mut bytes)
+            .unwrap_err();
+        assert_eq!(owned_error, error);
+        assert_eq!(bytes, b"prefix");
     }
     info.input.image = Some(false);
     let error = endpoint
@@ -430,6 +450,45 @@ fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_enco
         .encode_parts(&info, &id, &ok_messages, &[ping], &options)
         .unwrap();
     assert_eq!(from_parts, from_owned);
+}
+
+#[test]
+fn both_encoders_check_profile_then_identity_then_settings_before_chat() {
+    use crate::{Endpoint, provider_by_name};
+    use runvil_context::InferenceRequest;
+    use runvil_types::{InferenceOptions, ModelDescriptor, ModelId};
+    use std::num::NonZeroU32;
+
+    let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
+    let id = ModelId::new("openai", "review").unwrap();
+    let other = ModelId::new("openai", "different").unwrap();
+    let mut info = ModelDescriptor::new(id.clone(), "Review", None, None);
+    info.output.text = Some(false);
+    info.max_output = NonZeroU32::new(64);
+    let excessive = InferenceOptions::default().with_max_tokens(NonZeroU32::new(65).unwrap());
+    let check =
+        |info: &ModelDescriptor, model: &ModelId, options: &InferenceOptions, reason: &str| {
+            let request =
+                InferenceRequest::prompt(model.clone(), "go").with_options(options.clone());
+            let mut bytes = b"prefix".to_vec();
+            let error = endpoint
+                .encode_parts_into(info, model, request.messages(), &[], options, &mut bytes)
+                .unwrap_err();
+            assert_eq!(error.facts[&ErrorFact::Reason], reason);
+            assert_eq!(bytes, b"prefix");
+            assert_eq!(endpoint.encode_request(info, request).unwrap_err(), error);
+        };
+    info.provider = Some("anthropic".into());
+    check(&info, &other, &excessive, "provider_config");
+    info.provider = None;
+    check(&info, &other, &excessive, "requirement_conflict");
+    check(&info, &id, &excessive, "invalid_value");
+    check(
+        &info,
+        &id,
+        &InferenceOptions::default(),
+        "unsupported_setting",
+    );
 }
 
 #[test]

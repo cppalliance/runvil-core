@@ -998,7 +998,6 @@ pub fn runvil_types::ModelDescriptor::validate_available(&self) -> core::result:
 pub fn runvil_types::ModelDescriptor::validate_chat(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelDescriptor::validate_image_input(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelDescriptor::validate_image_output(&self) -> core::result::Result<(), runvil_types::Error>
-pub fn runvil_types::ModelDescriptor::validate_text_output(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelDescriptor::validate_tools(&self, &runvil_types::InferenceOptions) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelDescriptor::validate_tools_with_image_input(&self) -> core::result::Result<(), runvil_types::Error>
 impl core::clone::Clone for runvil_types::ModelDescriptor

@@ -525,7 +525,6 @@ fn check_capabilities(
     };
     if let Some(site) = req.text_output_site() {
         info.validate_chat().map_err(|e| gap(site, e))?;
-        info.validate_text_output().map_err(|e| gap(site, e))?;
     } else {
         info.validate_available()
             .map_err(|e| gap(&req.locations()[0], e))?;

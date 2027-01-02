@@ -73,11 +73,21 @@ fn endpoint_on_uses_verified_default_instead_of_the_pin() {
 fn anthropic_endpoint_bounds_omitted_output_before_validation() {
     let endpoint = endpoint("anthropic");
     let req = prompt("unlisted", InferenceOptions::default());
+    let borrowed = |info: &ModelDescriptor| {
+        endpoint.encode_parts(
+            info,
+            req.model(),
+            req.messages(),
+            req.tools(),
+            req.options(),
+        )
+    };
     let mut info =
         ModelDescriptor::new(req.model().clone(), "", None, None).with_max_output(tokens(1024));
     for default in [None, Some(tokens(4096)), Some(tokens(512))] {
         info.controls.default_max_tokens = default;
         let body = endpoint.encode_request(&info, req.clone()).unwrap();
+        assert_eq!(borrowed(&info).unwrap(), body);
         assert_eq!(
             body["max_tokens"],
             default.unwrap_or(tokens(4096)).get().min(1024)
@@ -90,7 +100,10 @@ fn anthropic_endpoint_bounds_omitted_output_before_validation() {
     }
     info.controls.default_max_tokens = None;
     info.context = Some(tokens(1024));
-    assert!(endpoint.encode_request(&info, req).is_err());
+    assert_eq!(
+        borrowed(&info).unwrap_err(),
+        endpoint.encode_request(&info, req).unwrap_err()
+    );
 }
 
 #[test]

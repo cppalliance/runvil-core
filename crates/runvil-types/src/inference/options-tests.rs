@@ -58,7 +58,6 @@ fn catalog_checks_distinguish_reading_writing_and_combining_images() -> Result<(
     let mut info = profile();
     let options = &InferenceOptions::default();
     info.validate_chat()?;
-    info.validate_text_output()?;
     info.validate_image_input()?;
     info.validate_image_output()?;
     info.validate_tools_with_image_input()?;
@@ -77,15 +76,25 @@ fn catalog_checks_distinguish_reading_writing_and_combining_images() -> Result<(
     info.controls.tools_with_image_input = Some(true);
     info.validate_tools_with_image_input()?;
 
+    info.kind = Some(ModelWorkload::Chat);
+    info.output.text = None;
+    info.validate_chat()?;
+    info.output.text = Some(false);
+    refused(info.validate_chat(), "unsupported_setting");
+
     info.kind = Some(ModelWorkload::Image);
     info.input.image = Some(false);
-    info.output.text = Some(false);
     info.output.image = Some(true);
     info.validate_available()?;
     info.validate_image_output()?;
     refused(info.validate_chat(), "unsupported_workload");
-    refused(info.validate_text_output(), "unsupported_setting");
     refused(info.validate_image_input(), "unsupported_setting");
+    let retired = info.with_deprecation(ModelDeprecation {
+        status: "retired".into(),
+        date: None,
+        replacement: None,
+    });
+    refused(retired.validate_chat(), "model_unavailable");
     Ok(())
 }
 

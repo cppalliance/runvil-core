@@ -6,8 +6,7 @@ use crate::{responses, responses_reply};
 use std::sync::Arc;
 
 use runvil_context::{
-    InferenceRequest, InferenceResponse, SharedItem, validate_chat_request, validate_history,
-    validate_tool_offers,
+    InferenceRequest, InferenceResponse, SharedItem, validate_history, validate_tool_offers,
 };
 use runvil_types::{
     BlockContent, Error, ErrorCode, InferenceMetrics, InferenceOptions, InferenceStopReason,
@@ -39,8 +38,7 @@ impl Endpoint {
     /// Omission leaves the template's own default in effect.
     ///
     /// # Errors
-    /// Rejects unavailable or non-chat models as in [`ModelDescriptor::validate_chat`],
-    /// inconsistent profiles as in [`Self::validate_model_info`],
+    /// Rejects inconsistent profiles as in [`Self::validate_model_info`],
     /// changed or unsupported selections as in [`InferenceRequest::resolve_for`],
     /// and unrepresentable history as in [`encode_for_provider`].
     pub fn encode_request(
@@ -141,7 +139,8 @@ impl Endpoint {
     /// Append a borrowed conversation to the transport's request buffer.
     ///
     /// # Errors
-    /// As for [`Self::encode_parts`]. Discard any partial bytes on failure.
+    /// As for [`Self::encode_parts`]. A refusal from [`InferenceRequest::resolve_parts`]
+    /// leaves the buffer untouched. Discard partial bytes if encoding fails.
     pub fn encode_parts_into(
         &self,
         info: &ModelDescriptor,
@@ -154,16 +153,6 @@ impl Endpoint {
         validate_history(messages)?;
         validate_tool_offers(tools)?;
         self.validate_model_info(info)?;
-        if model_id != info.id() {
-            return Err(Error::setup(
-                "requirement_conflict",
-                format!(
-                    "{}/{}: selected deployment or its capabilities changed; start a new selection",
-                    model_id.server(),
-                    model_id.name()
-                ),
-            ));
-        }
         let mut bounded;
         let info = if self.needs_anthropic_default(info, options) {
             bounded = info.clone();
@@ -172,8 +161,7 @@ impl Endpoint {
         } else {
             info
         };
-        let effective = options.resolve_for(info, false)?;
-        validate_chat_request(info, messages, tools, &effective)?;
+        let effective = InferenceRequest::resolve_parts(info, model_id, messages, tools, options)?;
         write_parts(
             &self.provider().name,
             self.dialect(),

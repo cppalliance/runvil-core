@@ -31,6 +31,10 @@ mod request_tests;
 /// [`Self::from_binding`] takes the model and settings from a named
 /// [`ModelBinding`]. It locks the choice immediately if the binding includes
 /// a catalog entry.
+///
+/// Resolving or editing an owned request consumes it, even on error. Clone
+/// it first to keep the original for a retry. For a fresh request in borrowed
+/// parts, use [`Self::resolve_parts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceRequest {
     model: ModelId,
@@ -59,8 +63,9 @@ pub fn chat_has_tools<T>(messages: &[SharedItem], tools: &[T]) -> bool {
 
 /// Checks a chat deployment against the complete validated history and offers.
 ///
-/// Resolve settings first without checking tools. This check considers both
-/// new offers and earlier exchanges, including images returned by tools.
+/// Use this with effective settings from a binding or frozen request. For
+/// fresh settings, [`InferenceRequest::resolve_parts`] includes this check.
+/// It considers new offers and earlier exchanges, including tool reply images.
 ///
 /// # Errors
 /// Rejects unavailable or non-chat models, unsupported text output, image
@@ -69,7 +74,7 @@ pub fn chat_has_tools<T>(messages: &[SharedItem], tools: &[T]) -> bool {
 ///
 /// # Examples
 /// ```text
-/// let effective = options.resolve_for(&info, false)?;
+/// let effective = binding.effective_options(false)?;
 /// runvil_context::validate_chat_request(&info, messages, tools, &effective)?;
 /// ```
 pub fn validate_chat_request<T>(
@@ -79,7 +84,6 @@ pub fn validate_chat_request<T>(
     effective: &InferenceOptions,
 ) -> Result<(), Error> {
     info.validate_chat()?;
-    info.validate_text_output()?;
     let has_tools = chat_has_tools(messages, tools);
     if has_tools {
         info.validate_tools(effective)?;
@@ -183,7 +187,53 @@ impl InferenceRequest {
         }));
     }
 
-    /// Selects effective options for this deployment. Call before encoding.
+    /// Resolves a fresh chat from borrowed parts and returns the settings to encode.
+    ///
+    /// Pass the full history and offers checked by [`validate_history`] and
+    /// [`validate_tool_offers`]. Apply provider defaults to `info` first.
+    /// This includes [`ModelDescriptor::validate_chat`] and checks tools and
+    /// images in the conversation. It leaves the parts unchanged. To freeze
+    /// a selection across rounds, use [`Self::resolve_for`] instead.
+    ///
+    /// # Errors
+    /// Returns `requirement_conflict` for a different model ID, then checks
+    /// settings with [`InferenceOptions::resolve_for`] and the conversation
+    /// with [`validate_chat_request`]. Correct the inputs or choose another
+    /// deployment before retrying.
+    ///
+    /// # Examples
+    /// ```text
+    /// let effective = InferenceRequest::resolve_parts(&info, &id, messages, tools, &options)?;
+    /// ```
+    pub fn resolve_parts(
+        info: &ModelDescriptor,
+        model_id: &ModelId,
+        messages: &[SharedItem],
+        tools: &[ToolOffer],
+        options: &InferenceOptions,
+    ) -> Result<InferenceOptions, Error> {
+        Self::check_deployment(info, model_id, None)?;
+        let effective = options.resolve_for(info, false)?;
+        validate_chat_request(info, messages, tools, &effective)?;
+        Ok(effective)
+    }
+
+    fn check_deployment(
+        info: &ModelDescriptor,
+        model_id: &ModelId,
+        frozen: Option<&FrozenSelection>,
+    ) -> Result<(), Error> {
+        if model_id != info.id() || frozen.is_some_and(|selection| !selection.info.same_route(info))
+        {
+            return Err(model_id.requirement_conflict(
+                "selected deployment or its capabilities changed; start a new selection",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Consumes the request and freezes the effective settings for this deployment.
+    ///
     /// Repeating this operation checks the frozen profile without recomputing
     /// relative effort. Only the effective options are serialized, never the
     /// local profile or requested aliases.
@@ -210,34 +260,31 @@ impl InferenceRequest {
         info: &ModelDescriptor,
         shared: Option<&Arc<ModelDescriptor>>,
     ) -> Result<Self, Error> {
-        if self.model() != info.id()
-            || self
-                .frozen
-                .as_ref()
-                .is_some_and(|selection| !selection.info.same_route(info))
-        {
-            return Err(self.model().requirement_conflict(
-                "selected deployment or its capabilities changed; start a new selection",
-            ));
-        }
-        if self.frozen.is_some() {
+        if let Some(selection) = self.frozen.as_deref() {
+            Self::check_deployment(info, self.model(), Some(selection))?;
             // Same route and already checked history. Lifecycle edits alone
             // can still block this deployment.
             info.validate_available()?;
         } else {
-            let effective = self.options.resolve_for(info, false)?;
-            validate_chat_request(info, self.messages(), self.tools(), &effective)?;
+            let effective = Self::resolve_parts(
+                info,
+                self.model(),
+                self.messages(),
+                self.tools(),
+                self.options(),
+            )?;
             let frozen_info = shared.map_or_else(|| Arc::new(info.clone()), Arc::clone);
             self.freeze(frozen_info, effective);
         }
         Ok(self)
     }
 
-    /// Replaces the history for another round, preserving the frozen selection
-    /// and tool definitions. A client can check it again with [`Self::resolve_for`].
+    /// Consumes the request and replaces its history for another round,
+    /// preserving the frozen selection and tool definitions.
     ///
     /// # Errors
     /// Refuses invalid history or unsupported inputs on a frozen deployment.
+    /// Clone the request before editing to keep it available on failure.
     pub fn with_messages(mut self, messages: impl Into<Projection>) -> Result<Self, Error> {
         let messages = messages.into();
         validate_history(&messages)?;
@@ -253,11 +300,12 @@ impl InferenceRequest {
         Ok(self)
     }
 
-    /// Selects a deployment for an unresolved request.
+    /// Consumes an unresolved request and selects its deployment.
     ///
     /// # Errors
-    /// Changing a frozen selection returns `requirement_conflict`. To start
-    /// a new selection, first supply fresh settings with [`Self::with_options`].
+    /// Changing a frozen selection returns `requirement_conflict` and consumes
+    /// the request. To start a new selection, first supply fresh settings
+    /// with [`Self::with_options`].
     pub fn with_model(mut self, model: ModelId) -> Result<Self, Error> {
         if self.frozen.is_some() && self.model != model {
             return Err(self.model().requirement_conflict(
@@ -268,7 +316,7 @@ impl InferenceRequest {
         Ok(self)
     }
 
-    /// Starts a fresh selection, discarding any previous resolution.
+    /// Consumes the request and starts a fresh selection with these settings.
     #[must_use]
     pub fn with_options(mut self, options: InferenceOptions) -> Self {
         self.options = options;

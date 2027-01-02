@@ -130,11 +130,18 @@ fn an_artist_requires_output_and_an_image_model_cannot_answer_chat() {
     ",
         )
         .build();
-    let trace = Scenario::new(source)
-        .role_model(role("artist"), model.clone())
-        .run();
-    assert_eq!(trace.text(), "unsupported_setting");
-    assert!(trace.effects().is_empty());
+    for (kind, reason) in [
+        (runvil_types::ModelWorkload::Chat, "unsupported_setting"),
+        (runvil_types::ModelWorkload::Image, "unsupported_workload"),
+    ] {
+        let mut artist = model.clone();
+        artist.kind = Some(kind);
+        let trace = Scenario::new(&source)
+            .role_model(role("artist"), artist)
+            .run();
+        assert_eq!(trace.text(), reason);
+        assert!(trace.effects().is_empty());
+    }
     let source = PromptSource::new()
         .front("models: { default: { requires: [no-tools] } }")
         .section("Start", MARK_AND_CALL)

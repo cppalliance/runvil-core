@@ -522,18 +522,19 @@ impl ModelDescriptor {
         Ok(())
     }
 
-    /// Checks availability and workload before using a chat transport.
+    /// Checks whether the deployment can answer a text chat.
     ///
-    /// An unknown workload is allowed. Check the modalities separately.
+    /// Unknown workload or text support passes. For image-only output, use
+    /// [`Self::validate_available`] and [`Self::validate_image_output`].
     ///
     /// # Errors
-    /// Returns `model_unavailable` as in [`Self::validate_available`] or
-    /// `unsupported_workload` for a known non-chat model. Choose a chat model.
+    /// Checks availability first (`model_unavailable`), then rejects a known
+    /// non-chat workload (`unsupported_workload`) or an explicit refusal to
+    /// produce text (`unsupported_setting`). Choose an available text chat model.
     ///
     /// # Examples
     /// ```text
     /// info.validate_chat()?;
-    /// info.validate_text_output()?;
     /// ```
     pub fn validate_chat(&self) -> Result<(), Error> {
         self.validate_available()?;
@@ -545,7 +546,7 @@ impl ModelDescriptor {
                 format_args!("expected chat, found {kind} workload"),
             ));
         }
-        Ok(())
+        self.check_ability(self.output.text, "produce text")
     }
 
     fn check_ability(&self, supported: Option<bool>, ability: &str) -> Result<(), Error> {
@@ -553,20 +554,6 @@ impl ModelDescriptor {
             return Err(self.reject("unsupported_setting", format_args!("cannot {ability}")));
         }
         Ok(())
-    }
-
-    /// Checks text output, allowing unknown support.
-    ///
-    /// # Errors
-    /// Returns `unsupported_setting` for an explicit refusal. Choose a model
-    /// that can produce text.
-    ///
-    /// # Examples
-    /// ```text
-    /// info.validate_text_output()?;
-    /// ```
-    pub fn validate_text_output(&self) -> Result<(), Error> {
-        self.check_ability(self.output.text, "produce text")
     }
 
     /// Checks image input independently of image output, allowing unknown support.

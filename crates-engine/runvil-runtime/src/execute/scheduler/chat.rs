@@ -269,7 +269,6 @@ impl Scheduler {
             let binding = self.models.rebind(&binding)?;
             let info = binding.render_info();
             info.validate_chat()?;
-            info.validate_text_output()?;
             let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(InferenceRoundOrigin::Infer);

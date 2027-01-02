@@ -256,7 +256,6 @@ async fn probe_with_options(
     let model = runtime.pool.client(endpoint)?.model(upstream.name())?;
     let info = model.model_info();
     info.validate_chat()?;
-    info.validate_text_output()?;
     let settings = InferenceOptions::from(spec.options()).resolve_for(info, true)?;
     let key = Key::new(&model, &id, &settings);
     let (mut reply, cached) = runtime.probes.join_or_start(model, key, consent)?;
