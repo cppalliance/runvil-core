@@ -28,8 +28,9 @@
 //!   calls at [`Effect::ToolCall`] dispatch (reused on their file requests)
 //!   under the calling chain's access, schedules chains and fanouts, and
 //!   returns newly issued effects and boundary events.
-//! - **Caller:** Track every issued effect by [`EffectId`], perform each
-//!   [`Effect::Vfs`] operation using only its supplied `Access` view without
+//! - **Caller:** Track each issuance by [`EffectId`] and pass unanswered
+//!   live work through [`Run::prepare_live`]. Perform each
+//!   [`LiveWork::Vfs`] operation using only its supplied `Access` view without
 //!   widening or retaining its scope, and answer every effect once through
 //!   [`Run::resume`] in any order. Answer withdrawn or skipped work with
 //!   [`EffectAnswer::Dropped`]. Answering a non-withdrawn effect with
@@ -56,7 +57,10 @@
 //!     Step::Pending { effects, events, withdrawn, waiting_for_input }:
 //!       record events
 //!       for id in withdrawn: drop or abort work and call resume(id, EffectAnswer::Dropped)
-//!       for issued in effects not in withdrawn: perform issued.effect and call resume(issued.id, answer)
+//!       for issued in effects where issued.id() not in withdrawn:
+//!         (id, provenance, work) = run.prepare_live(issued)?.into_parts()
+//!         answer = work's local answer or the result of performing work
+//!         record answer under provenance and call run.resume(id, answer)
 //!       if waiting_for_input: call deliver(next_message) or cancel
 //!     Step::Done { result, events, unread }:
 //!       record events
@@ -110,6 +114,6 @@ use crate::error::Result;
 // is re-exported here, so the `runvil-engine` facade names
 // `runvil_runtime::X`, not a module path.
 pub use crate::execute::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, RunLimits, RunParams, Step,
-    VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, LiveWork, PackToolSets, PreparedEffect, Run,
+    RunLimits, RunParams, Step, VfsAsker, VfsReceipt,
 };

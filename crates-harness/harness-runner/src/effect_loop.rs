@@ -22,7 +22,9 @@
 //! During replay the driver holds requests as data, applies answers and
 //! nested file operations at their recorded positions, and rebuilds Lua
 //! stores inline. Only a verified prefix can release outstanding work to
-//! live performers. New Host messages stay in their queue until then.
+//! live performers. The Engine prepares each live attempt from the original
+//! issuance after any catalog control. New Host messages stay queued until
+//! replay finishes.
 //!
 //! The prompt's Lua asks for a Vfs effect with a `store` call, and the
 //! operation works on a store of the run. A run has the store it starts
@@ -143,16 +145,18 @@ use std::task::{Context, Poll};
 
 use futures_util::FutureExt as _;
 use futures_util::task::AtomicWaker;
-use runvil_context::InferenceRequest;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
+use runvil_engine::effect::{
+    Effect, EffectAnswer, EffectId, IssuedEffect, LiveWork, PackToolSets, PreparedEffect, VfsAsker,
+    VfsReceipt,
+};
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Run, Step};
 use runvil_scheduler::{Completion, Lane, Scheduler};
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRoundOrigin, StreamEvent, StreamEventSink,
-    ToolId,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRoundOrigin, ModelCatalog, ModelSelection,
+    StreamEvent, StreamEventSink, ToolDescriptor, ToolId,
 };
 use tracing::Instrument as _;
 
@@ -165,8 +169,8 @@ use crate::performers::panic_message;
 use crate::recorder::{FileObservation, StopAt, StopCheck, make_recorder_error, refused};
 use crate::tool_files::{Asked, CallDesk};
 pub(crate) use commit_log::CommitLog;
-use runvil_engine::effect::PackToolSets;
-use runvil_types::{ModelBinding, ModelCatalog, ModelSelection, ToolDescriptor};
+use replay::ReplayDriver;
+
 fn check_render(
     id: EffectId,
     services: &dyn LiveServices,
@@ -183,8 +187,6 @@ fn check_render(
             Err(Error::from_text(ErrorCode::Internal, "render preparation panicked"))
         })
 }
-
-use replay::ReplayDriver;
 
 /// The message of the failure a stalled run ends with.
 const STALLED: &str = "the effect loop has nothing to await for a pending run";
@@ -644,10 +646,10 @@ impl Driver<'_> {
                     let mut answered = if let Some((stop, expected)) = due {
                         stopped.extend(self.flights.round_tasks(&withdrawn));
                         for issued in &effects {
-                            if matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
-                                && withdrawn.binary_search(&issued.id).is_ok()
+                            if matches!(issued.effect(), Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
+                                && withdrawn.binary_search(&issued.id()).is_ok()
                             {
-                                stopped.push(issued.provenance.task.clone());
+                                stopped.push(issued.provenance().task.clone());
                             }
                         }
                         stopped.append(&mut self.rendered_tasks);
@@ -672,13 +674,18 @@ impl Driver<'_> {
                     }
                     for issued in effects {
                         let dispatch = self.commit_effect(&issued)?;
-                        let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
-                            && stopped.contains(&issued.provenance.task);
+                        let reissued = matches!(issued.effect(), Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
+                            && stopped.contains(&issued.provenance().task);
                         if self.render_failed
                             || reissued
-                            || withdrawn.binary_search(&issued.id).is_ok()
+                            || withdrawn.binary_search(&issued.id()).is_ok()
                         {
-                            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)?;
+                            self.answer(
+                                issued.id(),
+                                issued.provenance().clone(),
+                                EffectAnswer::Dropped,
+                                None,
+                            )?;
                             answered = true;
                             continue;
                         }
@@ -729,7 +736,12 @@ impl Driver<'_> {
         self.rendered_tasks.clear();
         for issued in effects {
             self.commit_effect(&issued)?;
-            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)?;
+            self.answer(
+                issued.id(),
+                issued.provenance().clone(),
+                EffectAnswer::Dropped,
+                None,
+            )?;
         }
         self.drop_in_flight(Reach::All)
     }
@@ -1040,65 +1052,98 @@ impl Driver<'_> {
     /// Files settle inline. Other requests are either held for replay or
     /// submitted to the live scheduler, never both.
     fn perform(&mut self, issued: IssuedEffect, dispatch: Dispatch) -> Result<bool, DriveError> {
-        if let Effect::Vfs { asker, access, op } = issued.effect {
-            self.file(
-                issued.id,
-                issued.provenance,
-                &asker,
-                &access,
-                &op,
-                dispatch.replay,
-            )?;
-            return Ok(true);
-        }
         if let Some(replay) = &mut self.replay {
+            if let Effect::Vfs { asker, access, op } = issued.effect() {
+                self.file(
+                    issued.id(),
+                    issued.provenance().clone(),
+                    asker,
+                    access,
+                    op,
+                    dispatch.replay,
+                )?;
+                return Ok(true);
+            }
             let (id, slot) = replay
                 .hold(issued, dispatch)
                 .map_err(|reason| self.invalid_history(reason))?;
             self.flights.slots.insert(id, slot);
-        } else if matches!(self.models, LiveRouting::Unavailable(_))
-            && matches!(issued.effect, Effect::Chat { .. } | Effect::Render { .. })
+        } else if matches!(issued.effect(), Effect::Chat { .. } | Effect::Render { .. })
+            && (matches!(self.models, LiveRouting::Unavailable(_)) || self.log.catalog_pending())
         {
             self.flights.slots.insert(
-                issued.id,
+                issued.id(),
                 Flight {
-                    provenance: issued.provenance,
+                    provenance: issued.provenance().clone(),
                     survives_stop: false,
-                    kind: FlightKind::Pending(Box::new(issued.effect)),
+                    kind: FlightKind::Pending(Box::new(issued), Admission::Fresh),
                 },
             );
         } else {
-            self.perform_live(issued.id, issued.provenance, issued.effect, false);
+            return self.release(issued);
         }
         Ok(false)
     }
 
-    fn perform_live(&mut self, id: EffectId, provenance: Provenance, effect: Effect, rebind: bool) {
+    /// Returns whether the answer settled inline.
+    fn release(&mut self, issued: IssuedEffect) -> Result<bool, DriveError> {
+        let id = issued.id();
+        let provenance = issued.provenance().clone();
+        let is_round = matches!(issued.effect(), Effect::Chat { .. });
+        // Only the driver may borrow the Engine. Deliver preparation panics
+        // through the same cancellation and panic guard as performer panics.
+        match std::panic::catch_unwind(AssertUnwindSafe(|| self.run.prepare_live(issued))) {
+            Ok(Ok(prepared)) => return self.perform_live(prepared),
+            Ok(Err(error)) => return Err(self.invalid_history(&error.located_message())),
+            Err(panic) => {
+                let cancel = self.control.cancel.clone();
+                self.flights.start(
+                    id,
+                    provenance,
+                    is_round,
+                    Box::pin(async move {
+                        if cancel.is_canceled() {
+                            return EffectAnswer::Dropped;
+                        }
+                        std::panic::resume_unwind(panic)
+                    }),
+                );
+            }
+        }
+        Ok(false)
+    }
+
+    fn perform_live(&mut self, prepared: PreparedEffect) -> Result<bool, DriveError> {
         let setup = self.log.setup;
-        let is_round = matches!(effect, Effect::Chat { .. });
-        // Only the driver can borrow the Engine. Deliver the result, including
-        // any panic, under the scheduler's guard after checking cancellation.
-        let prepare_binding = |binding: ModelBinding| {
-            let result = if rebind {
-                std::panic::catch_unwind(AssertUnwindSafe(|| self.run.rebind_model(&binding)))
-            } else {
-                Ok(Ok(binding))
-            };
-            move || result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        };
-        let live: BoxFuture<'static, EffectAnswer> = match effect {
-            Effect::Chat {
+        let (id, provenance, work) = prepared.into_parts();
+        let is_round = matches!(
+            work,
+            LiveWork::Chat { .. } | LiveWork::Answer(EffectAnswer::Chat(_))
+        );
+        let live: BoxFuture<'static, EffectAnswer> = match work {
+            LiveWork::Answer(answer) => {
+                let cancel = self.control.cancel.clone();
+                Box::pin(async move {
+                    if cancel.is_canceled() {
+                        EffectAnswer::Dropped
+                    } else {
+                        answer
+                    }
+                })
+            }
+            LiveWork::Chat {
                 binding,
-                messages,
-                tools,
+                request,
                 round,
-                ..
             } => {
                 let LiveRouting::Ready { broker, .. } = self.models else {
                     unreachable!("handoff refuses pending inference without a broker")
                 };
                 let broker = Arc::clone(broker);
-                let binding = prepare_binding(binding);
+                // Fresh admission can rely on measured usage. A held loop
+                // request must fit the live window exactly as issued.
+                let held_loop =
+                    round.origin == InferenceRoundOrigin::Chat && self.flights.needs_recheck(id);
                 let history = setup.history.clone();
                 let cancel = self.control.cancel.clone();
                 // An Infer round uses only the finished reply, so it gets None.
@@ -1117,18 +1162,7 @@ impl Driver<'_> {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let binding = match binding() {
-                        Ok(binding) => binding,
-                        Err(error) => return EffectAnswer::Chat(Err(error)),
-                    };
-                    let request = match InferenceRequest::from_binding(&binding, messages, &tools) {
-                        Ok(request) => request,
-                        Err(error) => return EffectAnswer::Chat(Err(error)),
-                    };
-                    if rebind
-                        && round.origin == InferenceRoundOrigin::Chat
-                        && let Err(error) = check_context(&binding, &request)
-                    {
+                    if held_loop && let Err(error) = check_context(&binding, &request) {
                         return EffectAnswer::Chat(Err(error));
                     }
                     if cancel.is_canceled() {
@@ -1147,35 +1181,18 @@ impl Driver<'_> {
                 };
                 Box::pin(chat)
             }
-            Effect::Render {
+            LiveWork::Render {
                 entry,
-                binding,
+                model,
                 offered,
             } => {
                 let services = setup.tool_services().cloned();
-                let binding = prepare_binding(binding);
                 let cancel = self.control.cancel.clone();
                 let packs = Arc::clone(&self.packs);
                 let render = async move {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    // The saved offer was admitted against the recorded model.
-                    // Check its live target before even preparing Pack services.
-                    let binding = match binding().and_then(|live| {
-                        if rebind {
-                            runvil_context::validate_chat_request(
-                                &live.render_info(),
-                                &[],
-                                &offered,
-                                &live.effective_options(false)?,
-                            )?;
-                        }
-                        Ok(live)
-                    }) {
-                        Ok(live) => live,
-                        Err(error) => return EffectAnswer::RenderFailed(error),
-                    };
                     if let Some(services) = services
                         && let Err(error) = check_render(id, services.as_ref(), &offered)
                     {
@@ -1184,7 +1201,7 @@ impl Driver<'_> {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    match packs.render(entry, binding.render_info(), offered).await {
+                    match packs.render(entry, model, offered).await {
                         Ok(rendered) => EffectAnswer::Render(rendered),
                         Err(error) => {
                             tracing::error!(
@@ -1197,7 +1214,7 @@ impl Driver<'_> {
                 };
                 Box::pin(render)
             }
-            Effect::ToolCall {
+            LiveWork::ToolCall {
                 tool,
                 alias,
                 args,
@@ -1237,10 +1254,13 @@ impl Driver<'_> {
                 });
                 self.flights
                     .queue(id, provenance, survives_stop, desk, answer);
-                return;
+                return Ok(false);
             }
-            Effect::Vfs { .. } => unreachable!("file operations settle inline"),
-            Effect::Timer { duration } => {
+            LiveWork::Vfs { asker, access, op } => {
+                self.file(id, provenance, &asker, &access, &op, Replay::Live)?;
+                return Ok(true);
+            }
+            LiveWork::Timer { duration } => {
                 let timer = Arc::clone(&setup.timer);
                 let sleep = async move {
                     timer.sleep(duration).await;
@@ -1250,6 +1270,7 @@ impl Driver<'_> {
             }
         };
         self.flights.start(id, provenance, is_round, live);
+        Ok(false)
     }
 
     /// A file answer is always the very next record. Waiting for a later
@@ -1347,14 +1368,15 @@ impl Driver<'_> {
             });
         };
         let (replay, files) = history
-            .replay(&issued.provenance)
+            .replay(issued.provenance())
             .map_err(|error| DriveError::Diverged(refused(self.log.run_id, error)))?;
         if matches!(replay, Replay::Recorded { at, .. } if u64::try_from(at).is_ok_and(|at| at < self.log.position()))
         {
             return Err(self.invalid_history("the answer precedes its request"));
         }
         if !files.is_empty()
-            && (!matches!(issued.effect, Effect::ToolCall { .. }) || matches!(replay, Replay::Live))
+            && (!matches!(issued.effect(), Effect::ToolCall { .. })
+                || matches!(replay, Replay::Live))
         {
             return Err(self.invalid_history("only a replayed tool call may have recorded files"));
         }
@@ -1372,11 +1394,11 @@ impl Driver<'_> {
         }
         if let Replay::Recorded { answer, .. } = &replay
             && !matches!(
-                (&issued.effect, answer),
+                (issued.effect(), answer),
                 (_, EffectAnswer::Dropped)
                     | (Effect::Chat { .. }, EffectAnswer::Chat(_))
                     | (Effect::ToolCall { .. }, EffectAnswer::ToolCall(_))
-                    | (Effect::Render { .. }, EffectAnswer::Render(_) | EffectAnswer::RenderFailed(_))
+                    | (Effect::Render { .. }, EffectAnswer::Render(_) | EffectAnswer::RenderRefused(_) | EffectAnswer::RenderFailed(_))
                     | (Effect::Timer { .. }, EffectAnswer::Timer)
 
                     // Inline answers are checked against their asker in `file`.
@@ -1392,11 +1414,11 @@ impl Driver<'_> {
                 origin,
                 model,
                 ..
-            } = &issued.effect
+            } = issued.effect()
             && let Some(pack) = self.packs.observer(tool)
         {
             self.observers.insert(
-                issued.id,
+                issued.id(),
                 Observation {
                     pack,
                     tool: tool.clone(),
@@ -1451,6 +1473,14 @@ impl Reach<'_> {
     }
 }
 
+/// An ordinary request keeps its measured admission while waiting for
+/// controls. Replay or an intervening catalog switch requires a new check.
+#[derive(Clone, Copy)]
+enum Admission {
+    Fresh,
+    Recheck,
+}
+
 /// The effect determines its lane and how to answer a performer panic.
 enum FlightKind {
     /// A model round in flight, which a message can withdraw for the run to reissue.
@@ -1458,7 +1488,10 @@ enum FlightKind {
     Other,
     Tool(Arc<CallDesk>),
     /// A request waiting for admission or terminal refusal.
-    Pending(Box<Effect>),
+    Pending(Box<IssuedEffect>, Admission),
+    /// Its issuance has moved into preparation. Submission replaces this
+    /// slot with the running flight before the next poll.
+    Releasing(Admission),
     /// A historical request awaiting a recorded answer, withdrawal or stop.
     Recorded {
         round: bool,
@@ -1492,7 +1525,7 @@ fn panicked_answer(kind: &FlightKind) -> EffectAnswer {
             EffectAnswer::ToolCall(Err(Error::from_text(ErrorCode::Internal, TOOL_PANICKED)))
         }
         FlightKind::Other => EffectAnswer::Dropped,
-        FlightKind::Pending(_) | FlightKind::Recorded { .. } => {
+        FlightKind::Pending(..) | FlightKind::Releasing(_) | FlightKind::Recorded { .. } => {
             unreachable!("replay never polls performers")
         }
     }
@@ -1504,6 +1537,33 @@ impl Flights {
             scheduler: Scheduler::new(cap),
             slots: BTreeMap::new(),
         }
+    }
+
+    fn catalog_changed(&mut self) {
+        for slot in self.slots.values_mut() {
+            if let FlightKind::Pending(_, admission) = &mut slot.kind {
+                *admission = Admission::Recheck;
+            }
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<IssuedEffect> {
+        let mut pending = Vec::new();
+        for slot in self.slots.values_mut() {
+            if let FlightKind::Pending(_, admission) = slot.kind
+                && let FlightKind::Pending(issued, _) =
+                    std::mem::replace(&mut slot.kind, FlightKind::Releasing(admission))
+            {
+                pending.push(*issued);
+            }
+        }
+        pending
+    }
+
+    fn needs_recheck(&self, id: EffectId) -> bool {
+        self.slots
+            .get(&id)
+            .is_some_and(|slot| matches!(slot.kind, FlightKind::Releasing(Admission::Recheck)))
     }
 
     fn landed(
@@ -1660,7 +1720,7 @@ impl Flights {
             .filter_map(|id| self.slots.get(id))
             .filter(|flight| match &flight.kind {
                 FlightKind::Recorded { round, .. } => *round,
-                FlightKind::Pending(effect) => matches!(**effect, Effect::Chat { .. }),
+                FlightKind::Pending(issued, _) => matches!(issued.effect(), Effect::Chat { .. }),
                 kind => matches!(kind, FlightKind::Round),
             })
             .map(|flight| flight.provenance.task.clone())

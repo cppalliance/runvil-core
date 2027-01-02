@@ -769,6 +769,7 @@ struct RoundBroker {
     hold_inference: AtomicBool,
     first_polls: Arc<AtomicUsize>,
     calls: Mutex<Vec<ModelId>>,
+    usage: Option<runvil_types::TokenUsage>,
 }
 
 impl InferenceBroker for RoundBroker {
@@ -814,12 +815,18 @@ impl InferenceBroker for RoundBroker {
         assert!(on_event.is_none());
         let polls = self.first_polls.clone();
         let hold = self.hold_inference.load(Ordering::SeqCst);
+        let usage = self.usage.clone();
         Box::pin(async move {
             polls.fetch_add(1, Ordering::SeqCst);
             if hold {
                 return std::future::pending().await;
             }
-            InferenceResponse::text(request.model().name(), "live reply")
+            let reply = InferenceResponse::text(request.model().name(), "live reply")?;
+            Ok(match usage {
+                Some(usage) => reply
+                    .with_metrics(runvil_types::InferenceMetrics::new().with_usage(Some(usage))),
+                None => reply,
+            })
         })
     }
 }
@@ -870,6 +877,15 @@ impl Resolver {
             },
             Arc::new(Unused),
         )
+    }
+
+    // Cut within the first step. All its unanswered requests precede handoff.
+    fn cut_in_first_step() -> Arc<Self> {
+        let mut resolver = Self::new(Replay::Live, Lookup::Return);
+        Arc::get_mut(&mut Arc::get_mut(&mut resolver).unwrap().history)
+            .unwrap()
+            .prefix = 1;
+        resolver
     }
 
     fn harness(self: &Arc<Self>) -> Harness {
@@ -1415,6 +1431,133 @@ async fn cancellation_in_the_poll_returning_the_catalog_prevents_dispatch() {
     assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
     assert!(resolver.history.dispatched.lock().unwrap().is_empty());
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_future_switch_keeps_measured_admission_for_earlier_fresh_loops() {
+    let source = "context:user(string.rep('a', 2800))\n\
+                  models.loop()\n\
+                  context:user(string.rep('b', 1200))\n\
+                  models.loop()\n\
+                  return models.infer('last')";
+    let broker = Arc::new(RoundBroker {
+        usage: Some(runvil_types::TokenUsage::new(100, 5, 105)),
+        ..RoundBroker::default()
+    });
+    let recorder = Arc::new(MemoryRecorder::new());
+    let setup = || RunSetup::new(recorder.clone(), broker.clone(), Arc::new(Unused));
+    // The estimate exceeds the 896-token allowance on round two. Measured
+    // usage lets it fit. Schedule the switch only for the third request.
+    let initial = with_lua(setup(), "", source).run().await.unwrap();
+    assert_eq!(initial.result.unwrap(), "live reply");
+    let after = recorder
+        .records(initial.run_id)
+        .iter()
+        .rposition(|row| row.payload.pointer("/Chat/Ok").is_some())
+        .unwrap();
+    let point = ControlPoint {
+        after: u64::try_from(after).unwrap(),
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let selection = ModelSelection {
+        selected_model: Some(model("first")),
+        ..Default::default()
+    };
+    let switch = Control::Catalog(broker.catalog(), selection);
+    broker.calls.lock().unwrap().clear();
+    let report = with_lua(setup().controls(vec![(point, switch)]), "", source)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.result.unwrap(), "live reply");
+    assert_eq!(
+        *broker.calls.lock().unwrap(),
+        [model("live"), model("live"), model("first")]
+    );
+}
+
+#[tokio::test]
+async fn standalone_waiting_switch_precedes_the_first_live_dispatch() {
+    let broker = Arc::new(RoundBroker::default());
+    let recorder = Arc::new(MemoryRecorder::new());
+    let point = ControlPoint {
+        after: 4,
+        check: 1,
+        at: StopCheck::Waiting,
+    };
+    let switch = Control::Catalog(broker.catalog(), broker.model_selection());
+    let setup = RunSetup::new(recorder.clone(), broker.clone(), Arc::new(Unused))
+        .selected_model(model("first"))
+        .controls(vec![(point, switch)]);
+    let report = inference(setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "live reply");
+    assert_eq!(*broker.calls.lock().unwrap(), [model("live")]);
+    let records = recorder.records(report.run_id);
+    assert_eq!(records[3].kind, RecordKind::Effect);
+    assert_eq!(records[3].effect_id, records[4].effect_id);
+    assert_eq!(records[4].kind, RecordKind::Answer);
+}
+
+#[tokio::test]
+async fn only_the_section_that_read_the_old_window_refuses_its_writer() {
+    let resolver = Resolver::cut_in_first_step();
+    let report = with_lua(
+        resolver.setup(),
+        "models: { writer: { fallback: default } }\n",
+        "local r = tasks.fanout('Worker', {'read', 'skip'})\n\
+         return r[1].text .. '/' .. r[2].text\n```\n\n\
+         ### Worker\n\n```lua\n\
+         local writer = models.get('writer')\n\
+         if item == 'read' then assert(writer.context == 16384) end\n\
+         local ok, reply = pcall(models.infer, writer, 'same')\n\
+         if ok then return reply end\n\
+         assert(reply.code == 'requirements_unmet', tostring(reply))\n\
+         return reply.reason",
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.result.unwrap(), "capability_changed/live reply");
+    assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
+    let dispatches = resolver.history.dispatched.lock().unwrap();
+    assert_eq!(dispatches.len(), 1);
+    assert_eq!(dispatches[0].1.alias(), "writer");
+}
+
+#[tokio::test]
+async fn pending_render_conflict_resumes_lua_before_preparing_services() {
+    let resolver = Resolver::cut_in_first_step();
+    let guard = Arc::new(RenderGuard {
+        calls: AtomicUsize::new(0),
+        check: || Ok(()),
+    });
+    let source = "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+        ## Only\n\n```lua\n\
+        local writer = models.current()\nassert(writer.context == 16384)\n\
+        tools.offer('probe/read')\ncontext:user('hello')\n\
+        local ok, err = pcall(models.loop, writer)\n\
+        assert(not ok and err.code == 'requirements_unmet', tostring(err))\n\
+        return err.reason\n```\n";
+    let probe = Arc::new(Probe::default());
+    NEXT_PROBE.set(Some(Arc::clone(&probe)));
+    let host = Host::builder(FindTextPrompt::new("test", source))
+        .with_plugin(sdk::entry::<LinkedProbe>)
+        .build();
+    let prompt = host.parse("test").unwrap();
+    let setup = resolver.setup().live_services(guard.clone());
+    let report = Harness::new(host, prompt, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "capability_changed");
+    assert_eq!(guard.calls.load(Ordering::SeqCst), 0);
+    assert!(probe.renders.lock().unwrap().is_empty());
+    resolver.assert_idle();
+    let rows = resolver.history.recorder.records(report.run_id);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.payload.get("RenderRefused").is_some())
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

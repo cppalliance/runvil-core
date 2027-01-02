@@ -347,6 +347,46 @@ async fn replay_reports_the_stricter_role_and_accepts_a_corrected_header_offline
 }
 
 #[tokio::test]
+async fn a_section_cut_can_precede_a_read_in_the_same_step_as_the_pending_request() {
+    let source = "---\nname: roles\ndescription: Read during handoff\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
+        ## Review\n\n```lua\n\
+        local window = models.current().context\n\
+        local ok, reply = pcall(models.infer, 'review')\n\
+        if ok then return reply end\n\
+        return window .. ':' .. reply.reason .. ':' .. models.current().context\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let old = ModelDescriptor::new(id(PRO), "writer", NonZeroU32::new(8192), None);
+    let setup = journal
+        .start(launch())
+        .setup(Arc::new(SingleCatalog(old)), Arc::new(FixedTimer));
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "ok");
+    let fork = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let live = Arc::new(SmallBroker::default());
+    let setup = fork.setup(live.clone(), Arc::new(FixedTimer));
+    let child = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(child.result.unwrap(), "8192:capability_changed:4096");
+    assert_eq!(live.calls.load(Ordering::SeqCst), 0);
+    let offline = journal
+        .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let setup = offline.setup_offline(Error::unavailable(), Arc::new(FixedTimer));
+    let replay = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(replay.result.unwrap(), "8192:capability_changed:4096");
+}
+
+#[tokio::test]
 async fn snapshot_handle_keeps_saved_context_while_current_and_get_refresh_after_cutoff() {
     let source = "---\nname: snap\ndescription: Snapshot vs refresh\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\
@@ -529,6 +569,97 @@ async fn only_the_unanswered_parallel_request_uses_the_current_fast_model() {
     assert_eq!(copied[..cut], records[..cut]);
     let usage = journal.usage_report(child.run_id, None, None).unwrap();
     assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
+}
+
+#[tokio::test]
+async fn a_writer_read_survives_join_without_blocking_the_child_or_editor() {
+    // Only the read before join can trigger the refusal. Inspect the saved handle again afterward.
+    let source = "---\nname: roles\ndescription: Join a writer\nrunvil: 0\n\
+        models:\n  writer: { fallback: default }\n  editor: { fallback: default }\n---\n\n\
+        ## Main\n\n```lua\n\
+        tasks.concurrency(1)\n\
+        local writer = models.use('writer', { effort = 'low' })\n\
+        local before = writer.context\n\
+        local task = tasks.spawn('../Child')\n\
+        local child = tasks.join({task})[1]\n\
+        assert(child.ok and child.result == 'low', tostring(child.result))\n\
+        local ok, reply = pcall(models.infer, 'write')\n\
+        if ok then return reply end\n\
+        assert(reply.code == 'requirements_unmet', tostring(reply))\n\
+        assert(before == 8192 and writer.context == before)\n\
+        assert(models.current().context == 4096 and models.get(writer).context == 4096)\n\
+        local editor = models.get('editor', { effort = 'high' })\n\
+        return reply.reason .. ':' .. models.infer(editor, 'edit')\n```\n\n\
+        ## Child\n\n```lua\nreturn models.infer('draft')\n```\n";
+    let run = |setup| async move {
+        let harness = program("roles.md", source, setup);
+        timeout(Duration::from_secs(5), harness.run())
+            .await
+            .expect("join timed out")
+            .unwrap()
+    };
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let old = ProfileBroker::new(2048);
+    let parent = run(journal
+        .start(launch())
+        .setup(old.clone(), Arc::new(FixedTimer)))
+    .await;
+    assert_eq!(parent.result.unwrap(), "low");
+    assert_eq!(old.dispatched.load(Ordering::SeqCst), 2);
+    let original = journal.stored_records(parent.run_id).unwrap();
+    let cut = original
+        .iter()
+        .position(|row| row.record.payload.pointer("/Chat/Ok").is_some())
+        .expect("child Chat answer");
+
+    let mut live = ProfileBroker::new(2048);
+    Arc::get_mut(&mut live).unwrap().info.context = NonZeroU32::new(4096);
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .unwrap();
+    let resumed = run(fork.setup(live.clone(), Arc::new(FixedTimer))).await;
+    assert_eq!(resumed.result.as_ref().unwrap(), "capability_changed:high");
+    assert_eq!(live.dispatched.load(Ordering::SeqCst), 2);
+    let saved = journal.stored_records(resumed.run_id).unwrap();
+    assert_eq!(saved[..cut], original[..cut]);
+    let chats: Vec<_> = saved
+        .iter()
+        .filter(|row| row.record.payload.get("Chat").is_some())
+        .collect();
+    let [pending, child, write, refused, edit, edited] = chats[..] else {
+        panic!("expected the child, resumed writer and editor rounds");
+    };
+    assert_eq!(pending.record.effect_id, original[cut].record.effect_id);
+    assert_ne!(pending.record.task_id, write.record.task_id);
+    assert_eq!(write.record.task_id, edit.record.task_id);
+    for (request, answer, role, context, effort) in [
+        (pending, child, "writer", 8192, Some("low")),
+        (write, refused, "writer", 4096, None),
+        (edit, edited, "editor", 4096, Some("high")),
+    ] {
+        assert_eq!(request.record.effect_id, answer.record.effect_id);
+        let binding = &request.answer.as_ref().unwrap()["Chat"]["binding"];
+        assert_eq!(binding["target"]["role"], role);
+        assert_eq!(binding["context"], context);
+        let detail = answer.answer.as_ref().unwrap();
+        let Some(effort) = effort else {
+            assert_eq!(detail["Err"]["code"], ErrorCode::RequirementsUnmet.tag());
+            assert!(detail.get("attribution").is_none());
+            continue;
+        };
+        let attempt = &detail["attribution"];
+        assert_eq!(attempt["role"], role);
+        assert_eq!(attempt["slug"], format!("gemini/{PRO}"));
+        assert_eq!(attempt["status"], "answered");
+        assert_eq!(attempt["effective"]["effort"], effort);
+    }
+
+    let copy = journal
+        .fork(resumed.run_id, ForkPoint::PauseOrEnd, None)
+        .unwrap();
+    let replay = run(copy.setup_offline(Error::unavailable(), Arc::new(FixedTimer))).await;
+    assert_eq!(replay.result, resumed.result);
+    assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
 }
 
 #[derive(Default)]
@@ -832,6 +963,89 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
     }
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 4);
     assert!(broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catchable_capability_conflicts_replay_on_both_sides_of_render() {
+    let source = "---\nname: roles\ndescription: Check live effort levels\nrunvil: 0\n\
+        uses: [acme/echo]\n---\n\n\
+        ## Draft\n\n```lua\n\
+        local h = models.get('default', {effort = 'high'})\n\
+        assert(h.effort_levels[1] == 'low')\n\
+        tools.offer('echo/say')\ncontext:user('go')\n\
+        local ok, reply = pcall(models.loop, h)\n\
+        if ok then return reply end\n\
+        assert(reply.code == 'requirements_unmet', tostring(reply))\n\
+        return reply.reason\n```\n";
+    let host = Echo {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    }
+    .host("roles.md", source);
+    let prompt = host.parse("roles.md").unwrap();
+    let run = |setup| Harness::new(host.clone(), prompt.clone(), setup);
+    let journal = Journal::open(Path::new(":memory:")).unwrap();
+    let setup = journal
+        .start(launch())
+        .setup(ProfileBroker::new(2048), Arc::new(FixedTimer));
+    let parent = run(setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "high");
+    let rows = journal.records(parent.run_id).unwrap();
+    let answer = |kind: &str| {
+        rows.iter()
+            .position(|row| row.kind == RecordKind::Answer && row.payload.get(kind).is_some())
+            .unwrap()
+    };
+    let render = answer("Render");
+    let renders = ECHO_RENDERS.get();
+    // High still works on the same deployment. Only the observed order changed.
+    let mut live = ProfileBroker::new(2048);
+    Arc::get_mut(&mut live)
+        .unwrap()
+        .info
+        .effort_levels
+        .reverse();
+    for cut in [render, render + 1, answer("Chat")] {
+        let fork = journal
+            .fork(parent.run_id, ForkPoint::Record(cut), None)
+            .unwrap();
+        let child = run(fork.setup(live.clone(), Arc::new(FixedTimer)))
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(child.result.unwrap(), "capability_changed", "cut={cut}");
+        let saved = journal.stored_records(child.run_id).unwrap();
+        let tag = if cut == render {
+            "RenderRefused"
+        } else {
+            "Chat"
+        };
+        let refusal = saved
+            .iter()
+            .find(|row| {
+                row.record.kind == RecordKind::Answer && row.record.payload.get(tag).is_some()
+            })
+            .unwrap();
+        assert!(
+            refusal
+                .answer
+                .as_ref()
+                .unwrap()
+                .get("attribution")
+                .is_none()
+        );
+        let fork = journal
+            .fork(child.run_id, ForkPoint::PauseOrEnd, None)
+            .unwrap();
+        let replay = run(fork.setup_offline(Error::unavailable(), Arc::new(FixedTimer)))
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(replay.result.unwrap(), "capability_changed");
+        assert_eq!(journal.stored_records(replay.run_id).unwrap(), saved);
+    }
+    assert_eq!(live.dispatched.load(Ordering::SeqCst), 0);
+    assert_eq!(ECHO_RENDERS.get(), renders);
 }
 
 #[tokio::test]

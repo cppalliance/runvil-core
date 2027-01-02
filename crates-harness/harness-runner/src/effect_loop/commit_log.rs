@@ -96,16 +96,16 @@ impl<'a> CommitLog<'a> {
 
     pub(super) fn effect(&mut self, issued: &IssuedEffect) -> Result<(), DriveError> {
         let record = record(
-            &issued.provenance,
+            issued.provenance(),
             RecordKind::Effect,
-            Some(issued.id.get()),
-            issued.effect.record(),
+            Some(issued.id().get()),
+            issued.effect().record(),
         );
         self.append(
             &record,
             Evidence::Detail(RecordDetail::Effect {
-                id: issued.id,
-                effect: &issued.effect,
+                id: issued.id(),
+                effect: issued.effect(),
             }),
         )
     }
@@ -236,6 +236,15 @@ impl<'a> CommitLog<'a> {
     pub(super) fn remaining(&self) -> bool {
         !self.controls.is_empty()
     }
+
+    /// A standalone control can change the target between issue and the
+    /// first poll, even when this setup has no replay history.
+    pub(super) fn catalog_pending(&self) -> bool {
+        self.controls
+            .iter()
+            .any(|(_, control)| matches!(control, Control::Catalog(..)))
+    }
+
     pub(crate) fn take_cancel(&mut self, p: ControlPoint) -> bool {
         if matches!(self.controls.first(),Some((next,Control::Cancel)) if *next==p) {
             self.controls = &self.controls[1..];

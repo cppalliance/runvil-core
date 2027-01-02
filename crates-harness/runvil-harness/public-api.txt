@@ -664,6 +664,8 @@ pub runvil_harness::effect::EffectAnswer::Render(..)
 pub runvil_harness::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_harness::effect::EffectAnswer::RenderFailed(..)
 pub runvil_harness::effect::EffectAnswer::RenderFailed::0: runvil_types::Error
+pub runvil_harness::effect::EffectAnswer::RenderRefused(..)
+pub runvil_harness::effect::EffectAnswer::RenderRefused::0: runvil_types::Error
 pub runvil_harness::effect::EffectAnswer::Timer
 pub runvil_harness::effect::EffectAnswer::ToolCall(..)
 pub runvil_harness::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>

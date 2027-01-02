@@ -366,7 +366,7 @@ fn unflagged_calls_cannot_replace_text_or_delete_files() {
         },
     ] {
         assert!(matches!(
-            run.request_file(call.id, op),
+            run.request_file(call.id(), op),
             Err(VfsError::PermissionDenied { .. })
         ));
     }

@@ -116,6 +116,21 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 
 Model lookups read the active snapshot locally. A handle keeps the metadata it had when you obtained it. After a switch, read `models.current()` or `models.get(handle)` for current capabilities. The live `sys.model` reflects the change. Already rendered prose keeps its text.
 
+Reading a capability makes that value a condition for using the same role, list member or catalog entry in this section. This applies to `context`, `context_kind`, `max_output`, `kind`, `images`, `voices`, `thinking_mode`, `effort_levels`, `default_effort` and `budget_range`. It includes `nil` and list order. Reading a label, model ID or invocation setting such as `effort` leaves the choice free to change.
+
+If the live value differs, `models.infer` or `models.loop` raises `requirements_unmet` with `err.reason == "capability_changed"` before sending the request. A wait, a join or another lookup preserves the earlier read. A new section starts fresh. For example, if the prompt declares `writer` and `editor`, try the editor on a conflict:
+
+```lua
+local writer = models.get("writer")
+local style = (writer.context or 0) >= 65536 and "detailed" or "brief"
+local ok, reply = pcall(models.infer, writer, "Write a " .. style .. " summary:\n" .. prose)
+if ok then return reply end
+if reply.reason == "capability_changed" then
+    return models.infer(models.get("editor"), "Summarize:\n" .. prose)
+end
+error(reply, 0)
+```
+
 Replay starts with the saved catalog and applies each saved change at the same point. For example, if `pcall(models.use, "reviewer", { effort = "high" })` caught a refusal, replay checks the same capabilities even if today’s model accepts `high`. An unused lookup does not change replay.
 
 An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes a deployment pinned by a catalog handle or list member, using that handle raises `requirements_unmet` with `err.reason == "model_absent"` before dispatch.

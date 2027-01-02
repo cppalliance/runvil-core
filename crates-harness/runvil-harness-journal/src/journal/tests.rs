@@ -284,6 +284,10 @@ fn malformed_pairings_fail_before_creating_a_session() {
         vec![timer(1), answer(1, json!({"Render":[]}))],
         vec![
             effect(1, json!({"Chat":{}})),
+            answer(1, json!({"RenderRefused":{"kind":"requirements_unmet"}})),
+        ],
+        vec![
+            effect(1, json!({"Chat":{}})),
             answer(1, json!({"Chat":{"Ok":{}}})),
         ],
     ] {

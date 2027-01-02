@@ -3,7 +3,7 @@
 
 use runvil_engine::Prompt;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{Effect, EffectAnswer};
+use runvil_engine::effect::{Effect, EffectAnswer, LiveWork};
 use runvil_engine::event::Event;
 
 use super::support::{Scenario, TestResult, note, preamble, prompt, shout, text};
@@ -72,7 +72,7 @@ fn answering_each_store_effect_from_the_runs_store_returns_the_note() -> TestRes
 #[test]
 fn the_example_answers_a_timer_as_fired_at_once() {
     assert!(matches!(
-        answer(Effect::Timer {
+        answer(LiveWork::Timer {
             duration: std::time::Duration::from_secs(3_600)
         }),
         EffectAnswer::Timer

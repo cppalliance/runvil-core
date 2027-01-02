@@ -27,7 +27,7 @@
 //!   [`Effect`] values without awaiting, spawning, or sleeping.
 //! - **Caller:** Drive [`Run`] through [`Run::step`], [`Run::resume`],
 //!   [`Run::deliver`], and [`Run::request_file`], honor `withdrawn` lists,
-//!   and perform each issued [`Effect`] outside the Engine. Installing Packs
+//!   and use [`Run::prepare_live`] for outside work. Installing Packs
 //!   and assembling each run's catalog and roster is the Harness's job.
 //!
 //! ## Module Layout
@@ -58,6 +58,7 @@
 //!   task-scoped reporting handles.
 
 pub(crate) mod context;
+mod live;
 mod params;
 mod run;
 pub(crate) mod scheduler;
@@ -65,6 +66,7 @@ pub(crate) mod scope;
 pub(crate) mod section_context;
 
 // Public API surface.
+pub use live::{LiveWork, PreparedEffect};
 pub use params::{RunLimits, RunParams};
 pub use run::{
     Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, VfsAsker, VfsReceipt,

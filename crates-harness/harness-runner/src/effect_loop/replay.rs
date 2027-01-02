@@ -8,8 +8,8 @@ use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::VfsOp;
 
 use super::{
-    Dispatch, DriveError, Driver, Flight, FlightKind, LiveRouting, Replay, RunSetup, StopCheck,
-    Woken,
+    Admission, Dispatch, DriveError, Driver, Flight, FlightKind, LiveRouting, Replay, RunSetup,
+    StopCheck, Woken,
 };
 use crate::recorder::{Control, ControlPoint};
 
@@ -47,14 +47,10 @@ impl ReplayDriver {
         issued: IssuedEffect,
         dispatch: Dispatch,
     ) -> Result<(EffectId, Flight), &'static str> {
-        let IssuedEffect {
-            id,
-            provenance,
-            effect,
-            ..
-        } = issued;
+        let id = issued.id();
+        let provenance = issued.provenance().clone();
         let survives_stop = matches!(
-            effect,
+            issued.effect(),
             Effect::ToolCall {
                 survives_stop: true,
                 ..
@@ -64,14 +60,14 @@ impl ReplayDriver {
             self.insert(at, Turn::File(id, op))?;
         }
         let kind = match dispatch.replay {
-            Replay::Live => FlightKind::Pending(Box::new(effect)),
+            Replay::Live => FlightKind::Pending(Box::new(issued), Admission::Recheck),
             disposition => {
                 if let Replay::Recorded { at, answer } = disposition {
                     self.insert(at, Turn::Answer(id, answer))?;
                 }
                 FlightKind::Recorded {
-                    round: matches!(effect, Effect::Chat { .. }),
-                    tool: matches!(effect, Effect::ToolCall { .. }),
+                    round: matches!(issued.effect(), Effect::Chat { .. }),
+                    tool: matches!(issued.effect(), Effect::ToolCall { .. }),
                 }
             }
         };
@@ -124,6 +120,9 @@ impl Driver<'_> {
                     self.run
                         .set_models(catalog.clone(), selection.clone())
                         .map_err(|_| self.invalid_history("invalid archived catalog"))?;
+                    if self.replay.is_none() {
+                        self.flights.catalog_changed();
+                    }
                     self.active = (catalog, selection);
                     self.active_refusal = None;
                 }
@@ -144,7 +143,7 @@ impl Driver<'_> {
     ///   while `self.replay.is_some()`.
     /// - At **live handoff**, once every prefix record and control matches, clear
     ///   `self.replay`, apply any live catalog change, and release pending effects to
-    ///   the scheduler via `perform_live` in issue order without re-recording requests.
+    ///   the scheduler via `prepare_live` in issue order without re-recording requests.
     ///
     /// Keep these two phases strictly separate; never interleave live futures into replay.
     pub(super) fn handoff(&mut self, phase: StopCheck) -> Result<(), DriveError> {
@@ -165,7 +164,7 @@ impl Driver<'_> {
                     .flights
                     .slots
                     .values()
-                    .any(|slot| !matches!(slot.kind, FlightKind::Pending(_)))
+                    .any(|slot| !matches!(slot.kind, FlightKind::Pending(..)))
             {
                 return Err(self.invalid_history("unsettled replay work at the cutoff"));
             }
@@ -205,23 +204,20 @@ impl Driver<'_> {
         if let LiveRouting::Unavailable(error) = self.models {
             let error = error.clone();
             if self.flights.slots.values().any(|slot| {
-                matches!(&slot.kind, FlightKind::Pending(effect) if matches!(effect.as_ref(), Effect::Chat { .. } | Effect::Render { .. }))
+                matches!(&slot.kind, FlightKind::Pending(issued, _) if matches!(issued.effect(), Effect::Chat { .. } | Effect::Render { .. }))
             }) {
                 return self.refuse(point, error);
             }
         }
-        let pending = self
-            .flights
-            .slots
-            .extract_if(.., |_, s| matches!(s.kind, FlightKind::Pending(_)))
-            .collect::<Vec<_>>();
+        // An inline file answer can cause another step before the first
+        // poll. Let standalone controls at Waiting run before preparation.
+        if phase == StopCheck::BeforeStep && self.log.catalog_pending() {
+            return Ok(());
+        }
         // Even equal inputs can follow a recorded catalog change made after
         // a request was issued. Check every unanswered Chat and Render again.
-        for (id, slot) in pending {
-            let FlightKind::Pending(effect) = slot.kind else {
-                unreachable!()
-            };
-            self.perform_live(id, slot.provenance, *effect, true);
+        for issued in self.flights.take_pending() {
+            self.release(issued)?;
         }
         Ok(())
     }

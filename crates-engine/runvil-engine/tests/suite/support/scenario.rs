@@ -1,12 +1,14 @@
 //! Scenarios: a facade test's setup as data, the [`Driver`] that steps its
 //! run, and the [`Trace`] a finished run leaves.
 //!
-//! The driver answers a file effect with what `Access::perform` returns,
+//! The driver records the original effect before preparing live work. A
+//! local answer goes straight back to the run. The driver answers a file
+//! effect with what `Access::perform` returns,
 //! as the whole outcome for a `store` call and as its receipt for a tool
 //! call's request, and a timer as fired at once. It answers a chat effect
 //! with the next scripted reply served under the bound model's name, and
-//! a tool call with the registered handler. An
-//! effect the scenario holds waits. An effect the run withdraws gets
+//! a tool call with the registered handler. An effect the scenario holds
+//! waits. An effect the run withdraws gets
 //! `Dropped`, whether the scenario holds it or the withdrawing step issued
 //! it; no other effect is ever dropped. The driver fails the test instead
 //! of hanging when the chat script runs out, when scripted replies are
@@ -20,7 +22,7 @@ use std::sync::Arc;
 
 use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
-use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
+use runvil_engine::effect::{Effect, EffectAnswer, EffectId, LiveWork, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
@@ -280,25 +282,30 @@ impl Driver {
             effects.reverse();
         }
         let completed_tool = self.pending_tool.take();
-        let issued = effects.len();
-        for IssuedEffect {
-            id,
-            provenance,
-            effect,
-            ..
-        } in effects
-        {
-            let effect_record = effect.record();
-            let held = Issued {
+        let count = effects.len();
+        for issued in effects {
+            let effect = issued.effect().record();
+            let drop_now = withdrawn.contains(&issued.id());
+            if drop_now || self.hold.is_some_and(|hold| hold(issued.effect())) {
+                let record = Issued {
+                    id: issued.id(),
+                    provenance: issued.provenance().clone(),
+                    effect,
+                };
+                if drop_now {
+                    self.respond(record, EffectAnswer::Dropped);
+                } else {
+                    self.held.push(record);
+                }
+                continue;
+            }
+            let (id, provenance, work) = self.run.prepare_live(issued)?.into_parts();
+            let record = Issued {
                 id,
                 provenance,
-                effect: effect_record,
+                effect,
             };
-            if withdrawn.contains(&id) {
-                self.respond(held, EffectAnswer::Dropped);
-            } else if self.hold.is_some_and(|hold| hold(&effect)) {
-                self.held.push(held);
-            } else if let Effect::ToolCall { tool, args, .. } = &effect
+            if let LiveWork::ToolCall { tool, args, .. } = &work
                 && let Some(registered) = &self.tool
                 && tool.to_string() == registered.id
                 && !registered.ops.is_empty()
@@ -307,10 +314,10 @@ impl Driver {
                     let _ = self.run.request_file(id, op.clone())?;
                 }
                 let answer = EffectAnswer::ToolCall((registered.handler)(args));
-                self.pending_tool = Some((held, answer));
+                self.pending_tool = Some((record, answer));
             } else {
-                let answer = self.answer(effect)?;
-                self.respond(held, answer);
+                let answer = self.answer(work)?;
+                self.respond(record, answer);
             }
         }
         if let Some((call, answer)) = completed_tool {
@@ -323,7 +330,7 @@ impl Driver {
         for issued in dropped {
             self.respond(issued, EffectAnswer::Dropped);
         }
-        Ok(issued)
+        Ok(count)
     }
 
     /// How many effects the driver holds unanswered.
@@ -378,9 +385,10 @@ impl Driver {
         Ok(())
     }
 
-    fn answer(&mut self, effect: Effect) -> TestResult<EffectAnswer> {
-        Ok(match effect {
-            Effect::Vfs { asker, access, op } => {
+    fn answer(&mut self, work: LiveWork) -> TestResult<EffectAnswer> {
+        Ok(match work {
+            LiveWork::Answer(answer) => answer,
+            LiveWork::Vfs { asker, access, op } => {
                 let outcome = access.perform(&op);
                 match asker {
                     VfsAsker::Tool { .. } => {
@@ -389,14 +397,16 @@ impl Driver {
                     VfsAsker::Lua { .. } => EffectAnswer::Vfs(outcome),
                 }
             }
-            Effect::Timer { .. } => EffectAnswer::Timer,
-            Effect::Render { offered, .. } => EffectAnswer::Render(offered),
-            Effect::Chat { binding, .. } => {
+            LiveWork::Timer { .. } => EffectAnswer::Timer,
+            LiveWork::Render { offered, .. } => EffectAnswer::Render(offered),
+            LiveWork::Chat {
+                binding, request, ..
+            } => {
                 let reply = self
                     .replies
                     .pop_front()
                     .ok_or("the run asked for a model reply after the chat script ran out")?;
-                let served = binding.id().name();
+                let served = request.model().name();
                 let completion = match reply {
                     Reply::Output(output, stop) => InferenceResponse::new(served, output, stop),
                     Reply::Failure(error) => Err(error),
@@ -405,7 +415,7 @@ impl Driver {
                     completion.map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
                 )
             }
-            Effect::ToolCall { tool, args, .. } => match &self.tool {
+            LiveWork::ToolCall { tool, args, .. } => match &self.tool {
                 Some(registered) if tool.to_string() == registered.id => {
                     EffectAnswer::ToolCall((registered.handler)(&args))
                 }

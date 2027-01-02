@@ -191,7 +191,7 @@ pub(crate) fn answer(
         (_, Some(_)) => return Err(make_recorder_error("unexpected tool file result")),
         (EffectAnswer::Chat(result), None) => answer::of_chat(result)?,
         (EffectAnswer::ToolCall(result), None) => answer::of_tool(result)?,
-        (EffectAnswer::RenderFailed(error), None) => {
+        (EffectAnswer::RenderFailed(error) | EffectAnswer::RenderRefused(error), None) => {
             serde_json::to_value(answer::StoredError::of(error)).map_err(make_recorder_error)?
         }
         (EffectAnswer::Render(sets), None) => {
@@ -247,10 +247,15 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
         answer::tool(detail()?.as_ref())?
     } else if let Some(raw) = payload.get("Render") {
         render(raw)?
-    } else if payload.get("RenderFailed").is_some() {
-        let error =
-            answer::StoredError::deserialize(detail()?.as_ref()).map_err(make_recorder_error)?;
-        EffectAnswer::RenderFailed(error.rebuild()?)
+    } else if payload.get("RenderFailed").is_some() || payload.get("RenderRefused").is_some() {
+        let error = answer::StoredError::deserialize(detail()?.as_ref())
+            .map_err(make_recorder_error)?
+            .rebuild()?;
+        if payload.get("RenderRefused").is_some() {
+            EffectAnswer::RenderRefused(error)
+        } else {
+            EffectAnswer::RenderFailed(error)
+        }
     } else if payload.get("VfsReceipt").is_some() {
         let file = Result::<VfsOutcome, VfsError>::deserialize(detail()?.as_ref())
             .map_err(make_recorder_error)?;

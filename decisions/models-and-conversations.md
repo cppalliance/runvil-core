@@ -4,21 +4,27 @@ For authoring see [models](../help/reference/models.md), [messages](../help/refe
 
 ## Roles express intent, not deployment
 
-The Host binds fixed model roles. Arbitrary prompt-defined labels would give a Host no basis for choosing different deployments.
+Prompts name roles and declare their requirements. The Host supplies assignments and routes. Models resolves each role against the run's catalog, including declared fallbacks.
 
 The optional `models:` key expresses requirements. The owner's reason: thinking "is a property of a model not a model role".
 
 ### A recorded choice and a current catalog answer different questions
 
-For a fresh run or zero-record fork the [Harness](harness-and-host.md) reads `broker.catalog()` synchronously to obtain the catalog. A `Model` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) reads `broker.catalog()` synchronously. The catalog can list deployments independently of assignments. The server is part of the ID, so two endpoints can serve the same model name.
 
-The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`.
+The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins over `RunSetup::selected_model`. Omitting both leaves `default` unbound. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`.
 
 Replay starts with the archived catalog and selection. Only a recorded replacement changes them during playback. Sections, chains and fanout share the snapshot. A held handle keeps its original metadata and rendered prose keeps its text. Fresh reads through `models.current()`, `models.get(handle)` and the live `sys.model` reflect the active snapshot.
 
 Model queries are local. Adding an unused lookup leaves replay unchanged. If a lookup changes a branch, replay checks the resulting requests. A role follows its assignment, while a catalog handle targets the full server and model ID. Removing that ID fails the round with `model_absent` instead of redirecting it.
 
-After verifying the prefix and its controls, the Harness [binds unanswered work](harness-and-host.md#bind-live-requests-at-dispatch). It resolves relative choices such as `highest` against the active deployment, including for an unanswered request at the cutoff. A live model request without a broker ends the run in `RunReport::result` before dispatch, outside Lua. An inference failure answers the individual round. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+### A section's observations constrain its live attempts
+
+The [Harness releases unanswered work](harness-and-host.md#bind-live-requests-at-dispatch) at a verified checkpoint between Engine steps. An `AfterSection` cut selects recorded history. A single step can already have entered the next section and read the original window. Waiting for all sections to exit would strand a parent waiting for a child that needs a live answer.
+
+The Engine compares the live target with the capabilities that section actually read. For example, two sections can issue identical writer requests. If only one read the old window, only that section depends on it. Keep the reads in the section VM, keyed by the full model target. A join preserves them, a fresh lookup cannot erase them, and section exit releases them. Replay reconstructs them by executing Lua. A recorded answer always wins.
+
+Labels and invocation settings describe a choice. Relative effort such as `highest` resolves on the active deployment. A changed capability that the section observed instead gives `capability_changed` before dispatch. Lua can catch it and try another role.
 
 ## Selection belongs to a chain
 

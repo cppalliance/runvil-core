@@ -805,6 +805,21 @@ fn invalid_timing_is_an_explicit_capture_error() {
 }
 
 #[test]
+fn a_catchable_render_refusal_preserves_its_reason_and_requires_matching_detail() {
+    let mut error = Error::from_text(ErrorCode::RequirementsUnmet, "writer context changed");
+    error
+        .facts
+        .insert(ErrorFact::Reason, json!("capability_changed"));
+    let mut row = stored(&EffectAnswer::RenderRefused(error.clone()), None);
+    assert!(matches!(restore(&row), Ok(EffectAnswer::RenderRefused(e)) if e == error));
+    let detail = row.answer.take().unwrap();
+    assert_eq!(restore(&row).unwrap_err().code, ErrorCode::RecorderFailed);
+    row.answer = Some(detail);
+    row.record.payload["RenderRefused"]["message"] = json!("changed");
+    assert_eq!(restore(&row).unwrap_err().code, ErrorCode::RecorderFailed);
+}
+
+#[test]
 fn recorded_failure_is_distinct_from_a_codec_error() {
     let mut failure = Error::new(ErrorCode::InvalidValue, "diagnostic", "prose");
     failure.facts.insert(ErrorFact::Name, json!("bad"));

@@ -45,7 +45,7 @@ fn effect_ids() -> (EffectId, EffectId) {
     let Step::Pending { effects, .. } = run.step() else {
         panic!("the fixture run issues an effect");
     };
-    let first = effects[0].id;
+    let first = effects[0].id();
     run.resume(
         first,
         runvil_engine::effect::EffectAnswer::Vfs(Ok(VfsOutcome::Bool(false))),
@@ -53,7 +53,7 @@ fn effect_ids() -> (EffectId, EffectId) {
     let Step::Pending { effects, .. } = run.step() else {
         panic!("the fixture run issues a second effect");
     };
-    (first, effects[0].id)
+    (first, effects[0].id())
 }
 
 fn call_id() -> EffectId {

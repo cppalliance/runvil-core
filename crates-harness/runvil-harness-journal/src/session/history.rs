@@ -115,6 +115,7 @@ impl RunHistory for Shared {
                         answer,
                         EffectAnswer::Chat(_)
                             | EffectAnswer::ToolCall(_)
+                            | EffectAnswer::RenderRefused(_)
                             | EffectAnswer::RenderFailed(_)
                     ) {
                         row.answer = history_codec::answer(&answer, None)?;

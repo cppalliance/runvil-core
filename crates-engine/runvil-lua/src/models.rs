@@ -8,14 +8,17 @@ use std::sync::Arc;
 
 use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use runvil_types::{
-    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelWorkload,
-    SamplingTemperature, ThinkingRequest, ThinkingSupport,
+    Error, ModelBinding, ModelBindingOptions, ModelWorkload, SamplingTemperature, ThinkingRequest,
 };
 
 use crate::error::{self, Result, make_lua_runtime_error};
 use crate::order::{FirstRefusal, whole_i64};
 use crate::protocol::ModelSelectTarget;
-use crate::proxy::{Unsealed, read_only_proxy, unseal};
+use crate::proxy::{Unsealed, unseal};
+
+mod reads;
+
+pub(crate) use reads::ModelReads;
 
 /// One model handle over a frozen `ModelBinding`, the inspectable value
 /// `models.use`, `models.get`, `models.current`, and `models.available`
@@ -57,90 +60,13 @@ impl UserData for LuaModelHandle {
                 .map(|_| lua.create_string(this.binding.description()))
                 .transpose()
         });
-        fields.add_field_method_get("context", |_, this| {
-            Ok(this.binding.context().map(NonZeroU32::get))
-        });
-        fields.add_field_method_get("context_kind", |lua, this| {
-            let info = this.binding.render_info();
-            info.context()
-                .map(|_| {
-                    lua.create_string(match info.controls.context_kind {
-                        ContextWindowLayout::Shared => "shared",
-                        ContextWindowLayout::Independent => "independent",
-                    })
-                })
-                .transpose()
-        });
-        fields.add_field_method_get("max_output", |_, this| {
-            Ok(this.binding.max_output().map(NonZeroU32::get))
-        });
         fields.add_field_method_get("provider", |lua, this| {
             this.binding
                 .provider()
                 .map(|provider| lua.create_string(provider))
                 .transpose()
         });
-        fields.add_field_method_get("kind", |lua, this| {
-            this.binding
-                .render_info()
-                .kind
-                .map(|kind| lua.create_string(kind.as_str()))
-                .transpose()
-        });
-        fields.add_field_method_get("images", |_, this| Ok(this.binding.render_info().images()));
-        fields.add_field_method_get("voices", |lua, this| {
-            let voices = this.binding.render_info().voices;
-            let out = lua.create_table_with_capacity(voices.len(), 0)?;
-            for (idx, voice) in voices.into_iter().enumerate() {
-                out.raw_set(idx + 1, lua.create_string(voice)?)?;
-            }
-            Ok(out)
-        });
-        fields.add_field_method_get("thinking_mode", |lua, this| {
-            this.binding
-                .render_info()
-                .thinking()
-                .map(|mode| {
-                    lua.create_string(match mode {
-                        ThinkingSupport::Always => "always",
-                        ThinkingSupport::Never => "never",
-                        ThinkingSupport::Switchable => "switchable",
-                    })
-                })
-                .transpose()
-        });
-        fields.add_field_method_get("effort_levels", |lua, this| {
-            let info = this.binding.render_info();
-            if info.thinking().is_none() && info.effort_levels.is_empty() {
-                return Ok(None);
-            }
-            let levels = lua.create_sequence_from(info.effort_levels)?;
-            read_only_proxy(
-                lua,
-                Value::Table(levels),
-                |_| "effort_levels is read-only".into(),
-                "effort_levels",
-            )
-            .map(Some)
-        });
-        fields.add_field_method_get("default_effort", |_, this| {
-            Ok(this.binding.render_info().default_effort)
-        });
-        fields.add_field_method_get("budget_range", |lua, this| {
-            let Some(range) = this.binding.render_info().controls.budget_range else {
-                return Ok(None);
-            };
-            let bounds = lua.create_table_with_capacity(0, 2)?;
-            bounds.raw_set("min", range.start().get())?;
-            bounds.raw_set("max", range.end().get())?;
-            read_only_proxy(
-                lua,
-                Value::Table(bounds),
-                |_| "budget_range is read-only".into(),
-                "budget_range",
-            )
-            .map(Some)
-        });
+        reads::add_fields(fields);
         fields.add_field_method_get("thinking", |_, this| {
             let effective = if this.binding.deployment().is_none() {
                 (&this.binding.merged_options()).into()

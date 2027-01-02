@@ -30,11 +30,14 @@ use std::sync::Arc;
 
 use runvil_engine_types::ids::{Provenance, TaskId};
 use runvil_lua::{ScriptReport, ToolBinding};
-use runvil_types::{InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelBinding};
+use runvil_types::{
+    Error, ErrorCode, InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelBinding,
+};
 use runvil_vfs::{Access, ExecId, VfsOp};
 
-use super::ChainIndex;
-use crate::execute::run::{Effect, EffectId, IssuedEffect};
+use super::{ChainIndex, Scheduler};
+use crate::execute::run::{Effect, EffectId, IssuedEffect, VfsAsker};
+use crate::execute::{LiveWork, PreparedEffect};
 
 /// Which store operation a chain yielded, stored in [`Continuation::Vfs`]
 /// without cloning the operation's paths or byte buffers.
@@ -238,6 +241,8 @@ pub(super) enum Asking {
 /// The effect table and the step's outgoing queue.
 #[derive(Default)]
 pub(super) struct EffectTable {
+    /// All effects from this table share one run-local identity.
+    issuer: Arc<()>,
     /// One entry per issued effect the caller has not answered yet, keyed
     /// by the effect's id: `Some(pending)` while its chain waits, and
     /// `None` once the chain stopped waiting (orphaned). An entry leaves
@@ -275,6 +280,7 @@ impl EffectTable {
             id,
             provenance,
             effect,
+            issuer: Arc::clone(&self.issuer),
         });
         self.outstanding.insert(id, Some(Pending { chain, resume }));
         id
@@ -395,6 +401,94 @@ impl EffectTable {
     #[cfg(test)]
     pub(super) fn is_orphaned(&self, id: EffectId) -> bool {
         matches!(self.outstanding.get(&id), Some(None))
+    }
+}
+
+impl Scheduler {
+    /// Preparation borrows the continuation. Only an answer consumes it.
+    pub(in crate::execute) fn prepare_live(
+        &self,
+        issued: IssuedEffect,
+    ) -> crate::Result<PreparedEffect> {
+        let id = issued.id;
+        let invalid =
+            |reason| Error::from_text(ErrorCode::InvalidValue, format!("effect {id} {reason}"));
+        if !Arc::ptr_eq(&issued.issuer, &self.effects.issuer) {
+            return Err(invalid("belongs to another run"));
+        }
+        let pending = match self.effects.outstanding.get(&id) {
+            Some(Some(pending)) => pending,
+            Some(None) => return Err(invalid("was withdrawn")),
+            None => return Err(invalid("is not outstanding")),
+        };
+        let work = match (issued.effect, &pending.resume) {
+            (
+                Effect::Chat {
+                    binding,
+                    messages,
+                    tools,
+                    round,
+                    ..
+                },
+                continuation,
+            ) if matches!((round.origin, continuation),
+                (InferenceRoundOrigin::Infer, Continuation::Infer { round: expected, .. })
+                | (InferenceRoundOrigin::Chat, Continuation::Chat { round: expected, .. })
+                if *expected == round.id
+            ) =>
+            {
+                self.live_chat(pending.chain, &binding, messages, &tools, round)
+            }
+            (
+                Effect::Render {
+                    binding,
+                    entry,
+                    offered,
+                },
+                Continuation::Render(_),
+            ) => self.live_render(pending.chain, &binding, entry, offered),
+            (
+                Effect::ToolCall {
+                    tool,
+                    alias,
+                    args,
+                    origin,
+                    model,
+                    survives_stop,
+                },
+                Continuation::ToolCall(_),
+            ) => LiveWork::ToolCall {
+                tool,
+                alias,
+                args,
+                origin,
+                model,
+                survives_stop,
+            },
+            (
+                Effect::Vfs {
+                    asker: asker @ VfsAsker::Lua { .. },
+                    access,
+                    op,
+                },
+                Continuation::Vfs(_),
+            )
+            | (
+                Effect::Vfs {
+                    asker: asker @ VfsAsker::Tool { .. },
+                    access,
+                    op,
+                },
+                Continuation::ToolVfs,
+            ) => LiveWork::Vfs { asker, access, op },
+            (Effect::Timer { duration }, Continuation::Timer(_)) => LiveWork::Timer { duration },
+            _ => return Err(invalid("does not match its waiting continuation")),
+        };
+        Ok(PreparedEffect {
+            id,
+            provenance: issued.provenance,
+            work,
+        })
     }
 }
 

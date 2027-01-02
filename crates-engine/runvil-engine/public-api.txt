@@ -10,7 +10,7 @@
 #[non_exhaustive] pub enum runvil_engine::vfs::Writability
 #[non_exhaustive] pub struct runvil_engine::RunLimits { .. }
 #[non_exhaustive] pub struct runvil_engine::ToolCatalog { /* private fields */ }
-#[non_exhaustive] pub struct runvil_engine::effect::IssuedEffect { .. }
+#[non_exhaustive] pub struct runvil_engine::effect::IssuedEffect { /* private fields */ }
 #[non_exhaustive] pub struct runvil_engine::effect::PackToolSets<T> { .. }
 #[non_exhaustive] pub struct runvil_engine::ids::Provenance { .. }
 #[non_exhaustive] pub struct runvil_engine::metrics::ToolCallEvent { .. }
@@ -32,6 +32,8 @@ auto runvil_engine::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !
 auto runvil_engine::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::IssuedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_engine::effect::LiveWork: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_engine::effect::PreparedEffect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -88,6 +90,8 @@ derives runvil_engine::effect::Effect: Debug
 derives runvil_engine::effect::EffectAnswer: Debug
 derives runvil_engine::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::effect::IssuedEffect: Debug
+derives runvil_engine::effect::LiveWork: Debug
+derives runvil_engine::effect::PreparedEffect: Debug
 derives runvil_engine::effect::VfsAsker: Clone, Debug, Eq, PartialEq
 derives runvil_engine::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
 derives runvil_engine::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
@@ -176,6 +180,9 @@ impl<T> serde_core::ser::Serialize for runvil_engine::effect::PackToolSets<T> wh
 pub const fn runvil_engine::RunSeed::as_bytes(&self) -> &[u8; 32]
 pub const fn runvil_engine::RunSeed::from_bytes(bytes: [u8; 32]) -> runvil_engine::RunSeed
 pub const fn runvil_engine::effect::EffectId::get(self) -> u64
+pub const fn runvil_engine::effect::IssuedEffect::effect(&self) -> &runvil_engine::effect::Effect
+pub const fn runvil_engine::effect::IssuedEffect::id(&self) -> runvil_engine::effect::EffectId
+pub const fn runvil_engine::effect::IssuedEffect::provenance(&self) -> &runvil_engine::ids::Provenance
 pub const fn runvil_engine::engine_global_docs() -> &'static [(&'static str, &'static str)]
 pub const fn runvil_engine::engine_help() -> &'static str
 pub const fn runvil_engine::vfs::Access::id(&self) -> runvil_engine::vfs::ExecId
@@ -183,6 +190,7 @@ pub const fn runvil_engine::vfs::Op::is_read_only(self) -> bool
 pub enum runvil_engine::Step
 pub enum runvil_engine::effect::Effect
 pub enum runvil_engine::effect::EffectAnswer
+pub enum runvil_engine::effect::LiveWork
 pub enum runvil_engine::effect::VfsAsker
 pub enum runvil_engine::packs::RosterEntry
 pub enum runvil_engine::prompt::ModelCapability
@@ -202,7 +210,7 @@ pub fn runvil_engine::Run::deliver(&mut self, text: alloc::string::String) -> (a
 pub fn runvil_engine::Run::fail(&mut self, error: runvil_types::Error)
 pub fn runvil_engine::Run::is_ended(&self) -> bool
 pub fn runvil_engine::Run::new(prompt: alloc::sync::Arc<runvil_engine::Prompt>, args: &str, params: runvil_engine::RunParams) -> runvil_engine::Run
-pub fn runvil_engine::Run::rebind_model(&self, binding: &runvil_types::ModelBinding) -> core::result::Result<runvil_types::ModelBinding, runvil_types::Error>
+pub fn runvil_engine::Run::prepare_live(&self, issued: runvil_engine::effect::IssuedEffect) -> core::result::Result<runvil_engine::effect::PreparedEffect, runvil_types::Error>
 pub fn runvil_engine::Run::request_file(&mut self, call: runvil_engine::effect::EffectId, op: runvil_engine::vfs::VfsOp) -> core::result::Result<core::option::Option<runvil_engine::effect::EffectId>, runvil_engine::vfs::VfsError>
 pub fn runvil_engine::Run::resume(&mut self, id: runvil_engine::effect::EffectId, answer: runvil_engine::effect::EffectAnswer)
 pub fn runvil_engine::Run::set_inference_refusal(&mut self, reason: core::option::Option<runvil_types::Error>)
@@ -228,6 +236,7 @@ pub fn runvil_engine::cancel::CancelHandle::new() -> Self
 pub fn runvil_engine::effect::Effect::record(&self) -> serde_json::value::Value
 pub fn runvil_engine::effect::EffectAnswer::record(&self) -> serde_json::value::Value
 pub fn runvil_engine::effect::PackToolSets::new(pack: runvil_types::PackId, static_set: alloc::vec::Vec<T>, dynamic_set: alloc::vec::Vec<T>) -> runvil_engine::effect::PackToolSets<T>
+pub fn runvil_engine::effect::PreparedEffect::into_parts(self) -> (runvil_engine::effect::EffectId, runvil_engine::ids::Provenance, runvil_engine::effect::LiveWork)
 pub fn runvil_engine::effect::VfsReceipt::of(outcome: &runvil_engine::vfs::VfsOutcome) -> runvil_engine::effect::VfsReceipt
 pub fn runvil_engine::event::Event::provenance(&self) -> &runvil_engine::ids::Provenance
 pub fn runvil_engine::event::Event::section(&self) -> &str
@@ -408,6 +417,8 @@ pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
 pub runvil_engine::effect::EffectAnswer::RenderFailed(..)
 pub runvil_engine::effect::EffectAnswer::RenderFailed::0: runvil_types::Error
+pub runvil_engine::effect::EffectAnswer::RenderRefused(..)
+pub runvil_engine::effect::EffectAnswer::RenderRefused::0: runvil_types::Error
 pub runvil_engine::effect::EffectAnswer::Timer
 pub runvil_engine::effect::EffectAnswer::ToolCall(..)
 pub runvil_engine::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>
@@ -415,9 +426,29 @@ pub runvil_engine::effect::EffectAnswer::Vfs(..)
 pub runvil_engine::effect::EffectAnswer::Vfs::0: core::result::Result<runvil_engine::vfs::VfsOutcome, runvil_engine::vfs::VfsError>
 pub runvil_engine::effect::EffectAnswer::VfsReceipt(..)
 pub runvil_engine::effect::EffectAnswer::VfsReceipt::0: core::result::Result<runvil_engine::effect::VfsReceipt, runvil_engine::vfs::VfsError>
-pub runvil_engine::effect::IssuedEffect::effect: runvil_engine::effect::Effect
-pub runvil_engine::effect::IssuedEffect::id: runvil_engine::effect::EffectId
-pub runvil_engine::effect::IssuedEffect::provenance: runvil_engine::ids::Provenance
+pub runvil_engine::effect::LiveWork::Answer(..)
+pub runvil_engine::effect::LiveWork::Answer::0: runvil_engine::effect::EffectAnswer
+pub runvil_engine::effect::LiveWork::Chat { .. }
+pub runvil_engine::effect::LiveWork::Chat::binding: runvil_types::ModelBinding
+pub runvil_engine::effect::LiveWork::Chat::request: runvil_context::InferenceRequest
+pub runvil_engine::effect::LiveWork::Chat::round: runvil_types::InferenceRound
+pub runvil_engine::effect::LiveWork::Render { .. }
+pub runvil_engine::effect::LiveWork::Render::entry: alloc::string::String
+pub runvil_engine::effect::LiveWork::Render::model: runvil_types::ModelDescriptor
+pub runvil_engine::effect::LiveWork::Render::offered: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_types::ToolDescriptor>>
+pub runvil_engine::effect::LiveWork::Timer { .. }
+pub runvil_engine::effect::LiveWork::Timer::duration: core::time::Duration
+pub runvil_engine::effect::LiveWork::ToolCall { .. }
+pub runvil_engine::effect::LiveWork::ToolCall::alias: alloc::string::String
+pub runvil_engine::effect::LiveWork::ToolCall::args: serde_json::value::Value
+pub runvil_engine::effect::LiveWork::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
+pub runvil_engine::effect::LiveWork::ToolCall::origin: runvil_types::ToolCallOrigin
+pub runvil_engine::effect::LiveWork::ToolCall::survives_stop: bool
+pub runvil_engine::effect::LiveWork::ToolCall::tool: runvil_types::ToolId
+pub runvil_engine::effect::LiveWork::Vfs { .. }
+pub runvil_engine::effect::LiveWork::Vfs::access: alloc::sync::Arc<runvil_engine::vfs::Access>
+pub runvil_engine::effect::LiveWork::Vfs::asker: runvil_engine::effect::VfsAsker
+pub runvil_engine::effect::LiveWork::Vfs::op: runvil_engine::vfs::VfsOp
 pub runvil_engine::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
 pub runvil_engine::effect::PackToolSets::pack: runvil_types::PackId
 pub runvil_engine::effect::PackToolSets::static_set: alloc::vec::Vec<T>
@@ -827,6 +858,7 @@ pub struct runvil_engine::RunSeed(/* private fields */)
 pub struct runvil_engine::cancel::CancelHandle { /* private fields */ }
 pub struct runvil_engine::cancel::Canceled { /* private fields */ }
 pub struct runvil_engine::effect::EffectId(/* private fields */)
+pub struct runvil_engine::effect::PreparedEffect { /* private fields */ }
 pub struct runvil_engine::ids::ChainId(/* private fields */)
 pub struct runvil_engine::ids::TaskId(/* private fields */)
 pub struct runvil_engine::packs::NativePrelude(/* private fields */)

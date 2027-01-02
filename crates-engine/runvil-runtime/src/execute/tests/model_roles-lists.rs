@@ -1,7 +1,7 @@
 //! Ordered role lookups through the production scheduler.
 
 use super::test_id;
-use crate::execute::{Effect, Step};
+use crate::execute::{Effect, EffectAnswer, LiveWork, Step};
 use crate::test_support::scenario::{Scenario, chat_answer, role, test_model, test_model_with};
 use crate::test_support::scripted_chat::{ScriptedChat, text};
 use runvil_prompt::test_support::PromptSource;
@@ -46,7 +46,7 @@ fn a_replacement_before_the_first_step_preserves_the_missing_first_member_refusa
     let missing = panel(vec![member("missing", "low"), member("b", "high")]);
     let mut run = scenario(source, missing).into_run();
     let saved = ModelBinding::catalog(test_model("b"));
-    let refusal = run.rebind_model(&saved).unwrap_err();
+    let refusal = run.scheduler_for_test().models().unwrap_err();
     assert_eq!(refusal.facts[&ErrorFact::Reason], "model_absent");
     assert_eq!(refusal.facts[&ErrorFact::Name], "test/missing");
     assert!(refusal.message.contains("clerks[1]"), "{refusal}");
@@ -56,7 +56,8 @@ fn a_replacement_before_the_first_step_preserves_the_missing_first_member_refusa
     let _ = run.deliver("early".to_owned());
     run.set_models(catalog(&["b"]), panel(vec![member("b", "high")]))
         .unwrap();
-    assert_eq!(run.rebind_model(&saved).unwrap().id(), saved.id());
+    let models = run.scheduler_for_test().models().unwrap();
+    assert_eq!(models.rebind(&saved).unwrap().id(), saved.id());
     let Step::Done {
         result,
         events,
@@ -392,17 +393,22 @@ fn last_active_pin_keeps_its_original_index_after_reordering_and_shrinking() {
         vec![member("b", "low"), member("a", "low")],
         vec![member("a", "low")],
     ] {
-        let (effects, _, _) = run.pending();
-        let Effect::Chat { binding, .. } = &effects[0].effect else {
+        let [issued]: [_; 1] = run.pending().0.try_into().unwrap();
+        let Effect::Chat { binding, .. } = issued.effect() else {
             panic!("expected the pinned member's chat");
         };
+        let pinned = binding.clone();
         run.set_models(catalog(&["a", "b"]), choices("b", members))
             .unwrap();
-        assert_eq!(&run.rebind_model(binding).unwrap(), binding);
-        run.resume(effects[0].id, chat_answer(&text("ok")));
+        let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+        let LiveWork::Chat { binding, .. } = work else {
+            panic!("expected the pinned member to remain dispatchable");
+        };
+        assert_eq!(binding, pinned);
+        run.resume(id, chat_answer(&text("ok")));
     }
     let (effects, _, _) = run.pending();
-    let Effect::Chat { binding: saved, .. } = &effects[0].effect else {
+    let Effect::Chat { binding: saved, .. } = effects[0].effect() else {
         panic!("expected the saved member's chat");
     };
     assert!(matches!(saved.target(), ModelTarget::RoleMember { index, .. } if index.get() == 2));
@@ -419,7 +425,7 @@ fn last_active_pin_keeps_its_original_index_after_reordering_and_shrinking() {
     assert_eq!(error.facts[&ErrorFact::Name], "test/b");
     let site = error.at.unwrap();
     assert_eq!((site.file.as_str(), site.start_line.get()), ("prompt", 5));
-    run.resume(effects[0].id, chat_answer(&text("ok")));
+    run.resume(effects[0].id(), chat_answer(&text("ok")));
     assert_eq!(run.finished().unwrap(), "b:ok");
 }
 
@@ -431,28 +437,32 @@ fn a_removed_saved_member_fails_before_another_dispatch() {
             "Only",
             r#"
             local saved = models.get_all("clerks")[2]
-            models.infer(saved, "pause")
+            local ok, err = pcall(models.infer, saved, "pause")
+            assert(not ok and err.reason == "model_absent", tostring(err))
             assert(models.get("clerks").model_id == "b")
-            local ok, err = pcall(models.infer, saved, "must not dispatch")
+            ok, err = pcall(models.infer, saved, "must not dispatch")
             assert(not ok and err.code == "requirements_unmet", tostring(err))
             return err.reason
         "#,
         )
         .build();
     let mut run = scenario(source, panel(vec![member("b", "low"), member("a", "high")])).into_rig();
-    let (effects, _, _) = run.pending();
+    let [issued]: [_; 1] = run.pending().0.try_into().unwrap();
     run.set_models(catalog(&["b"]), panel(vec![member("b", "low")]))
         .unwrap();
-    let Effect::Chat { binding, .. } = &effects[0].effect else {
-        panic!("expected the saved member's chat");
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(answer) = work else {
+        panic!("the removed member must be refused before dispatch");
     };
-    let error = run.rebind_model(binding).unwrap_err();
+    let EffectAnswer::Chat(Err(error)) = &answer else {
+        panic!("expected a chat refusal");
+    };
     assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
     assert!(error.message.contains("clerks[2]"), "{error}");
     assert_eq!(error.facts[&ErrorFact::Name], "test/a");
-    let site = error.at.unwrap();
+    let site = error.at.as_ref().unwrap();
     assert_eq!((site.file.as_str(), site.start_line.get()), ("prompt", 5));
-    run.resume(effects[0].id, chat_answer(&text("ok")));
+    run.resume(id, answer);
     assert_eq!(run.finished().unwrap(), "model_absent");
 }
 

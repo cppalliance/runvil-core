@@ -22,7 +22,7 @@
 //!   dispatch (reused on their file requests), tracks outstanding effects, and
 //!   emits lifecycle events.
 //! - **Caller:** Drive [`Run::step`] until [`Step::Done`], record returned
-//!   events, perform each issued [`Effect`] outside the Engine, and answer
+//!   events and effects, use [`Run::prepare_live`] for live work, and answer
 //!   every issued [`EffectId`] exactly once through [`Run::resume`] in any
 //!   order. Drop or abort any effect listed in `withdrawn` of [`Step::Pending`]
 //!   and still answer it with [`EffectAnswer::Dropped`]. Pass user messages via
@@ -38,7 +38,10 @@
 //!     Step::Pending { effects, events, withdrawn, waiting_for_input }:
 //!       record events
 //!       for id in withdrawn: drop or abort work and call resume(id, EffectAnswer::Dropped)
-//!       for issued in effects not in withdrawn: perform issued.effect and call resume(issued.id, answer)
+//!       for issued in effects where issued.id() not in withdrawn:
+//!         (id, provenance, work) = run.prepare_live(issued)?.into_parts()
+//!         answer = work's local answer or the result of performing work
+//!         record answer under provenance and call run.resume(id, answer)
 //!       if waiting_for_input: call deliver(next_message) or cancel
 //!     Step::Done { result, events, unread }:
 //!       record events
@@ -63,6 +66,7 @@ use runvil_vfs::{Access, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::PreparedEffect;
 use super::context::ChainState;
 use super::params::RunParams;
 use super::scheduler::Scheduler;
@@ -86,9 +90,9 @@ pub enum Step {
         /// (including any [`Effect::Chat`] queued from a prior
         /// [`Render`](Effect::Render) answer). An empty list means the run is
         /// waiting on effects from earlier steps, or (if `waiting_for_input` is
-        /// true) on the next message from [`Run::deliver`]. Perform every entry
-        /// not also listed in `withdrawn`, and answer every entry exactly once
-        /// via [`Run::resume`].
+        /// true) on the next message from [`Run::deliver`]. Pass unanswered
+        /// live entries to [`Run::prepare_live`] after processing `withdrawn`.
+        /// Answer every entry exactly once via [`Run::resume`].
         effects: Vec<IssuedEffect>,
         /// Lifecycle and diagnostic events emitted since the previous step, in
         /// order, excluding events already returned by [`Run::deliver`]. Record
@@ -142,26 +146,46 @@ pub enum Step {
     },
 }
 
-/// One piece of external work issued by [`Run::step`], paired with the id and
-/// provenance needed to execute and answer it via [`Run::resume`].
+/// One request issued by [`Run::step`]. Record the original request before
+/// consuming it with [`Run::prepare_live`]. A recorded answer or withdrawal
+/// needs only the id and [`Run::resume`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct IssuedEffect {
-    /// Opaque, run-scoped identifier that you pass back to [`Run::resume`]
-    /// with the effect's answer (or to [`Run::request_file`] when this is an
-    /// [`Effect::ToolCall`]).
-    pub id: EffectId,
-    /// Provenance of the task that requested this effect.
-    pub provenance: Provenance,
-    /// Work the Engine asks the caller to perform outside the state machine.
-    pub effect: Effect,
+    pub(crate) id: EffectId,
+    pub(crate) provenance: Provenance,
+    pub(crate) effect: Effect,
+    // Effect numbers start over on each run. This identity stays local to
+    // the issuing run, independent of its seed and recorded inputs.
+    pub(super) issuer: Arc<()>,
+}
+
+impl IssuedEffect {
+    /// Returns the run-scoped id for [`Run::resume`] or [`Run::request_file`].
+    #[must_use]
+    pub const fn id(&self) -> EffectId {
+        self.id
+    }
+
+    /// Identifies the task and sequence that issued the request.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
+    }
+
+    /// Borrows the request as issued, before any live catalog change.
+    #[must_use]
+    pub const fn effect(&self) -> &Effect {
+        &self.effect
+    }
 }
 
 /// Single-prompt execution state machine driven by exchanging effects,
 /// answers, messages, and events with the caller.
 ///
 /// Construct one run per execution with [`Run::new`], advance it with
-/// [`Run::step`], supply answers with [`Run::resume`], deliver main-chain
+/// [`Run::step`], prepare live work with [`Run::prepare_live`],
+/// supply answers with [`Run::resume`], deliver main-chain
 /// messages with [`Run::deliver`], report tool file requests with
 /// [`Run::request_file`], and request cancellation through the handle supplied
 /// to [`RunParams::with_cancel`](super::RunParams::with_cancel).
@@ -271,27 +295,30 @@ impl Run {
         self.scheduler.set_models(catalog, selection)
     }
 
-    /// Returns the binding to use for one unanswered chat or render after replay.
+    /// Prepares one issued request for live execution against the active models.
     ///
-    /// Pass the binding from [`Effect::Chat`] or [`Effect::Render`]. Use the
-    /// returned binding even when the catalog and choices compare equal.
-    /// A scalar follows its active assignment. A list member keeps its original
-    /// deployment and settings, even if its position in the list changed.
+    /// Call after matching recorded answers and applying all controls due
+    /// before dispatch, even when the last catalog matches today's choices.
+    /// Use the result before changing models again. A recorded answer takes
+    /// precedence over preparation. Answer withdrawn work with [`EffectAnswer::Dropped`].
+    ///
+    /// A model refusal is [`LiveWork::Answer`](super::LiveWork::Answer). Deliver
+    /// it just like a completed request, without calling outside services.
+    /// Preparation leaves the answer due exactly once through [`Self::resume`].
     ///
     /// # Errors
-    /// Returns the startup refusal if model preparation failed and the caller
-    /// has yet to install a replacement. A missing or incompatible target
-    /// returns a binding error. Answer the effect with that error. The active
-    /// catalog and selections stay unchanged.
+    /// Returns `InvalidValue` for work from another run, an answered or
+    /// withdrawn effect, or a mismatched continuation. The run is unchanged.
+    /// Retain the id before calling so the issuing run can settle skipped work.
     ///
     /// # Examples
-    /// For a pending chat, use the returned binding to prepare the request:
     /// ```text
-    /// let rebound = run.rebind_model(&binding)?;
-    /// let deployment = rebound.render_info();
+    /// let (id, provenance, work) = run.prepare_live(issued)?.into_parts();
+    /// let answer = perform(work);
+    /// run.resume(id, answer);
     /// ```
-    pub fn rebind_model(&self, binding: &ModelBinding) -> Result<ModelBinding, Error> {
-        self.scheduler.models()?.rebind(binding)
+    pub fn prepare_live(&self, issued: IssuedEffect) -> Result<PreparedEffect, Error> {
+        self.scheduler.prepare_live(issued)
     }
 
     /// Sets a terminal error for inference attempted against an empty catalog.
@@ -586,14 +613,13 @@ impl VfsReceipt {
 /// than silently going unhandled.
 #[derive(Debug)]
 pub enum Effect {
-    /// One model round: send `messages` to the model under `binding` with
-    /// `tools` advertised, and answer with [`EffectAnswer::Chat`].
+    /// One model round as issued. For a live round, send the request the
+    /// Engine prepares against the active catalog and answer with [`EffectAnswer::Chat`].
     ///
     /// A nested `models.infer` round sends a single user message with no tools
     /// and uses only the completed reply text.
     Chat {
-        /// Model binding supplying the alias, invocation options, and resolved
-        /// dispatch details for this round.
+        /// Model choice and settings when the section issued the round.
         binding: ModelBinding,
         /// Conversation projection to send, in wire order.
         messages: runvil_context::Projection,
@@ -625,7 +651,8 @@ pub enum Effect {
     /// once at the entry's first loop round before that round's request is
     /// built.
     ///
-    /// Answer with [`EffectAnswer::Render`] on success,
+    /// Answer with [`EffectAnswer::Render`] on success, forward
+    /// [`EffectAnswer::RenderRefused`] for a catchable capability conflict,
     /// [`EffectAnswer::RenderFailed`] when preparation or model binding failed
     /// before rendering (which ends the run without resuming Lua), or
     /// [`EffectAnswer::Dropped`] when a Pack declines the render (which
@@ -635,7 +662,7 @@ pub enum Effect {
         /// Identifier of the section entry (exposed to its Lua as `sys.id` and
         /// named in the origin of the entry's tool calls).
         entry: String,
-        /// Model binding that the section entry's first round will run under.
+        /// Model binding when the section requested the render.
         binding: ModelBinding,
         /// Each offered catalog Pack once, ordered by its first offered tool,
         /// with the tools offered from it into each set.
@@ -932,6 +959,9 @@ pub enum EffectAnswer {
     /// Rendered tools returned for an [`Effect::Render`], one entry per
     /// offered Pack in the exact order requested.
     Render(Vec<PackToolSets<ToolDescriptor>>),
+    /// A capability the section read conflicts with the live render target.
+    /// The waiting call resumes with this error so Lua can try another role.
+    RenderRefused(runvil_types::Error),
     /// Fatal preparation or model-binding failure before an [`Effect::Render`]
     /// could run. Ends the run immediately with this error without resuming
     /// Lua. Choose [`EffectAnswer::Dropped`] instead when a Pack declines a
@@ -995,6 +1025,9 @@ impl EffectAnswer {
                 }
             }),
             EffectAnswer::Render(rendered) => json!({ "Render": wire_value(rendered) }),
+            EffectAnswer::RenderRefused(error) => json!({
+                "RenderRefused": { "kind": error.code.tag(), "message": error.prose }
+            }),
             EffectAnswer::RenderFailed(error) => json!({
                 "RenderFailed": { "kind": error.code.tag(), "message": error.prose }
             }),
@@ -1050,6 +1083,10 @@ impl EffectAnswer {
                 Err(error) => Err(FailureRecord::new(error.code.tag(), error.prose.clone())),
             }),
             EffectAnswer::Render(rendered) => AnswerRecord::Render(rendered.clone()),
+            EffectAnswer::RenderRefused(error) => AnswerRecord::RenderRefused(FailureRecord::new(
+                error.code.tag(),
+                error.prose.clone(),
+            )),
             EffectAnswer::RenderFailed(error) => AnswerRecord::RenderFailed(FailureRecord::new(
                 error.code.tag(),
                 error.prose.clone(),
@@ -1175,6 +1212,7 @@ impl AnswerRecord {
             }),
             AnswerRecord::Chat(Err(err)) => json!({ "Chat": { "Err": err_val(err) } }),
             AnswerRecord::Render(rendered) => json!({ "Render": wire_value(rendered) }),
+            AnswerRecord::RenderRefused(err) => json!({ "RenderRefused": err_val(err) }),
             AnswerRecord::RenderFailed(err) => json!({ "RenderFailed": err_val(err) }),
             AnswerRecord::ToolCall(Ok(tool)) => json!({
                 "ToolCall": {

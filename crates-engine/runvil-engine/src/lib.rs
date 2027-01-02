@@ -29,20 +29,35 @@
 //! `prompts:` lists reach. Construct [`RunParams`] from a [`RunSeed`] and start
 //! [`Timestamp`](runvil_types::Timestamp) (rendered as `sys.when` in each
 //! section), pass them with an `Arc<Prompt>` and JSON argument object string to
-//! [`Run::new`], then loop on [`Run::step`] until [`Step::Done`]:
+//! [`Run::new`], then loop on [`Run::step`] until [`Step::Done`]. This loop
+//! handles live work synchronously:
 //!
 //! ```text
 //! loop:
 //!   match run.step():
 //!     Step::Pending { effects, events, withdrawn, waiting_for_input }:
-//!       record events
-//!       for id in withdrawn: skip or abort work and call resume(id, EffectAnswer::Dropped)
-//!       for issued in effects not in withdrawn: perform issued.effect and call resume(issued.id, answer)
+//!       record events and original effects
+//!       for id in withdrawn:
+//!         skip or abort work, record the drop and call run.resume(id, EffectAnswer::Dropped)
+//!       for issued in effects where issued.id() not in withdrawn:
+//!         (id, provenance, work) = run.prepare_live(issued)?.into_parts()
+//!         answer = match work:
+//!           LiveWork::Answer(answer): answer
+//!           other: perform(other)
+//!         record answer under provenance
+//!         run.resume(id, answer)
 //!       if waiting_for_input: call deliver(next_message) or cancel
 //!     Step::Done { result, events, unread }:
 //!       record events
 //!       return result (and any unread messages)
 //! ```
+//!
+//! During replay, compare the original effects with the recording, apply
+//! recorded controls at their checkpoints and pass recorded answers straight
+//! to [`Run::resume`]. Once replay verifies, record and apply any new controls,
+//! including catalog changes via [`Run::set_models`]. With the latest catalog
+//! in place, call [`Run::prepare_live`] for each unanswered, non-withdrawn
+//! effect, even when the catalogs compare equal.
 //!
 //! The crate's `greeter` example shows this loop for a prompt that never waits
 //! on a message, so it ignores `waiting_for_input`.
@@ -67,13 +82,12 @@
 //!   Later lookups and rounds use the catalog installed by [`Run::set_models`].
 //! - Startup gaps are reported together under
 //!   [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet).
-//! - The Engine creates each prompt's isolated in-memory store (one at run
-//!   start and one per `execute` prompt), derives Lua `store`
-//!   [`vfs::Access`] views at [`effect::Effect::Vfs`] dispatch while forking
-//!   tool-call views at [`effect::Effect::ToolCall`] dispatch and reusing
-//!   them on their [`Run::request_file`] ([`effect::Effect::Vfs`]) calls,
-//!   schedules chains deterministically, and executes linked prompts inside
-//!   the same run.
+//! - The Engine schedules chains deterministically and executes linked
+//!   prompts inside the same run. It creates an isolated in-memory store at
+//!   run start and one per `execute` prompt.
+//! - The Engine derives Lua `store` [`vfs::Access`] views when issuing
+//!   [`effect::Effect::Vfs`]. It forks tool-call views when issuing
+//!   [`effect::Effect::ToolCall`] and reuses them for [`Run::request_file`].
 //!
 //! **Caller duties:**
 //!
@@ -84,11 +98,14 @@
 //!   exactly once through [`Run::resume`], in any order. [`Run::step`] lists
 //!   only newly issued effects in [`Step::Pending`], so after a partial answer
 //!   the next step can list zero effects while earlier ones remain open.
-//! - Perform [`effect::Effect::Vfs`] operations using only the supplied
+//! - Dispatch only the [`effect::LiveWork`] returned by
+//!   [`effect::PreparedEffect::into_parts`]. For [`effect::LiveWork::Answer`],
+//!   record and resume with the supplied answer without calling a service.
+//! - Perform [`effect::LiveWork::Vfs`] operations using only the supplied
 //!   [`vfs::Access`] view without widening or retaining its scope.
-//! - When an open [`effect::Effect::ToolCall`] needs a file operation, report
+//! - When an open [`effect::LiveWork::ToolCall`] needs a file operation, report
 //!   it with [`Run::request_file`]. On `Ok(Some(id))`, wait until the next
-//!   [`Run::step`] emits the matching [`effect::Effect::Vfs`] (skip performing
+//!   [`Run::step`] emits the matching [`effect::Effect::Vfs`] (skip preparing
 //!   it if that same step withdraws `id`, still answering with
 //!   [`effect::EffectAnswer::Dropped`]). Tool-call file requests emit no
 //!   event; their effect and [`effect::EffectAnswer::VfsReceipt`] are their
@@ -125,7 +142,7 @@
 //!   and [`effect::VfsAsker::Tool`] discards the answer and leaves its parent
 //!   tool call open.
 //! - **`survives_stop` vs. cancellation:** `survives_stop` on
-//!   [`effect::Effect::ToolCall`] guides caller-driven cooperative stops.
+//!   [`effect::LiveWork::ToolCall`] guides caller-driven cooperative stops.
 //!   Canceling through [`cancel::CancelHandle`] tears down every chain and
 //!   withdraws every outstanding effect, including calls marked
 //!   `survives_stop: true`.
@@ -173,31 +190,48 @@ pub use runvil_runtime::RunParams;
 pub use runvil_runtime::Step;
 
 pub mod effect {
-    //! External work requests and caller answers (with JSON log projections
-    //! for both).
+    //! Original requests, prepared live work and caller answers.
     //!
-    //! Reach for this module inside your [`Run::step`](super::Run::step) /
-    //! [`Run::resume`](super::Run::resume) loop to match each issued
-    //! [`Effect`], inspect who asked for a file operation via [`VfsAsker`],
-    //! return the matching [`EffectAnswer`] (wrapping tool-call file outcomes
-    //! in [`VfsReceipt`]), track issued work by [`EffectId`], and pass
-    //! [`PackToolSets`] when answering [`Effect::Render`].
+    //! [`Run::step`](super::Run::step) returns [`IssuedEffect`] values. Track
+    //! each by [`IssuedEffect::id`] and inspect [`IssuedEffect::provenance`]
+    //! and [`IssuedEffect::effect`] for recording or replay. [`Effect::record`]
+    //! projects the original request to JSON, even if the live attempt will
+    //! use a different model. [`EffectAnswer::record`] projects the answer.
     //!
-    //! The Engine emits [`IssuedEffect`] values and validates answer variants
-    //! automatically; the caller performs the outside work, skips or aborts
-    //! withdrawn work, and answers every id exactly once (matching
-    //! [`VfsAsker::Lua`] to [`EffectAnswer::Vfs`] and [`VfsAsker::Tool`] to
-    //! [`EffectAnswer::VfsReceipt`]). Pick [`event`](super::event) for
-    //! report-only run logs, [`metrics`](super::metrics) for unexecuted tool
-    //! requests emitted by a model round, or [`vfs`](super::vfs) for the
-    //! filesystem operations and [`Access`](super::vfs::Access) views inside
-    //! [`Effect::Vfs`].
+    //! For live dispatch, pass the issued value to
+    //! [`Run::prepare_live`](super::Run::prepare_live). Split the result with
+    //! [`PreparedEffect::into_parts`] and match on [`LiveWork`]:
+    //!
+    //! - [`LiveWork::Chat`] supplies a ready [`runvil_context::InferenceRequest`]
+    //!   and the binding to use for the reply's model descriptor.
+    //! - [`LiveWork::Render`] supplies the model, entry and offered tools.
+    //!   Return the rendered [`PackToolSets`] in the order offered.
+    //! - [`LiveWork::Answer`] supplies a local answer. Pass it unchanged to
+    //!   [`Run::resume`](super::Run::resume) without performing outside work.
+    //!   The waiting section can catch [`EffectAnswer::RenderRefused`] only
+    //!   for `capability_changed`. [`EffectAnswer::RenderFailed`] ends the run.
+    //! - For [`LiveWork::ToolCall`], report file operations through
+    //!   [`Run::request_file`](super::Run::request_file) before returning
+    //!   [`EffectAnswer::ToolCall`].
+    //! - For [`LiveWork::Vfs`], answer [`VfsAsker::Lua`] with [`EffectAnswer::Vfs`]
+    //!   and [`VfsAsker::Tool`] with [`EffectAnswer::VfsReceipt`] using a
+    //!   [`VfsReceipt`] of the outcome.
+    //! - For [`LiveWork::Timer`], wait for the requested duration before
+    //!   returning [`EffectAnswer::Timer`].
+    //!
+    //! Skip or abort withdrawn work and answer every [`EffectId`] exactly
+    //! once. Pick [`event`](super::event) for report-only run logs,
+    //! [`metrics`](super::metrics) for unexecuted tool requests emitted by a
+    //! model round, or [`vfs`](super::vfs) for filesystem operations and
+    //! [`Access`](super::vfs::Access) views.
 
     pub use runvil_runtime::Effect;
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;
     pub use runvil_runtime::IssuedEffect;
+    pub use runvil_runtime::LiveWork;
     pub use runvil_runtime::PackToolSets;
+    pub use runvil_runtime::PreparedEffect;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;
 }
@@ -315,17 +349,16 @@ pub mod vfs {
     //! [`ModeHandle`]) to pass to
     //! [`RunParams::with_vfs`](super::RunParams::with_vfs), when building a
     //! [`VfsOp`] for [`Run::request_file`](super::Run::request_file), or when
-    //! executing [`Effect::Vfs`](super::effect::Effect::Vfs) with
+    //! executing [`LiveWork::Vfs`](super::effect::LiveWork::Vfs) with
     //! [`Access::perform`] and returning its [`VfsOutcome`] or [`VfsError`].
     //! Run stores (one created at run start and one per `execute` prompt) live
     //! outside the caller's [`VfsRef`] and are intentionally omitted from this
-    //! facade; the Engine derives Lua `store` [`Access`] views at
-    //! [`Effect::Vfs`](super::effect::Effect::Vfs) dispatch, forks tool-call
-    //! views at [`Effect::ToolCall`](super::effect::Effect::ToolCall) dispatch
-    //! and reuses them on their [`Run::request_file`](super::Run::request_file)
-    //! ([`Effect::Vfs`](super::effect::Effect::Vfs)) calls, and the caller
-    //! must perform each operation through its supplied view alone without
-    //! widening or retaining its scope.
+    //! facade. The Engine derives Lua `store` [`Access`] views when issuing
+    //! [`Effect::Vfs`](super::effect::Effect::Vfs). It forks tool-call views
+    //! when issuing [`Effect::ToolCall`](super::effect::Effect::ToolCall) and
+    //! reuses them for [`Run::request_file`](super::Run::request_file).
+    //! Perform each operation through its supplied view alone without widening
+    //! or retaining its scope.
     //!
     //! Pick [`effect`](super::effect) for [`VfsAsker`](super::effect::VfsAsker)
     //! and [`VfsReceipt`](super::effect::VfsReceipt) (which settle which answer

@@ -1,6 +1,8 @@
 //! Catalog reads are local and handles are immutable.
 use super::*;
-use crate::test_support::scenario::{chat_answer, only_effect, test_model, test_model_with};
+use crate::test_support::scenario::{
+    StepRig, chat_answer, only_effect, test_model, test_model_with,
+};
 use runvil_context::{Compaction, TokenBudget};
 use runvil_prompt::test_support::{PromptSource, one_section};
 use runvil_types::{
@@ -8,30 +10,219 @@ use runvil_types::{
     ThinkingSupport, ToolOutput, make_context_overflow_error,
 };
 
+#[track_caller]
+fn next_issued(run: &mut StepRig) -> IssuedEffect {
+    let (effects, _, withdrawn) = run.stepped();
+    assert!(
+        withdrawn.is_empty(),
+        "unexpected withdrawals: {withdrawn:?}"
+    );
+    let [issued]: [_; 1] = effects.try_into().unwrap();
+    issued
+}
+
+#[track_caller]
+fn assert_invalid_preparation(run: &Run, issued: IssuedEffect) {
+    let Err(error) = run.prepare_live(issued) else {
+        panic!("only work still awaited by its issuing run can be prepared");
+    };
+    assert_eq!(error.code, ErrorCode::InvalidValue, "{error}");
+}
+
+#[test]
+fn matching_ids_and_provenance_do_not_authorize_another_runs_work() {
+    let start = || {
+        Scenario::one("return models.infer('ask')")
+            .bound()
+            .into_rig()
+    };
+    let mut first = start();
+    let mut second = start();
+    let foreign = next_issued(&mut first);
+    let local = next_issued(&mut second);
+    let foreign_id = foreign.id();
+    assert_eq!(foreign_id, local.id());
+    assert_eq!(foreign.provenance(), local.provenance());
+    assert_eq!(foreign.effect().record(), local.effect().record());
+
+    assert_invalid_preparation(&second, foreign);
+    second.assert_still_waiting();
+    let (id, _, work) = second.prepare_live(local).unwrap().into_parts();
+    assert!(matches!(work, LiveWork::Chat { .. }));
+    first.resume(foreign_id, chat_answer(&text("first")));
+    second.resume(id, chat_answer(&text("second")));
+    assert_eq!(first.finished().unwrap(), "first");
+    assert_eq!(second.finished().unwrap(), "second");
+}
+
+#[test]
+fn preparing_settled_work_preserves_the_recorded_answer() {
+    let mut run = Scenario::one("return models.infer('ask')")
+        .bound()
+        .into_rig();
+    let issued = next_issued(&mut run);
+    run.resume(issued.id(), chat_answer(&text("recorded")));
+    assert_invalid_preparation(&run, issued);
+    assert_eq!(run.finished().unwrap(), "recorded");
+}
+
+#[test]
+fn preparing_withdrawn_work_leaves_the_drop_and_reissued_chat_outstanding() {
+    let mut run = Scenario::one("context:user('ask'); return models.loop()")
+        .bound()
+        .into_rig();
+    let original = next_issued(&mut run);
+    let old_id = original.id();
+    let _ = run.deliver("redirect".to_owned());
+    let (effects, _, withdrawn) = run.stepped();
+    assert_eq!(withdrawn, [old_id]);
+    let [retry]: [_; 1] = effects.try_into().unwrap();
+
+    assert_invalid_preparation(&run, original);
+    run.assert_still_waiting();
+    run.resume(old_id, EffectAnswer::Dropped);
+    let (id, _, work) = run.prepare_live(retry).unwrap().into_parts();
+    let LiveWork::Chat { request, .. } = work else {
+        panic!("expected the reissued chat");
+    };
+    assert!(
+        request
+            .messages()
+            .last()
+            .unwrap()
+            .content()
+            .ends_with("redirect")
+    );
+    run.resume(id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "done");
+}
+
 #[test]
 fn a_recorded_change_before_the_first_step_seeds_the_root_and_its_fallback() {
     let mut run = Scenario::declaring(
         "models: { judge: { fallback: default } }",
         "assert(tasks.receive() == 'early')
          assert(models.current().model_id == 'first')
-         return models.infer(models.get('judge'), 'review')",
+         local judge = models.get('judge')
+         assert(judge.model_id == 'first')
+         return models.infer(judge, 'review')",
     )
     .current_model(test_model("original"))
     .into_rig();
     let _ = run.deliver("early".to_owned());
     replace_default(&mut run, test_model("first"));
-    let (id, effect) = only_effect(run.step());
-    let Effect::Chat { binding, .. } = effect else {
+    let issued = next_issued(&mut run);
+    let Effect::Chat { binding, round, .. } = issued.effect() else {
         panic!("expected the judge's chat");
     };
     assert_eq!(binding.id().name(), "first");
-    assert_eq!(run.rebind_model(&binding).unwrap(), binding);
-    replace_default(&mut run, test_model("live"));
-    let rebound = run.rebind_model(&binding).unwrap();
-    assert_eq!(rebound.alias(), "judge");
-    assert_eq!(rebound.id().name(), "live");
+    let models = run.scheduler_for_test().models().unwrap();
+    assert_eq!(&models.rebind(binding).unwrap(), binding);
+    let identity = (issued.id(), issued.provenance().clone(), *round);
+    replace_default(
+        &mut run,
+        test_model_with("live", 8192, ThinkingSupport::Never),
+    );
+    let (id, provenance, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Chat {
+        binding,
+        request,
+        round,
+    } = work
+    else {
+        panic!("reading a model id must not pin its deployment");
+    };
+    assert_eq!((id, provenance, round), identity);
+    assert_eq!(binding.alias(), "judge");
+    assert_eq!(binding.id().name(), "live");
+    assert_eq!(request.model(), binding.id());
+    assert_eq!(request.messages()[0].content(), "review");
     run.resume(id, chat_answer(&text("reviewed")));
     assert_eq!(run.finished().unwrap(), "reviewed");
+}
+
+#[test]
+fn reading_a_saved_handle_after_replacement_blocks_only_live_dispatch_under_the_same_id() {
+    let model = |window| test_model_with("same", window, ThinkingSupport::Never);
+    let mut run = Scenario::one(
+        "local saved = models.current()
+         models.infer('pause')
+         assert(saved.context == 8192)
+         assert(models.infer(saved, 'playback') == 'recorded')
+         local ok, err = pcall(models.infer, saved, 'live')
+         assert(not ok and err.code == 'requirements_unmet', tostring(err))
+         return err.reason",
+    )
+    .current_model(model(8192))
+    .into_rig();
+    let pause = next_issued(&mut run);
+    replace_default(&mut run, model(4096));
+    let (id, _, work) = run.prepare_live(pause).unwrap().into_parts();
+    assert!(
+        matches!(work, LiveWork::Chat { .. }),
+        "the handle is unread"
+    );
+    run.resume(id, chat_answer(&text("ready")));
+
+    let recorded = next_issued(&mut run);
+    run.resume(recorded.id(), chat_answer(&text("recorded")));
+    let issued = next_issued(&mut run);
+    let Effect::Chat { binding, .. } = issued.effect() else {
+        panic!("the live check belongs at preparation, after issue");
+    };
+    assert_eq!(binding.id().name(), "same");
+    assert_eq!(binding.context(), NonZeroU32::new(4096));
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(EffectAnswer::Chat(Err(error))) = work else {
+        panic!("the saved handle reported a different context window");
+    };
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.facts[&ErrorFact::Reason], "capability_changed");
+    run.resume(id, EffectAnswer::Chat(Err(error)));
+    assert_eq!(run.finished().unwrap(), "capability_changed");
+}
+
+#[test]
+fn a_render_conflict_is_catchable_and_the_next_section_starts_with_fresh_reads() {
+    let source = PromptSource::new()
+        .front("uses: [tools]")
+        .section(
+            "First",
+            "assert(models.current().context == 8192)
+             tools.offer('tools/echo')
+             context:user('go')
+             local ok, err = pcall(models.loop)
+             assert(not ok and err.reason == 'capability_changed', tostring(err))",
+        )
+        .section(
+            "Next",
+            "assert(models.current().context == 4096)
+             return models.infer('fresh')",
+        )
+        .build();
+    let model = |window| test_model_with("same", window, ThinkingSupport::Never);
+    let mut run = Scenario::new(source)
+        .current_model(model(8192))
+        .offer("echo", super::fixtures::echo_tool())
+        .into_rig();
+    let issued = next_issued(&mut run);
+    assert!(matches!(issued.effect(), Effect::Render { .. }));
+    replace_default(&mut run, model(4096));
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Answer(EffectAnswer::RenderRefused(error)) = work else {
+        panic!("the observed conflict must prevent rendering");
+    };
+    assert_eq!(error.facts[&ErrorFact::Reason], "capability_changed");
+    run.resume(id, EffectAnswer::RenderRefused(error));
+
+    let fresh = next_issued(&mut run);
+    let (id, _, work) = run.prepare_live(fresh).unwrap().into_parts();
+    let LiveWork::Chat { binding, .. } = work else {
+        panic!("only the first section read the old context window");
+    };
+    assert_eq!(binding.context(), NonZeroU32::new(4096));
+    run.resume(id, chat_answer(&text("done")));
+    assert_eq!(run.finished().unwrap(), "done");
 }
 
 #[test]

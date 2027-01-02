@@ -1035,6 +1035,7 @@ impl Scheduler {
                 },
                 EffectAnswer::Chat(result),
             ) => self.accept_chat(chain, round, debug_request, input_limit, result)?,
+            (Continuation::Render(_), EffectAnswer::RenderRefused(error)) => Err(error),
             (Continuation::Render(_), EffectAnswer::RenderFailed(error)) => return Err(error),
             (Continuation::Render(binding), EffectAnswer::Render(rendered)) => {
                 return match self.chains[chain].merge_render(rendered) {
@@ -1065,6 +1066,7 @@ impl Scheduler {
                 | Continuation::Timer(_),
                 EffectAnswer::Chat(_)
                 | EffectAnswer::Render(_)
+                | EffectAnswer::RenderRefused(_)
                 | EffectAnswer::RenderFailed(_)
                 | EffectAnswer::ToolCall(_)
                 | EffectAnswer::Vfs(_)

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use runvil_context::InferenceResponse;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, VfsAsker, VfsReceipt};
+use runvil_engine::effect::{EffectAnswer, LiveWork, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
 use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport, Timestamp, ToolId, ToolOutput};
@@ -32,19 +32,21 @@ pub const GREETER: &str = concat!(
     "```\n",
 );
 
-/// Answers a file effect through the access it holds, the model with
-/// `hi there`, a render with the offered tools unchanged, the shout tool
-/// with the trusted `HI THERE`, and a timer as fired at once. A caller
-/// with a real clock waits `seconds` before answering a timer.
+/// Returns a local answer unchanged. Otherwise answers a file operation
+/// through its access view, the model with `hi there`, a render with the
+/// offered tools unchanged, the shout tool with the trusted `HI THERE`,
+/// and a timer as fired at once. A caller with a real clock waits for the
+/// requested duration before answering a timer.
 #[must_use]
-pub fn answer(effect: Effect) -> EffectAnswer {
-    match effect {
+pub fn answer(work: LiveWork) -> EffectAnswer {
+    match work {
+        LiveWork::Answer(answer) => answer,
         // The access reaches the files the operation works on, so the
         // loop performs the operation without reading which they are. Who
         // asked settles the answer. A tool call that asked gets the whole
         // outcome from its caller, and the run takes the receipt. The
         // shout tool asks for no file, so no effect here takes that arm.
-        Effect::Vfs { asker, access, op } => {
+        LiveWork::Vfs { asker, access, op } => {
             let outcome = access.perform(&op);
             match asker {
                 VfsAsker::Tool { .. } => {
@@ -55,13 +57,15 @@ pub fn answer(effect: Effect) -> EffectAnswer {
                 VfsAsker::Lua { .. } => EffectAnswer::Vfs(outcome),
             }
         }
-        Effect::Chat { binding, .. } => EffectAnswer::Chat(
-            InferenceResponse::text("canned", "hi there")
+        LiveWork::Chat {
+            binding, request, ..
+        } => EffectAnswer::Chat(
+            InferenceResponse::text(request.model().name(), "hi there")
                 .map(|reply| (Box::new(reply), Box::new(binding.render_info()))),
         ),
-        Effect::Render { offered, .. } => EffectAnswer::Render(offered),
-        Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
-        Effect::Timer { .. } => EffectAnswer::Timer,
+        LiveWork::Render { offered, .. } => EffectAnswer::Render(offered),
+        LiveWork::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),
+        LiveWork::Timer { .. } => EffectAnswer::Timer,
     }
 }
 
@@ -69,7 +73,7 @@ pub fn answer(effect: Effect) -> EffectAnswer {
 ///
 /// # Errors
 ///
-/// Returns an error when the greeter fails to parse or the run ends
+/// Returns an error if parsing or live preparation fails or the run ends
 /// without text, as it does when its first step finds that the params
 /// cannot satisfy the prompt.
 ///
@@ -110,9 +114,8 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
     let cancel = CancelHandle::new();
     let mut run = Run::new(Arc::new(prompt), "{}", ctx.with_cancel(cancel.clone()));
 
-    // 5. Step until Done, logging each step's events and answering each
-    //    effect exactly once: an effect the step withdraws is dropped
-    //    instead of performed.
+    // 5. Step until Done, logging events and answering each effect once.
+    //    Prepare live work even though the model catalog stays the same.
     let mut log: Vec<Event> = Vec::new();
     let result = loop {
         match run.step() {
@@ -123,11 +126,12 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
                 ..
             } => {
                 log.extend(events);
-                for IssuedEffect { id, effect, .. } in effects {
-                    if withdrawn.contains(&id) {
-                        run.resume(id, EffectAnswer::Dropped);
+                for issued in effects {
+                    if withdrawn.contains(&issued.id()) {
+                        run.resume(issued.id(), EffectAnswer::Dropped);
                     } else {
-                        run.resume(id, answer(effect));
+                        let (id, _, work) = run.prepare_live(issued)?.into_parts();
+                        run.resume(id, answer(work));
                     }
                 }
             }

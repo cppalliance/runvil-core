@@ -320,6 +320,7 @@ impl StopCondition {
                 if record.payload == "Dropped"
                     || record.payload.get("Models").is_some()
                     || record.payload.get("Render").is_some()
+                    || record.payload.get("RenderRefused").is_some()
                     || record.payload.get("RenderFailed").is_some()
                 {
                     return None;

@@ -22,6 +22,8 @@ use tokio::time::timeout;
 
 use super::{Echo, FixedTimer, program};
 
+#[path = "selection-lineage.rs"]
+mod lineage;
 #[path = "selection-replay.rs"]
 mod replay;
 

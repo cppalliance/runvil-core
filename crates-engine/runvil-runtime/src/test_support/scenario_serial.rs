@@ -62,6 +62,8 @@ pub(crate) enum AnswerRecord {
     Chat(std::result::Result<ChatAnswerRecord, FailureRecord>),
     /// Each Pack's rendered tools per set, in the order asked.
     Render(Vec<PackToolSets<ToolDescriptor>>),
+    /// A capability conflict that the waiting section can catch.
+    RenderRefused(FailureRecord),
     /// A terminal preparation or binding failure.
     RenderFailed(FailureRecord),
     /// The tool call's outcome.
@@ -568,6 +570,7 @@ pub(crate) fn drive_batched(mut run: Run, batching: Batching) -> Outcome {
                     id,
                     provenance,
                     effect,
+                    ..
                 } in issued
                 {
                     effects.push((provenance, effect.to_record()));

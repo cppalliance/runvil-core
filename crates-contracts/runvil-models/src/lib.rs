@@ -1,7 +1,20 @@
-//! Models decides which model and settings satisfy a role; the Engine decides
-//! when to use the answer, and the Host decides how to contact the provider.
+//! Resolve roles from a snapshot. Merge declarations in prompt order. Scalars
+//! follow reassignment. Saved list members keep their deployment and settings.
+//! Catalog handles pin the exact deployment.
 //!
-//! Merge declarations in prompt order, then use a snapshot for local lookups.
+//! The Host supplies assignments, routes and services. The Harness records
+//! requests, verifies replay and releases unanswered work. The Engine prepares
+//! each live request against the active snapshot and the issuing section's
+//! capability reads. The Harness calls Packs and brokers and records actual
+//! attempts separately.
+//!
+//! A request issued under A can survive a recorded switch to B. Even when the
+//! live catalog is B, that request still needs checking. Recorded answers win.
+//! Waiting for section exit can strand a child whose parent is waiting to join.
+//!
+//! If two sections issue the same writer request but only one read a 128K
+//! window, a switch to 8K blocks only that section's dispatch. A binding alone
+//! cannot tell those sections apart. Keep observations in the Engine.
 
 mod requirements;
 mod resolution;

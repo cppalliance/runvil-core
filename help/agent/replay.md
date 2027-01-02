@@ -47,9 +47,11 @@ Playback uses the saved catalog and recorded answers. Today's tool calling tests
 
 If replay stops at record 0 with a model requirement error, check the role in the named file. For example, removing `requires: [no-tools]` makes tools mandatory even if the saved model only answered text. If the role only needs text, restore that setting and pass the corrected `prompt` or `source` when replaying the **original parent** with the same cutoff. Choosing `until_record: 0` instead repeats the work, including writes.
 
-Once the saved work matches, Runvil checks each unanswered request against the live model before preparing tools or sending the request. If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match.
+The cutoff selects how much history to keep. The live catalog takes effect once Runvil has matched that history and its recorded controls. One Engine step can already have entered the next section. For example, a fork after Draft can reach Review's first model request with a window size that Review read from the saved catalog.
 
-If the live model cannot prepare a pending tool list, the run stops before the tools are prepared. Lua's `pcall` cannot catch that failure. Inspect the child run before retrying, since other work after the cutoff may already have finished.
+Runvil checks each unanswered request against the live model before preparing tools or sending the request. If Review read a 128K window and the replacement offers 8K, that request raises `requirements_unmet` with reason `capability_changed` even if it fits. Lua can catch the conflict and use another role. A child that never read the window can finish its own request and wake its parent. See `reference/models` for the guarded fields and a recovery example.
+
+If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match. If Runvil cannot resolve the live model for a pending tool list or the Host cannot prepare those tools, the run ends outside `pcall`. Inspect the child run before retrying, since other work after the cutoff may already have finished.
 
 The way you obtained a handle determines which model Runvil checks:
 

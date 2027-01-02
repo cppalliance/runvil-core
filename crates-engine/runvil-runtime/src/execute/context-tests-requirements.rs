@@ -131,8 +131,7 @@ fn arguments_precede_selection_and_selection_precedes_pack_and_role_gaps() {
                 .with_packs([])
                 .with_models(ModelCatalog::empty(), selection),
         );
-        let saved = ModelBinding::catalog(test_model("saved"));
-        let refusal = run.rebind_model(&saved).unwrap_err();
+        let refusal = run.scheduler_for_test().models().unwrap_err();
         let Step::Done { result, events, .. } = run.step() else {
             panic!("startup must fail")
         };
@@ -167,7 +166,8 @@ fn argument_and_pack_refusals_keep_successfully_prepared_models() {
             args,
             params().with_packs([]).with_roles(roles),
         );
-        assert_eq!(run.rebind_model(&saved).unwrap(), saved);
+        let models = run.scheduler_for_test().models().unwrap();
+        assert_eq!(models.rebind(&saved).unwrap(), saved);
         let Step::Done { result, events, .. } = run.step() else {
             panic!("startup must fail")
         };

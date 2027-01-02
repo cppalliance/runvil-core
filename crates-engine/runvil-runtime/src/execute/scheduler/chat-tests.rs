@@ -13,8 +13,8 @@ use crate::test_support::scenario::ChatAnswerRecord;
 
 #[test]
 fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_anchor() {
-    use crate::execute::EffectAnswer;
-    use crate::test_support::scenario::{Scenario, only_effect, test_model, test_model_with};
+    use crate::execute::{EffectAnswer, LiveWork};
+    use crate::test_support::scenario::{Scenario, test_model, test_model_with};
     use runvil_types::{
         ModelBindingOptions, ModelCatalog, ModelRole, ModelSelection, ThinkingSupport,
     };
@@ -25,8 +25,8 @@ fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_an
     )
     .current_model(test_model("original"))
     .into_rig();
-    let (id, effect) = only_effect(run.step());
-    let Effect::Chat { binding, .. } = effect else {
+    let [issued]: [_; 1] = run.pending().0.try_into().unwrap();
+    let Effect::Chat { binding, .. } = issued.effect() else {
         panic!("expected Chat")
     };
     assert_eq!(binding.id().name(), "original");
@@ -46,11 +46,20 @@ fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_an
     };
     run.set_models(ModelCatalog::new([live.clone()]).unwrap(), selection)
         .unwrap();
-    let rebound = run.rebind_model(&binding).unwrap();
+    assert_eq!(binding.id().name(), "original");
+    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let LiveWork::Chat {
+        binding: rebound,
+        request,
+        ..
+    } = work
+    else {
+        panic!("expected a live chat");
+    };
     assert_eq!(rebound.render_info(), live);
     assert_eq!(rebound.binding_options(), &caller);
     assert_eq!(rebound.invocation().max_tokens, NonZeroU32::new(128));
-    assert_eq!(binding.id().name(), "original");
+    assert_eq!(request.options().max_tokens, NonZeroU32::new(128));
 
     // A pending request may itself have been redirected at handoff.
     let dispatch = test_model_with("dispatched", 4096, ThinkingSupport::Never);

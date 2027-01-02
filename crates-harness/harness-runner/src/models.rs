@@ -65,31 +65,36 @@ pub(crate) fn check_context(
 mod tests {
     use std::sync::Arc;
 
-    use runvil_engine::{Prompt, Run, RunParams, RunSeed};
+    use runvil_context::InferenceResponse;
+    use runvil_engine::effect::{Effect, EffectAnswer, LiveWork};
+    use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
     use runvil_types::{
-        ErrorCode, ModelBinding, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
-        ModelRoleMember, ModelSelection, ModelTarget, RoleAssignment, Timestamp,
+        ErrorCode, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelRoleMember,
+        ModelSelection, ModelTarget, RoleAssignment, Timestamp,
     };
 
     #[test]
-    fn before_the_first_step_rebinding_follows_fallbacks_and_keeps_catalog_pins() {
+    fn pending_chats_follow_fallbacks_and_keep_catalog_pins() {
         use runvil_engine::prompt::{ModelDeclarationSite, ModelRequirement, ModelRequirements};
 
         let alpha = ModelId::new("provider", "alpha").unwrap();
         let beta = ModelId::new("provider", "beta").unwrap();
-        let missing = ModelId::new("provider", "missing").unwrap();
         let desc = |id: &ModelId| ModelDescriptor::new(id.clone(), id.name(), None, None);
 
         let source = "---\nname: jobs\ndescription: Fallback chain\nrunvil: 0\n\
             models:\n  writer: { fallback: default }\n  judge: { fallback: writer }\n  isolated: {}\n---\n\n\
-            ## Only\n\n```lua\nreturn 'ok'\n```\n";
-        let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "jobs.md").unwrap();
+            ## Only\n\n```lua\n\
+            local target = tasks.receive()\n\
+            local model = target == 'pin' and models.available()[2] or models.get(target)\n\
+            return models.infer(model, 'review')\n```\n";
+        let prompt = Arc::new(Prompt::parse(&|_: &str| Ok(source.to_owned()), "jobs.md").unwrap());
         let requirements: &ModelRequirements = prompt.model_requirements();
         let judge: &ModelRequirement = requirements.get("judge").unwrap();
         let site: &ModelDeclarationSite = &judge.locations()[0];
         assert_eq!(site.file(), "jobs.md");
 
         let catalog = ModelCatalog::new([desc(&alpha), desc(&beta)]).unwrap();
+        let alpha_only = ModelCatalog::new([desc(&alpha)]).unwrap();
         let selection = ModelSelection {
             selected_model: Some(alpha.clone()),
             roles: ["writer", "isolated"]
@@ -105,41 +110,59 @@ mod tests {
                 })
                 .into(),
         };
-        let params = RunParams::new(RunSeed::from_bytes([7; 32]), Timestamp::UNIX_EPOCH)
-            .with_models(catalog.clone(), selection);
-        let mut run = Run::new(Arc::new(prompt), "{}", params);
+        for (target, live, expected) in [
+            ("judge", &catalog, Ok(&alpha)),
+            ("isolated", &catalog, Err(ErrorCode::ModelRequired)),
+            ("pin", &catalog, Ok(&beta)),
+            ("pin", &alpha_only, Err(ErrorCode::RequirementsUnmet)),
+        ] {
+            let params = RunParams::new(RunSeed::from_bytes([7; 32]), Timestamp::UNIX_EPOCH)
+                .with_models(catalog.clone(), selection.clone());
+            let mut run = Run::new(Arc::clone(&prompt), "{}", params);
+            let _ = run.deliver(target.to_owned());
+            let Step::Pending { effects, .. } = run.step() else {
+                panic!("expected a pending chat for {target}");
+            };
+            let [issued]: [_; 1] = effects.try_into().unwrap();
+            let Effect::Chat { binding, .. } = issued.effect() else {
+                panic!("expected a chat for {target}");
+            };
+            assert_eq!(binding.id(), &beta);
+            if target == "judge" {
+                assert_eq!(
+                    binding.target(),
+                    &ModelTarget::role(ModelRole::new("judge").unwrap())
+                );
+            }
 
-        let judge = ModelBinding::anonymous(ModelRole::new("judge").unwrap(), None);
-        let bound_judge = run.rebind_model(&judge).unwrap();
-        assert_eq!(bound_judge.id(), &beta);
-        assert_eq!(
-            bound_judge.target(),
-            &ModelTarget::role(ModelRole::new("judge").unwrap())
-        );
-
-        // Removing `writer` redirects even the saved judge through both fallbacks.
-        run.set_models(
-            catalog,
-            ModelSelection {
-                selected_model: Some(alpha.clone()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(run.rebind_model(&bound_judge).unwrap().id(), &alpha);
-
-        let isolated = ModelBinding::anonymous(ModelRole::new("isolated").unwrap(), None);
-        assert_eq!(
-            run.rebind_model(&isolated).unwrap_err().code,
-            ErrorCode::ModelRequired
-        );
-
-        let pinned = ModelBinding::catalog(desc(&beta));
-        assert_eq!(run.rebind_model(&pinned).unwrap().id(), &beta);
-        let absent = ModelBinding::catalog(desc(&missing));
-        assert_eq!(
-            run.rebind_model(&absent).unwrap_err().code,
-            ErrorCode::RequirementsUnmet
-        );
+            // Removing writer redirects the judge through both fallbacks.
+            run.set_models(
+                live.clone(),
+                ModelSelection {
+                    selected_model: Some(alpha.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+            let answer = match work {
+                LiveWork::Chat { binding, .. } => {
+                    assert_eq!(Ok(binding.id()), expected, "{target}");
+                    let reply = InferenceResponse::text(binding.id().name(), "ok").unwrap();
+                    EffectAnswer::Chat(Ok((Box::new(reply), Box::new(binding.render_info()))))
+                }
+                LiveWork::Answer(answer @ EffectAnswer::Chat(Err(_))) => answer,
+                _ => panic!("expected a live chat or its refusal for {target}"),
+            };
+            run.resume(id, answer);
+            let Step::Done { result, .. } = run.step() else {
+                panic!("expected the chat to settle for {target}");
+            };
+            assert_eq!(
+                result.map_err(|error| error.code),
+                expected.map(|_| "ok".to_owned()),
+                "{target}"
+            );
+        }
     }
 }

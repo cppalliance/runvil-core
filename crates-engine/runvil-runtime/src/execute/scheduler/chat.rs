@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use runvil_context::{
-    ContextAdmission, InferenceResponse, OverflowReason, Projection, SharedItem, TokenBudget,
-    validate_chat_request,
+    ContextAdmission, InferenceRequest, InferenceResponse, OverflowReason, Projection, SharedItem,
+    TokenBudget, validate_chat_request,
 };
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event::Event;
@@ -14,16 +14,19 @@ use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_lua::{Answer, ChatOutcome, ChatResult, MessageList, RenderedTools};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceRoundId, InferenceRoundOrigin, InferenceStopReason,
-    ModelBinding, ModelDescriptor, RawProviderExchange, ToolDescriptor, ToolOffer,
+    Error, ErrorCode, ErrorFact, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
+    InferenceStopReason, ModelBinding, ModelDescriptor, RawProviderExchange, ToolDescriptor,
+    ToolOffer,
 };
 use serde_json::{Value, json};
 
 use super::chain::Chain;
+use super::models::LiveModelError;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
 use crate::execute::scope::{SectionOffers, freeze_tool_sets, frozen_tools, offered_packs};
+use crate::execute::{EffectAnswer, LiveWork};
 use crate::{Result, error};
 
 /// Builds a JSON summary of an outbound model request when `emitter` has
@@ -250,6 +253,63 @@ impl Chain {
 }
 
 impl Scheduler {
+    /// Issuance fixes the conversation and offers. The active snapshot and
+    /// the waiting section determine whether this attempt can leave the run.
+    pub(super) fn live_chat(
+        &self,
+        id: ChainIndex,
+        issued: &ModelBinding,
+        messages: Projection,
+        tools: &[Arc<ToolDescriptor>],
+        round: InferenceRound,
+    ) -> LiveWork {
+        let binding = match self.live_model(id, issued) {
+            Ok(binding) => binding,
+            Err(LiveModelError::Binding(error) | LiveModelError::Observation(error)) => {
+                return LiveWork::Answer(EffectAnswer::Chat(Err(error)));
+            }
+        };
+        match InferenceRequest::from_binding(&binding, messages, tools) {
+            Ok(request) => LiveWork::Chat {
+                binding,
+                request,
+                round,
+            },
+            Err(error) => LiveWork::Answer(EffectAnswer::Chat(Err(error))),
+        }
+    }
+
+    /// Check the actual target before any Pack sees this render.
+    pub(super) fn live_render(
+        &self,
+        id: ChainIndex,
+        issued: &ModelBinding,
+        entry: String,
+        offered: Vec<PackToolSets<ToolDescriptor>>,
+    ) -> LiveWork {
+        let binding = match self.live_model(id, issued) {
+            Ok(binding) => binding,
+            Err(LiveModelError::Observation(error)) => {
+                return LiveWork::Answer(EffectAnswer::RenderRefused(error));
+            }
+            Err(LiveModelError::Binding(error)) => {
+                return LiveWork::Answer(EffectAnswer::RenderFailed(error));
+            }
+        };
+        let model = binding.render_info();
+        match binding
+            .effective_options(false)
+            .and_then(|options| validate_chat_request(&model, &[], &offered, &options))
+        {
+            Ok(()) => LiveWork::Render {
+                entry,
+                model,
+                offered,
+            },
+            Err(error) => LiveWork::Answer(EffectAnswer::RenderFailed(error)),
+        }
+    }
+
     /// Dispatches an `infer` request directly as [`Effect::Chat`].
     pub(super) fn dispatch_infer(
         &mut self,

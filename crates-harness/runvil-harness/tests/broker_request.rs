@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, SharedItem};
-use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
+use runvil_engine::effect::{EffectAnswer, LiveWork};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, ToolCatalog};
 use runvil_types::{
     InferenceOptions, MessageBlock, MessageRole, ModelDescriptor, ModelId, ModelWorkload,
@@ -65,8 +65,8 @@ fn deployment() -> ModelDescriptor {
 /// One tool a round offers: its name, description, and parameters schema.
 type Offered = (&'static str, &'static str, Value);
 
-/// Drives a facade `Run` through one tool round and returns what its second
-/// `Chat` effect sent.
+/// Drives a facade `Run` through one tool round and returns the request
+/// the Engine prepared for the second chat.
 ///
 /// The section offers every tool in `offered` as `example/test/<name>`, so
 /// the model sees it as `example_test_<name>`, and runs `models.loop` over
@@ -110,17 +110,25 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let mut run = Run::new(Arc::new(prompt), "{}", ctx);
     let mut rounds = Vec::new();
     let result = loop {
-        let effects = match run.step() {
-            Step::Pending { effects, .. } => effects,
+        let (effects, withdrawn) = match run.step() {
+            Step::Pending {
+                effects, withdrawn, ..
+            } => (effects, withdrawn),
             Step::Done { result, .. } => break result,
         };
-        for IssuedEffect { id, effect, .. } in effects {
-            let answer = match effect {
-                Effect::Chat {
-                    binding,
-                    messages,
-                    tools,
-                    ..
+        for issued in effects {
+            if withdrawn.contains(&issued.id()) {
+                run.resume(issued.id(), EffectAnswer::Dropped);
+                continue;
+            }
+            let (id, _, work) = run
+                .prepare_live(issued)
+                .expect("the effect is still outstanding")
+                .into_parts();
+            let answer = match work {
+                LiveWork::Answer(answer) => answer,
+                LiveWork::Chat {
+                    binding, request, ..
                 } => {
                     let reply = if rounds.is_empty() {
                         let call = ToolCall::from_parts(
@@ -129,24 +137,20 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
                             json!({ "value": "one" }),
                         )
                         .expect("a whole call");
-                        InferenceResponse::tool_calls(binding.id().name(), vec![call])
+                        InferenceResponse::tool_calls(request.model().name(), vec![call])
                     } else {
-                        InferenceResponse::text(binding.id().name(), "done")
+                        InferenceResponse::text(request.model().name(), "done")
                     };
-                    rounds.push(
-                        InferenceRequest::from_binding(&binding, messages, &tools)
-                            .expect("the Engine produced a valid round"),
-                    );
+                    rounds.push(request);
                     EffectAnswer::Chat(
                         reply.map(|response| (Box::new(response), Box::new(binding.render_info()))),
                     )
                 }
-                Effect::Render { offered, .. } => EffectAnswer::Render(offered),
-                Effect::ToolCall { .. } => {
+                LiveWork::Render { offered, .. } => EffectAnswer::Render(offered),
+                LiveWork::ToolCall { .. } => {
                     EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed: one")))
                 }
-
-                _ => EffectAnswer::Dropped,
+                LiveWork::Vfs { .. } | LiveWork::Timer { .. } => EffectAnswer::Dropped,
             };
             run.resume(id, answer);
         }
