@@ -37,9 +37,20 @@ const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Returns `true` if a non-zombie OS process with `id` currently exists.
 #[must_use]
 pub fn process_running(id: u32) -> bool {
+    running_process_start(id).is_some()
+}
+
+pub(crate) fn process_start_time(id: u32) -> Option<u64> {
+    running_process_start(id).filter(|time| *time > 0)
+}
+
+fn running_process_start(id: u32) -> Option<u64> {
+    if id == 0 {
+        return None;
+    }
     let pid = Pid::from_u32(id);
     let Ok(mut system) = System::new() else {
-        return false;
+        return None;
     };
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
@@ -48,7 +59,8 @@ pub fn process_running(id: u32) -> bool {
     );
     system
         .process(pid)
-        .is_some_and(|p| p.status() != ProcessStatus::Zombie)
+        .filter(|p| p.status() != ProcessStatus::Zombie)
+        .map(sysinfo::Process::start_time)
 }
 
 /// Reads `daemon.json` from `dir`, probes `/health`, and verifies that the
@@ -78,12 +90,19 @@ pub async fn read_live_daemon(
         Ok(health) if health.status != "ok" => {
             return Err(DaemonError::Protocol("daemon is not healthy".into()));
         }
-        Ok(health) if health.pid == info.pid => return Ok(Some((info, health))),
+        Ok(health) if health.pid == info.pid => {
+            if !info.is_current() {
+                return Err(DaemonError::Protocol(
+                    "cannot verify daemon process start time".into(),
+                ));
+            }
+            return Ok(Some((info, health)));
+        }
         Ok(_) => {}
         Err(DaemonError::Io(err)) if err.kind() == ErrorKind::ConnectionRefused => {}
         Err(err) => return Err(err),
     }
-    remove_daemon_file(dir, Some(info.pid))?;
+    remove_daemon_file(dir, Some(&info))?;
     Ok(None)
 }
 
@@ -217,16 +236,16 @@ async fn stop_verified_daemon(
     info: &DaemonInfo,
     mode: Shutdown,
 ) -> Result<bool, DaemonError> {
-    if read_daemon_file(dir)?.as_ref() != Some(info) {
+    if !info.is_current() || read_daemon_file(dir)?.as_ref() != Some(info) {
         return Err(DaemonError::Protocol(
             "daemon changed during shutdown; check service status and retry".into(),
         ));
     }
     let accepted = shutdown(info.port, &info.token, SHUTDOWN_REQUEST_TIMEOUT, mode).await?;
     if accepted {
-        wait_for_daemon_exit(info.port, info.pid, SHUTDOWN_WAIT_TIMEOUT).await?;
+        wait_for_daemon_exit(info.port, info, SHUTDOWN_WAIT_TIMEOUT).await?;
     }
-    remove_daemon_file(dir, Some(info.pid))?;
+    remove_daemon_file(dir, Some(info))?;
     Ok(accepted)
 }
 
@@ -344,18 +363,18 @@ fn compare_pre_ident(left: &str, right: &str) -> Ordering {
 
 async fn wait_for_daemon_exit(
     port: u16,
-    expected_pid: u32,
+    info: &DaemonInfo,
     timeout: Duration,
 ) -> Result<(), DaemonError> {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match probe_health(port, HEALTH_PROBE_TIMEOUT.min(remaining)).await {
-            Ok(health) if health.pid != expected_pid && !process_running(expected_pid) => {
+            Ok(health) if health.pid != info.pid && !info.is_current() => {
                 return Ok(());
             }
             Err(DaemonError::Io(err))
-                if err.kind() == ErrorKind::ConnectionRefused && !process_running(expected_pid) =>
+                if err.kind() == ErrorKind::ConnectionRefused && !info.is_current() =>
             {
                 return Ok(());
             }
@@ -363,7 +382,8 @@ async fn wait_for_daemon_exit(
         }
         if Instant::now() >= deadline {
             return Err(DaemonError::Timeout(format!(
-                "daemon (pid {expected_pid}) on 127.0.0.1:{port} did not stop within {}s",
+                "daemon (pid {}) on 127.0.0.1:{port} did not stop within {}s",
+                info.pid,
                 timeout.as_secs()
             )));
         }
@@ -673,6 +693,23 @@ mod tests {
     use super::*;
     use crate::discovery::{current_build_id, write_daemon_file};
 
+    #[test]
+    fn fixture_wait_for_input() {
+        if std::env::var_os("RUNVIL_TEST_CHILD").is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }
+    }
+
+    fn fixture_process() -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("fixture_wait_for_input")
+            .env("RUNVIL_TEST_CHILD", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
     fn make_health(version: &str, build_id: &str, active_jobs: u64, pid: u32) -> HealthSnapshot {
         HealthSnapshot {
             status: String::from("ok"),
@@ -833,12 +870,14 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let expected_pid = 7777;
+        let mut child = fixture_process();
+        let expected_pid = child.id();
         let token = String::from("stop-token-123");
 
         let info = DaemonInfo {
             port,
             pid: expected_pid,
+            process_start_time: super::process_start_time(expected_pid),
             token: token.clone(),
             version: String::from("0.2.0"),
             build_id: String::from("build-live"),
@@ -886,6 +925,8 @@ mod tests {
                         .await;
                 }
             }
+            child.kill().unwrap();
+            child.wait().unwrap();
         });
 
         let live = read_live_daemon(dir.path())
@@ -920,6 +961,7 @@ mod tests {
         let stale_info = DaemonInfo {
             port,
             pid: 1001,
+            process_start_time: super::process_start_time(1001),
             token: String::from("old-token"),
             version: String::from("0.2.0"),
             build_id: String::from("build-old"),
@@ -959,15 +1001,17 @@ mod tests {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let info = DaemonInfo {
+                process_start_time: DaemonInfo::current_start_time(),
                 port: listener.local_addr().expect("addr").port(),
-                pid: 77,
+                pid: std::process::id(),
                 token: "fixture".into(),
                 version: "0.0.0".into(),
                 build_id: "old".into(),
                 started_at: "0".into(),
             };
             write_daemon_file(dir.path(), &info).expect("write");
-            let health = serde_json::to_string(&make_health("0.0.0", "old", 0, 77)).expect("json");
+            let health = serde_json::to_string(&make_health("0.0.0", "old", 0, std::process::id()))
+                .expect("json");
             let expected = statuses.last().expect("status").to_string();
             let server = tokio::spawn(async move {
                 for status in statuses {
@@ -1014,8 +1058,10 @@ mod tests {
         ] {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let pid = (u32::from(u16::MAX) + 1) * 1000;
+            let mut child = fixture_process();
+            let pid = child.id();
             let info = DaemonInfo {
+                process_start_time: super::process_start_time(pid),
                 port: listener.local_addr().expect("addr").port(),
                 pid,
                 token: "fixture".into(),
@@ -1039,6 +1085,8 @@ mod tests {
                     let reply = format!("HTTP/1.1 {status} fixture\r\nContent-Length: 0\r\n\r\n");
                     sock.write_all(reply.as_bytes()).await.expect("write");
                 }
+                child.kill().unwrap();
+                child.wait().unwrap();
             });
             let result = prepare_service_install(dir.path()).await;
             if shutdown_status == Some(200) {
@@ -1085,13 +1133,14 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         let info = DaemonInfo {
             port,
-            pid: 99,
+            pid: std::process::id(),
+            process_start_time: super::process_start_time(std::process::id()),
             token: "fixture".into(),
             version: "0.3.0".into(),
             build_id: "build".into(),
             started_at: "0".into(),
         };
-        let health = make_health("0.3.0", "build", 0, 99);
+        let health = make_health("0.3.0", "build", 0, std::process::id());
         let publish = async {
             tokio::time::sleep(STARTUP_POLL_INTERVAL).await;
             write_daemon_file(dir.path(), &info).expect("publish");
@@ -1118,11 +1167,12 @@ mod tests {
             let dir = TempDir::new().expect("tempdir");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let port = listener.local_addr().expect("addr").port();
-            let pid = 3333;
+            let pid = std::process::id();
 
             let info = DaemonInfo {
                 port,
                 pid,
+                process_start_time: super::process_start_time(pid),
                 token: String::from("live-tok"),
                 version: ver.to_owned(),
                 build_id: build_id.clone(),
@@ -1160,11 +1210,12 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let pid = 4444;
+        let pid = std::process::id();
 
         let info = DaemonInfo {
             port,
             pid,
+            process_start_time: super::process_start_time(pid),
             token: String::from("live-tok"),
             version: String::from("0.0.0"),
             build_id: String::from("older-build"),

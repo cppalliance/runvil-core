@@ -17,7 +17,7 @@ pub async fn wait_for_replacement(dir: &Path, daemon: &DaemonInfo) {
         {
             return;
         }
-        if !process_running(daemon.pid) {
+        if !daemon.is_current() {
             return;
         }
     }

@@ -731,6 +731,7 @@ mod tests {
         let health_body = serde_json::to_string(&health).expect("health json");
 
         let info = DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port,
             pid: std::process::id(),
             token: String::from("test-token"),

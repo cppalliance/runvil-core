@@ -318,6 +318,7 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
     let daemon_dir = if options.publish_daemon_file {
         let dir = options.run_dir.clone().unwrap_or_else(run_dir);
         let info = DaemonInfo {
+            process_start_time: DaemonInfo::current_start_time(),
             port,
             pid: std::process::id(),
             token: daemon_token.clone(),
@@ -330,7 +331,7 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
             })?,
         };
         write_daemon_file(&dir, &info)?;
-        Some(dir)
+        Some((dir, info))
     } else {
         None
     };
@@ -383,7 +384,7 @@ async fn run_accept_loop(
     state: Arc<DaemonState>,
     mut shutdown_rx: watch::Receiver<bool>,
     idle_timeout_secs: Option<u64>,
-    daemon_dir: Option<PathBuf>,
+    daemon_dir: Option<(PathBuf, DaemonInfo)>,
     refresh_task: Option<tokio::task::JoinHandle<()>>,
 ) {
     let graceful = GracefulShutdown::new();
@@ -437,8 +438,8 @@ async fn run_accept_loop(
     }
     let _ = tokio::time::timeout(GRACEFUL_DRAIN_DEADLINE, graceful.shutdown()).await;
 
-    if let Some(dir) = daemon_dir {
-        let _ = remove_daemon_file(&dir, Some(std::process::id()));
+    if let Some((dir, info)) = daemon_dir {
+        let _ = remove_daemon_file(&dir, Some(&info));
     }
 }
 
