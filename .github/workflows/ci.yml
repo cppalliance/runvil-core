@@ -165,7 +165,9 @@ jobs:
   test-windows:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, Windows, X64, runvil]
+    # Requires an interactive Session 1 desktop for plugin-terminal's
+    # ProcessContainerUiIsolation::Desktop tests.
+    runs-on: [self-hosted, Windows, X64, runvil-ui]
     steps:
       - uses: actions/checkout@v5
 
