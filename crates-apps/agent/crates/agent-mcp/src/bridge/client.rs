@@ -46,7 +46,11 @@ pub(super) async fn connect(
     ping.extensions.insert(LocalBootstrap);
     let message =
         ClientJsonRpcMessage::request(ClientRequest::PingRequest(ping), RequestId::Number(0));
-    transport.send(message).await.map_err(io::Error::other)?;
+    transport.send(message).await.map_err(|err| {
+        McpError::Io(io::Error::other(format!(
+            "sending MCP bridge bootstrap ping: {err}"
+        )))
+    })?;
     if !matches!(
         transport.receive().await,
         Some(ServerJsonRpcMessage::Response(_))

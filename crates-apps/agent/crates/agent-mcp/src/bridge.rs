@@ -79,11 +79,16 @@ pub async fn run_stdio_bridge(options: BridgeOptions) -> Result<(), McpError> {
     let pump = relay(AsyncRwTransport::new_server(input, output), http);
     if let Some((dir, daemon)) = local {
         tokio::select! {
-            result = pump => result?,
+            result = pump => result.map_err(|err| McpError::Io(std::io::Error::new(err.kind(), format!("relaying MCP stdio bridge: {err}"))))?,
             () = agent_service::wait_for_replacement(&dir, &daemon) => {}
         }
     } else {
-        pump.await?;
+        pump.await.map_err(|err| {
+            McpError::Io(std::io::Error::new(
+                err.kind(),
+                format!("relaying MCP stdio bridge: {err}"),
+            ))
+        })?;
     }
     Ok(())
 }
@@ -356,10 +361,20 @@ mod tests {
 
     #[tokio::test]
     async fn first_direct_call_preserves_progress_and_drains_on_eof() -> Result<(), TestError> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|err| format!("binding test listener: {err}"))?;
+        let url = format!(
+            "http://{}/mcp",
+            listener
+                .local_addr()
+                .map_err(|err| format!("reading test listener address: {err}"))?
+        );
         let server = async {
-            let (socket, _) = listener.accept().await?;
+            let (socket, _) = listener
+                .accept()
+                .await
+                .map_err(|err| format!("accepting test connection: {err}"))?;
             http1::Builder::new()
                 .keep_alive(false)
                 .serve_connection(TokioIo::new(socket), service_fn(first_post))
@@ -381,7 +396,9 @@ mod tests {
         let (writer, mut output) = tokio::io::duplex(4096);
         let bridge = async {
             let http = client::connect(url, None).await?;
-            relay(AsyncRwTransport::new_server(input.as_bytes(), writer), http).await?;
+            relay(AsyncRwTransport::new_server(input.as_bytes(), writer), http)
+                .await
+                .map_err(|err| format!("relaying test bridge: {err}"))?;
             Ok::<_, TestError>(())
         };
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -390,7 +407,10 @@ mod tests {
         .await??;
 
         let mut text = String::new();
-        output.read_to_string(&mut text).await?;
+        output
+            .read_to_string(&mut text)
+            .await
+            .map_err(|err| format!("reading test bridge output: {err}"))?;
         assert!(!text.contains('\r') && text.ends_with('\n'));
         let frames = text
             .lines()

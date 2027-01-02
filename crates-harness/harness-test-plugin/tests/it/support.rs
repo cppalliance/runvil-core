@@ -18,8 +18,9 @@ static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// The fixture library Cargo built for this package. With
 /// `crate-type = ["cdylib", "rlib"]`, Cargo builds the library in the
-/// test executable's directory under the legacy layout or in the profile
-/// directory under `target/<profile>/build/<pkg>/<hash>/out/`.
+/// test executable's directory under the legacy layout, in the profile
+/// directory, or in a sibling `<hash>/out/` directory under
+/// `target/<profile>/build/<pkg>/`.
 pub(crate) fn fixture_library() -> PathBuf {
     let exe = std::env::current_exe().expect("the test executable has a path");
     let file = format!("{DLL_PREFIX}harness_test_plugin{DLL_SUFFIX}");
@@ -27,6 +28,20 @@ pub(crate) fn fixture_library() -> PathBuf {
         let candidate = dir.join(&file);
         if candidate.is_file() {
             return candidate;
+        }
+    }
+    if let Some(pkg_build) = exe
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .filter(|dir| dir.file_name().is_some_and(|n| n == "harness-test-plugin"))
+        && let Ok(entries) = fs::read_dir(pkg_build)
+    {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("out").join(&file);
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
     let dir = exe.parent().expect("the test executable has a directory");

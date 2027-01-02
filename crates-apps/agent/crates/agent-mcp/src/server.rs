@@ -246,8 +246,20 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
     validate_launch(options.idle_timeout_secs, options.search_rps)?;
     validate_catalog_mounts(&options.catalogs)?;
 
-    let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
-    let addr = listener.local_addr()?;
+    let listener = TcpListener::bind(("127.0.0.1", options.port))
+        .await
+        .map_err(|err| {
+            McpError::Io(std::io::Error::new(
+                err.kind(),
+                format!("binding MCP server on 127.0.0.1:{}: {err}", options.port),
+            ))
+        })?;
+    let addr = listener.local_addr().map_err(|err| {
+        McpError::Io(std::io::Error::new(
+            err.kind(),
+            format!("reading MCP server local address: {err}"),
+        ))
+    })?;
     let port = addr.port();
     let daemon_token = random_hex(24);
     let build_id = current_build_id();
@@ -311,9 +323,11 @@ pub async fn start_server(options: ServeOptions) -> Result<ServerHandle, McpErro
             token: daemon_token.clone(),
             version: String::from(env!("CARGO_PKG_VERSION")),
             build_id,
-            started_at: OffsetDateTime::now_utc()
-                .format(&Rfc3339)
-                .map_err(std::io::Error::other)?,
+            started_at: OffsetDateTime::now_utc().format(&Rfc3339).map_err(|err| {
+                McpError::Io(std::io::Error::other(format!(
+                    "formatting MCP server start timestamp: {err}"
+                )))
+            })?,
         };
         write_daemon_file(&dir, &info)?;
         Some(dir)

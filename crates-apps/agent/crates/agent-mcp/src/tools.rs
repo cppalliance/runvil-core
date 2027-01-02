@@ -530,7 +530,9 @@ mod tests {
         const STORED: &str = "opaque-vault-value";
         // Give only this test process a provider key, never the parallel test runner.
         if std::env::var("OPENAI_API_KEY").as_deref() != Ok(KEY) {
-            let child = std::process::Command::new(std::env::current_exe()?)
+            let exe = std::env::current_exe()
+                .map_err(|err| format!("resolving test executable path: {err}"))?;
+            let child = std::process::Command::new(exe)
                 .args([
                     "--exact",
                     "tools::tests::inspect_redacts_opaque_provider_keys",
@@ -550,12 +552,14 @@ mod tests {
                     .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
                 )
                 .env("OPENAI_API_KEY", KEY)
-                .output()?;
+                .output()
+                .map_err(|err| format!("spawning key redaction test child: {err}"))?;
             assert!(child.status.success(), "{child:?}");
             return Ok(());
         }
 
-        let dir = tempfile::tempdir()?;
+        let dir =
+            tempfile::tempdir().map_err(|err| format!("creating test temp directory: {err}"))?;
         let vault = dir.path().join("credentials");
         CredentialStore::open_vault_only(vault.clone()).set("gemini", STORED)?;
         let runtime = SharedRuntime::new()
@@ -577,7 +581,8 @@ mod tests {
                 "---\nname: note\ndescription: Save a note\nrunvil: 0\n---\n\n\
                  ## Save\n\n```lua\nstore.write('note', 'value: {KEY} {STORED}')\nreturn '{STORED}'\n```\n"
             ),
-        )?;
+        )
+        .map_err(|err| format!("writing test prompt {}: {err}", prompt.display()))?;
         let ctx = ToolContext {
             runtime,
             workspaces: Arc::default(),
@@ -621,8 +626,10 @@ mod tests {
             .await;
         assert!(!receipt.is_error, "{receipt:?}");
         assert!(!receipt.payload.to_string().contains(STORED));
+        let note_path = destination.join("store/0/note");
         assert_eq!(
-            std::fs::read_to_string(destination.join("store/0/note"))?,
+            std::fs::read_to_string(&note_path)
+                .map_err(|err| format!("reading exported note {}: {err}", note_path.display()))?,
             format!("value: {KEY} {STORED}")
         );
         Ok(())
