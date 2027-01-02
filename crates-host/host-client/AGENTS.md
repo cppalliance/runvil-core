@@ -1,3 +1,3 @@
 # `host-client`
 
-Run HTTP model turns, discovery, quota pacing and web search against configured endpoints. Leave credential storage and execution to callers. Deduplicate deployments, preserving assignment shape, order and settings for broker reuse. Keep production work on caller tasks and raw credentials out of pooled quota state, logs and errors. Enforce response byte caps and terminal signals before authorizing tool calls.
+Run quota-paced HTTP model turns, discovery and search on caller tasks. Leave credential storage to callers and exclude raw credentials from pooled state, logs and errors. Deduplicate deployments for broker reuse without changing assignment shape, order or settings. Enforce response byte caps and terminal signals before authorizing tool calls.

@@ -1,3 +1,3 @@
 # runvil-models
 
-Resolve declared jobs against supplied assignments and catalog entries. Leave discovery, configuration precedence and execution timing to callers. Check membership without flattening assignments before declaration validation. Apply defaults before intersecting list bounds and retain the source of each tightest bound. Choose identity from the declaration, never from the count or accessor. Resolve a deployment and its settings together: a scalar follows reassignment while a saved list member stays pinned to both.
+Bind declared jobs here when identical inputs must yield identical bindings for every caller. Leave discovery, configuration precedence and timing to callers. Check catalog membership without flattening assignments and intersect defaulted bounds with their sources intact. Declared scalars follow reassignment while saved list members pin both deployment and settings, even in singleton lists.

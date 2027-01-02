@@ -10,7 +10,7 @@ Test ordered assignments independently from catalog enumeration. Use distinct mo
 
 # Journal fields
 
-Before adding a field to `snapshot()` in `metadata.rs`, ask:
+Display archived request metadata only when it identifies the dispatched deployment. Before adding a field to the startup snapshot, ask:
 
 > If I resume this run tomorrow on another computer, with different credentials, faster hardware, a different service subscription and different debugging preferences, why would I need this value?
 

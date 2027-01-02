@@ -1,3 +1,3 @@
 # runvil-engine
 
-Expose prompt inspection and run stepping to the caller. Use the same startup inputs in examples and tests as in production. Keep parser construction helpers, execution logic, outside work and shared vocabulary exports out of the facade. The caller tracks every outstanding effect by id and answers each exactly once, including withdrawn ones. Mismatched answer variants, unknown ids, duplicate answers, or stepping after completion end the run with an internal error.
+Expose prompt inspection and run stepping with production startup inputs even in examples and tests. Keep construction helpers, execution and shared vocabulary exports outside the facade. Track effects by id through their answer, even after withdrawal. Mismatched variants, unknown ids, duplicate answers and steps after completion terminate the run with an internal error.
