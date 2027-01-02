@@ -22,13 +22,12 @@
 //! clock read, a timed wait, or an OS-seeded hasher, are clippy bans that
 //! `engine_clippy` keeps in force.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::cargo_graph::{self, Edges};
 use crate::harness_bans::{CREDENTIALS, HTTP_CLIENTS, LUA};
 use crate::inventory::{CrateWalk, Family};
-use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::fmt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const FORBIDDEN: &[&str] = &[
     "tokio",
@@ -69,84 +68,23 @@ pub(super) fn forbidden(family: Family, inventory: &CrateWalk) -> BTreeSet<&str>
 /// `[target]`.
 const CHECKED_KINDS: [&str; 3] = ["dependencies", "build-dependencies", "dev-dependencies"];
 
-/// The `cargo tree` edge kinds the resolved-graph check follows.
-const GRAPH_EDGES: &str = "normal,build,dev";
-
-/// One finding from checking an Engine crate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Violation {
-    /// A forbidden crate declared in an Engine manifest.
-    Forbidden {
-        /// The manifest scanned.
-        manifest: PathBuf,
-        /// The table the entry sits in, as it would head the section in the
-        /// manifest (`dependencies`, `target.'cfg(windows)'.build-dependencies`).
-        table: String,
-        /// The forbidden package name, after resolving `package = ...` renames.
-        package: String,
-    },
-    /// A forbidden crate in an Engine crate's resolved graph.
-    Reached {
-        /// The Engine crate's package name.
-        engine_crate: String,
-        /// The forbidden package reached.
-        package: String,
-    },
-    /// Cargo could not resolve this package's graph.
-    Unresolved {
-        engine_crate: String,
-        /// What went wrong.
-        error: String,
-    },
-}
-
-impl fmt::Display for Violation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rule = "forbidden direct or transitive dependency for this crate";
-        match self {
-            Self::Forbidden {
-                manifest,
-                table,
-                package,
-            } => write!(
-                f,
-                "{}: [{table}] declares {package}; {rule}",
-                manifest.display()
-            ),
-            Self::Reached {
-                engine_crate,
-                package,
-            } => write!(
-                f,
-                "{engine_crate}: the resolved graph (all features; all targets; {GRAPH_EDGES} edges) reaches {package}; {rule}"
-            ),
-            Self::Unresolved {
-                engine_crate,
-                error,
-            } => write!(
-                f,
-                "{engine_crate}: the resolved graph is unchecked; required: a graph that resolves; actual: {error}"
-            ),
-        }
-    }
-}
+const RULE: &str = "forbidden direct or transitive dependency for this crate";
 
 pub(crate) fn declared(
     manifest: &Path,
     value: &toml::Value,
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     banned: &BTreeSet<&str>,
-) -> Vec<Violation> {
+) -> Vec<String> {
     let mut violations = Vec::new();
     for (table, entries) in crate::manifest::dependency_tables(value, &CHECKED_KINDS) {
         for (key, entry) in entries {
             let package = crate::manifest::dependency_name(key, entry, aliases);
             if banned.contains(package) {
-                violations.push(Violation::Forbidden {
-                    manifest: manifest.to_path_buf(),
-                    table: table.clone(),
-                    package: package.to_owned(),
-                });
+                violations.push(format!(
+                    "{}: [{table}] declares {package}; {RULE}",
+                    manifest.display()
+                ));
             }
         }
     }
@@ -157,49 +95,24 @@ pub(crate) fn forbidden_engine_graph(
     root: &Path,
     engine_crate: &str,
     banned: &BTreeSet<&str>,
-) -> Vec<Violation> {
-    let workspace = root.join("Cargo.toml");
-    if !workspace.is_file() {
-        return Vec::new();
-    }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
-        .current_dir(root)
-        .args(["tree", "--quiet", "--manifest-path"])
-        .arg(&workspace)
-        .args(["--package", engine_crate, "--all-features"])
-        .args(["--target", "all", "--edges", GRAPH_EDGES])
-        .args(["--prefix", "none"])
-        .output();
-    let stdout = match output {
-        Ok(output) if output.status.success() => output.stdout,
-        Ok(output) => {
-            return vec![Violation::Unresolved {
-                engine_crate: engine_crate.to_owned(),
-                error: format!(
-                    "cargo tree failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-            }];
-        }
+) -> Vec<String> {
+    let edges = Edges::IncludingDev;
+    let reached = match cargo_graph::dependencies(root, engine_crate, edges) {
+        Ok(packages) => packages,
         Err(error) => {
-            return vec![Violation::Unresolved {
-                engine_crate: engine_crate.to_owned(),
-                error: format!("cargo did not start: {error}"),
-            }];
+            return vec![format!(
+                "{engine_crate}: the resolved graph is unchecked; required: a graph that resolves; actual: {error}"
+            )];
         }
     };
-    let stdout = String::from_utf8_lossy(&stdout);
-    let reached: BTreeSet<&str> = stdout
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|package| *package != engine_crate && banned.contains(*package))
-        .collect();
     reached
         .into_iter()
-        .map(|package| Violation::Reached {
-            engine_crate: engine_crate.to_owned(),
-            package: package.to_owned(),
+        .filter(|package| banned.contains(package.as_str()))
+        .map(|package| {
+            format!(
+                "{engine_crate}: the resolved graph (all features; all targets; {} edges) reaches {package}; {RULE}",
+                edges.as_str()
+            )
         })
         .collect()
 }

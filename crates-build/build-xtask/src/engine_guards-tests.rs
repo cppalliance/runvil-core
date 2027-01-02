@@ -1,18 +1,9 @@
-//! The live Engine guards over `crates-engine/`, plus fixture tests that a
-//! forbidden dependency in an Engine crate fails the guard.
+//! Fixtures for the Engine and Contracts guards.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::*;
 use crate::product::test_support;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("build-xtask lives at <root>/crates-build/build-xtask")
-        .to_path_buf()
-}
 
 /// Writes one crate under `<root>/<rel_dir>/` with the given manifest body
 /// (after `[package]`) and `src/lib.rs` text.
@@ -43,17 +34,6 @@ fn clean_engine_root() -> tempfile::TempDir {
         );
     }
     root
-}
-
-#[test]
-fn engine_crates_declare_no_forbidden_dependencies() {
-    let violations =
-        engine_dependency_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "engine manifest violations:\n{}",
-        violations.join("\n")
-    );
 }
 
 #[test]

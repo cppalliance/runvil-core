@@ -1,11 +1,8 @@
 use super::*;
-use crate::product::test_support::{tree, workspace_root, write_crate_at};
+use crate::product::test_support::{tree, write_crate_at};
 
 #[test]
-fn registered_roots_match_cargo_in_both_directions() {
-    let walk = workspace_crates(&workspace_root());
-    assert_eq!(walk.root_violations(), Vec::<String>::new());
-    assert!(walk.violations.is_empty(), "{:?}", walk.violations);
+fn mismatches_between_registered_roots_and_cargo_are_reported_in_both_directions() {
     let root = tree(&[("Cargo.toml", b"[workspace]\nmembers=['crates/*','other/*']")]);
     let errors = workspace_crates(root.path()).root_violations();
     assert!(
@@ -29,6 +26,7 @@ fn registered_roots_match_cargo_in_both_directions() {
 fn sorted_walk_stops_at_manifests_and_keeps_unread_directories() {
     let tmp = tree(&[
         ("crates-engine/m/Cargo.toml", b"["),
+        ("crates-engine/m/src/lib.rs", b"#![allow(unsafe_code)]"),
         ("crates-engine/n/Cargo.toml", b"[workspace]"),
     ]);
     let root = tmp.path();
@@ -74,6 +72,10 @@ fn sorted_walk_stops_at_manifests_and_keeps_unread_directories() {
     assert!(walk.violations[0].contains("unparseable manifest"));
     assert!(walk.violations[1].contains("no package name"));
     let report = crate::tidy::all_violations(root);
+    assert!(
+        report.iter().any(|s| s.contains("relaxes `unsafe_code`")),
+        "source checks still apply to the unread member: {report:?}"
+    );
     assert_eq!(
         report
             .iter()

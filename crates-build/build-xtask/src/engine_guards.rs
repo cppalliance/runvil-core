@@ -30,9 +30,6 @@ fn engine_dependency_violations(inventory: &crate::inventory::CrateWalk) -> Vec<
         }
     }
     violations
-        .into_iter()
-        .map(|violation| violation.to_string())
-        .collect()
 }
 
 /// Every Engine guard, in one list: the dependency guard, the clippy

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::test_support::{workspace_root, write_contract, write_crate, write_crate_at};
+use super::test_support::{write_contract, write_crate, write_crate_at};
 use super::*;
 
 #[test]
@@ -37,17 +37,6 @@ fn names_and_prefixes_cannot_grant_private_access() {
             "harness-runner depends on host-plugins:",
             "harness-runner depends on runvil-scheduler:",
         ],
-    );
-}
-
-#[test]
-fn workspace_respects_the_product_boundary() {
-    let violations =
-        product_boundary_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "product-boundary violations:\n{}",
-        violations.join("\n")
     );
 }
 

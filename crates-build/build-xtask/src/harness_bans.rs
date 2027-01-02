@@ -5,12 +5,11 @@
 //! Harness. Both standalone crates must stay independent of the workspace,
 //! even through external dependencies. SQLite is optional in the journal.
 
+use std::path::Path;
+
+use crate::cargo_graph::{self, Edges};
 use crate::inventory::{CrateInfo, Family};
 use crate::product::{JOURNAL, JOURNAL_ADAPTER, SCHEDULER};
-use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
 
 /// Executor dependencies permitted only in tests.
 const BANNED: [&str; 2] = ["tokio", "tokio-util"];
@@ -86,7 +85,6 @@ fn check_manifest(
 #[must_use]
 pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk) -> Vec<String> {
     let root = inventory.root.as_path();
-    let workspace = root.join("Cargo.toml");
     if inventory.workspace.is_err() || !inventory.violations.is_empty() {
         return Vec::new();
     }
@@ -121,57 +119,31 @@ pub(crate) fn resolved_family_graph_bans(inventory: &crate::inventory::CrateWalk
             Family::PluginRuntime => (runtime.as_slice(), "Plugin Runtime"),
             _ => continue,
         };
-        violations.extend(check_resolved_graph(
-            root, &workspace, krate, forbidden, label,
-        ));
+        violations.extend(check_resolved_graph(root, krate, forbidden, label));
     }
     violations
 }
 
 fn check_resolved_graph(
     root: &Path,
-    workspace: &Path,
     krate: &CrateInfo,
     forbidden: &[&str],
     family_label: &str,
 ) -> Vec<String> {
     let package = krate.package.as_str();
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
-        .current_dir(root)
-        .args(["tree", "--quiet", "--manifest-path"])
-        .arg(workspace)
-        .args(["--package", package, "--all-features"])
-        .args(["--target", "all", "--edges", "normal,build"])
-        .args(["--prefix", "none"])
-        .output();
-    let stdout = match output {
-        Ok(out) if out.status.success() => out.stdout,
-        Ok(out) => {
-            return vec![format!(
-                "{package}: cargo tree failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )];
-        }
-        Err(error) => {
-            return vec![format!("{package}: cargo did not start: {error}")];
-        }
+    let reached = match cargo_graph::dependencies(root, package, Edges::Production) {
+        Ok(packages) => packages,
+        Err(error) => return vec![format!("{package}: {error}")],
     };
-    let stdout = String::from_utf8_lossy(&stdout);
     let restrict_storage =
         krate.family == Family::Harness && !krate.is(Family::Harness, JOURNAL_ADAPTER);
-    let reached: BTreeSet<&str> = stdout
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|dep| {
-            *dep != package
-                && (*dep == "journal-storage"
-                    || forbidden.contains(dep)
-                    || restrict_storage && matches!(*dep, JOURNAL | JOURNAL_ADAPTER))
-        })
-        .collect();
     reached
         .into_iter()
+        .filter(|dep| {
+            dep == "journal-storage"
+                || forbidden.contains(&dep.as_str())
+                || restrict_storage && matches!(dep.as_str(), JOURNAL | JOURNAL_ADAPTER)
+        })
         .map(|dep| {
             format!(
                 "{package}: resolved normal/build graph (all features; all targets) reaches forbidden {family_label} dependency `{dep}`"

@@ -2,14 +2,13 @@
 //!
 //! ## Invariants
 //!
-//! - The tidy-style architecture checks run as tests
-//!   (`cargo test -p build-xtask`); `cargo xtask tidy` prints the same
-//!   report on demand.
+//! - The live architecture test and `cargo xtask tidy` run the same report.
 //! - `cargo xtask api` reads rustdoc JSON, so it runs only on the nightly
 //!   pinned in `api/toolchain.rs`; its fixtures that build rustdoc JSON are
 //!   `#[ignore]`d on stable.
 
 mod api;
+mod cargo_graph;
 mod debug_spelling;
 mod doc_hidden;
 mod docs_claims;

@@ -1,11 +1,9 @@
-//! The `doc(hidden)` ban over this workspace's facades and their
-//! containers, plus fixtures that each hiding form fails at its line and
-//! each doc form that hides nothing passes.
+//! Fixtures for the `doc(hidden)` ban and its line diagnostics.
 
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::product::test_support::{assert_line_violation, tree, workspace_root};
+use crate::product::test_support::{assert_line_violation, tree};
 
 fn check(text: &str) -> Vec<String> {
     source_violations(Path::new("lib.rs"), text)
@@ -51,16 +49,6 @@ fn assert_scanned(path: &str) {
     assert!(
         violations[0].starts_with(&format!("{}:1: {RULE}: ", file.display())),
         "{path} was not scanned: {violations:?}"
-    );
-}
-
-#[test]
-fn the_real_facades_and_containers_carry_no_doc_hidden() {
-    let violations = doc_hidden_violations(&workspace_root());
-    assert!(
-        violations.is_empty(),
-        "doc(hidden) violations:\n{}",
-        violations.join("\n")
     );
 }
 

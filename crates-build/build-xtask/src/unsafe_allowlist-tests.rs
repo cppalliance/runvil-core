@@ -1,23 +1,10 @@
-//! The unsafe allowlist over this workspace, plus fixtures that each way of
-//! relaxing `unsafe_code` outside the owned crates fails at its line,
-//! text that only spells the attribute passes, and an empty scan fails.
+//! Fixtures for the unsafe allowlist, line diagnostics and empty scans.
 
 use super::*;
-use crate::product::test_support::{workspace_root, write_crate_files as write_crate};
+use crate::product::test_support::write_crate_files as write_crate;
 
 const RELAXES: &str = "#![expect(unsafe_code, reason = \"raw FFI\")]\n\
     #[cfg_attr(windows, allow(unsafe_code))]\nmod sys {}\n";
-
-#[test]
-fn the_workspace_relaxes_unsafe_code_only_in_its_owned_crates() {
-    let violations =
-        unsafe_allowlist_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "unsafe allowlist violations:\n{}",
-        violations.join("\n")
-    );
-}
 
 #[test]
 fn the_owned_crates_may_relax_unsafe_code_and_text_that_spells_it_passes() {

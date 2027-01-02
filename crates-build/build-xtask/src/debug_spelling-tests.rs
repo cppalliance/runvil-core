@@ -1,10 +1,7 @@
-//! The `Debug` spelling rule over this workspace, plus fixtures that each
-//! refused spelling fails at its line, every other `std::fmt` path passes,
-//! and a crate whose manifest was never read, an unreadable file, or a scan
-//! that found nothing is not shown clean.
+//! Fixtures for `Debug` spelling, line diagnostics and incomplete scans.
 
 use super::*;
-use crate::product::test_support::{workspace_root, write_crate_files as write_crate};
+use crate::product::test_support::write_crate_files as write_crate;
 
 /// The trait's bare name, as a group import lists it, kept out of this
 /// file's own group imports so no line here lists it in one.
@@ -30,17 +27,6 @@ fn assert_reported_at(lib: &str, lines: &[usize]) {
             .iter()
             .all(|violation| violation.contains("required `fmt::Debug`")),
         "each violation names the fix: {violations:?}"
-    );
-}
-
-#[test]
-fn the_workspace_spells_the_debug_trait_only_as_fmt_debug() {
-    let violations =
-        debug_spelling_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "Debug spelling violations:\n{}",
-        violations.join("\n")
     );
 }
 

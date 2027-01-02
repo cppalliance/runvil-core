@@ -1,25 +1,6 @@
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use super::tool_info_sync_violations;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("build-xtask lives at <root>/crates-build/build-xtask")
-        .to_path_buf()
-}
-
-#[test]
-fn live_tool_info_sources_match() {
-    let violations = tool_info_sync_violations(&workspace_root());
-    assert!(
-        violations.is_empty(),
-        "ToolInfo sync violations:\n{}",
-        violations.join("\n")
-    );
-}
 
 #[test]
 fn allows_the_type_rename_rustdoc_and_formatting_but_checks_the_contract() {

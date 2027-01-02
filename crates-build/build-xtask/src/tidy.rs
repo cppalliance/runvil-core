@@ -1,17 +1,6 @@
-//! Tidy-style architecture checks for the Harness, journal and scheduler, the sans-I/O
-//! Engine (dependency guard, clippy guard, and `test-support` leak guard,
-//! run from `engine_guards`), the `runvil-engine` and `runvil-harness` facades'
-//! source shape (run from `facade_shape`), the `doc(hidden)` ban over both
-//! facades and their containers (run from `doc_hidden`), the doctest ban
-//! over every workspace crate (run from `no_doctests`), the `Debug`
-//! trait's one spelling over every workspace crate (run from
-//! `debug_spelling`), and the unsafe allowlist (run from `unsafe_allowlist`).
-//!
-//! Each check returns a list of human-readable violations. The `#[test]`
-//! wrappers assert the lists are empty, so `cargo test -p build-xtask`
-//! enforces the architecture; `cargo xtask tidy` prints the same report
-//! on demand. The lint inheritance check binds every workspace crate. The
-//! marker check reports discovery failures once.
+//! `cargo xtask tidy` prints the architecture report from [`all_violations`].
+//! One live workspace test requires the same report to be empty. Individual
+//! checks use fixtures to exercise their rules and diagnostics.
 use crate::inventory::CrateWalk;
 use std::fs;
 use std::path::{Path, PathBuf};

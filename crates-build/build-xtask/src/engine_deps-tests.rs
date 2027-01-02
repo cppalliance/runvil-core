@@ -32,7 +32,7 @@ fn a_forbidden_crate_in_dependencies_is_reported() {
         manifest("[dependencies]\ntokio = { version = \"1\", features = [\"rt\"] }\n");
     let violations = forbidden_engine_dependencies(&path);
     assert_eq!(violations.len(), 1, "{violations:?}");
-    let rendered = violations[0].to_string();
+    let rendered = &violations[0];
     assert!(
         rendered.contains("[dependencies]") && rendered.contains("tokio"),
         "the violation names the table and the crate: {rendered}"
@@ -45,7 +45,7 @@ fn a_forbidden_crate_in_dev_dependencies_is_reported() {
         manifest("[dev-dependencies]\ntokio = { version = \"1\", features = [\"test-util\"] }\n");
     let violations = forbidden_engine_dependencies(&path);
     assert_eq!(violations.len(), 1, "{violations:?}");
-    let rendered = violations[0].to_string();
+    let rendered = &violations[0];
     assert!(
         rendered.contains("[dev-dependencies]") && rendered.contains("tokio"),
         "tests are Engine code too, so dev-dependencies are scanned: {rendered}"
@@ -57,7 +57,7 @@ fn tokio_in_a_target_specific_dev_table_is_reported() {
     let (_dir, path) = manifest("[target.'cfg(windows)'.dev-dependencies]\ntokio = \"1\"\n");
     let violations = forbidden_engine_dependencies(&path);
     assert_eq!(violations.len(), 1, "{violations:?}");
-    let rendered = violations[0].to_string();
+    let rendered = &violations[0];
     assert!(
         rendered.contains("[target.'cfg(windows)'.dev-dependencies]") && rendered.contains("tokio"),
         "the violation names the target-specific dev table: {rendered}"
@@ -141,7 +141,7 @@ fn build_and_target_specific_tables_are_scanned_and_renames_resolved() {
     );
     let violations = forbidden_engine_dependencies(&path);
     assert_eq!(violations.len(), 3, "{violations:?}");
-    let rendered: Vec<String> = violations.iter().map(ToString::to_string).collect();
+    let rendered = violations;
     assert!(
         rendered
             .iter()
@@ -162,7 +162,7 @@ fn build_and_target_specific_tables_are_scanned_and_renames_resolved() {
     );
 }
 
-fn forbidden_engine_dependencies(path: &Path) -> Vec<Violation> {
+fn forbidden_engine_dependencies(path: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(path).expect("fixture");
     declared(
         path,
@@ -232,9 +232,6 @@ fn graph_findings(root: &Path, dir: &str) -> Vec<String> {
         value["package"]["name"].as_str().expect("package"),
         &forbidden(Family::Engine, &inventory),
     )
-    .iter()
-    .map(ToString::to_string)
-    .collect()
 }
 
 #[test]
@@ -294,17 +291,27 @@ fn contracts_check_indirect_edges_without_unifying_sibling_features() {
                 "sibling",
             ]
         };
-        assert_eq!(
-            findings,
-            expected
-                .iter()
-                .map(|dep| Violation::Reached {
-                    engine_crate: name.to_owned(),
-                    package: (*dep).to_owned(),
-                })
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(findings.len(), expected.len(), "{findings:?}");
+        for (finding, dep) in findings.iter().zip(expected) {
+            assert!(
+                finding.starts_with(&format!("{name}: the resolved graph")),
+                "{finding}"
+            );
+            assert!(
+                finding.contains(&format!("normal,build,dev edges) reaches {dep};")),
+                "{finding}"
+            );
+        }
     }
+}
+
+#[test]
+fn an_unresolved_consumer_cannot_pass_the_graph_check() {
+    let root = graph_workspace(&[]);
+    let issues = forbidden_engine_graph(root.path(), "missing", &BTreeSet::new());
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].starts_with("missing: the resolved graph is unchecked"));
+    assert!(issues[0].contains("cargo tree failed"));
 }
 
 #[test]

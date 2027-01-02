@@ -1,10 +1,9 @@
-//! The Engine clippy guard over `crates-engine/`, plus fixtures that each
-//! failure case is reported against a fake workspace that otherwise passes.
+//! Engine Clippy guard fixtures start from a workspace that passes the guard.
 
 use std::path::Path;
 
 use super::*;
-use crate::product::test_support::{self, workspace_root};
+use crate::product::test_support;
 
 fn write(root: &Path, path: &str, text: &str) {
     let file = at(root, path);
@@ -268,9 +267,7 @@ fn an_engine_source_suppressing_disallowed_methods_is_reported() {
 }
 
 #[test]
-fn the_engine_clippy_tomls_pass() {
-    let found = engine_clippy_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(found.is_empty(), "{}", found.join("\n"));
+fn the_clean_fixture_passes_the_engine_clippy_guard() {
     let clean = clean_root();
     let found = engine_clippy_violations(&crate::inventory::workspace_crates(clean.path()));
     assert!(

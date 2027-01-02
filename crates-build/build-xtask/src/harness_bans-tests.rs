@@ -1,4 +1,4 @@
-//! Fixtures and live checks for executor and product isolation.
+//! Fixtures for executor and product isolation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -309,27 +309,5 @@ fn a_failed_runtime_graph_is_a_finding() {
     assert!(
         issues[0].starts_with("helper: cargo tree failed:"),
         "{issues:?}"
-    );
-}
-
-#[test]
-fn workspace_obeys_executor_and_sqlite_manifest_rules() {
-    let root = crate::product::test_support::workspace_root();
-    let violations = manifest_bans(&crate::inventory::workspace_crates(&root));
-    assert!(
-        violations.is_empty(),
-        "executor and SQLite manifest violations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[test]
-fn resolved_family_graphs_exclude_forbidden_dependencies_across_all_targets() {
-    let root = crate::product::test_support::workspace_root();
-    let violations = resolved_family_graph_bans(&crate::inventory::workspace_crates(&root));
-    assert!(
-        violations.is_empty(),
-        "resolved family graph violations:\n{}",
-        violations.join("\n")
     );
 }

@@ -1,11 +1,9 @@
-//! The no-doctests check over this workspace, plus fixtures that each
-//! compiled block form fails at its opening line, each block rustdoc never
-//! compiles passes, and every source in every crate is scanned.
+//! Fixtures for doctest detection, opening-line diagnostics and scan coverage.
 
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::product::test_support::{assert_line_violation, tree, workspace_root};
+use crate::product::test_support::{assert_line_violation, tree};
 
 fn check(text: &str) -> Vec<String> {
     source_violations(Path::new("lib.rs"), text)
@@ -30,16 +28,6 @@ fn at(root: &Path, path: &str) -> PathBuf {
 
 const MANIFEST: &[u8] = b"[package]\nname = \"tool\"\n";
 const DOCTEST: &[u8] = b"/// Runs.\n///\n/// ```\n/// run();\n/// ```\npub fn run() {}\n";
-
-#[test]
-fn the_workspace_has_no_doctests() {
-    let violations = no_doctests_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "doctest violations:\n{}",
-        violations.join("\n")
-    );
-}
 
 #[test]
 fn an_untagged_fence_is_rejected_at_its_opening_line() {

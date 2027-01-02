@@ -347,15 +347,4 @@ mod tests {
                 .any(|s| s.contains("crates/runvil-vfs/lib.rs"))
         );
     }
-
-    #[test]
-    fn repo_satisfies_docs_claims() {
-        let root = crate::product::test_support::workspace_root();
-        let violations = docs_claims_violations(&crate::inventory::workspace_crates(&root));
-        assert!(
-            violations.is_empty(),
-            "docs_claims violations:\n{}",
-            violations.join("\n")
-        );
-    }
 }

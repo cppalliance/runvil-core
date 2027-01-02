@@ -1,17 +1,8 @@
-//! The facade shape check over this workspace's facades, plus fixtures that
-//! each allowed form passes and each forbidden form fails at its line.
+//! Fixtures for facade shape and line diagnostics.
 
 use std::path::{Path, PathBuf};
 
 use super::*;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("build-xtask lives at <root>/crates-build/build-xtask")
-        .to_path_buf()
-}
 
 /// The dependency crates the source fixtures may re-export from.
 const FIXTURE_CRATES: [&str; 3] = ["runvil_runtime", "runvil_engine_types", "runvil_types"];
@@ -73,17 +64,6 @@ fn facade_root(manifest: Option<&str>, files: &[(&str, &str)]) -> tempfile::Temp
     let root = tempfile::TempDir::new().expect("tempdir");
     write_facade(&facade_dir(root.path()), manifest, files);
     root
-}
-
-#[test]
-fn the_real_facades_pass_the_shape_check() {
-    let violations =
-        facade_shape_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "facade shape violations:\n{}",
-        violations.join("\n")
-    );
 }
 
 #[test]

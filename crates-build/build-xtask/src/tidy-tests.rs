@@ -1,30 +1,12 @@
 use super::*;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("build-xtask lives at <root>/crates/build-xtask")
-        .to_path_buf()
-}
+use crate::product::test_support::workspace_root;
 
 #[test]
-fn every_workspace_crate_inherits_workspace_lints() {
-    let violations =
-        lint_inheritance_violations(&crate::inventory::workspace_crates(&workspace_root()));
+fn workspace_passes_tidy() {
+    let violations = all_violations(&workspace_root());
     assert!(
         violations.is_empty(),
-        "lint violations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[test]
-fn family_crates_have_the_invariants_marker() {
-    let violations = marker_violations(&crate::inventory::workspace_crates(&workspace_root()));
-    assert!(
-        violations.is_empty(),
-        "marker violations:\n{}",
+        "tidy violations:\n{}",
         violations.join("\n")
     );
 }

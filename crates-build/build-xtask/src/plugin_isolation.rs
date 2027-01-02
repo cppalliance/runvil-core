@@ -163,17 +163,6 @@ mod tests {
     }
 
     #[test]
-    fn live_plugins_are_isolated() {
-        let root = crate::product::test_support::workspace_root();
-        let violations = plugin_isolation_violations(&root);
-        assert!(
-            violations.is_empty(),
-            "plugin isolation violations:\n{}",
-            violations.join("\n")
-        );
-    }
-
-    #[test]
     fn allows_self_and_plugin_api_but_rejects_core_and_other_plugins() {
         let temp = tempfile::TempDir::new().expect("tempdir");
         let root = temp.path();
