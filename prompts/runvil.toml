@@ -1,0 +1,5 @@
+publish = ["api-eval.md"]
+
+[models]
+orchestrator = "gemini/gemini-helium"
+subject = "unsloth-bizon/unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF"
