@@ -259,8 +259,11 @@ pub fn runvil_engine::prompt::ModelDeclarationSite::line(&self) -> core::option:
 pub fn runvil_engine::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_engine::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_engine::prompt::ModelRequirement::locations(&self) -> &[runvil_engine::prompt::ModelDeclarationSite]
+pub fn runvil_engine::prompt::ModelRequirement::max(&self) -> core::option::Option<u32>
+pub fn runvil_engine::prompt::ModelRequirement::min(&self) -> core::option::Option<u32>
 pub fn runvil_engine::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
+pub fn runvil_engine::prompt::ModelRequirement::multiple(&self) -> bool
 pub fn runvil_engine::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_engine::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_engine::prompt::ModelDeclarationSite>
 pub fn runvil_engine::prompt::ModelRequirements::contains(&self, role: &str) -> bool

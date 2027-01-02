@@ -1,3 +1,3 @@
 # runvil-models
 
-Resolve declared jobs against supplied assignments and catalog entries. Put a rule here when the same inputs must yield the same binding for every caller. Leave discovery, configuration precedence and execution timing to callers. Resolve a deployment and its settings together.
+Resolve declared jobs against supplied assignments and catalog entries. Leave discovery, configuration precedence and execution timing to callers. Apply defaults before intersecting list bounds and retain the source of each tightest bound. Resolve a deployment and its settings together: a scalar follows reassignment while a saved list member stays pinned to both.

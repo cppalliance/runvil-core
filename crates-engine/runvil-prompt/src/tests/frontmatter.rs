@@ -903,35 +903,78 @@ fn model_key_line_tracks_block_flow_quoted_and_tail_role_declarations() {
     assert_eq!(flow_line("default"), None);
 }
 
+fn check_site(error: &runvil_types::Error, file: &str, line: u32, name: Option<&str>) {
+    assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+    let at = error.at.as_ref().unwrap();
+    assert_eq!((at.file.as_str(), at.start_line.get()), (file, line));
+    assert_eq!(
+        error
+            .facts
+            .get(&runvil_types::ErrorFact::Name)
+            .and_then(|v| v.as_str()),
+        name
+    );
+}
+
+fn parse_graph(files: &[(&str, &str)], entry: &str) -> Result<Prompt> {
+    let map: std::collections::BTreeMap<String, String> = files
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    Prompt::parse(
+        &move |name: &str| {
+            map.get(name)
+                .cloned()
+                .ok_or_else(|| runvil_types::Error::from_text(ErrorCode::NotFound, name))
+        },
+        entry,
+    )
+}
+
 #[test]
-fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
-    let check_site = |error: &runvil_types::Error, file: &str, line: u32, name: Option<&str>| {
-        assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
-        let at = error.at.as_ref().unwrap();
-        assert_eq!((at.file.as_str(), at.start_line.get()), (file, line));
-        assert_eq!(
-            error
-                .facts
-                .get(&runvil_types::ErrorFact::Name)
-                .and_then(|v| v.as_str()),
-            name
-        );
-    };
-    let parse_graph = |files: &[(&str, &str)], entry: &str| {
-        let map: std::collections::BTreeMap<String, String> = files
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        Prompt::parse(
-            &move |name: &str| {
-                map.get(name)
-                    .cloned()
-                    .ok_or_else(|| runvil_types::Error::from_text(ErrorCode::NotFound, name))
-            },
-            entry,
+fn list_declarations_report_local_and_linked_sources() {
+    for declaration in [
+        "default: { multiple: true }",
+        "clerks: { multiple: false, min: 0 }",
+        "clerks: { max: 4 }",
+        "clerks: { multiple: true, max: 0 }",
+        "clerks: { multiple: true, fallback: default }",
+    ] {
+        let source = format!("---\nname: root\ndescription: d\nmodels:\n  {declaration}\n---\n");
+        let err = parse_graph(&[("root.md", &source)], "root.md").unwrap_err();
+        check_site(&err, "root.md", 5, None);
+    }
+    let root = "---\nname: root\ndescription: d\nprompts: [a.md]\nmodels:\n  clerks: { multiple: true, min: 0 }\n---\n";
+    let linked = "---\nname: first\ndescription: d\nprompts: [b.md]\nmodels:\n  clerks: { multiple: true, min: 3 }\n---\n";
+    let parse = |role: &str| {
+        let tail = format!("```yaml\nname: leaf\ndescription: d\nmodels:\n  {role}\n```\n");
+        parse_graph(
+            &[("root.md", root), ("a.md", linked), ("b.md", &tail)],
+            "root.md",
         )
     };
+    let graph = parse("clerks: { multiple: true, max: 3 }").unwrap();
+    let req = graph.model_requirements().get("clerks").unwrap();
+    assert_eq!(
+        (req.multiple(), req.min(), req.max()),
+        (true, Some(3), Some(3))
+    );
+    for (role, other) in [
+        ("clerks: {}", "root.md:6"),
+        ("clerks: { multiple: true, max: 2 }", "a.md:6"),
+        ("judge: { fallback: clerks }", "root.md:6"),
+    ] {
+        let err = parse(role).unwrap_err();
+        check_site(&err, "b.md", 5, Some("leaf"));
+        assert!(
+            err.message.contains("b.md:5") && err.message.contains(other),
+            "{err}"
+        );
+    }
+}
 
+#[test]
+fn graph_model_requirements_merge_validate_fallbacks_and_report_dual_sources() {
     // Parent declares writer (16K), child raises writer to 64K and declares judge fallback -> writer.
     let root_src = concat!(
         "---\n",                              // 1

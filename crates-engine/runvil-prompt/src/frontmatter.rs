@@ -72,17 +72,14 @@ struct RawAnnotations {
 /// [`Frontmatter::models`] after parsing a prompt or deserializing
 /// [`Frontmatter`]; there is no public constructor.
 ///
-/// In YAML, each role entry maps to a table with optional `min_context` (a
-/// positive integer token count), optional `thinking` (a boolean), and
-/// optional `fallback` (a scalar role name or `"default"`). An empty table
-/// such as `writer: {}` still produces a `RoleRequirements` with all accessors
-/// returning `None`; omitting the role leaves
-/// [`Frontmatter::role_requirements`] returning `None`.
+/// An empty table such as `writer: {}` declares a scalar. `multiple: true`
+/// declares a list with optional inclusive `min` and `max` counts. Inspect
+/// [`Prompt::model_requirements`](crate::Prompt::model_requirements) for
+/// effective counts across the graph.
 ///
 /// # Validation
 ///
-/// Deserialization rejects unknown fields (anything other than `description`,
-/// `min_context`, `thinking`, or `fallback`), rejects invalid role names outside
+/// Frontmatter rejects unknown fields, invalid role names outside
 /// `[a-z][a-z0-9_-]{0,63}`, and rejects `0`, negative numbers, or out-of-range
 /// values for `min_context`. Parsing rejects `default: { fallback: ... }` and
 /// self-cycles locally, and validates cross-prompt fallback targets, agreement,
@@ -91,6 +88,12 @@ struct RawAnnotations {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleRequirements {
+    #[serde(default)]
+    multiple: bool,
+    #[serde(default)]
+    min: Option<u32>,
+    #[serde(default)]
+    max: Option<u32>,
     /// Human-facing summary of this role's job.
     #[serde(default, deserialize_with = "role_description")]
     description: Option<String>,
@@ -121,6 +124,26 @@ where
 }
 
 impl RoleRequirements {
+    pub(crate) fn declaration<'a>(
+        &'a self,
+        role: &'a ModelRole,
+        file: &'a str,
+        line: Option<NonZeroU32>,
+    ) -> runvil_models::Declaration<'a> {
+        runvil_models::Declaration {
+            file,
+            line,
+            role,
+            multiple: self.multiple,
+            min: self.min,
+            max: self.max,
+            description: self.description(),
+            min_context: self.min_context(),
+            thinking: self.thinking(),
+            fallback: self.fallback(),
+        }
+    }
+
     /// Returns the human-facing summary declared for this role, or `None` when
     /// omitted or `null`.
     #[must_use]
@@ -332,7 +355,18 @@ impl Frontmatter {
             .map_err(|refusal| error::on_line(refusal, line("uses")))?;
         check_listed_prompts(&raw.prompts)
             .map_err(|refusal| error::on_line(refusal, line(PROMPTS_KEY)))?;
-        check_local_model_fallbacks(&raw.models, &role_line, &line)?;
+        for (role, req) in &raw.models {
+            let declaration = req.declaration(role, "", role_line(role).or_else(|| line("models")));
+            declaration.validate().map_err(|issue| {
+                error::on_line(
+                    runvil_types::make_failure_error(
+                        ErrorCode::FrontmatterInvalid,
+                        declaration_message(role, issue),
+                    ),
+                    declaration.line,
+                )
+            })?;
+        }
 
         let mut tool = ToolDescriptor::new(raw.name, raw.description, raw.args.to_json())
             .with_read_only_hint(raw.annotations.read_only)
@@ -1047,42 +1081,28 @@ fn top_level_duplicate_field(cause: &serde_yaml_ng::Error) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
-/// Rejects local single-file fallback invariants (`default` declaring any
-/// fallback, or a role declaring itself as its own fallback). Cross-file
-/// fallback targets and multi-hop cycles are validated once the prompt graph is
-/// assembled in [`Prompt::parse`](crate::Prompt::parse).
-fn check_local_model_fallbacks(
-    models: &BTreeMap<ModelRole, RoleRequirements>,
-    role_line: &impl Fn(&ModelRole) -> Option<NonZeroU32>,
-    key_line: &impl Fn(&str) -> Option<NonZeroU32>,
-) -> Result<()> {
-    for (role, req) in models {
-        let Some(target) = req.fallback() else {
-            continue;
-        };
-        runvil_models::validate_fallback(role, target).map_err(|issue| {
-            error::on_line(
-                runvil_types::make_failure_error(
-                    ErrorCode::FrontmatterInvalid,
-                    fallback_message(role, target, issue),
-                ),
-                role_line(role).or_else(|| key_line("models")),
-            )
-        })?;
-    }
-    Ok(())
-}
-
-pub(crate) fn fallback_message(
+pub(crate) fn declaration_message(
     role: &ModelRole,
-    target: &ModelRole,
-    issue: runvil_models::InvalidFallback,
+    issue: runvil_models::InvalidDeclaration,
 ) -> String {
+    use runvil_models::InvalidDeclaration;
     match issue {
-        runvil_models::InvalidFallback::Default => {
+        InvalidDeclaration::DefaultList => {
+            "invalid frontmatter: role `default` must be scalar; remove `multiple: true`".to_owned()
+        }
+        InvalidDeclaration::ScalarBounds => format!(
+            "invalid frontmatter: role `{role}` requires `multiple: true` to set `min` or `max`"
+        ),
+        InvalidDeclaration::ReversedBounds(min, max) => {
+            format!("invalid frontmatter: role `{role}` has effective min {min} above max {max}")
+        }
+        InvalidDeclaration::ListFallback => {
+            format!("invalid frontmatter: list role `{role}` cannot declare a fallback")
+        }
+        InvalidDeclaration::DefaultFallback(target) => {
             format!("invalid frontmatter: role `default` cannot declare fallback `{target}`")
         }
-        runvil_models::InvalidFallback::SelfReference => {
+        InvalidDeclaration::SelfReference => {
             format!("invalid frontmatter: role `{role}` cannot declare itself as fallback")
         }
     }

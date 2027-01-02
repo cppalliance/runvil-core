@@ -21,7 +21,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use runvil_lua::LuaProgram;
-use runvil_models::{Declaration, DeclarationIssue, ModelRequirements, merge_requirements};
+use runvil_models::{DeclarationIssue, ModelRequirements, merge_requirements};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelRole, ToolDescriptor, make_failure_error, place, with_fact,
 };
@@ -606,7 +606,7 @@ impl Prompt {
     }
 
     /// Merges `models:` declarations across `root` and every reachable linked
-    /// prompt, rejecting conflicting `thinking`, disagreeing `fallback`,
+    /// prompt, rejecting incompatible shapes or bounds, conflicting `thinking`, disagreeing `fallback`,
     /// undeclared non-default fallback targets, and fallback cycles.
     fn collect_model_requirements(root: &Prompt) -> Result<ModelRequirements, Error> {
         let declarations = std::iter::once(root)
@@ -616,18 +616,16 @@ impl Prompt {
                     .frontmatter()
                     .models()
                     .iter()
-                    .map(move |(role, req)| Declaration {
-                        file: prompt.file(),
-                        line: prompt
-                            .model_key_lines
-                            .get(role)
-                            .copied()
-                            .or_else(|| prompt.key_lines.get("models").copied()),
-                        role,
-                        description: req.description(),
-                        min_context: req.min_context(),
-                        thinking: req.thinking(),
-                        fallback: req.fallback(),
+                    .map(move |(role, req)| {
+                        req.declaration(
+                            role,
+                            prompt.file(),
+                            prompt
+                                .model_key_lines
+                                .get(role)
+                                .copied()
+                                .or_else(|| prompt.key_lines.get("models").copied()),
+                        )
                     })
             });
         merge_requirements(declarations).map_err(|failure| {
@@ -641,6 +639,18 @@ impl Prompt {
             let role = failure.role;
             let here = coordinates(&site);
             let message = match failure.issue {
+                DeclarationIssue::Shape { first, multiple } => format!(
+                    "conflicting shape for role `{role}`: {here} declares `multiple: {multiple}` but {} declares `multiple: {}`",
+                    coordinates(&first), !multiple
+                ),
+                DeclarationIssue::Disjoint { min: (min, lower), max: (max, upper) } => format!(
+                    "incompatible counts for role `{role}`: {} requires min {min} but {} allows max {max}",
+                    coordinates(&lower), coordinates(&upper)
+                ),
+                DeclarationIssue::ListTarget(target, other) => format!(
+                    "role `{role}` at {here} requires a scalar fallback but `{target}` at {} is a list",
+                    coordinates(&other)
+                ),
                 DeclarationIssue::Thinking { first, requested } => format!(
                     "conflicting thinking requirement for role `{role}`: {here} sets `thinking: {requested}` but {} sets `thinking: {}`",
                     coordinates(&first), !requested
@@ -654,8 +664,8 @@ impl Prompt {
                         describe(requested), coordinates(&first), describe(previous)
                     )
                 }
-                DeclarationIssue::Invalid(issue, target) => {
-                    frontmatter::fallback_message(&role, &target, issue)
+                DeclarationIssue::Invalid(issue) => {
+                    frontmatter::declaration_message(&role, issue)
                 }
                 DeclarationIssue::Unknown(target) => format!(
                     "role `{role}` declared at {here} specifies fallback `{target}`, which is not declared in this prompt graph"

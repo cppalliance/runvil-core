@@ -28,6 +28,7 @@ impl ModelDeclarationSite {
 /// Merged graph-wide requirements for one declared model role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequirement {
+    list: Option<ListBounds>,
     description: Option<String>,
     min_context: Option<NonZeroU32>,
     min_context_site: Option<ModelDeclarationSite>,
@@ -37,7 +38,54 @@ pub struct ModelRequirement {
     locations: Vec<ModelDeclarationSite>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListBounds {
+    min: (u32, ModelDeclarationSite),
+    max: Option<(u32, ModelDeclarationSite)>,
+}
+
+impl ListBounds {
+    fn intersect(&mut self, next: Self) -> Result<(), DeclarationIssue> {
+        if next.min.0 > self.min.0 {
+            self.min = next.min;
+        }
+        if let Some(max) = next.max
+            && self.max.as_ref().is_none_or(|old| max.0 < old.0)
+        {
+            self.max = Some(max);
+        }
+        if let Some(max) = &self.max
+            && self.min.0 > max.0
+        {
+            return Err(DeclarationIssue::Disjoint {
+                min: self.min.clone(),
+                max: max.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl ModelRequirement {
+    /// Returns whether the role accepts an ordered list instead of a scalar.
+    #[must_use]
+    pub fn multiple(&self) -> bool {
+        self.list.is_some()
+    }
+
+    /// Returns the largest list minimum, including each omitted minimum of one.
+    /// Scalar roles return `None`.
+    #[must_use]
+    pub fn min(&self) -> Option<u32> {
+        self.list.as_ref().map(|bounds| bounds.min.0)
+    }
+
+    /// Returns the smallest list maximum, or `None` for unbounded lists and scalars.
+    #[must_use]
+    pub fn max(&self) -> Option<u32> {
+        self.list.as_ref()?.max.as_ref().map(|max| max.0)
+    }
+
     /// Returns the human-facing summary for this role (from the entry prompt
     /// when present, otherwise the first linked prompt in lookup-name order
     /// that provides one), or `None` when omitted everywhere.
@@ -171,6 +219,12 @@ impl<'a> IntoIterator for &'a ModelRequirements {
 /// Supplies one decoded declaration and its source coordinates.
 #[derive(Debug)]
 pub struct Declaration<'a> {
+    /// Whether the caller supplies an ordered list.
+    pub multiple: bool,
+    /// Explicit list minimum before defaulting.
+    pub min: Option<u32>,
+    /// Explicit list maximum.
+    pub max: Option<u32>,
     /// Lookup name of the declaring file.
     pub file: &'a str,
     /// One-based declaration line when available.
@@ -187,27 +241,61 @@ pub struct Declaration<'a> {
     pub fallback: Option<&'a ModelRole>,
 }
 
-/// Identifies why a single fallback declaration is invalid.
-#[derive(Debug, Clone, Copy)]
-pub enum InvalidFallback {
+/// Identifies a violation within a single declaration.
+#[derive(Debug)]
+pub enum InvalidDeclaration {
+    /// The default must be scalar.
+    DefaultList,
+    /// Only lists accept bounds.
+    ScalarBounds,
+    /// The effective minimum exceeds the explicit maximum.
+    ReversedBounds(u32, u32),
+    /// Lists cannot delegate to another role.
+    ListFallback,
     /// The default cannot delegate to another role.
-    Default,
+    DefaultFallback(ModelRole),
     /// The role points to itself.
     SelfReference,
 }
 
-/// Checks a fallback before other files are available.
-///
-/// # Errors
-/// Rejects a self-reference or a fallback on the default.
-pub fn validate_fallback(role: &ModelRole, target: &ModelRole) -> Result<(), InvalidFallback> {
-    if role.is_default() {
-        return Err(InvalidFallback::Default);
+impl Declaration<'_> {
+    /// Checks this declaration before the rest of the graph is available.
+    ///
+    /// # Errors
+    /// Returns the local shape, bounds or fallback violation to correct.
+    pub fn validate(&self) -> Result<(), InvalidDeclaration> {
+        self.checked_min().map(|_| ())
     }
-    if target == role {
-        return Err(InvalidFallback::SelfReference);
+
+    fn checked_min(&self) -> Result<Option<u32>, InvalidDeclaration> {
+        if self.multiple {
+            if self.role.is_default() {
+                return Err(InvalidDeclaration::DefaultList);
+            }
+            if self.fallback.is_some() {
+                return Err(InvalidDeclaration::ListFallback);
+            }
+            let min = self.min.unwrap_or(1);
+            if let Some(max) = self.max
+                && min > max
+            {
+                return Err(InvalidDeclaration::ReversedBounds(min, max));
+            }
+            return Ok(Some(min));
+        }
+        if self.min.is_some() || self.max.is_some() {
+            return Err(InvalidDeclaration::ScalarBounds);
+        }
+        if let Some(target) = self.fallback {
+            if self.role.is_default() {
+                return Err(InvalidDeclaration::DefaultFallback(target.clone()));
+            }
+            if target == self.role {
+                return Err(InvalidDeclaration::SelfReference);
+            }
+        }
+        Ok(None)
     }
-    Ok(())
 }
 
 /// Identifies an invalid declaration and the related declaration for conflicts.
@@ -224,6 +312,22 @@ pub struct DeclarationError {
 /// Describes a disagreement or invalid fallback edge.
 #[derive(Debug)]
 pub enum DeclarationIssue {
+    /// Scalar and list declarations disagree.
+    Shape {
+        /// First declaration.
+        first: ModelDeclarationSite,
+        /// Shape of the new declaration.
+        multiple: bool,
+    },
+    /// Two valid list ranges have an empty intersection.
+    Disjoint {
+        /// Tightest minimum and its source.
+        min: (u32, ModelDeclarationSite),
+        /// Tightest maximum and its source.
+        max: (u32, ModelDeclarationSite),
+    },
+    /// A scalar fallback names a list and its declaration.
+    ListTarget(ModelRole, ModelDeclarationSite),
     /// The new thinking constraint contradicts the first one.
     Thinking {
         /// First explicit constraint.
@@ -241,7 +345,7 @@ pub enum DeclarationIssue {
         requested: Option<ModelRole>,
     },
     /// One declaration violates a local rule.
-    Invalid(InvalidFallback, ModelRole),
+    Invalid(InvalidDeclaration),
     /// The graph lacks the named target.
     Unknown(ModelRole),
     /// The fallback chain revisits a role, including the closing edge.
@@ -270,13 +374,17 @@ pub fn merge_requirements<'a>(
                 issue,
             })
         };
-        if let Some(target) = req.fallback {
-            validate_fallback(role, target)
-                .map_err(|reason| failure(DeclarationIssue::Invalid(reason, target.clone())))?;
-        }
+        let list = req
+            .checked_min()
+            .map_err(|reason| failure(DeclarationIssue::Invalid(reason)))?
+            .map(|min| ListBounds {
+                min: (min, site.clone()),
+                max: req.max.map(|max| (max, site.clone())),
+            });
         match roles.entry(role.clone()) {
             btree_map::Entry::Vacant(slot) => {
                 slot.insert(ModelRequirement {
+                    list,
                     description: req.description.map(str::to_owned),
                     min_context: req.min_context,
                     min_context_site: req.min_context.map(|_| site.clone()),
@@ -288,6 +396,16 @@ pub fn merge_requirements<'a>(
             }
             btree_map::Entry::Occupied(mut slot) => {
                 let merged = slot.get_mut();
+                match (&mut merged.list, list) {
+                    (Some(current), Some(next)) => current.intersect(next).map_err(failure)?,
+                    (None, None) => {}
+                    _ => {
+                        return Err(failure(DeclarationIssue::Shape {
+                            first: merged.locations[0].clone(),
+                            multiple: req.multiple,
+                        }));
+                    }
+                }
                 if merged.description.is_none()
                     && let Some(desc) = req.description
                 {
@@ -333,12 +451,18 @@ pub fn merge_requirements<'a>(
     for (role, req) in &roles {
         if let Some(target) = req.fallback()
             && !target.is_default()
-            && !roles.contains_key(target)
         {
+            let issue = match roles.get(target) {
+                Some(other) if other.multiple() => {
+                    DeclarationIssue::ListTarget(target.clone(), other.locations[0].clone())
+                }
+                Some(_) => continue,
+                None => DeclarationIssue::Unknown(target.clone()),
+            };
             return Err(Box::new(DeclarationError {
                 role: role.clone(),
                 site: req.locations[0].clone(),
-                issue: DeclarationIssue::Unknown(target.clone()),
+                issue,
             }));
         }
     }
@@ -366,4 +490,122 @@ pub fn merge_requirements<'a>(
     }
 
     Ok(ModelRequirements { roles })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelSnapshot;
+    use runvil_types::{ModelCatalog, ModelDescriptor, ModelId, ModelSelection};
+
+    fn list(role: &ModelRole, min: Option<u32>, max: Option<u32>) -> Declaration<'_> {
+        Declaration {
+            file: "root",
+            line: None,
+            role,
+            multiple: true,
+            min,
+            max,
+            description: None,
+            min_context: None,
+            thinking: None,
+            fallback: None,
+        }
+    }
+
+    #[test]
+    fn list_defaults_apply_before_intersection_and_keep_tightest_sites() {
+        let role = ModelRole::new("clerks").unwrap();
+        let reqs =
+            merge_requirements([list(&role, Some(0), None), list(&role, None, None)]).unwrap();
+        let req = reqs.get("clerks").unwrap();
+        assert_eq!(
+            (req.multiple(), req.min(), req.max()),
+            (true, Some(1), None)
+        );
+        assert!(list(&role, Some(0), Some(0)).validate().is_ok());
+        assert!(matches!(
+            list(&role, None, Some(0)).validate(),
+            Err(InvalidDeclaration::ReversedBounds(1, 0))
+        ));
+        let err = merge_requirements([
+            list(&role, None, Some(8)),
+            Declaration {
+                file: "a",
+                ..list(&role, None, Some(4))
+            },
+            Declaration {
+                file: "b",
+                ..list(&role, Some(5), None)
+            },
+        ])
+        .unwrap_err();
+        let DeclarationIssue::Disjoint { min, max } = err.issue else {
+            panic!("expected disjoint bounds")
+        };
+        assert_eq!((min.0, min.1.file(), max.0, max.1.file()), (5, "b", 4, "a"));
+    }
+
+    #[test]
+    fn lists_and_scalars_must_agree_on_shape_and_fallbacks_are_scalar_only() {
+        let role = ModelRole::new("clerks").unwrap();
+        let judge = ModelRole::new("judge").unwrap();
+        let scalar = || Declaration {
+            multiple: false,
+            ..list(&role, None, None)
+        };
+        let reqs = merge_requirements([scalar()]).unwrap();
+        let req = reqs.get("clerks").unwrap();
+        assert_eq!((req.multiple(), req.min(), req.max()), (false, None, None));
+        for (min, max) in [(Some(0), None), (None, Some(1))] {
+            let decl = Declaration {
+                min,
+                max,
+                ..scalar()
+            };
+            assert!(matches!(
+                decl.validate(),
+                Err(InvalidDeclaration::ScalarBounds)
+            ));
+        }
+        assert!(matches!(
+            list(&ModelRole::default_role(), None, None).validate(),
+            Err(InvalidDeclaration::DefaultList)
+        ));
+        let invalid = Declaration {
+            fallback: Some(&judge),
+            ..list(&role, None, None)
+        };
+        assert!(matches!(
+            invalid.validate(),
+            Err(InvalidDeclaration::ListFallback)
+        ));
+        let err = merge_requirements([scalar(), list(&role, None, None)]).unwrap_err();
+        assert!(matches!(
+            err.issue,
+            DeclarationIssue::Shape { multiple: true, .. }
+        ));
+        let fallback = Declaration {
+            role: &judge,
+            fallback: Some(&role),
+            ..scalar()
+        };
+        let err = merge_requirements([fallback, list(&role, None, None)]).unwrap_err();
+        assert!(matches!(err.issue, DeclarationIssue::ListTarget(target, _) if target == role));
+    }
+
+    #[test]
+    fn scalar_assignment_cannot_execute_a_list_declaration() {
+        let role = ModelRole::new("clerks").unwrap();
+        let reqs = merge_requirements([list(&role, Some(0), None)]).unwrap();
+        let id = ModelId::new("test", "one").unwrap();
+        let catalog =
+            ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
+        let mut selection = ModelSelection::default();
+        selection.role_models.insert(role, id);
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        assert!(snapshot.gaps()[0].reason.contains("cannot be executed"));
+        assert!(snapshot.get("clerks").is_err());
+        assert!(snapshot.replacement(catalog, selection).is_err());
+    }
 }

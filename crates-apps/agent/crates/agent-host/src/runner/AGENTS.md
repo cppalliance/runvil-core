@@ -1,3 +1,7 @@
+# Prompt signatures
+
+Describe the merged requirements of every reachable prompt, including untaken branches. Read bounds from the merged declaration. Current assignments describe one run and cannot establish what a prompt accepts.
+
 # Journal fields
 
 Before adding a field to `snapshot()` in `metadata.rs`, ask:

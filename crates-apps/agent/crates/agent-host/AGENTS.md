@@ -1,3 +1,3 @@
 # agent-host
 
-Provides the headless execution Host for running, checking, recording, and replaying prompts. It refuses to own CLI parsing, terminal presentation, or network transport. Every failure must preserve its structured error and model-facing prose text across the boundary.
+Provide the headless Host for inspecting, running, checking, recording and replaying prompts. Leave CLI parsing, terminal presentation and network transport to callers. Build prompt signatures without resolving credentials or starting inference. Preserve structured errors and model-facing prose across the boundary.

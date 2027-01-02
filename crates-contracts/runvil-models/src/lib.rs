@@ -7,8 +7,8 @@ mod resolution;
 mod snapshot;
 
 pub use requirements::{
-    Declaration, DeclarationError, DeclarationIssue, InvalidFallback, ModelDeclarationSite,
-    ModelRequirement, ModelRequirements, merge_requirements, validate_fallback,
+    Declaration, DeclarationError, DeclarationIssue, InvalidDeclaration, ModelDeclarationSite,
+    ModelRequirement, ModelRequirements, merge_requirements,
 };
 pub use resolution::{lookup_catalog_model, resolve_model_selection};
 pub use snapshot::{ModelGap, ModelSnapshot};

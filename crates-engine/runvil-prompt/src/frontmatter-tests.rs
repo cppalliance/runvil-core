@@ -237,8 +237,25 @@ fn an_unknown_field_in_a_role_is_a_parse_error_that_names_the_fields() {
     assert_parse_error(
         &prompt("models: { writer: { tier: 1 } }", &[]),
         ErrorCode::FrontmatterInvalid,
-        "unknown field `tier`, expected one of `description`, `min_context`, `thinking`, `fallback`",
+        "unknown field `tier`, expected one of `multiple`, `min`, `max`, `description`, `min_context`, `thinking`, `fallback`",
     );
+}
+
+#[test]
+fn list_shape_requires_a_boolean_and_unsigned_counts() {
+    for fields in [
+        "multiple: 'true'",
+        "multiple: true, min: -1",
+        "multiple: true, max: 4294967296",
+        "multiple: true, min: 1.5",
+    ] {
+        let error = parse_err(&prompt(
+            &format!("models: {{ clerks: {{ {fields} }} }}"),
+            &[],
+        ));
+        assert_eq!(error.code, ErrorCode::FrontmatterInvalid, "{error}");
+        assert!(error.message.contains("clerks"), "{error}");
+    }
 }
 
 #[test]

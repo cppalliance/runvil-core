@@ -11,6 +11,8 @@ use runvil_types::{
 };
 use std::sync::Arc;
 
+const LIST_UNSUPPORTED: &str = "ordered model lists can be inspected but cannot be executed yet";
+
 /// Reports one startup requirement that the supplied models cannot satisfy.
 #[derive(Debug)]
 pub struct ModelGap<'a> {
@@ -44,6 +46,12 @@ impl ModelSnapshot {
         let default = ModelRole::default_role();
         let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some(&default);
         for role in requirements.roles().chain(implicit) {
+            if requirements
+                .get(role.as_str())
+                .is_some_and(ModelRequirement::multiple)
+            {
+                continue;
+            }
             let Some((id, opts)) = assignment(&selection, role, |r| requirements.fallback_of(r))
             else {
                 continue;
@@ -76,6 +84,12 @@ impl ModelSnapshot {
         selection: ModelSelection,
     ) -> Result<Self, Error> {
         resolve_model_selection(&catalog, &selection)?;
+        if let Some((role, _)) = self.requirements.iter().find(|(_, req)| req.multiple()) {
+            return Err(Error::setup(
+                "invalid_value",
+                format!("role `{role}`: {LIST_UNSUPPORTED}"),
+            ));
+        }
         Ok(Self::new(
             catalog,
             selection,
@@ -106,6 +120,14 @@ impl ModelSnapshot {
     pub fn gaps(&self) -> Vec<ModelGap<'_>> {
         let mut gaps = Vec::new();
         for (role, req) in self.requirements.iter() {
+            if req.multiple() {
+                gaps.push(ModelGap {
+                    role: role.clone(),
+                    site: Some(&req.locations()[0]),
+                    reason: LIST_UNSUPPORTED.to_owned(),
+                });
+                continue;
+            }
             let minimum = req.min_context();
             let thinking = req.thinking();
             let Some(bound) = self.bindings.binding(role.as_str()) else {
@@ -242,6 +264,16 @@ impl ModelSnapshot {
     ) -> Result<(&'a ModelDescriptor, ModelBindingOptions), Error> {
         match base.target() {
             ModelTarget::Role { role } => {
+                if self
+                    .requirements
+                    .get(role.as_str())
+                    .is_some_and(ModelRequirement::multiple)
+                {
+                    return Err(Error::setup(
+                        "invalid_value",
+                        format!("role `{role}`: {LIST_UNSUPPORTED}"),
+                    ));
+                }
                 let (id, options) =
                     assignment(&self.selection, role, |r| self.requirements.fallback_of(r))
                         .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))?;

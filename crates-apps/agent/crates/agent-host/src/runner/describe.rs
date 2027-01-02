@@ -108,6 +108,12 @@ pub struct DescribedLocation {
 pub struct DescribedModelRole {
     /// Whether this parameter expects an ordered array of models (`false` for scalar roles).
     pub multiple: bool,
+    /// Inclusive minimum for lists, including the default of one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<u32>,
+    /// Inclusive maximum for bounded lists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
     /// Human-facing summary of this role's job, when declared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -266,7 +272,9 @@ fn build_signature(parsed: &Prompt, entry_name: String, warnings: Vec<String>) -
         models.insert(
             role.clone(),
             DescribedModelRole {
-                multiple: false,
+                multiple: req.multiple(),
+                min: req.min(),
+                max: req.max(),
                 description: req.description().map(str::to_owned),
                 min_context: req.min_context(),
                 thinking: req.thinking(),

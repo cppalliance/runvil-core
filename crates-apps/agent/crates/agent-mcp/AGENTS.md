@@ -1,3 +1,3 @@
 # agent-mcp
 
-Serves the loopback MCP daemon, background job registry, and stdio bridge. It refuses to own CLI parsing or link Plugin binaries directly. HTTP disconnects never cancel running jobs because execution stays detached on a shared runtime. All outputs and diagnostics are redacted before leaving, and credentials stay read-only over MCP.
+Serve the loopback MCP daemon, background job registry and stdio bridge. Leave signatures to the headless Host, argument parsing to the CLI and Plugin binaries outside this crate. Keep jobs detached on a shared runtime across HTTP disconnects. Redact outputs and diagnostics and keep credentials read-only over MCP.

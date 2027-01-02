@@ -2458,6 +2458,8 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
         "    min_context: 16384\n",
         "  editor:\n",
         "    description: Polish headlines.\n",
+        "  clerks: { multiple: true, min: 0, max: 8 }\n",
+        "  auditors: { multiple: true }\n",
         "```\n",
     );
     let branch_a_md = concat!(
@@ -2469,6 +2471,7 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
         "models:\n",
         "  writer:\n",
         "    min_context: 65536\n",
+        "  clerks: { multiple: true, min: 2, max: 5 }\n",
         "---\n",
         "\n",
         "## Draft\n",
@@ -2595,6 +2598,15 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
 
     let writer = &sig["models"]["writer"];
     assert_eq!(writer["multiple"], false);
+    assert!(writer.get("min").is_none() && writer.get("max").is_none());
+    let clerks = &sig["models"]["clerks"];
+    assert_eq!(clerks["multiple"], true);
+    assert_eq!(clerks["min"], 2);
+    assert_eq!(clerks["max"], 5);
+    let auditors = &sig["models"]["auditors"];
+    assert_eq!(auditors["multiple"], true);
+    assert_eq!(auditors["min"], 1);
+    assert!(auditors.get("max").is_none());
     assert_eq!(writer["description"], "Draft the article.");
     assert_eq!(writer["min_context"], 65536);
     assert_eq!(
