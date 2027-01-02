@@ -59,6 +59,7 @@ fn model() -> ModelDescriptor {
         temperature: ModelControlSupport::WithoutThinking,
         max_temperature: Some(SamplingTemperature::new(1.5).unwrap()),
         tools: ModelControlSupport::Supported,
+        tools_with_image_input: Some(false),
     })
     .with_kind(ModelWorkload::Chat)
     .with_provider("provider")

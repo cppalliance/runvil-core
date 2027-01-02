@@ -1217,6 +1217,8 @@ fn isolated_client(test: &str, home: &TempDir, origin: &str) -> std::process::Co
 
 #[tokio::test]
 async fn models_discover_environment_credentials_without_keyring() {
+    use runvil_host::providers::{ModelSheet, install_model_sheet};
+
     if std::env::var_os("RUNVIL_TEST_LLM_ORIGIN").is_none() {
         let home = TempDir::new().expect("isolated home");
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1226,7 +1228,7 @@ async fn models_discover_environment_credentials_without_keyring() {
                 log.lock().expect("log").push(request);
                 let _ = stream.write_all(&http_ok(
                     "application/json",
-                    r#"{"data":[{"id":"gpt-4o"}]}"#,
+                    r#"{"data":[{"id":"review"},{"id":"artist"}]}"#,
                 ));
             }
         });
@@ -1245,11 +1247,27 @@ async fn models_discover_environment_credentials_without_keyring() {
         server.stop();
         assert!(child.status.success(), "{child:?}");
         let log = requests.lock().expect("log");
-        assert_eq!(log.len(), 1);
-        assert!(log[0].starts_with("GET /openai/v1/models "));
-        assert!(log[0].contains(ORIGINAL_KEY));
+        assert_eq!(log.len(), 2);
+        for request in &*log {
+            assert!(request.starts_with("GET /openai/v1/models "));
+            assert!(request.contains(ORIGINAL_KEY));
+        }
         return;
     }
+    // This child owns the process-wide catalog. Both listings read the
+    // same newer sheet and the mock provides only the upstream names.
+    let sheet = ModelSheet::parse(r#"{
+        "schema_version":3, "generated_at":"2099-01-01T00:00:00Z",
+        "providers":{"openai":{"models":[
+            {"id":"review","input":{"image":true},"output":{"text":true,"image":false},
+             "controls":{"tools_with_image_input":true},
+             "dialects":{"openai-responses":{"controls":{"tools_with_image_input":false}}}},
+            {"id":"artist","kind":"image","input":{"text":true},"output":{"image":true,"text":false},
+             "deprecation":{"status":"retired","replacement":"artist-v2"}}
+        ]}}
+    }"#).unwrap();
+    assert!(install_model_sheet(sheet.clone()));
+    assert!(!install_model_sheet(sheet));
     let handle = start_server(ServeOptions {
         port: 0,
         no_keyring: true,
@@ -1277,10 +1295,54 @@ async fn models_discover_environment_credentials_without_keyring() {
         if id == 1 {
             assert_eq!(body["providers"], json!([]));
         } else {
-            assert_eq!(
-                body["providers"][0]["models"][0]["model_id"], "gpt-4o",
-                "{reply}"
-            );
+            let gateway: Value = client
+                .get(format!("{}/v1/models?provider=openai", handle.base_url()))
+                .bearer_auth(handle.daemon_token())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let entries = gateway["data"].as_array().unwrap();
+            let models = body["providers"][0]["models"].as_array().unwrap();
+            assert_eq!(models.len(), 4);
+            assert_eq!(entries.len(), models.len());
+            let (_, local) = runvil_host::client::Broker::builder()
+                .with_catalog_model("openai/artist")
+                .with_catalog_model("openai/review")
+                .with_catalog_model("openai-responses/artist")
+                .with_catalog_model("openai-responses/review")
+                .local_models()
+                .unwrap();
+            for model in models {
+                let entry = entries.iter().find(|e| e["id"] == model["slug"]).unwrap();
+                let descriptor: runvil_types::ModelDescriptor =
+                    serde_json::from_value(entry["runvil"].clone()).unwrap();
+                let offline = local.get(descriptor.id()).unwrap();
+                assert_eq!(offline.controls, descriptor.controls);
+                assert_eq!(offline.kind, descriptor.kind);
+                assert_eq!(offline.deprecation, descriptor.deprecation);
+                for key in ["kind", "input", "output", "controls", "deprecation"] {
+                    assert_eq!(entry["runvil"][key], model[key], "{key}: {model}");
+                }
+                if model["model_id"] == "artist" {
+                    assert_eq!(model["kind"], "image");
+                    assert_eq!(model["output"]["text"], false);
+                    assert_eq!(model["output"]["image"], true);
+                    assert_eq!(model["deprecation"]["status"], "retired");
+                    assert_eq!(model["deprecation"]["replacement"], "artist-v2");
+                    assert!(model["controls"].get("tools_with_image_input").is_none());
+                } else {
+                    assert_eq!(model["input"]["image"], true);
+                    assert_eq!(
+                        model["controls"]["tools_with_image_input"],
+                        model["slug"] == "openai/review"
+                    );
+                }
+            }
         }
     }
     handle.shutdown().await;

@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use serde_json::json;
 
 use super::*;
-use crate::{ModelBinding, ModelControls, ModelRole, ModelTarget};
+use crate::{ModelBinding, ModelCatalog, ModelControls, ModelDeprecation, ModelRole, ModelTarget};
 
 fn n(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("positive fixture")
@@ -51,6 +51,85 @@ fn refused<T: fmt::Debug>(result: Result<T, Error>, expected: &str) {
     );
     assert!(error.prose.contains("local/review:"), "{error}");
     assert!(!error.is_unsupported_effort(), "{error}");
+}
+
+#[test]
+fn catalog_checks_distinguish_reading_writing_and_combining_images() -> Result<(), Error> {
+    let mut info = profile();
+    let options = &InferenceOptions::default();
+    info.validate_chat()?;
+    info.validate_text_output()?;
+    info.validate_image_input()?;
+    info.validate_image_output()?;
+    info.validate_tools_with_image_input()?;
+
+    info.input.image = Some(true);
+    info.output.image = Some(false);
+    info.controls.tools = ModelControlSupport::Supported;
+    info.controls.tools_with_image_input = Some(false);
+    info.validate_tools(options)?;
+    info.validate_image_input()?;
+    refused(info.validate_image_output(), "unsupported_setting");
+    refused(
+        info.validate_tools_with_image_input(),
+        "unsupported_setting",
+    );
+    info.controls.tools_with_image_input = Some(true);
+    info.validate_tools_with_image_input()?;
+
+    info.kind = Some(ModelWorkload::Image);
+    info.input.image = Some(false);
+    info.output.text = Some(false);
+    info.output.image = Some(true);
+    info.validate_available()?;
+    info.validate_image_output()?;
+    refused(info.validate_chat(), "unsupported_workload");
+    refused(info.validate_text_output(), "unsupported_setting");
+    refused(info.validate_image_input(), "unsupported_setting");
+    Ok(())
+}
+
+#[test]
+fn lifecycle_only_blocks_explicit_status_and_keeps_catalog_inspectable() -> Result<(), Error> {
+    for status in ["deprecated", "legacy", "planned", "retired", "rerouted"] {
+        let info = profile().with_deprecation(ModelDeprecation {
+            status: status.into(),
+            date: Some("2000-01-01".into()),
+            replacement: (status != "retired").then(|| "review-v2".into()),
+        });
+        let catalog = ModelCatalog::new([info.clone()])?;
+        let saved = catalog.get(info.id()).expect("catalog entry");
+        if matches!(status, "retired" | "rerouted") {
+            refused(saved.validate_available(), "model_unavailable");
+            let error = saved.validate_chat().expect_err("blocked model");
+            assert!(error.prose.contains(status));
+            assert_eq!(error.prose.contains("review-v2"), status == "rerouted");
+        } else {
+            saved.validate_chat()?;
+        }
+        assert_eq!(catalog.models(), &[info]);
+    }
+    Ok(())
+}
+
+#[test]
+fn image_tool_flag_preserves_unknown_and_explicit_values_on_the_wire() {
+    for value in [None, Some(true), Some(false)] {
+        let controls: ModelControls = serde_json::from_value(json!({
+            "tools_with_image_input": value
+        }))
+        .unwrap();
+        assert_eq!(controls.tools_with_image_input, value);
+        let wire = serde_json::to_value(&controls).unwrap();
+        assert_eq!(
+            wire.get("tools_with_image_input"),
+            value.map(Value::Bool).as_ref()
+        );
+        assert_eq!(
+            serde_json::from_value::<ModelControls>(wire).unwrap(),
+            controls
+        );
+    }
 }
 
 #[test]

@@ -101,6 +101,7 @@ struct ControlsDelta {
     temperature: Option<ModelControlSupport>,
     max_temperature: Option<SamplingTemperature>,
     tools: Option<ModelControlSupport>,
+    tools_with_image_input: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +271,7 @@ struct RawControls {
     max_temperature: Option<f64>,
     #[serde(default)]
     tools: ModelControlSupport,
+    tools_with_image_input: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -314,6 +316,7 @@ struct RawControlsOverride {
     max_temperature: Option<f64>,
     #[serde(default)]
     tools: Option<ModelControlSupport>,
+    tools_with_image_input: Option<bool>,
 }
 
 impl ModelSheet {
@@ -650,6 +653,9 @@ impl ControlsDelta {
         if let Some(tools) = self.tools {
             target.tools = tools;
         }
+        if let Some(value) = self.tools_with_image_input {
+            target.tools_with_image_input = Some(value);
+        }
     }
 }
 
@@ -731,6 +737,7 @@ fn convert_controls(
             .map(|v| parse_temp(provider, model, "controls.max_temperature", v))
             .transpose()?,
         tools: raw.tools,
+        tools_with_image_input: raw.tools_with_image_input,
     })
 }
 
@@ -768,6 +775,7 @@ fn convert_dialect(
                     .map(|v| parse_temp(provider, model, "dialect.controls.max_temperature", v))
                     .transpose()?,
                 tools: c.tools,
+                tools_with_image_input: c.tools_with_image_input,
             })
         })
         .transpose()?;

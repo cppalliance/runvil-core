@@ -61,17 +61,17 @@ impl From<Model> for ModelChoice {
 ///
 /// ```text
 /// let pool = BrokerPool::default();
-/// let pro = pool.client(original.clone())?.model("gemini-2.5-pro")?;
+/// let flash = pool.client(original.clone())?.model("gemini-3.8-flash")?;
 /// let config = BrokerConfig::new(vec![original])
-///     .with_context_window(pro.model_id().clone(), window)
-///     .with_model(pro)
-///     .with_role(ModelRole::new("fast")?, "gemini/gemini-2.5-flash")
+///     .with_context_window(flash.model_id().clone(), window)
+///     .with_model(flash)
+///     .with_role(ModelRole::new("fast")?, "gemini/gemini-3.5-flash-lite")
 ///     .with_request_limits(receive_timeout, max_bytes);
 /// let current = pool.prepare(config.clone(), None)?;
 /// let next = pool.prepare(config.with_endpoints(vec![rotated]), Some(&current))?;
 /// ```
 ///
-/// In `next`, Flash uses the new key. Pro keeps its original endpoint and
+/// In `next`, Flash Lite uses the new key. Flash keeps its original endpoint and
 /// key until you supply a new [`Model`]. Calls in flight use `current`'s
 /// settings. Two choices with the same [`ModelId`] must agree on the
 /// endpoint, deployment settings and HTTP limits.

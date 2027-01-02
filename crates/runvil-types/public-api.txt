@@ -859,6 +859,7 @@ pub runvil_types::ModelControls::max_temperature: core::option::Option<runvil_ty
 pub runvil_types::ModelControls::temperature: runvil_types::ModelControlSupport
 pub runvil_types::ModelControls::thinking_on: runvil_types::ThinkingActivation
 pub runvil_types::ModelControls::tools: runvil_types::ModelControlSupport
+pub runvil_types::ModelControls::tools_with_image_input: core::option::Option<bool>
 pub runvil_types::ModelControls::verified_template_switch: bool
 impl core::clone::Clone for runvil_types::ModelControls
 pub fn runvil_types::ModelControls::clone(&self) -> runvil_types::ModelControls
@@ -993,7 +994,13 @@ impl<'de> serde_core::de::Deserialize<'de> for runvil_types::OutputModalities wh
 pub fn runvil_types::OutputModalities::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl runvil_types::ModelDescriptor
 pub fn runvil_types::ModelDescriptor::same_route(&self, &Self) -> bool
+pub fn runvil_types::ModelDescriptor::validate_available(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_types::ModelDescriptor::validate_chat(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_types::ModelDescriptor::validate_image_input(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_types::ModelDescriptor::validate_image_output(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_types::ModelDescriptor::validate_text_output(&self) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::ModelDescriptor::validate_tools(&self, &runvil_types::InferenceOptions) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_types::ModelDescriptor::validate_tools_with_image_input(&self) -> core::result::Result<(), runvil_types::Error>
 impl core::clone::Clone for runvil_types::ModelDescriptor
 pub fn runvil_types::ModelDescriptor::clone(&self) -> runvil_types::ModelDescriptor
 impl core::cmp::Eq for runvil_types::ModelDescriptor

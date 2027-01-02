@@ -16,7 +16,7 @@ use super::*;
 use crate::{ModelSheet, encode_for_provider, install_model_sheet, provider_by_name};
 
 const PINNED_DECOMPRESSED_SHA256: &str =
-    "ace4f9161bc2146a324291ce87dadf38e15bdead31fe2c85e686500579e7a19c";
+    "b33606286787c00d884b12419f8183e7ebcfebad4f2882add78fcc35446357e1";
 
 fn tokens(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).expect("positive profile limit")
@@ -79,6 +79,57 @@ fn embedded_snapshot_matches_pinned_sha256_and_covers_all_profiled_providers() {
         );
     }
     assert!(sheet.provider_names().contains(&"openai"));
+}
+
+#[test]
+fn bundled_gemini_reroutes_keep_dates_and_report_the_suggested_model() {
+    for (name, replacement) in [
+        ("gemini-2.5-pro", "gemini-3.8-flash"),
+        ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
+    ] {
+        let info = profile("gemini", name);
+        assert_eq!(info.controls.tools_with_image_input, None);
+        let entry = info.deprecation().unwrap();
+        assert_eq!(entry.status, "rerouted");
+        assert_eq!(entry.date.as_deref(), Some("2026-12-01"));
+        assert_eq!(entry.replacement.as_deref(), Some(replacement));
+        let err = info.validate_available().unwrap_err();
+        assert!(err.prose.contains(&format!("local-name/{name}")));
+        assert!(err.prose.contains(replacement));
+    }
+}
+
+#[test]
+fn newer_sheet_overrides_image_tool_support_per_api_in_both_directions() {
+    for (base, delta, expected) in [
+        (Some(true), Some(false), Some(false)),
+        (Some(false), Some(true), Some(true)),
+        (Some(true), None, Some(true)),
+        (None, None, None),
+    ] {
+        let raw = serde_json::json!({
+            "schema_version": 3,
+            "generated_at": "2099-01-01T00:00:00Z",
+            "providers": {"openai": {"models": [{
+                "id": "review",
+                "controls": {"tools_with_image_input": base},
+                "dialects": {"openai-responses": {
+                    "controls": {"tools_with_image_input": delta}
+                }}
+            }]}}
+        });
+        let sheet = ModelSheet::parse_gzip(&gzip_bytes(raw.to_string().as_bytes())).unwrap();
+        assert!(sheet.is_newer_than(ModelSheet::embedded()));
+        for (api, value) in [
+            (Dialect::OpenAi, base),
+            (Dialect::OpenAiResponses, expected),
+        ] {
+            let mut info =
+                ModelDescriptor::new(ModelId::new("test", "review").unwrap(), "", None, None);
+            sheet.apply_to("openai", api, &mut info);
+            assert_eq!(info.controls.tools_with_image_input, value);
+        }
+    }
 }
 
 #[test]

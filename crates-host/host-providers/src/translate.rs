@@ -39,7 +39,8 @@ impl Endpoint {
     /// Omission leaves the template's own default in effect.
     ///
     /// # Errors
-    /// Rejects inconsistent profiles as in [`Self::validate_model_info`],
+    /// Rejects unavailable or non-chat models as in [`ModelDescriptor::validate_chat`],
+    /// inconsistent profiles as in [`Self::validate_model_info`],
     /// changed or unsupported selections as in [`InferenceRequest::resolve_for`],
     /// and unrepresentable history as in [`encode_for_provider`].
     pub fn encode_request(
@@ -302,6 +303,9 @@ fn write_parts(
     endpoint: Option<&Endpoint>,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
+    if let Some(info) = deployment {
+        info.validate_chat()?;
+    }
     if options
         .effort
         .as_ref()

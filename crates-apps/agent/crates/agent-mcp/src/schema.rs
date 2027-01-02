@@ -1208,6 +1208,22 @@ mod tests {
     }
 
     #[test]
+    fn model_controls_allow_missing_null_or_boolean_image_tool_support() {
+        let doc = openapi_document();
+        let controls = &doc["components"]["schemas"]["ModelControls"];
+        let name = "tools_with_image_input";
+        assert_eq!(
+            controls["properties"][name]["type"],
+            json!(["boolean", "null"])
+        );
+        assert!(
+            controls["required"]
+                .as_array()
+                .is_none_or(|names| !names.contains(&json!(name)))
+        );
+    }
+
+    #[test]
     fn model_selection_role_models_schema_uses_lowercase_role_pattern() {
         let doc = openapi_document();
         let schemas = &doc["components"]["schemas"];

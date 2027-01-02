@@ -136,6 +136,26 @@ fn decode(bytes: &[u8]) -> Result<Models, JournalError> {
 }
 
 #[test]
+fn saved_catalog_preserves_image_tool_evidence_and_unavailable_entries() {
+    let mut info = ModelDescriptor::new(ModelId::new("test", "artist").unwrap(), "", None, None)
+        .with_kind(runvil_types::ModelWorkload::Image)
+        .with_deprecation(runvil_types::ModelDeprecation {
+            status: "rerouted".into(),
+            replacement: Some("artist-v2".into()),
+            date: None,
+        });
+    info.output.image = Some(true);
+    info.output.text = Some(false);
+    for value in [None, Some(false), Some(true)] {
+        info.controls.tools_with_image_input = value;
+        let catalog = ModelCatalog::new([info.clone()]).unwrap();
+        let file = attachment("initial".into(), &catalog, &ModelSelection::default()).unwrap();
+        let (saved, _) = decode(&file.bytes).unwrap();
+        assert_eq!(saved, catalog);
+    }
+}
+
+#[test]
 fn explicit_default_shadows_a_missing_fallback() {
     let id = ModelId::new("test", "active").unwrap();
     let catalog = ModelCatalog::new([ModelDescriptor::new(id.clone(), "", None, None)]).unwrap();

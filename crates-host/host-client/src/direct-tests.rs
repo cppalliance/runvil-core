@@ -22,6 +22,34 @@ fn prompt(client: &Model, text: &str) -> InferenceRequest {
     InferenceRequest::prompt(client.model_id().clone(), text)
 }
 
+#[test]
+fn known_workloads_and_reroutes_are_inspectable_but_not_chat_routes() {
+    for (provider, name, reason) in [
+        ("openai", "gpt-image-2.6-sunburst", "unsupported_workload"),
+        ("gemini", "gemini-2.5-pro", "model_unavailable"),
+        ("gemini", "gemini-2.5-flash", "model_unavailable"),
+    ] {
+        let spec = provider_by_name(provider).unwrap();
+        let endpoint = Endpoint::from_provider(spec, None).unwrap();
+        let model = Model::from_endpoint(endpoint, name).unwrap();
+        let catalog = model.catalog();
+        let info = catalog.get(model.model_id()).unwrap();
+        if provider == "openai" {
+            assert_eq!(info.kind(), Some(ModelWorkload::Image));
+        } else {
+            assert_eq!(info.deprecation().unwrap().status, "rerouted");
+        }
+        let borrowed =
+            model.prepare_parts(&[SharedItem::user("hi")], &[], &InferenceOptions::default());
+        let owned = model.prepare_request(prompt(&model, "hi"));
+        for result in [borrowed, owned] {
+            let err = result.err().expect("rejected before dispatch");
+            assert_eq!(err.facts[&ErrorFact::Reason], reason);
+            assert!(err.prose.contains(&format!("{provider}/{name}")));
+        }
+    }
+}
+
 #[tokio::test]
 async fn provider_not_endpoint_id_or_model_name_selects_the_output_field() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -889,7 +917,7 @@ async fn native_eof_after_previews_fails_without_resubmission() {
         (
             "gemini",
             Dialect::Gemini,
-            "gemini-2.5-pro",
+            "mock-pro",
             "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"preview\"},{\"functionCall\":{\"name\":\"find\",\"args\":{}}}]}}]}\n\n",
         ),
     ] {
@@ -1087,7 +1115,7 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
         "gemini",
         Dialect::Gemini,
         &base_url,
-        "gemini-2.5-pro",
+        "mock-pro",
         SecretString::new("gem-test-key").expect("key"),
     )
     .expect("client");
@@ -1159,7 +1187,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
         "gemini",
         Dialect::Gemini,
         &usage_url,
-        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -1201,7 +1229,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
             "gemini",
             Dialect::Gemini,
             &url,
-            "gemini-2.5-pro",
+            "mock-pro",
             SecretString::new("gem-key").expect("key"),
         )
         .expect("client");
@@ -1246,7 +1274,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
         "gemini",
         Dialect::Gemini,
         &gemini_url,
-        "gemini-2.5-pro",
+        "gemini-2.5-flash-lite",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -1389,7 +1417,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
         "gemini",
         Dialect::Gemini,
         &tpm_url,
-        "gemini-2.5-pro",
+        "mock-pro",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -1446,7 +1474,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
         "gemini",
         Dialect::Gemini,
         &free_url,
-        "gemini-2.5-pro",
+        "mock-pro",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -1665,7 +1693,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
         "gemini",
         Dialect::Gemini,
         &url,
-        "gemini-2.5-pro",
+        "mock-pro",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -1828,7 +1856,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
         "gemini",
         Dialect::Gemini,
         &gemini_url,
-        "gemini-2.5-pro",
+        "mock-pro",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("gemini client");
@@ -2052,9 +2080,18 @@ fn discovery_uses_only_reported_or_pinned_facts() {
         json!({"models":[
             {"name":"models/gemini-2.5-pro-unlisted"},
             {"name":"models/gemini-2.5-flash","thinking":false,"inputTokenLimit":2048,"outputTokenLimit":4096},
-            {"name":"models/gemini-4-carbon","thinking":true,"inputTokenLimit":32768}
+            {"name":"models/gemini-4-carbon","thinking":true,"inputTokenLimit":32768},
+            {"name":"models/gemini-embedding-001","supportedGenerationMethods":["predict"]},
+            {"name":"models/gemini-embedding-2","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-4-neon","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/unknown","supportedGenerationMethods":["predict"]}
         ]}),
     );
+    assert_eq!(gemini.len(), 6);
+    for info in &gemini[3..] {
+        assert_eq!(info.kind(), Some(ModelWorkload::Embedding));
+        assert!(info.validate_chat().is_err());
+    }
     assert_eq!(gemini[0].thinking(), None);
     assert_eq!(gemini[0].context(), None);
     assert_eq!(gemini[1].thinking(), Some(ThinkingSupport::Never));

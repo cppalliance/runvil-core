@@ -1272,7 +1272,7 @@ async fn gemini_turn_2_upstream_request_is_byte_identical_between_direct_and_gat
         "gemini",
         Dialect::Gemini,
         &mock_url,
-        "gemini-2.5-pro",
+        "gemini-2.5-flash-lite",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("model");

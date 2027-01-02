@@ -485,7 +485,7 @@ fn direct_provider_401_via_url_env_reports_provider_auth_failed_with_key_env() {
     let rejected = bin()
         .arg(&chat_prompt)
         .arg("--model")
-        .arg("gemini/gemini-2.5-pro")
+        .arg("gemini/mock-pro")
         .arg("--error-format")
         .arg("json")
         .arg("--no-user-plugins")

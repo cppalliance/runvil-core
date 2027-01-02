@@ -18,8 +18,8 @@ use runvil_host::client::{BaseUrl, Broker, BrokerConfig, Endpoint, provider_by_n
 use runvil_types::{ModelDescriptor, ModelId, ModelRole, SecretString};
 use serde_json::json;
 
-const PRO: &str = "gemini-2.5-pro";
-const FLASH: &str = "gemini-2.5-flash";
+const PRO: &str = "mock-pro";
+const FLASH: &str = "mock-flash";
 const KEY: &str = "test-gemini-key";
 const PROMPT: &str = "---\nname: roles\ndescription: Select two models\nrunvil: 0\n\
     models:\n  fast: {}\n---\n\n\
@@ -84,8 +84,8 @@ async fn gemini() -> (BrokerConfig, Calls) {
     )
     .expect("mock endpoint");
     let config = BrokerConfig::new(vec![endpoint])
-        .with_model("gemini/gemini-2.5-pro")
-        .with_role(ModelRole::new("fast").unwrap(), "gemini/gemini-2.5-flash");
+        .with_model(format!("gemini/{PRO}"))
+        .with_role(ModelRole::new("fast").unwrap(), format!("gemini/{FLASH}"));
     (config, calls)
 }
 
@@ -153,7 +153,7 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
 #[tokio::test]
 async fn a_configured_default_role_takes_precedence_over_the_selected_model() {
     let (config, calls) = gemini().await;
-    let config = config.with_role(ModelRole::default_role(), "gemini/gemini-2.5-flash");
+    let config = config.with_role(ModelRole::default_role(), format!("gemini/{FLASH}"));
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(Broker::new(config).unwrap()),

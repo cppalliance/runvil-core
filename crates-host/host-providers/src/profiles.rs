@@ -1,7 +1,13 @@
 //! Offline snapshot and runtime lookup backed by `cppalliance/runvil-cloud-providers`,
 //! schema 3, `cloud-provider-models.json.gz`, generated `2027-01-01T14:10:15.696406221Z`.
 //! <https://github.com/cppalliance/runvil-cloud-providers/releases/download/models/cloud-provider-models.json.gz>
-//! Decompressed SHA-256: `ace4f9161bc2146a324291ce87dadf38e15bdead31fe2c85e686500579e7a19c`
+//! Offline amendment from provider commit `98b7ec4`: only the Gemini 2.5 Pro
+//! and Flash statuses changed from `deprecated` to `rerouted`. The timestamp
+//! identifies the original collection. Publish the provider update before
+//! distributing Core so a newer release also includes these corrections.
+//! To reproduce these bytes, preserve the JSON whitespace and use Python
+//! 3.14.7 with zlib 1.3.1.zlib-ng: `gzip.compress(raw, compresslevel=9, mtime=0)`.
+//! Decompressed SHA-256: `b33606286787c00d884b12419f8183e7ebcfebad4f2882add78fcc35446357e1`
 //!
 //! To refresh the bundled fallback snapshot:
 //!

@@ -91,7 +91,8 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 - `thinking` (boolean), `effort` (resolved level) and `thinking_budget` report effective choices. `nil` leaves that choice to the provider. `temperature` and `max_tokens` report requested values, including caller binding defaults and inherited Lua overrides, or `nil` when omitted.
 - `thinking_mode` is `always`, `never`, `switchable` or `nil` for unknown. `effort_levels` lists active names from lowest to highest (empty for none, `nil` when unknown). `default_effort` is the default active level when thinking is enabled. The provider can default to off. `budget_range.min` and `.max` are inclusive. Check `budget_range` for `nil` before indexing it.
 - `context` is the deployment's window in tokens. `context_kind` is `shared` with generation or `independent` of it. `max_output` is the generation ceiling. Unknown limits and defaults read as `nil`.
-- `name` and `label` identify the role or catalog entry. `model_id` is the model name without the server prefix. Other metadata: `description`, `provider`, `kind`, `images` (`true`, `false`, or `nil` when unknown) and `voices`.
+- `images` reports whether the model can read images (`true`, `false`, or `nil` when unknown). Check the catalog's `output.image` for image generation. See `agent/cli` for how to read the listing.
+- `name` and `label` identify the role or catalog entry. `model_id` is the model name without the server prefix. Other metadata: `description`, `provider`, `kind` and `voices`. You can inspect non-chat, retired and rerouted models even though the chat client rejects requests to them.
 
 ## Replay a choice
 

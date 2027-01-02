@@ -394,7 +394,7 @@ fn example(verb: &str) -> (&'static str, &'static str, &'static str) {
         "models" => (
             "--provider openai",
             r#"{"provider":"openai"}"#,
-            "Use `runvil models` locally. Choose an available `endpoint/model` for `model`, or bind `roles` such as `{\"fast\":\"gemini/gemini-2.5-flash\"}`. Use `runvil_models({\"discover\":false})` for current bindings only. For Lua selection and reasoning controls request `reference/models`.",
+            "Use `runvil models --json` locally. Choose a chat model and check `deprecation.status` before binding `roles` such as `{\"fast\":\"openai/gpt-5.4-mini\"}`. Use `runvil_models({\"discover\":false})` for current bindings only. For Lua selection and reasoning controls request `reference/models`.",
         ),
         "inspect" => (
             "7 --journal runs.db --manifest --rounds --tail 3",

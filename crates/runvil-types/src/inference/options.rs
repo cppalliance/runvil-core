@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::{
     ContextWindowLayout, Error, ErrorCode, ErrorFact, ModelBindingOptions, ModelControlSupport,
-    ModelDescriptor, ModelId, ThinkingActivation, ThinkingEffort, ThinkingRequest, ThinkingSupport,
-    is_active_effort_name, with_fact,
+    ModelDescriptor, ModelId, ModelWorkload, ThinkingActivation, ThinkingEffort, ThinkingRequest,
+    ThinkingSupport, is_active_effort_name, with_fact,
 };
 
 #[cfg(test)]
@@ -491,6 +491,131 @@ impl ModelDescriptor {
             }
             ModelControlSupport::Unknown | ModelControlSupport::Supported => Ok(()),
         }
+    }
+
+    /// Checks whether the provider still serves the requested model itself.
+    ///
+    /// A date or a suggested replacement alone does not block use.
+    ///
+    /// # Errors
+    /// Returns `model_unavailable` for `retired` and `rerouted`. Choose a
+    /// different model explicitly. The catalog and selection stay unchanged.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_available()?;
+    /// info.validate_image_output()?;
+    /// ```
+    pub fn validate_available(&self) -> Result<(), Error> {
+        if let Some(entry) = self.deprecation()
+            && matches!(entry.status.as_str(), "retired" | "rerouted")
+        {
+            let suggestion = entry.replacement.as_deref().map_or_else(
+                || "choose another model".to_owned(),
+                |name| format!("consider {name} instead"),
+            );
+            return Err(self.reject(
+                "model_unavailable",
+                format_args!("model is {}; {suggestion}", entry.status),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks availability and workload before using a chat transport.
+    ///
+    /// An unknown workload is allowed. Check the modalities separately.
+    ///
+    /// # Errors
+    /// Returns `model_unavailable` as in [`Self::validate_available`] or
+    /// `unsupported_workload` for a known non-chat model. Choose a chat model.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_chat()?;
+    /// info.validate_text_output()?;
+    /// ```
+    pub fn validate_chat(&self) -> Result<(), Error> {
+        self.validate_available()?;
+        if let Some(kind) = self.kind
+            && kind != ModelWorkload::Chat
+        {
+            return Err(self.reject(
+                "unsupported_workload",
+                format_args!("expected chat, found {kind} workload"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_ability(&self, supported: Option<bool>, ability: &str) -> Result<(), Error> {
+        if supported == Some(false) {
+            return Err(self.reject("unsupported_setting", format_args!("cannot {ability}")));
+        }
+        Ok(())
+    }
+
+    /// Checks text output, allowing unknown support.
+    ///
+    /// # Errors
+    /// Returns `unsupported_setting` for an explicit refusal. Choose a model
+    /// that can produce text.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_text_output()?;
+    /// ```
+    pub fn validate_text_output(&self) -> Result<(), Error> {
+        self.check_ability(self.output.text, "produce text")
+    }
+
+    /// Checks image input independently of image output, allowing unknown support.
+    ///
+    /// # Errors
+    /// Returns `unsupported_setting` for an explicit refusal. Remove the
+    /// images or choose a model that can read them.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_image_input()?;
+    /// ```
+    pub fn validate_image_input(&self) -> Result<(), Error> {
+        self.check_ability(self.input.image, "read images")
+    }
+
+    /// Checks image output independently of image input, allowing unknown support.
+    ///
+    /// # Errors
+    /// Returns `unsupported_setting` for an explicit refusal. Choose a model
+    /// that can produce images.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_image_output()?;
+    /// ```
+    pub fn validate_image_output(&self) -> Result<(), Error> {
+        self.check_ability(self.output.image, "produce images")
+    }
+
+    /// Checks only the restriction on using tools and image input together.
+    ///
+    /// Unknown combinations pass. Check each individual ability first.
+    ///
+    /// # Errors
+    /// Returns `unsupported_setting` for an explicit refusal. Separate the
+    /// requests or choose a model that supports the combination.
+    ///
+    /// # Examples
+    /// ```text
+    /// info.validate_tools(options)?;
+    /// info.validate_image_input()?;
+    /// info.validate_tools_with_image_input()?;
+    /// ```
+    pub fn validate_tools_with_image_input(&self) -> Result<(), Error> {
+        self.check_ability(
+            self.controls.tools_with_image_input,
+            "call tools while reading images",
+        )
     }
 
     /// Checks tool support without reselecting effective reasoning settings.

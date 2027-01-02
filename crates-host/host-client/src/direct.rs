@@ -52,11 +52,15 @@ use buffer::RequestBuffers;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelDescriptor {
+    let mut info = profiled_info(endpoint, id);
+    info.kind.get_or_insert(ModelWorkload::Chat);
+    info
+}
+
+fn profiled_info(endpoint: &Endpoint, id: ModelId) -> ModelDescriptor {
     let provider = endpoint.provider();
     let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
-    let mut info = ModelDescriptor::new(id, desc, None, None)
-        .with_kind(ModelWorkload::Chat)
-        .with_provider(&provider.name);
+    let mut info = ModelDescriptor::new(id, desc, None, None).with_provider(&provider.name);
     apply_profile(&provider.name, provider.dialect, &mut info);
     endpoint.apply_transport_defaults(&mut info);
     info
@@ -328,6 +332,8 @@ impl Client {
     ///
     /// `name` is the exact identifier sent to the server, including embedded
     /// slashes such as `"anthropic/claude-sonnet-4-6"` on OpenRouter.
+    /// Inspect [`Model::model_info`] even for unavailable or non-chat entries.
+    /// Inference rejects those entries before sending a request.
     ///
     /// # Errors
     /// Returns [`ErrorCode::InvalidValue`] if `name` is blank or contains
@@ -1363,12 +1369,7 @@ fn discovered_info(endpoint: &Endpoint, name: &str) -> Result<ModelDescriptor, E
     let id = ModelId::new(endpoint.id(), name).map_err(|error| {
         Error::malformed("model catalog entry has an invalid id").with_cause(&error)
     })?;
-    let provider = endpoint.provider();
-    let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
-    let mut info = ModelDescriptor::new(id, desc, None, None).with_provider(&provider.name);
-    apply_profile(&provider.name, provider.dialect, &mut info);
-    endpoint.apply_transport_defaults(&mut info);
-    Ok(info)
+    Ok(profiled_info(endpoint, id))
 }
 
 fn discovered_limit(raw: Option<u32>, name: &str) -> Result<Option<NonZeroU32>, Error> {
@@ -1693,30 +1694,23 @@ fn parse_direct_models_body(
             };
             let mut models = Vec::with_capacity(page.models.len());
             for item in page.models {
-                if !item.supported_generation_methods.is_empty()
-                    && !item
-                        .supported_generation_methods
-                        .iter()
-                        .any(|m| m == "generateContent" || m == "embedContent")
-                {
-                    continue;
-                }
                 let slug = item.name.strip_prefix("models/").unwrap_or(&item.name);
                 let mut info = discovered_info(endpoint, slug)?;
-                let kind = if item
-                    .supported_generation_methods
-                    .iter()
-                    .any(|m| m == "embedContent")
-                    && !item
-                        .supported_generation_methods
-                        .iter()
-                        .any(|m| m == "generateContent")
-                {
-                    ModelWorkload::Embedding
-                } else {
-                    ModelWorkload::Chat
-                };
-                info.kind = Some(kind);
+                // generateContent is shared by multiple workloads. Preserve
+                // known non-chat profiles, and never assume chat when the
+                // live method list explicitly omits generation.
+                if matches!(info.kind, None | Some(ModelWorkload::Chat)) {
+                    let methods = &item.supported_generation_methods;
+                    info.kind = Some(
+                        if methods.is_empty() || methods.iter().any(|m| m == "generateContent") {
+                            ModelWorkload::Chat
+                        } else if methods.iter().any(|m| m == "embedContent") {
+                            ModelWorkload::Embedding
+                        } else {
+                            continue;
+                        },
+                    );
+                }
                 if info.display_name.is_none()
                     && let Some(name) = item
                         .display_name

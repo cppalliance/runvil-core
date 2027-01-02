@@ -120,7 +120,11 @@ Built-in direct provider prefixes (from `providers.toml` in Core's `host-keys`):
 | `runpod/<endpoint_id>/<model>` (or `runpod/<model>` with saved Base URL) | `RUNPOD_API_KEY` |
 | `<custom-id>/<model>` | `RUNVIL_CUSTOM_<ID>_API_KEY` |
 
-`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models default --json` and `runvil models --json default` both inspect the stored global `default` model. Use `runvil models default gemini/gemini-2.5-flash` to save it, or `runvil models default --clear` to remove it. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run `--role` flags.
+`runvil models [--provider <ID>] [--no-daemon] [--json]` queries configured providers through `runvil serve` by default, or directly in-process with `--no-daemon` or `RUNVIL_NO_DAEMON=1`. Only discovery accepts `--provider` and `--no-daemon`. `runvil models default --json` and `runvil models --json default` both inspect the stored global `default` model. Use `runvil models default openai/gpt-5.4-mini` to save it, or `runvil models default --clear` to remove it. Prompt-specific role bindings live in workspace `runvil.toml` (`[models]`) or per-run `--role` flags.
+
+`runvil models --json` returns an array of providers. Read `.[].models[]` and choose `kind: "chat"` for chat requests. Check `input.image` for reading images, `output.image` for producing them and `output.text` for text replies. If you need tools while reading images, check `controls.tools_with_image_input` on the specific route. False rules out the combination even if each works alone. A missing or null value means unknown.
+
+The chat client refuses entries with `deprecation.status` set to `retired` or `rerouted` before sending the request. A date, a replacement, `deprecated` or `legacy` alone does not block a model. Choose a different model explicitly and retry. `deprecation.replacement` is a suggestion, not an automatic switch.
 
 ### Reasoning and token limits
 

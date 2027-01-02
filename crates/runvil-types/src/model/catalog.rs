@@ -204,6 +204,10 @@ pub struct ModelControls {
     pub max_temperature: Option<SamplingTemperature>,
     /// Restrictions on offering tools or continuing a tool exchange.
     pub tools: ModelControlSupport,
+    /// Reports whether tools and image input work in the same request.
+    /// `None` means unknown, even when each works separately.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools_with_image_input: Option<bool>,
 }
 
 /// The kind of work a model does, such as chat or speech synthesis.
