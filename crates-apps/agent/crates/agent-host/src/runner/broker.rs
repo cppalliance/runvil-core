@@ -7,14 +7,15 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
-use runvil_context::{InferenceBroker, OfflineBroker};
+use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse, OfflineBroker};
 use runvil_host::client::{
     Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Endpoint, GatewayConfig, RateLimit,
     WebSearchResource,
 };
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
-    ModelRoleMember, ModelSelection, RoleAssignment as Selection, SecretString, with_fact,
+    BoxFuture, Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, ModelRole,
+    ModelRoleMember, ModelSelection, RoleAssignment as Selection, SecretString, StreamEventSink,
+    with_fact,
 };
 use url::Url;
 
@@ -173,13 +174,143 @@ pub(super) struct BrokerResolution {
     pub(super) web_search: Option<WebSearchResource>,
 }
 
+// Agent pins identify deployments. The direct client identifies upstream models,
+// which can have a shorter name even on the same server.
+pub(super) struct DirectBroker {
+    inner: Arc<Broker>,
+    destinations: BTreeMap<ModelId, ModelId>,
+    selection: ModelSelection,
+    catalog: ModelCatalog,
+}
+
+impl DirectBroker {
+    fn prepare(
+        pool: &BrokerPool,
+        config: BrokerConfig,
+        current: Option<&Arc<Self>>,
+        redactor: &mut Redactor,
+    ) -> Result<Arc<Self>, Error> {
+        let inner = pool.prepare(config, current.map(|active| &active.inner))?;
+        for (_, _, endpoint) in inner.routes() {
+            if let Some(key) = endpoint.key() {
+                redactor.add_secret(key.expose_secret());
+            }
+        }
+        if let Some(active) = current
+            && Arc::ptr_eq(&inner, &active.inner)
+        {
+            return Ok(Arc::clone(active));
+        }
+
+        // Translate the client's validated snapshot as a whole, after it has
+        // rejected conflicting endpoints, profiles and upstream identities.
+        let mut ids = BTreeMap::new();
+        let mut descriptors = Vec::new();
+        for (slug, upstream, _) in inner.routes() {
+            let info = logical_descriptor(slug, inner.model(upstream)?.model_info())?;
+            ids.insert(upstream, info.id().clone());
+            descriptors.push(info);
+        }
+        let mut selection = inner.model_selection();
+        if let Some(id) = &mut selection.selected_model {
+            id.clone_from(&ids[id]);
+        }
+        for assignment in selection.roles.values_mut() {
+            let members = match assignment {
+                Selection::Scalar(member) => std::slice::from_mut(member),
+                Selection::List(members) => members.as_mut_slice(),
+            };
+            for member in members {
+                member.id.clone_from(&ids[&member.id]);
+            }
+        }
+        let catalog = ModelCatalog::new(descriptors)?;
+        let destinations = ids
+            .into_iter()
+            .map(|(upstream, id)| (id, upstream.clone()))
+            .collect();
+        Ok(Arc::new(Self {
+            inner,
+            destinations,
+            selection,
+            catalog,
+        }))
+    }
+
+    pub(super) fn routes(&self) -> impl Iterator<Item = (&str, &ModelId, &Endpoint)> {
+        self.inner.routes()
+    }
+
+    fn provider_request(&self, request: InferenceRequest) -> Result<InferenceRequest, Error> {
+        // Never retry by upstream name: a missing a/m can be the upstream
+        // name of another deployment b/a/m.
+        let upstream = self.destinations.get(request.model()).ok_or_else(|| {
+            Error::specific(
+                ErrorCode::Unavailable,
+                format!(
+                    "no direct provider client configured for `{}/{}`",
+                    request.model().server(),
+                    request.model().name()
+                ),
+            )
+        })?;
+        provider_request(&self.inner, upstream, request)
+    }
+}
+
+impl InferenceBroker for DirectBroker {
+    fn model_selection(&self) -> ModelSelection {
+        self.selection.clone()
+    }
+
+    fn catalog(&self) -> ModelCatalog {
+        self.catalog.clone()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    fn infer(
+        &self,
+        request: InferenceRequest,
+        on_event: Option<StreamEventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        match self.provider_request(request) {
+            Ok(request) => self.inner.infer(request, on_event),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
+    }
+}
+
+pub(super) fn provider_request(
+    broker: &Broker,
+    upstream: &ModelId,
+    request: InferenceRequest,
+) -> Result<InferenceRequest, Error> {
+    if request.model() == upstream {
+        return Ok(request);
+    }
+    // Check the frozen selection against this route before constructing the
+    // provider turn. Only effective settings belong on the wire.
+    let mut info = broker.model(upstream)?.model_info().clone();
+    info.id.clone_from(request.model());
+    let resolved = request.resolve_for(&info)?;
+    InferenceRequest::new(
+        upstream.clone(),
+        resolved.projection().clone(),
+        resolved.tools().to_vec(),
+        resolved.options().clone(),
+    )
+}
+
 pub(super) fn resolve_broker(
     options: &ModelOptions,
     raw_model: Option<&str>,
     search_rps: Option<f64>,
     redactor: &mut Redactor,
     pool: &BrokerPool,
-    default: Option<tokio::sync::MutexGuard<'_, Option<Arc<Broker>>>>,
+    default: Option<tokio::sync::MutexGuard<'_, Option<Arc<DirectBroker>>>>,
     cancel: Option<&RunCancel>,
 ) -> Result<BrokerResolution, Error> {
     if options.offline {
@@ -355,14 +486,9 @@ fn resolve_gateway_snapshot(
         register(slug)?;
     }
     let local_config = live_base.with_catalog_models(local_slugs);
-    let local_broker = pool.prepare(local_config, None)?;
-    for (_, _, endpoint) in local_broker.routes() {
-        if let Some(key) = endpoint.key() {
-            redactor.add_secret(key.expose_secret());
-        }
-    }
+    let local_broker = DirectBroker::prepare(pool, local_config, None, redactor)?;
 
-    let mut catalog = merge_catalogs(&local_broker.catalog(), daemon_catalog)?;
+    let mut catalog = merge_catalogs(&local_broker.catalog, daemon_catalog)?;
     if !extra_descriptors.is_empty() {
         let extra = ModelCatalog::new(extra_descriptors.into_values())?;
         catalog = merge_catalogs(&catalog, &extra)?;
@@ -380,7 +506,7 @@ fn resolve_gateway_target(
 ) -> Result<GatewayTarget, Error> {
     check_endpoint_url(options, slug)?;
     match live_base.resolve_model(slug) {
-        Ok((_, id)) => Ok(GatewayTarget::Local(id)),
+        Ok((_, id)) => logical_id(slug, id.server()).map(GatewayTarget::Local),
         Err(err)
             if matches!(
                 err.facts
@@ -396,7 +522,7 @@ fn resolve_gateway_target(
                     .copied()
                     .find(|existing| existing.eq_ignore_ascii_case(canonical))
                     .unwrap_or(canonical);
-                if let Ok(id) = ModelId::new(server, name) {
+                if let Ok(id) = logical_id(slug, server) {
                     if daemon_catalog.get(&id).is_some() {
                         return Ok(GatewayTarget::Daemon {
                             id,
@@ -404,12 +530,8 @@ fn resolve_gateway_target(
                         });
                     }
                     if daemon_servers.contains(server) {
-                        let descriptor = local_base
-                            .clone()
-                            .with_model(slug)
-                            .local_models()
-                            .ok()
-                            .and_then(|(_, catalog)| catalog.get(&id).cloned())
+                        let descriptor = local_descriptor(local_base, slug)
+                            .filter(|info| info.id() == &id)
                             .unwrap_or_else(|| {
                                 ModelDescriptor::new(
                                     id.clone(),
@@ -484,16 +606,10 @@ pub(super) fn prepare_broker(
     raw_model: Option<&str>,
     redactor: &mut Redactor,
     pool: &BrokerPool,
-    current: Option<&Arc<Broker>>,
-) -> Result<Arc<Broker>, Error> {
+    current: Option<&Arc<DirectBroker>>,
+) -> Result<Arc<DirectBroker>, Error> {
     let config = direct_config(options, raw_model, &options.role_models, Resolution::Live)?;
-    let broker = pool.prepare(config, current)?;
-    for (_, _, endpoint) in broker.routes() {
-        if let Some(key) = endpoint.key() {
-            redactor.add_secret(key.expose_secret());
-        }
-    }
-    Ok(broker)
+    DirectBroker::prepare(pool, config, current, redactor)
 }
 
 #[cfg(test)]
@@ -600,14 +716,34 @@ pub(super) fn direct_parts(slug: &str) -> Option<(&str, &str)> {
     BrokerConfig::selector_parts(slug)
 }
 
+fn logical_id(slug: &str, server: &str) -> Result<ModelId, Error> {
+    let (_, name) = direct_parts(slug)
+        .ok_or_else(|| Error::setup("provider_config", "expected an endpoint/model slug"))?;
+    ModelId::new(canonical_server(server), name)
+        .map_err(|error| with_fact(error, ErrorFact::Reason, "provider_config"))
+}
+
+fn logical_descriptor(slug: &str, upstream: &ModelDescriptor) -> Result<ModelDescriptor, Error> {
+    Ok(ModelDescriptor {
+        id: logical_id(slug, upstream.id().server())?,
+        ..upstream.clone()
+    })
+}
+
+pub(super) fn local_descriptor(config: &BrokerConfig, slug: &str) -> Option<ModelDescriptor> {
+    let (_, catalog) = config.clone().with_model(slug).local_models().ok()?;
+    logical_descriptor(slug, catalog.models().first()?).ok()
+}
+
 pub(super) fn canonical_server(id: &str) -> &str {
     runvil_host::keys::catalog()
         .iter()
         .find(|entry| {
-            entry
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(id))
+            entry.id.eq_ignore_ascii_case(id)
+                || entry
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(id))
         })
         .map_or(id, |entry| entry.id.as_str())
 }
@@ -775,8 +911,11 @@ pub(super) fn non_empty_env(name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "deployment_tests.rs"]
+mod deployment_tests;
+
+#[cfg(test)]
 mod tests {
-    use runvil_context::InferenceRequest;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
@@ -989,6 +1128,105 @@ mod tests {
     }
 
     #[test]
+    fn request_default_excludes_shadowed_models_from_both_catalogs() {
+        let store = runvil_host::keys::KeyStore::in_memory();
+        store
+            .upsert_custom_endpoint(
+                "local",
+                "Test",
+                "http://localhost:9988/v1",
+                runvil_host::client::Dialect::OpenAi,
+                None,
+            )
+            .unwrap();
+        let mut options = ModelOptions {
+            endpoints: store
+                .resolver()
+                .with_environment(|_| None)
+                .resolve()
+                .unwrap()
+                .endpoints,
+            role_models: BTreeMap::from([(
+                " Default ".into(),
+                RoleAssignment::Scalar("local/good".into()),
+            )]),
+            ..Default::default()
+        };
+        let pool = BrokerPool::default();
+        let mut redactor = Redactor::default();
+        for (model, catalog) in [
+            ("missing/m", vec![]),
+            ("local/other", vec![]),
+            ("local/other", vec!["local/other".to_owned()]),
+        ] {
+            options.model = Some(model.into());
+            options.catalog_models = catalog;
+            let direct = prepare_broker(&options, None, &mut redactor, &pool, None).unwrap();
+            let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
+            assert_eq!(bindings.all_slugs().collect::<Vec<_>>(), ["local/good"]);
+            let daemon = ModelCatalog::default();
+            assert!(missing_gateway_servers(&options, &bindings, &daemon).is_empty());
+            let (selection, models) =
+                resolve_gateway_snapshot(&options, &bindings, &daemon, &mut redactor, &pool)
+                    .unwrap();
+            assert_eq!(selection, direct.model_selection());
+            assert_eq!(models, direct.catalog());
+            assert_eq!(models.models().len(), 1 + options.catalog_models.len());
+            assert_eq!(
+                selection.roles["default"].as_scalar().unwrap().id.name(),
+                "good"
+            );
+        }
+        options.role_models.insert(
+            " Default ".into(),
+            RoleAssignment::Scalar("missing/m".into()),
+        );
+        assert!(prepare_broker(&options, None, &mut redactor, &pool, None).is_err());
+        let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
+        assert_eq!(
+            missing_gateway_servers(&options, &bindings, &ModelCatalog::default()),
+            ["missing"]
+        );
+        assert!(
+            resolve_gateway_snapshot(
+                &options,
+                &bindings,
+                &ModelCatalog::default(),
+                &mut redactor,
+                &pool
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn gateway_keeps_runpod_deployment_in_nested_selector() {
+        let options = ModelOptions {
+            endpoints: runvil_host::keys::KeyStore::in_memory()
+                .resolver()
+                .environment_only()
+                .with_environment(|name| (name == "RUNPOD_API_KEY").then(|| "key".to_owned()))
+                .resolve()
+                .unwrap()
+                .endpoints,
+            model: Some("RUNPOD/a/team/m".into()),
+            ..Default::default()
+        };
+        let bindings = gateway_bindings(&options, None, &ModelSelection::default()).unwrap();
+        let (selection, catalog) = resolve_gateway_snapshot(
+            &options,
+            &bindings,
+            &ModelCatalog::default(),
+            &mut Redactor::default(),
+            &BrokerPool::default(),
+        )
+        .unwrap();
+        let id = ModelId::new("runpod", "a/team/m").unwrap();
+        assert_eq!(selection.selected_model.as_ref(), Some(&id));
+        assert!(catalog.get(&id).is_some());
+    }
+
+    #[test]
     fn current_runpod_deployments_must_be_valid_and_unambiguous() {
         let mut options = ModelOptions {
             endpoints: runvil_host::keys::KeyStore::in_memory()
@@ -1021,7 +1259,7 @@ mod tests {
                 .model_selection()
                 .selected_model
                 .as_ref(),
-            Some(id)
+            Some(&ModelId::new("runpod", "a/team/model").unwrap())
         );
 
         options.role_models.insert(

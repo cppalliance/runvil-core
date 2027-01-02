@@ -2170,6 +2170,7 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
     let journal = dir.path().join("runs.db");
     let args = json!({
         "workspace_id":id,"prompt":"main.md","offline":true,
+        "model":"missing/m","roles":{" Default ":{"model":" local/good "}},
         "retry_key":retry_key,"journal":journal,"wait_seconds":0
     });
     let (first, second) = tokio::join!(
@@ -2194,8 +2195,17 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
         stale["result"]["structuredContent"]["diagnostic"]["code"],
         "workspace.unknown"
     );
-    // A lost reply is recoverable even after the snapshot is closed.
+    // The submitted model still distinguishes retries even when roles.default wins.
+    let mut changed = args.clone();
+    changed["model"] = json!("missing/other");
+    let conflict = call(11, "runvil_run", changed).await;
+    assert_eq!(
+        conflict["result"]["structuredContent"]["diagnostic"]["code"],
+        "job.conflict"
+    );
+    // Equivalent roles recover the original job even after the snapshot is closed.
     let mut retry = args;
+    retry["roles"] = json!({"default":"local/good"});
     retry["wait_seconds"] = json!(10);
     let result = transfer(6, "runvil_run", retry).await;
     assert_eq!(result["result"]["structuredContent"]["job_id"], job_id);
@@ -2204,7 +2214,7 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
         "{result}"
     );
     assert!(!result.to_string().contains(retry_key));
-    let list = call(11, "runvil_runs", json!({"journal":journal})).await;
+    let list = call(12, "runvil_runs", json!({"journal":journal})).await;
     let runs = list["result"]["structuredContent"]["runs"]
         .as_array()
         .unwrap();
@@ -2213,7 +2223,7 @@ async fn documented_workspace_is_transferable_immutable_and_optional() {
         runs[0]["run_id"],
         result["result"]["structuredContent"]["run_id"]
     );
-    let inline = call(12, "runvil_run", json!({"source":source,"offline":true})).await;
+    let inline = call(13, "runvil_run", json!({"source":source,"offline":true})).await;
     assert_eq!(
         inline["result"]["structuredContent"]["output"], "hello",
         "{inline}"

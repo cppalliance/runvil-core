@@ -2,6 +2,7 @@
 
 mod workspaces;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,8 +11,8 @@ use std::time::Duration;
 use agent_auth::{CredentialStore, discover_models};
 use agent_host::{
     Diagnostic, ExitKind, InputSource, JournalOptions, ModelOptions, Operation, Origin, Redactor,
-    ReplaySpec, RunOutcome, RunRequest, SharedRuntime, TraceTarget, export_recording,
-    inspect_recording, list_runs_json, normalize_roles,
+    ReplaySpec, RoleAssignment, RunOutcome, RunRequest, SharedRuntime, TraceTarget,
+    export_recording, inspect_recording, list_runs_json,
 };
 use runvil_harness::harness::RunId;
 use runvil_harness_journal::{ForkPoint, StopCondition};
@@ -163,9 +164,10 @@ impl ToolContext {
         mut args: Args,
         progress: Option<&mpsc::Sender<ProgressFrame>>,
     ) -> ToolOutcome {
-        if let Err(message) = op.validate(&args) {
-            return ToolOutcome::invalid(message);
-        }
+        let roles = match op.validate_and_normalize_roles(&args) {
+            Ok(roles) => roles,
+            Err(message) => return ToolOutcome::invalid(message),
+        };
         match op.name {
             "open" | "get-workspace" | "close" => workspaces::handle(self, op.name, &args).await,
             "doc" => match resources::help(&self.runtime, strings(&args, "topics")).await {
@@ -191,7 +193,7 @@ impl ToolContext {
                     };
                     id
                 } else {
-                    match self.submit(op.name, &mut args) {
+                    match self.submit(op.name, &mut args, roles) {
                         Ok(id) => id,
                         Err(error) => return error,
                     }
@@ -210,20 +212,19 @@ impl ToolContext {
         }
     }
 
-    fn submit(&self, name: &str, args: &mut Args) -> Result<String, ToolOutcome> {
+    fn submit(
+        &self,
+        name: &str,
+        args: &mut Args,
+        roles: BTreeMap<String, RoleAssignment>,
+    ) -> Result<String, ToolOutcome> {
         if args.contains_key("until_before") || args.contains_key("until_after") {
             args.entry("occurrence").or_insert(json!(1));
         }
-        let roles = args
-            .get("roles")
-            .and_then(Value::as_object)
-            .map(normalize_roles)
-            .transpose()
-            .map_err(ToolOutcome::invalid)?
-            .unwrap_or_default();
         if !roles.is_empty() {
             args.insert("roles".into(), json!(roles));
         }
+        // Retry identity includes submitted choices even when precedence overrides them.
         let retry = Retry::new(name, args);
         if let Some(key) = &retry
             && let Some(id) = self.jobs.recover(key)?

@@ -19,7 +19,7 @@ use runvil_types::{
 
 use super::broker::{
     MODEL_MAX_RESPONSE_BYTES, MODEL_RECEIVE_TIMEOUT, brave_base_url_error, canonical_server,
-    non_empty_env, resolve_search_rps,
+    local_descriptor, non_empty_env, provider_request, resolve_search_rps,
 };
 use super::precedence::{RoleLayers, resolve_role_bindings};
 use super::{CredentialPolicy, SharedRuntime};
@@ -151,20 +151,13 @@ impl SharedRuntime {
         request: InferenceRequest,
         on_event: Option<StreamEventSink>,
     ) -> Result<InferenceResponse, Error> {
-        let slug = format!("{}/{}", request.model().server(), request.model().name());
         let policy = self.credentials.clone();
         let pool = self.pool.clone();
-        let (broker, resolved_id, redactor) = tokio::task::spawn_blocking(move || {
-            prepare_gateway_broker(policy.as_ref(), &pool, &slug)
+        let (broker, request, redactor) = tokio::task::spawn_blocking(move || {
+            prepare_gateway_inference(policy.as_ref(), &pool, request)
         })
         .await
         .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup task failed"))??;
-
-        let request = if *request.model() == resolved_id {
-            request
-        } else {
-            request.with_model(resolved_id)?
-        };
 
         broker.infer(request, on_event).await.map_err(|mut err| {
             err.message = redactor.redact_str(&err.message).into_owned();
@@ -332,25 +325,15 @@ fn build_selection_and_locals(
     let mut seen = HashSet::new();
 
     let mut register_slug = |slug: &str| -> Option<ModelId> {
-        let local_id = base_config
-            .resolve_model(slug)
-            .ok()
-            .map(|(_, id)| id)
-            .or_else(|| {
-                BrokerConfig::selector_parts(slug)
-                    .and_then(|(server, name)| ModelId::new(server, name).ok())
-            })?;
-
-        if let Ok((_, catalog)) = base_config.clone().with_model(slug).local_models() {
-            for descriptor in catalog.models() {
-                if matches_filter(descriptor.id().server(), filter_owner, responses_only)
-                    && seen.insert(descriptor.id().clone())
-                {
-                    local_descriptors.push(descriptor.clone());
-                }
-            }
+        let Some(descriptor) = local_descriptor(&base_config, slug) else {
+            let (server, name) = BrokerConfig::selector_parts(slug)?;
+            return ModelId::new(canonical_server(server), name).ok();
+        };
+        let id = descriptor.id().clone();
+        if matches_filter(id.server(), filter_owner, responses_only) && seen.insert(id.clone()) {
+            local_descriptors.push(descriptor);
         }
-        Some(local_id)
+        Some(id)
     };
 
     if let Some(slug) = &bindings.selected_model
@@ -392,14 +375,15 @@ fn matches_filter(server: &str, filter_owner: Option<&str>, responses_only: bool
     server == owner
 }
 
-fn prepare_gateway_broker(
+pub(super) fn prepare_gateway_inference(
     policy: Option<&CredentialPolicy>,
     pool: &BrokerPool,
-    slug: &str,
-) -> Result<(Arc<Broker>, ModelId, Redactor), Error> {
+    request: InferenceRequest,
+) -> Result<(Arc<Broker>, InferenceRequest, Redactor), Error> {
+    let slug = format!("{}/{}", request.model().server(), request.model().name());
     let (_, _, resolved) = resolve_secrets(policy)?;
 
-    if let Some((server, _)) = BrokerConfig::selector_parts(slug)
+    if let Some((server, _)) = BrokerConfig::selector_parts(&slug)
         && resolved
             .invalid_endpoint_urls
             .iter()
@@ -426,15 +410,12 @@ fn prepare_gateway_broker(
         }
     }
 
-    let resolved_id = broker
-        .routes()
-        .next()
-        .map(|(_, id, _)| id.clone())
-        .ok_or_else(|| {
-            Error::specific(ErrorCode::Internal, "prepared gateway broker had no route")
-        })?;
+    let resolved_id = broker.routes().next().map(|(_, id, _)| id).ok_or_else(|| {
+        Error::specific(ErrorCode::Internal, "prepared gateway broker had no route")
+    })?;
 
-    Ok((broker, resolved_id, redactor))
+    let request = provider_request(&broker, resolved_id, request)?;
+    Ok((broker, request, redactor))
 }
 
 fn resolve_gateway_search(

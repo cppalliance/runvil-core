@@ -1332,15 +1332,14 @@ async fn declared_custom_jobs_writer_and_judge_route_over_gateway_v1_models() {
 
     // 1. GET /v1/models advertises both models and the stored default binding.
     let client = loopback_client();
-    let models_resp: Value = client
+    let response = client
         .get(format!("{}/v1/models", handle.base_url()))
         .bearer_auth(handle.daemon_token())
         .send()
         .await
-        .expect("GET /v1/models")
-        .json()
-        .await
-        .expect("models json");
+        .expect("GET /v1/models");
+    assert_eq!(response.headers()["runvil-model-identity"], "selector-v1");
+    let models_resp: Value = response.json().await.expect("models json");
     assert_eq!(
         models_resp["selection"]["role_models"]["default"],
         json!({"server": "mock-jobs", "name": "writer-m"})

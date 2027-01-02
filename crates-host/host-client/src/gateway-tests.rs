@@ -360,6 +360,65 @@ async fn spawn_gateway_for(broker: Arc<Broker>, expected_token: Option<&str>) ->
 }
 
 #[tokio::test]
+async fn runpod_identity_must_be_verified_before_catalog_publication() {
+    let model = sample_descriptor("runpod", "team/m", "runpod");
+    let member = ModelRoleMember {
+        id: model.id().clone(),
+        options: runvil_types::ModelBindingOptions::new(),
+    };
+    let listed = ModelsListResponse::from_catalog(&ModelCatalog::new([model]).unwrap());
+    let empty = ModelsListResponse::from_catalog(&ModelCatalog::empty());
+    let mut malformed = vec![
+        listed.clone(),
+        empty.clone().with_selection(ModelSelection {
+            selected_model: Some(member.id.clone()),
+            ..Default::default()
+        }),
+    ];
+    for assignment in [
+        RoleAssignment::Scalar(member.clone()),
+        RoleAssignment::List(vec![member.clone()]),
+    ] {
+        malformed.push(empty.clone().with_selection(ModelSelection {
+            roles: [(ModelRole::new("writer").unwrap(), assignment)].into(),
+            ..Default::default()
+        }));
+    }
+    let seed = ModelCatalog::new([sample_descriptor("local", "good", "local")]).unwrap();
+    for payload in malformed {
+        let app = Router::new().route(
+            ROUTE_MODELS,
+            get(move || async move { axum::Json(payload) }),
+        );
+        let url = spawn_mock(app).await;
+        let broker = GatewayConfig::from_url(&url)
+            .unwrap()
+            .with_catalog(seed.clone())
+            .build()
+            .unwrap();
+        let error = broker.refresh_catalog().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::MalformedResponse);
+        assert!(error.message.contains("RunPod"));
+        assert_eq!(broker.catalog(), seed);
+        assert_eq!(broker.model_selection(), ModelSelection::default());
+    }
+    let app = Router::new().route(
+        ROUTE_MODELS,
+        get(move || async move {
+            (
+                [("runvil-model-identity", "selector-v1")],
+                axum::Json(listed),
+            )
+        }),
+    );
+    let url = spawn_mock(app).await;
+    let broker = GatewayBroker::connect(GatewayConfig::from_url(&url).unwrap())
+        .await
+        .unwrap();
+    assert!(broker.catalog().contains(&member.id));
+}
+
+#[tokio::test]
 async fn gateway_broker_handles_non_streaming_streaming_models_and_redacts_token() {
     let secret_str = "super-secret-gateway-token-999";
     let query_seen = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));

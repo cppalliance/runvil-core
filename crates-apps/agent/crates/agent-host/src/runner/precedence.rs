@@ -243,11 +243,11 @@ pub(super) fn resolve_role_bindings(
             continue;
         };
         for (role, assignment) in parse_role_entries(roles)? {
-            if role.is_default()
-                && origin == BindingOrigin::Workspace
-                && resolved.selected_model.is_some()
-            {
-                continue;
+            if role.is_default() {
+                if origin == BindingOrigin::Workspace && resolved.selected_model.is_some() {
+                    continue;
+                }
+                resolved.selected_model = None;
             }
             resolved
                 .role_models
@@ -441,6 +441,24 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(req_role_default.default_slug().unwrap(), "req/default");
+        assert_eq!(
+            req_role_default.all_slugs().collect::<Vec<_>>(),
+            ["req/default", "req/editor", "daemon/judge", "req/writer"]
+        );
+    }
+
+    #[test]
+    fn blank_default_does_not_shadow_the_request_model() {
+        let blank = BTreeMap::from([("default".into(), scalar(" "))]);
+        let workspace = BTreeMap::from([("default".into(), scalar("ws/default"))]);
+        let unshadowed = resolve_role_bindings(&RoleLayers {
+            request_model: Some("req/model"),
+            request_roles: Some(&blank),
+            workspace_roles: Some(&workspace),
+            ..RoleLayers::default()
+        })
+        .unwrap();
+        assert_eq!(unshadowed.default_slug(), Some("req/model"));
     }
 
     #[test]

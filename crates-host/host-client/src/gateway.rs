@@ -11,8 +11,8 @@ use std::time::Duration;
 use reqwest::{Client as HttpClient, RequestBuilder, header};
 use runvil_context::{InferenceBroker, InferenceRequest, InferenceResponse};
 use runvil_types::{
-    BoxFuture, Error, ModelCatalog, ModelSelection, SecretString, StreamEventSink,
-    classify_http_failure, escape_controls, phrase,
+    BoxFuture, Error, ModelCatalog, ModelId, ModelSelection, RoleAssignment, SecretString,
+    StreamEventSink, classify_http_failure, escape_controls, phrase,
 };
 use tokio::time;
 
@@ -165,6 +165,25 @@ struct CachedModels {
     selection: ModelSelection,
 }
 
+// A busy daemon can outlive a client upgrade. A truncated selector can
+// itself be a valid selector for a different deployment.
+fn includes_runpod(list: &ModelsListResponse) -> bool {
+    let runpod = |id: &ModelId| id.server().eq_ignore_ascii_case("runpod");
+    list.data.iter().any(|entry| {
+        runpod(entry.runvil.id())
+            || entry
+                .runvil
+                .provider()
+                .is_some_and(|p| p.eq_ignore_ascii_case("runpod"))
+    }) || list.selection.as_ref().is_some_and(|selection| {
+        selection.selected_model.as_ref().is_some_and(runpod)
+            || selection.roles.values().any(|assignment| match assignment {
+                RoleAssignment::Scalar(member) => runpod(&member.id),
+                RoleAssignment::List(members) => members.iter().any(|m| runpod(&m.id)),
+            })
+    })
+}
+
 /// An [`InferenceBroker`] that routes model turns over `POST /runvil/v1/infer`
 /// and model discovery over `GET /v1/models`.
 ///
@@ -248,7 +267,7 @@ impl GatewayBroker {
     /// # Errors
     /// Returns [`Error`] on an invalid `provider` filter, transport, timeout,
     /// HTTP failure, byte-cap overflow, non-JSON content type, or a malformed
-    /// models response.
+    /// models response. RunPod listings require verified deployment selectors.
     pub async fn fetch_models(
         &self,
         provider: Option<&str>,
@@ -292,6 +311,10 @@ impl GatewayBroker {
             ));
         }
 
+        let verified = response
+            .headers()
+            .get("runvil-model-identity")
+            .is_some_and(|value| value == "selector-v1");
         let content_length = response.content_length();
         let body = read_body_capped(
             async move || {
@@ -310,6 +333,11 @@ impl GatewayBroker {
             Error::malformed("gateway models response was not valid JSON").with_cause(&err)
         })?;
         list.validate()?;
+        if !verified && includes_runpod(&list) {
+            let message = "The gateway did not confirm complete RunPod deployment selectors. \
+                           Let active jobs finish, then restart the daemon with the matching CLI and retry.";
+            return Err(Error::malformed(message).with_prose(message));
+        }
         Ok(list)
     }
 

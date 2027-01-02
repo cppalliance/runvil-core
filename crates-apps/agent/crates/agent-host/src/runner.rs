@@ -34,7 +34,7 @@ use runvil_harness::harness::{RecordObserver, RunId};
 use runvil_harness::vfs::{RealBackend, VfsRef};
 use runvil_harness::{Harness, Host, Prompt, RunReport, RunSetup};
 use runvil_harness_journal::{BreakpointHit, Journal, JournalError, Launch, Session, TokenTotals};
-use runvil_host::client::{Broker, BrokerPool, GatewayConfig, WebSearchClient};
+use runvil_host::client::{BrokerPool, GatewayConfig, WebSearchClient};
 use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, make_failure_error, with_fact};
 use serde_json::Value;
 
@@ -101,7 +101,7 @@ pub struct SharedRuntime {
     gateway: Option<GatewayConnector>,
     continuation_error: Option<Error>,
     pool: BrokerPool,
-    default_broker: Arc<tokio::sync::Mutex<Option<Arc<Broker>>>>,
+    default_broker: Arc<tokio::sync::Mutex<Option<Arc<broker::DirectBroker>>>>,
     search_client: Arc<Mutex<Option<WebSearchClient>>>,
     active_journals: Arc<Mutex<HashSet<PathBuf>>>,
 }

@@ -503,6 +503,12 @@ fn models_path_item() -> Value {
             "responses": {
                 "200": {
                     "description": "Standard model listing carrying Runvil descriptors and role selection.",
+                    "headers": {
+                        "Runvil-Model-Identity": {
+                            "description": "Model IDs preserve the complete deployment selector.",
+                            "schema": { "type": "string", "const": "selector-v1" }
+                        }
+                    },
                     "content": {
                         "application/json": {
                             "schema": {

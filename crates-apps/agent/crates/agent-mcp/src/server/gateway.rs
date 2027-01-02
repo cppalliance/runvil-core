@@ -108,7 +108,14 @@ pub(super) async fn handle_models(
         .gateway_models(query.provider.as_deref(), query.discover)
         .await
     {
-        Ok(list) => json_value_response(StatusCode::OK, &list),
+        Ok(list) => {
+            let mut response = json_value_response(StatusCode::OK, &list);
+            response.headers_mut().insert(
+                "runvil-model-identity",
+                HeaderValue::from_static("selector-v1"),
+            );
+            response
+        }
         Err(err) => gateway_error_response(err),
     }
 }

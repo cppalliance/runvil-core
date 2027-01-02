@@ -178,20 +178,40 @@ fn prompt_selection_and_input_are_shared() {
 #[test]
 fn role_arrays_match_the_tool_schema_and_preserve_canonical_retry_inputs() {
     for operation_name in ["run", "replay"] {
-        let schema = operation(operation_name).unwrap().input_schema();
+        let op = operation(operation_name).unwrap();
+        let schema = op.input_schema();
         let roles = &schema["properties"]["roles"];
         let assignment = &roles["additionalProperties"];
         assert_eq!(assignment["type"], json!(["string", "object", "array"]));
         assert_eq!(assignment["items"], roles["properties"]["default"]);
         assert_eq!(assignment["items"]["type"], json!(["string", "object"]));
+
+        let mut args = match operation_name {
+            "run" => json!({"source":"s"}),
+            _ => json!({"journal":"j.db","run_id":1}),
+        };
+        let validate = |args: &Value| op.validate_and_normalize_roles(args.as_object().unwrap());
+        assert!(validate(&args).unwrap().is_empty());
+        args["model"] = json!("missing/m");
+        args["roles"] = json!({
+            " Default ": " local/good ",
+            " Clerks ": [" a/m ", {"model":"a/m","effort":"high"}],
+            "one": ["a/m"], "empty": []
+        });
+        let normalized = validate(&args).unwrap();
+        assert_eq!(
+            normalized["default"].as_scalar().unwrap().model(),
+            "local/good"
+        );
+        assert_eq!(
+            json!(normalized),
+            json!({
+                "default": "local/good",
+                "clerks": ["a/m", {"model":"a/m","effort":"high"}],
+                "one": ["a/m"], "empty": []
+            })
+        );
     }
-    let input =
-        json!({" Clerks ":[" a/m ",{"model":"a/m","effort":"high"}],"one":["a/m"],"empty":[]});
-    let normalized = normalize_roles(input.as_object().unwrap()).unwrap();
-    assert_eq!(
-        json!(normalized),
-        json!({"clerks":["a/m",{"model":"a/m","effort":"high"}],"one":["a/m"],"empty":[]})
-    );
     let nested = json!({"clerks":["a/m",["a/m"]]});
     assert!(
         normalize_roles(nested.as_object().unwrap())
@@ -199,6 +219,27 @@ fn role_arrays_match_the_tool_schema_and_preserve_canonical_retry_inputs() {
             .contains("clerks[2]")
     );
     assert!(normalize_roles(json!({"default":[]}).as_object().unwrap()).is_err());
+}
+
+#[test]
+fn role_errors_precede_missing_arguments_and_selector_checks() {
+    for name in ["run", "replay"] {
+        for (roles, error) in [
+            (json!([]), "roles must be a role-to-model object."),
+            (json!({"default":[]}), "default requires a scalar model"),
+            (
+                json!({"fast":"a/m"," FAST ":"b/m"}),
+                "Specify the fast role only once.",
+            ),
+        ] {
+            let args = json!({"roles":roles});
+            assert_eq!(check(name, &args).unwrap_err(), error);
+            let normalized = operation(name)
+                .unwrap()
+                .validate_and_normalize_roles(args.as_object().unwrap());
+            assert_eq!(normalized.unwrap_err(), error);
+        }
+    }
 }
 
 #[test]

@@ -16,9 +16,22 @@ impl Operation {
     /// Returns a field-specific correction for an unknown, missing, malformed
     /// or inapplicable argument, or conflicting selectors.
     pub fn validate(&self, args: &Map<String, Value>) -> Result<(), String> {
+        self.validate_and_normalize_roles(args).map(drop)
+    }
+
+    /// Validate all arguments and return the submitted role assignments before
+    /// applying defaults or resolving models. Omitted roles yield an empty map.
+    ///
+    /// # Errors
+    /// Returns the same argument corrections as [`Self::validate`].
+    pub fn validate_and_normalize_roles(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<BTreeMap<String, RoleAssignment>, String> {
+        let mut roles = BTreeMap::new();
         for (name, value) in args {
             let option = self.option(name).ok_or_else(|| unknown(self.name, name))?;
-            option.validate_value(value)?;
+            option.validate_value(value, &mut roles)?;
         }
         for option in &self.options {
             if option.required && !args.contains_key(option.name) {
@@ -46,7 +59,8 @@ impl Operation {
                 Err("provider filters live discovery. Enable discover or omit provider.".into())
             }
             _ => Ok(()),
-        }
+        }?;
+        Ok(roles)
     }
 }
 
@@ -67,7 +81,11 @@ fn unknown(operation: &str, name: &str) -> String {
 }
 
 impl OperationOption {
-    fn validate_value(&self, value: &Value) -> Result<(), String> {
+    fn validate_value(
+        &self,
+        value: &Value,
+        roles: &mut BTreeMap<String, RoleAssignment>,
+    ) -> Result<(), String> {
         let invalid = |expected: &str| format!("{} must be {expected}.", self.name);
         match self.kind {
             OptionKind::Text if !nonblank(value) => Err(invalid("a nonblank string")),
@@ -84,10 +102,11 @@ impl OperationOption {
                 Err(invalid("text or an object"))
             }
             OptionKind::Roles => {
-                let roles = value
+                let bindings = value
                     .as_object()
                     .ok_or_else(|| invalid("a role-to-model object"))?;
-                normalize_roles(roles).map(|_| ())
+                *roles = normalize_roles(bindings)?;
+                Ok(())
             }
             OptionKind::Boolean { .. } if !value.is_boolean() => {
                 Err(invalid("a boolean (true or false)"))
