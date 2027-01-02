@@ -177,7 +177,7 @@ pub enum ErrorKind {
     /// fence, version, tool schema, or tool set invalidity, determinism
     /// violations, unmet requirements, internal faults, stalled runs,
     /// stamp-limit exhaustion, recorder failures, or Plugin load failures.
-    /// Carries no extra fields.
+    /// Unmet requirements include `reason` when supplied.
     Internal,
 }
 
@@ -330,7 +330,9 @@ fn kind_of(code: ErrorCode) -> ErrorKind {
 /// no such field.
 fn string_fact(code: ErrorCode) -> Option<(&'static str, ErrorFact)> {
     match code {
-        ErrorCode::ContextExhausted => Some(("reason", ErrorFact::Reason)),
+        ErrorCode::ContextExhausted | ErrorCode::RequirementsUnmet => {
+            Some(("reason", ErrorFact::Reason))
+        }
         ErrorCode::EmptyReply => Some(("finish_reason", ErrorFact::FinishReason)),
         ErrorCode::OutOfScopeTool | ErrorCode::UnboundTool | ErrorCode::ModelOnlyTool => {
             Some(("name", ErrorFact::Name))
@@ -393,7 +395,8 @@ pub fn error_kind(error: &Error) -> ErrorKind {
 /// - [`ErrorCode::TasksLive`] emits `tasks` with string entries of
 ///   `ErrorFact::Tasks` joined by `", "` when at least one non-empty string
 ///   entry is present (when the joined string is non-empty).
-/// - [`ErrorCode::ContextExhausted`] emits `reason`; [`ErrorCode::EmptyReply`]
+/// - [`ErrorCode::ContextExhausted`] and [`ErrorCode::RequirementsUnmet`]
+///   emit `reason` (such as `model_absent` for a removed pin); [`ErrorCode::EmptyReply`]
 ///   emits `finish_reason`; [`ErrorCode::OutOfScopeTool`],
 ///   [`ErrorCode::UnboundTool`], and [`ErrorCode::ModelOnlyTool`] emit `name`;
 ///   [`ErrorCode::TaskNotOwned`], [`ErrorCode::TaskConsumed`], and

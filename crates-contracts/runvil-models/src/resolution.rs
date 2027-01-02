@@ -1,5 +1,6 @@
 //! Checks supplied IDs and follows a role to the first assignment.
 
+use crate::ModelRequirements;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelCatalog, ModelDescriptor,
     ModelId, ModelRole, ModelSelection, RoleAssignment,
@@ -47,6 +48,19 @@ pub fn lookup_catalog_model<'a>(
     })
 }
 
+pub(crate) fn member_index(role: &ModelRole, offset: usize) -> Result<NonZeroU32, Error> {
+    u32::try_from(offset)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| {
+            Error::setup(
+                "invalid_value",
+                format!("too many members for role `{role}`"),
+            )
+        })
+}
+
 /// Checks assignments against the catalog without discarding their supplied shape.
 ///
 /// Checks `selected_model` only when the explicit default is absent.
@@ -59,55 +73,67 @@ pub fn resolve_model_selection(
     catalog: &ModelCatalog,
     selection: &ModelSelection,
 ) -> Result<(), Error> {
-    for (role, value) in &selection.roles {
-        match value {
-            RoleAssignment::Scalar(member) => {
-                lookup_catalog_model(catalog, &member.id, Some(role))?;
-                member.options.validate_pending(None).map_err(|mut error| {
-                    error.message = format!("role `{role}`: {}", error.message);
-                    error
-                })?;
-            }
-            RoleAssignment::List(_) if role.is_default() => {
-                return Err(Error::setup(
-                    "invalid_value",
-                    "role `default` requires a scalar assignment",
-                ));
-            }
-            RoleAssignment::List(members) => {
-                for (offset, member) in members.iter().enumerate() {
-                    let index = u32::try_from(offset)
-                        .ok()
-                        .and_then(|n| n.checked_add(1))
-                        .and_then(NonZeroU32::new)
-                        .ok_or_else(|| {
-                            Error::setup(
-                                "invalid_value",
-                                format!("too many members for role `{role}`"),
-                            )
-                        })?;
-                    let indexed = |mut error: Error| {
-                        error.message = format!("{role}[{index}]: {}", error.message);
+    ModelRequirements::default().check_selection(catalog, selection)
+}
+
+impl ModelRequirements {
+    pub(crate) fn check_selection(
+        &self,
+        catalog: &ModelCatalog,
+        selection: &ModelSelection,
+    ) -> Result<(), Error> {
+        for (role, value) in &selection.roles {
+            match value {
+                RoleAssignment::Scalar(member) => {
+                    lookup_catalog_model(catalog, &member.id, Some(role))?;
+                    member.options.validate_pending(None).map_err(|mut error| {
+                        error.message = format!("role `{role}`: {}", error.message);
                         error
-                    };
-                    let info =
-                        lookup_catalog_model(catalog, &member.id, Some(role)).map_err(indexed)?;
-                    if !member.options.is_empty() {
-                        ModelBinding::catalog(info.clone())
-                            .with_binding_options(member.options.clone())
-                            .effective_options(false)
+                    })?;
+                }
+                RoleAssignment::List(_) if role.is_default() => {
+                    return Err(Error::setup(
+                        "invalid_value",
+                        "role `default` requires a scalar assignment",
+                    ));
+                }
+                RoleAssignment::List(members) => {
+                    for (offset, member) in members.iter().enumerate() {
+                        let index = member_index(role, offset)?;
+                        let indexed = |mut error: Error| {
+                            let field = error
+                                .facts
+                                .get(&ErrorFact::Name)
+                                .and_then(|value| value.as_str())
+                                .filter(|_| error.code != ErrorCode::RequirementsUnmet)
+                                .map(|name| format!(".{name}"))
+                                .unwrap_or_default();
+                            error.message = format!("{role}[{index}]{field}: {}", error.message);
+                            if let Some(req) = self.get(role.as_str()) {
+                                let site = &req.locations()[0];
+                                error = runvil_types::place(error, site.file(), site.line());
+                            }
+                            error
+                        };
+                        let info = lookup_catalog_model(catalog, &member.id, Some(role))
                             .map_err(indexed)?;
+                        if !member.options.is_empty() {
+                            ModelBinding::catalog(info.clone())
+                                .with_binding_options(member.options.clone())
+                                .effective_options(false)
+                                .map_err(indexed)?;
+                        }
                     }
                 }
             }
         }
+        if !selection.roles.contains_key(ModelRole::DEFAULT)
+            && let Some(id) = selection.selected_model.as_ref()
+        {
+            lookup_catalog_model(catalog, id, None)?;
+        }
+        Ok(())
     }
-    if !selection.roles.contains_key(ModelRole::DEFAULT)
-        && let Some(id) = selection.selected_model.as_ref()
-    {
-        lookup_catalog_model(catalog, id, None)?;
-    }
-    Ok(())
 }
 
 // An assignment with empty settings still terminates the search.

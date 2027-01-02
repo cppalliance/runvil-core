@@ -150,6 +150,12 @@ local function models_available(...)
   return result
 end
 
+local function models_get_all(...)
+  local ok, result = yield({ op = "model_get_all", name = (...), argc = select('#', ...) })
+  if not ok then fail(result) end
+  return result
+end
+
 local function models_get(...)
   local target, options = ...
   local ok, result = yield({ op = "model_get", target = target, options = options, argc = select('#', ...) })
@@ -175,6 +181,9 @@ end
 -- The leading handle is checked first, then the arity for that shape is
 -- counted with trailing nils, before any yield.
 local function infer(...)
+  if type((...)) == "table" and select('#', ...) > 1 then
+    raise("lua", { message = "models.infer expects one handle; select a member such as clerks[1]" })
+  end
   if is_model_handle((...)) then
     if select('#', ...) > 2 then
       raise("lua", { message = "models.infer takes (prompt) or (model, prompt)" })
@@ -426,6 +435,7 @@ end
 -- The install passes the VM's `models` and `tools` tables.
 models.available = models_available
 models.get = models_get
+models.get_all = models_get_all
 models.use = models_use
 models.current = models_current
 models.infer = infer

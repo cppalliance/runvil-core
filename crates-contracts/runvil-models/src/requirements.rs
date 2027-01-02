@@ -86,6 +86,22 @@ impl ModelRequirement {
         self.list.as_ref()?.max.as_ref().map(|max| max.0)
     }
 
+    pub(crate) fn count_gap(&self, count: usize) -> Option<(&ModelDeclarationSite, String)> {
+        let bounds = self.list.as_ref()?;
+        if count < bounds.min.0 as usize {
+            return Some((
+                &bounds.min.1,
+                format!("requires at least {} members", bounds.min.0),
+            ));
+        }
+        if let Some((max, site)) = &bounds.max
+            && count > *max as usize
+        {
+            return Some((site, format!("requires at most {max} members")));
+        }
+        None
+    }
+
     /// Returns the human-facing summary for this role (from the entry prompt
     /// when present, otherwise the first linked prompt in lookup-name order
     /// that provides one), or `None` when omitted everywhere.
@@ -597,6 +613,52 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_report_the_tightest_bound_and_distinguish_an_omission() {
+        let role = ModelRole::new("clerks").unwrap();
+        let reqs = merge_requirements([
+            list(&role, Some(0), None),
+            Declaration {
+                file: "lower",
+                line: NonZeroU32::new(7),
+                ..list(&role, Some(1), None)
+            },
+            Declaration {
+                file: "upper",
+                line: NonZeroU32::new(8),
+                ..list(&role, Some(0), Some(1))
+            },
+        ])
+        .unwrap();
+        let id = ModelId::new("test", "one").unwrap();
+        let catalog =
+            ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
+        let mut selection = ModelSelection::default();
+        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
+        let gap = &omitted.gaps()[0];
+        assert!(gap.reason.contains("omitted"));
+        assert_eq!(gap.site.as_ref().unwrap().file(), "lower");
+        selection
+            .roles
+            .insert(role.clone(), RoleAssignment::List(vec![]));
+        let empty = omitted
+            .replacement(catalog.clone(), selection.clone())
+            .unwrap_err();
+        assert!(empty.message.contains("got 0"));
+        assert_eq!(empty.at.unwrap().start_line.get(), 7);
+        let member = ModelRoleMember {
+            id,
+            options: runvil_types::ModelBindingOptions::new(),
+        };
+        selection
+            .roles
+            .insert(role, RoleAssignment::List(vec![member; 2]));
+        let full = omitted.replacement(catalog, selection).unwrap_err();
+        assert!(full.message.contains("got 2"));
+        let site = full.at.unwrap();
+        assert_eq!((site.file.as_str(), site.start_line.get()), ("upper", 8));
+    }
+
+    #[test]
     fn singleton_list_cannot_execute_as_a_scalar() {
         let role = ModelRole::new("writer").unwrap();
         let reqs = merge_requirements([Declaration {
@@ -616,7 +678,7 @@ mod tests {
             .roles
             .insert(role, RoleAssignment::List(vec![member]));
         let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
-        assert!(snapshot.gaps()[0].reason.contains("cannot be executed"));
+        assert!(snapshot.gaps()[0].reason.contains("requires a scalar"));
         assert!(snapshot.get("writer").is_err());
         assert!(snapshot.replacement(catalog, selection).is_err());
     }
@@ -637,7 +699,7 @@ mod tests {
             }),
         );
         let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.into());
-        assert!(snapshot.gaps()[0].reason.contains("cannot be executed"));
+        assert!(snapshot.gaps()[0].reason.contains("requires a list"));
         assert!(snapshot.get("clerks").is_err());
         assert!(snapshot.replacement(catalog, selection).is_err());
     }

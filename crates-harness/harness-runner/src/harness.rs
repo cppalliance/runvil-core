@@ -14,7 +14,6 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
-use runvil_models::resolve_model_selection;
 use runvil_plugin::{Approval, PermissionRequest};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRound, ModelBindingOptions, ModelCatalog,
@@ -671,28 +670,29 @@ impl Harness {
                 "the inference broker panicked while providing its catalog",
             ));
         };
-        let (saved, catalog, selection, active_refusal) =
-            if let Some((packs, catalog, selection)) = saved {
-                let refusal = setup
-                    .history
-                    .as_ref()
-                    .map(|history| history.recorded_refusal())
-                    .transpose()
-                    .map_err(refused)?
-                    .flatten();
-                (Some(packs), catalog, selection, refusal)
-            } else {
-                let (catalog, selection) = match live.snapshot() {
-                    Some((catalog, selection)) => {
-                        if let Err(error) = resolve_model_selection(&catalog, &selection) {
-                            return finish(error);
-                        }
-                        (catalog, selection)
+        let (saved, catalog, selection, active_refusal) = if let Some((packs, catalog, selection)) =
+            saved
+        {
+            let refusal = setup
+                .history
+                .as_ref()
+                .map(|history| history.recorded_refusal())
+                .transpose()
+                .map_err(refused)?
+                .flatten();
+            (Some(packs), catalog, selection, refusal)
+        } else {
+            let (catalog, selection) = match &live {
+                LiveRouting::Ready { models, .. } => {
+                    if let Err(error) = models.check_selection() {
+                        return finish(error);
                     }
-                    None => (ModelCatalog::empty(), ModelSelection::default()),
-                };
-                (None, catalog, selection, live.refusal().cloned())
+                    (models.catalog().clone(), models.selection().clone())
+                }
+                LiveRouting::Unavailable(_) => (ModelCatalog::empty(), ModelSelection::default()),
             };
+            (None, catalog, selection, live.refusal().cloned())
+        };
         let params = params.with_models(catalog.clone(), selection.clone());
         let Some((mut run, packs)) = prepare(
             &host,

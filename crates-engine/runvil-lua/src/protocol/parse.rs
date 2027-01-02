@@ -346,6 +346,7 @@ impl Request {
             "chat" => classify(parse_chat(table)),
             "store" => classify(parse_store(table)),
             "model_available" => classify(parse_model_available(lua, table)),
+            "model_get_all" => classify(parse_model_get_all(table)),
             "model_get" => classify(parse_model_select(lua, table, "models.get", false)),
             "model_use" => classify(parse_model_select(lua, table, "models.use", true)),
             "model_current" => YieldParse::Request(Request::ModelCurrent),
@@ -390,6 +391,15 @@ fn parse_model_available(
     let kind =
         crate::models::parse_kind_filter(lua, filter, argc).map_err(FieldFailure::Argument)?;
     Ok(Request::ModelAvailable { kind })
+}
+
+fn parse_model_get_all(table: &mlua::Table) -> std::result::Result<Request, FieldFailure> {
+    let argc = parse_argc(table)?;
+    let name = table
+        .raw_get::<Value>("name")
+        .map_err(|_| FieldFailure::Malformed)?;
+    let name = crate::models::parse_role_name(name, argc).map_err(FieldFailure::Argument)?;
+    Ok(Request::ModelGetAll { name })
 }
 
 fn parse_model_select(

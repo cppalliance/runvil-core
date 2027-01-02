@@ -1,11 +1,11 @@
 ---
-summary: Select a model, set effort and limits, or run an inference or tool loop.
+summary: Look up assigned models, select one handle, set effort and limits, or run an inference or tool loop.
 ---
 # `models`
 
-The entry prompt and all linked prompts share one merged `models:` map. Every declared role (plus optional `default`) must have a bound deployment (directly or through its declared `fallback`) meeting the largest `min_context` and any `thinking` constraint across the whole graph, even on an untaken branch.
+Use `models.get_all` to iterate a role's assignments, `models.get` when you need exactly one and `models.use` to make it current. Use `models.available` to discover deployments independently of assignments.
 
-Use `models.get` for one job and `models.use` to switch the chain. This review declares `models: { reviewer: { fallback: default } }` and asks for the strongest available reasoning level without changing the current model:
+This review declares `models: { reviewer: { fallback: default } }` and asks for the strongest available reasoning level without changing the current model:
 
 ```lua
 local review = models.get("reviewer", { effort = "highest", max_tokens = 32768 })
@@ -15,12 +15,27 @@ return models.loop(review)
 
 ## Choose a handle
 
-- `models.get(role_or_handle [, options]) -> handle` returns an immutable handle.
-- `models.use(role_or_handle [, options]) -> handle` does the same checks, then makes the result current across sections. `call` and `tasks.spawn` copy the selection. `tasks.fanout(handle, worker, items)` selects it for the workers. `execute` resets the child chain to the run's `default` selection.
-- `models.current() -> handle` returns the current selection. On a fresh run without a model, reading `default` or the current selection raises `model_required`.
-- `models.available([kind])` lists current catalog handles in order, optionally filtered by `chat`, `embedding`, `classifier`, `speech`, `transcription`, `image` or `video`. A catalog handle selects that deployment independently of a prompt role.
+- `models.get_all(name)` returns a fresh, one-based array of immutable handles in assignment order, including duplicates. A bound scalar returns one element. An empty optional list or unbound implicit `default` returns `{}`.
+- `models.get(role_or_handle [, options])` returns one handle. A role with zero assignments raises `model_required`. More than one raises `invalid_value` with the count. A role name starts fresh from its binding.
+- `models.use(role_or_handle [, options])` does the same checks, then selects that handle across sections. A failed call leaves the selection and `sys.model` unchanged. Catch the error with `pcall` to keep working with the previous selection. `call` and `tasks.spawn` copy the selection. `execute` starts the child on `default`.
+- `models.current()` returns the chain's selection. The chain starts on `default` when bound. Without a selection, this raises `model_required` even if another role has exactly one assignment.
+- `models.available([kind])` lists each catalog deployment once in catalog order, optionally filtered by `chat`, `embedding`, `classifier`, `speech`, `transcription`, `image` or `video`.
 
-Declarations are static, lookups are dynamic: passing an undeclared role name to `models.get` or `models.use` raises at that line and lists the valid names for the prompt graph. A role name starts fresh from its binding. The chain starts on `default` when bound. Declaring `default: {}` requires `default` at launch; omitting `default: {}` leaves it optional so tools-only or catalog-only prompts can start with no `default` bound. Non-default roles never fall back to `default` implicitly - declare `fallback: default` (or `fallback: <other_role>`) under `models:` when substitution is intended. Frontmatter `models:` can set an optional `description`, require a known `min_context` in tokens, constrain boolean `thinking`, and declare a scalar `fallback` per role. A fresh run checks every declared role and any caller binding options before Lua runs, and those requirements still apply when you derive a handle from that role.
+For `clerks: { multiple: true, min: 0 }`, select only when exactly one clerk is assigned. With several clerks, this example changes the output limit for just the first one:
+
+```lua
+local clerks = models.get_all("clerks")
+if #clerks == 1 then
+    models.use("clerks")
+elseif #clerks > 1 then
+    local first = models.get(clerks[1], { max_tokens = 2048 })
+    log(first.name .. ": " .. (first.effort or "provider default"))
+end
+```
+
+`clerks[2]` is a display label. Pass the handle `clerks[2]`, not the string `"clerks[2]"`. Unknown role names raise at the call site and list the valid names. See `reference/tasks` to run workers for every member.
+
+Before Lua runs, the Engine checks each declared role and every member against the merged requirements, even on untaken branches. Derived handles keep those requirements. See `manual/frontmatter` for bounds and scalar fallbacks.
 
 Settings apply in three layers: provider defaults, then caller binding options (from `runvil.toml` `[models]`, MCP `roles`, or CLI `--role`), then explicit Lua options in `models.get` or `models.use`. A frontmatter `thinking: true` or `thinking: false` is a role requirement that neither caller bindings nor Lua can violate, whereas a caller binding with `thinking = false` sets only the default and still lets Lua turn reasoning on for one handle.
 
@@ -80,11 +95,13 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 
 ## Replay a choice
 
-`models.available()`, `models.get()`, `models.use()` and `models.current()` read the active catalog locally. A handle keeps the metadata it had when you obtained it. After a switch, read `models.current()` or `models.get(handle)` for current capabilities. The live `sys.model` reflects the change. Already rendered prose keeps its text.
+Model lookups read the active snapshot locally. A handle keeps the metadata it had when you obtained it. After a switch, read `models.current()` or `models.get(handle)` for current capabilities. The live `sys.model` reflects the change. Already rendered prose keeps its text.
 
 Replay starts with the saved catalog and applies each saved change at the same point. For example, if `pcall(models.use, "reviewer", { effort = "high" })` caught a refusal, replay checks the same capabilities even if today’s model accepts `high`. An unused lookup does not change replay.
 
-An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes an exact catalog entry, using that handle fails with `model_absent`.
+An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes a deployment pinned by a catalog handle or list member, using that handle raises `requirements_unmet` with `err.reason == "model_absent"` before dispatch.
+
+On a live fork, a saved list member keeps its deployment, original index and caller settings, even when obtained with `models.get`. A fresh `models.get_all` reads the replacement list. A scalar handle follows reassignment even when obtained with `models.get_all`. See `agent/replay` for continuation rules.
 
 After the recorded work and stops match, the next live `reviewer` request uses today's assignment and caller binding options, even for a request left unanswered at the cutoff. Prefix comparison checks the prompt's own Lua-requested options rather than caller binding options or resolved provider defaults, so changing a scalar role's deployment or binding options in `runvil.toml` or `--role` replays the recorded prefix cleanly. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending. See `manual/errors` for the distinction between model setup and inference errors.
 

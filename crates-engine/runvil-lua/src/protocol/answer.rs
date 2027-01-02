@@ -15,7 +15,7 @@
 
 use runvil_context::InferenceResponse;
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{Error, ErrorCode, ModelBinding, ModelDescriptor, ToolReply};
+use runvil_types::{Error, ErrorCode, ModelBinding, ToolReply};
 use runvil_vfs::VfsOutcome;
 
 use crate::compactors::OverflowReason;
@@ -378,9 +378,9 @@ pub enum Answer {
     /// 1-based array-marked Lua sequence, `VfsOutcome::Bool` as a boolean, and
     /// `VfsOutcome::Unit`, `Stat`, `Entries`, and `Bytes` as `nil`.
     Store(VfsOutcome),
-    /// Catalog deployments answering `models.available([kind])`, resumed as
+    /// Bindings answering `models.available([kind])` or `models.get_all(name)`, resumed as
     /// `(true, table)` of immutable model handles.
-    ModelList(Vec<ModelDescriptor>),
+    ModelHandleList(Vec<ModelBinding>),
     /// Resolved binding answering `models.get`, `models.use`, or
     /// `models.current`, resumed as `(true, userdata)`.
     ModelHandle(Box<ModelBinding>),

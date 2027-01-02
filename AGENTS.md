@@ -20,7 +20,7 @@ Capitalize these terms in comments, docs, and rules: **Engine** (parses prompts 
 
 ## Principles
 
-- Keep one owner for shared rules. Adapt wire formats at their boundaries instead of splitting the domain value to match them. Generalize from demonstrated needs.
+- Keep one owner for shared rules. Preserve caller input shape until the owner can check it against the declaration. Adapt wire formats at their boundaries instead of splitting the domain value to match them. Generalize from demonstrated needs.
 - Use established industry standards for wire protocols, routes, schemas, and formats whenever they fit without losing required semantics; namespace any Runvil-specific route, protocol, or extension under `runvil` (for example `/runvil/v1/...`).
 - Use the journal API. Its schema is private. Report corruption encountered in normal work. Never add storage or extra passes solely to find it.
 - Plugins are trusted, decentralized, and self-contained; keep them additive so neither the Host nor Harness special-cases any Plugin by name or settings.

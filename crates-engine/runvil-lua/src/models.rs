@@ -1,18 +1,14 @@
 //! The Lua `models` Engine global and immutable [`LuaModelHandle`] userdata.
 //!
-//! `models.available`, `models.get`, `models.use`, `models.current`,
-//! `models.infer`, and `models.loop` are installed as coroutine shims by
-//! `__impl_coro.lua` so every model observation or inference round yields an
-//! effect through the scheduler. Each returned [`LuaModelHandle`] holds a
-//! frozen [`ModelBinding`] snapshot; reading its properties is a pure local
-//! read with no external observation.
+//! The scheduler answers lookups from its active snapshot. Only inference
+//! requires outside work. Handle properties read the frozen binding locally.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use runvil_types::{
-    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelDescriptor, ModelWorkload,
+    ContextWindowLayout, Error, ModelBinding, ModelBindingOptions, ModelWorkload,
     SamplingTemperature, ThinkingRequest, ThinkingSupport,
 };
 
@@ -337,8 +333,13 @@ pub(crate) fn parse_select_args(
         }
         other => {
             return Err(invalid_value_error(format!(
-                "{function} takes a model role name or a model handle, got {}",
-                lua_type_name(&other)
+                "{function} takes a model role name or a model handle, got {}{}",
+                lua_type_name(&other),
+                if other.is_table() {
+                    "; select a member such as clerks[1]"
+                } else {
+                    ""
+                }
             )));
         }
     };
@@ -380,9 +381,21 @@ pub(crate) fn parse_select_args(
     Ok((parsed_target, parsed.changes, parsed.reset_thinking))
 }
 
-/// Builds a catalog model handle binding from one [`ModelDescriptor`] entry.
-pub(crate) fn catalog_binding(info: &ModelDescriptor) -> ModelBinding {
-    ModelBinding::catalog(info.clone())
+/// Checks arity before accepting a single UTF-8 name without Lua coercion.
+pub(crate) fn parse_role_name(name: Value, argc: usize) -> std::result::Result<String, Error> {
+    if argc != 1 {
+        return Err(invalid_value_error(format!(
+            "models.get_all takes exactly one role name, got {argc} arguments"
+        )));
+    }
+    if let Value::String(text) = name
+        && let Ok(name) = text.to_str()
+    {
+        return Ok(name.to_owned());
+    }
+    Err(invalid_value_error(
+        "models.get_all expects a UTF-8 role name".into(),
+    ))
 }
 
 /// Validates Lua `models.available([kind])` arguments at the yield boundary.

@@ -372,10 +372,15 @@ pub enum Request {
         op: VfsOp,
     },
     /// A `models.available([kind])` catalog query. Expects
-    /// [`super::Answer::ModelList`].
+    /// [`super::Answer::ModelHandleList`].
     ModelAvailable {
         /// Optional workload filter supplied by the prompt.
         kind: Option<ModelWorkload>,
+    },
+    /// Queries the active role in assignment order. Expects [`super::Answer::ModelHandleList`].
+    ModelGetAll {
+        /// Role name supplied by the prompt.
+        name: String,
     },
     /// A `models.get(...)` or `models.use(...)` role/handle resolution and
     /// configuration request. Expects [`super::Answer::ModelHandle`].

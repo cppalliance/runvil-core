@@ -187,7 +187,7 @@ fn answer_model_request(
             )),
             Err(error) => Err(error),
         }),
-        Request::ModelAvailable { .. } => Some(Ok(Answer::ModelList(Vec::new()))),
+        Request::ModelAvailable { .. } => Some(Ok(Answer::ModelHandleList(Vec::new()))),
         _ => None,
     }
 }

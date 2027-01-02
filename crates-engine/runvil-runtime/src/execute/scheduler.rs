@@ -123,6 +123,7 @@ fn parked_on(request: &Request) -> Option<Parked> {
     match request {
         Request::Infer { .. }
         | Request::Chat { .. }
+        | Request::ModelGetAll { .. }
         | Request::ModelAvailable { .. }
         | Request::ModelSelect { .. }
         | Request::ModelCurrent => Some(Parked::Simple(Blocked::Chat)),
@@ -837,6 +838,13 @@ impl Scheduler {
             Request::AdhocToolDone { outcome } => self.dispatch_adhoc_tool_done(id, outcome),
             Request::Store { op } => self.dispatch_vfs(id, op),
             Request::Chat { list, binding } => self.dispatch_round(id, &list, binding, None),
+            Request::ModelGetAll { name } => {
+                let answer = self
+                    .models
+                    .get_all(&name)
+                    .map(|bindings| Answer::ModelHandleList(bindings.to_vec()));
+                self.answer_inline(id, answer)
+            }
             Request::ModelAvailable { kind } => self.dispatch_model_available(id, kind),
             Request::ModelSelect {
                 target,

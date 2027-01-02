@@ -64,7 +64,6 @@ pub struct RunParams {
     pub(super) vfs: VfsRef,
     pub(super) selection: runvil_types::ModelSelection,
     pub(super) catalog: runvil_types::ModelCatalog,
-    pub(super) selection_error: Option<runvil_types::Error>,
     /// The run's tool catalog; set by `with_tools`.
     pub(super) tools: ToolCatalog,
     /// Each roster Pack by name, with its vendor when it can serve and the
@@ -100,7 +99,6 @@ impl RunParams {
             vfs: VfsRef::default(),
             selection: runvil_types::ModelSelection::default(),
             catalog: runvil_types::ModelCatalog::empty(),
-            selection_error: None,
             tools: ToolCatalog::default(),
             packs: None,
             preludes: Vec::new(),
@@ -266,7 +264,6 @@ impl RunParams {
         catalog: runvil_types::ModelCatalog,
         selection: runvil_types::ModelSelection,
     ) -> RunParams {
-        self.selection_error = runvil_models::resolve_model_selection(&catalog, &selection).err();
         self.catalog = catalog;
         self.selection = selection;
         self

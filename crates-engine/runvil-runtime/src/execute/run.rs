@@ -245,7 +245,8 @@ impl Run {
 
     /// Replaces the active catalog between steps, preserving issued effects.
     /// # Errors
-    /// Rejects missing selections and finished runs before changing the catalog.
+    /// Rejects finished runs, invalid assignments and incompatible active list members.
+    /// On rejection the previous snapshot and selections remain usable.
     pub fn set_models(
         &mut self,
         catalog: runvil_types::ModelCatalog,

@@ -1245,7 +1245,7 @@ fn text_arguments_and_model_targets_report_their_distinct_type_requirements() {
         ),
         (
             "models.get({})",
-            "models.get takes a model role name or a model handle, got table",
+            "models.get takes a model role name or a model handle, got table; select a member such as clerks[1]",
         ),
         (
             "models.get(5)",

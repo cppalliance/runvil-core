@@ -95,7 +95,17 @@ fn a_non_handle_argument_is_the_calls_error_in_the_engines_type_names() {
     let trace = loop_scenario(source).chat(&scripted).run();
     let expected: Vec<String> = ["integer", "number", "string", "table", "function"]
         .iter()
-        .map(|kind| refused(12, &format!("model must be a model handle, got {kind}")))
+        .map(|kind| {
+            let hint = if *kind == "table" {
+                "; select a member such as clerks[1]"
+            } else {
+                ""
+            };
+            refused(
+                12,
+                &format!("model must be a model handle, got {kind}{hint}"),
+            )
+        })
         .collect();
     assert_eq!(trace.text(), expected.join("|"));
     assert_eq!(

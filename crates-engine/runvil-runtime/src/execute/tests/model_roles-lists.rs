@@ -1,0 +1,242 @@
+//! Ordered role lookups through the production scheduler.
+
+use super::test_id;
+use crate::execute::Effect;
+use crate::test_support::scenario::{Scenario, chat_answer, role, test_model, test_model_with};
+use crate::test_support::scripted_chat::{ScriptedChat, text};
+use runvil_prompt::test_support::PromptSource;
+use runvil_types::{
+    ErrorCode, ErrorFact, ModelBindingOptions, ModelCatalog, ModelRoleMember, ModelSelection,
+    RoleAssignment, ThinkingEffort, ThinkingSupport,
+};
+
+fn member(id: &str, effort: &str) -> ModelRoleMember {
+    ModelRoleMember {
+        id: test_id(id),
+        options: ModelBindingOptions::new().with_effort(effort),
+    }
+}
+
+fn panel(members: Vec<ModelRoleMember>) -> ModelSelection {
+    let mut selection = ModelSelection::default();
+    selection
+        .roles
+        .insert(role("clerks"), RoleAssignment::List(members));
+    selection
+}
+
+fn catalog(ids: &[&str]) -> ModelCatalog {
+    ModelCatalog::new(
+        ids.iter()
+            .map(|id| test_model(id).with_effort_levels(vec!["low".into(), "high".into()])),
+    )
+    .unwrap()
+}
+
+fn scenario(source: String, selection: ModelSelection) -> Scenario {
+    Scenario::new(source).params(move |params| params.with_models(catalog(&["a", "b"]), selection))
+}
+
+#[test]
+fn optional_and_large_lists_are_local_fresh_arrays() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true, min: 0 } }")
+        .section(
+            "Only",
+            r#"
+            local all = models.get_all
+            local list = all("clerks")
+            assert(#all("default") == 0 and #models.available() == 2)
+            assert(not pcall(models.current))
+            for _, call in ipairs({
+                function() all() end, function() all(nil) end,
+                function() all("clerks", nil) end, function() all("clerks", {}) end,
+                function() all({}) end, function() all(1) end,
+                function() all(models.available()[1]) end, function() all("\255") end,
+                function() all("ghost") end, function() all("clerks[2]") end
+            }) do
+                local ok, err = pcall(call)
+                assert(not ok and err.code == "invalid_value", tostring(err))
+            end
+            if #list == 0 then
+                local ok, err = pcall(models.get, "clerks")
+                assert(not ok and err.code == "model_required")
+            else
+                assert(list[100].name == "clerks[100]" and list[0] == nil)
+            end
+            list[1] = "changed"
+            return tostring(#all("clerks"))
+        "#,
+        )
+        .build();
+    for (selection, count) in [
+        (ModelSelection::default(), "0"),
+        (panel(vec![]), "0"),
+        (panel(vec![member("a", "low"); 100]), "100"),
+    ] {
+        let trace = scenario(source.clone(), selection).run();
+        assert_eq!(trace.text(), count);
+        assert!(trace.effects().is_empty());
+    }
+}
+
+#[test]
+fn duplicate_deployments_keep_member_settings_across_effects() {
+    let source = PromptSource::new()
+        .front("uses: [tools]\nmodels: { clerks: { multiple: true, thinking: true } }")
+        .section("Main", r#"
+            local clerks = models.get_all("clerks")
+            assert(#clerks == 2 and clerks[1].effort == "low" and clerks[2].effort == "high")
+            local chosen = models.use(clerks[2])
+            tools.call("tools/echo", {value="x"})
+            for _, f in ipairs({models.get, models.use}) do
+                local ok, e = pcall(f, "clerks")
+                assert(not ok and e.code == "invalid_value" and e.message:find("clerks") and e.message:find("2") and e.message:find("models.get_all"))
+            end
+            for _, call in ipairs({
+                function() models.get(clerks) end, function() models.use(clerks) end,
+                function() models.infer(clerks, "x") end, function() models.loop(clerks) end,
+                function() tasks.fanout(clerks, "Worker", {"x"}) end
+            }) do
+                local ok, e = pcall(call)
+                assert(not ok and tostring(e):find("clerks[1]", 1, true), tostring(e))
+            end
+            assert(not pcall(models.use, chosen, {thinking=false}))
+            assert(models.current().name == "clerks[2]" and sys.model == "a")
+            local derived = models.get(clerks[1], {effort="high"})
+            assert(models.get(derived, {thinking="default"}).effort == "low")
+            local direct = models.infer(derived, "first")
+            context:user("second")
+            local reply = models.loop(clerks[1])
+            local grades = {}
+            for i, clerk in ipairs(models.get_all("clerks")) do
+                grades[i] = tasks.fanout(clerk, "Worker", {"third"})
+            end
+            return direct .. reply .. grades[1][1].text .. grades[2][1].text
+        "#)
+        .section("### Worker", "return models.current().name .. models.infer(item)").build();
+    let chat = ScriptedChat::new(vec![text("1"), text("2"), text("3"), text("4")]);
+    let trace = scenario(source, panel(vec![member("a", "low"), member("a", "high")]))
+        .offer("echo", super::super::fixtures::echo_tool())
+        .chat(&chat)
+        .run();
+    assert_eq!(trace.text(), "12clerks[1]3clerks[2]4");
+    assert_eq!(
+        chat.requests()
+            .iter()
+            .map(|call| call.options.effort.clone())
+            .collect::<Vec<_>>(),
+        ["high", "low", "low", "high"].map(|level| Some(ThinkingEffort::from(level)))
+    );
+}
+
+#[test]
+fn declaration_not_accessor_determines_pinning_and_replacement_is_atomic() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true }, writer: {}, judge: { fallback: writer } }")
+        .section("Only", r#"
+            local saved = models.get("clerks", {max_tokens=42})
+            local scalar = models.get_all("judge")[1]
+            assert(models.use("clerks").name == "clerks[1]")
+            models.infer("pause")
+            assert(models.current().effort == "high" and models.get("clerks").model_id == "a")
+            models.infer("switch")
+            local fresh = models.get_all("clerks")[1]
+            local pinned = models.get(saved)
+            assert(fresh.model_id == "b" and fresh.effort == "low")
+            assert(pinned.name == "clerks[1]" and pinned.model_id == "a" and pinned.effort == "high" and pinned.max_tokens == 42)
+            assert(models.get(scalar).model_id == "b" and models.get(scalar).effort == "low")
+            return models.infer(saved, "saved")
+        "#).build();
+    let selection = |name, effort| {
+        let mut selection = panel(vec![member(name, effort)]);
+        selection
+            .roles
+            .insert(role("writer"), RoleAssignment::Scalar(member(name, effort)));
+        selection
+    };
+    let mut run = scenario(source, selection("a", "high")).into_rig();
+    let (effects, _, _) = run.pending();
+    let missing = run
+        .set_models(catalog(&["b"]), ModelSelection::default())
+        .unwrap_err();
+    assert!(
+        missing.message.contains("omitted") && missing.at.is_some(),
+        "{missing}"
+    );
+    let absent = run
+        .set_models(catalog(&["b"]), selection("b", "low"))
+        .unwrap_err();
+    assert_eq!(absent.facts[&ErrorFact::Reason], "model_absent");
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    let (effects, _, _) = run.pending();
+    run.set_models(catalog(&["b", "a"]), selection("b", "low"))
+        .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    let (effects, _, _) = run.pending();
+    assert!(
+        matches!(&effects[0].effect, Effect::Chat{binding,..} if binding.alias()=="clerks[1]" && binding.id().name()=="a")
+    );
+    run.resume(effects[0].id, chat_answer(&text("pinned")));
+    assert_eq!(run.finished().unwrap(), "pinned");
+}
+
+#[test]
+fn a_removed_saved_member_fails_before_another_dispatch() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true } }")
+        .section(
+            "Only",
+            r#"
+            local saved = models.get_all("clerks")[2]
+            models.infer(saved, "pause")
+            assert(models.get("clerks").model_id == "b")
+            local ok, err = pcall(models.infer, saved, "must not dispatch")
+            assert(not ok and err.code == "requirements_unmet", tostring(err))
+            return err.reason
+        "#,
+        )
+        .build();
+    let mut run = scenario(source, panel(vec![member("b", "low"), member("a", "high")])).into_rig();
+    let (effects, _, _) = run.pending();
+    run.set_models(catalog(&["b"]), panel(vec![member("b", "low")]))
+        .unwrap();
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    assert_eq!(run.finished().unwrap(), "model_absent");
+}
+
+#[test]
+fn invalid_second_member_fails_before_lua() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true, min_context: 65536, thinking: true } }")
+        .section("Only", "error('unexpected')")
+        .build();
+    let trace = scenario(
+        source.clone(),
+        panel(vec![member("a", "low"), member("b", "bad")]),
+    )
+    .run();
+    assert!(
+        trace.error().at.is_some() && trace.error().message.contains("clerks[2].effort"),
+        "{}",
+        trace.error()
+    );
+    assert!(trace.effects().is_empty());
+    let mut second = member("b", "low");
+    second.options = ModelBindingOptions::new();
+    let models = ModelCatalog::new([
+        catalog(&["a"]).models()[0].clone(),
+        test_model_with("b", 4096, ThinkingSupport::Never),
+    ])
+    .unwrap();
+    let trace = Scenario::new(source)
+        .params(move |p| p.with_models(models, panel(vec![member("a", "low"), second])))
+        .run();
+    let error = trace.error();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert!(
+        error.at.is_some() && error.message.matches("clerks[2]").count() == 2,
+        "{error}"
+    );
+    assert!(trace.effects().is_empty());
+}

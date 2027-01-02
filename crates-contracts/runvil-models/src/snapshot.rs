@@ -1,25 +1,21 @@
 //! Keeps live bindings and catalog pins separate from completed dispatches.
 
-use crate::resolution::assignment;
-use crate::{
-    ModelDeclarationSite, ModelRequirement, ModelRequirements, lookup_catalog_model,
-    resolve_model_selection,
-};
+use crate::resolution::{assignment, member_index};
+use crate::{ModelDeclarationSite, ModelRequirement, ModelRequirements, lookup_catalog_model};
 use runvil_types::{
-    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDescriptor, ModelRole, ModelSelection, ModelTarget, RoleAssignment, ThinkingSupport,
+    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
+    ModelDescriptor, ModelRole, ModelRoleMember, ModelSelection, ModelTarget, RoleAssignment,
+    ThinkingSupport, place,
 };
-use std::sync::Arc;
-
-const LIST_UNSUPPORTED: &str = "ordered model lists can be inspected but cannot be executed yet";
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 /// Reports one startup requirement that the supplied models cannot satisfy.
-#[derive(Debug)]
-pub struct ModelGap<'a> {
+#[derive(Clone, Debug)]
+pub struct ModelGap {
     /// Declared job or implicit default.
     pub role: ModelRole,
     /// Declaration that imposed the constraint, or `None` for the implicit default.
-    pub site: Option<&'a ModelDeclarationSite>,
+    pub site: Option<ModelDeclarationSite>,
     /// Specific mismatch for the startup report.
     pub reason: String,
 }
@@ -31,6 +27,8 @@ pub struct ModelSnapshot {
     selection: ModelSelection,
     requirements: Arc<ModelRequirements>,
     bindings: Arc<ModelBindings>,
+    ranges: BTreeMap<ModelRole, Range<usize>>,
+    gaps: Vec<ModelGap>,
 }
 
 impl ModelSnapshot {
@@ -42,69 +40,111 @@ impl ModelSnapshot {
         selection: ModelSelection,
         requirements: Arc<ModelRequirements>,
     ) -> Self {
+        Self::build(catalog, selection, requirements, true)
+    }
+
+    fn build(
+        catalog: ModelCatalog,
+        selection: ModelSelection,
+        requirements: Arc<ModelRequirements>,
+        startup: bool,
+    ) -> Self {
+        let mut gaps = Vec::new();
+        let mut resolved = resolve_roles(&selection, &requirements, startup, &mut gaps);
+        // Section startup exposes declared roles first, then the implicit default.
+        let implicit = if requirements.contains(ModelRole::DEFAULT) {
+            None
+        } else {
+            resolved.remove_entry(ModelRole::DEFAULT)
+        };
         let mut bindings = ModelBindings::default();
-        let default = ModelRole::default_role();
-        let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some(&default);
-        for role in requirements.roles().chain(implicit) {
-            if requirements
-                .get(role.as_str())
-                .is_some_and(ModelRequirement::multiple)
-            {
-                continue;
+        let mut ranges = BTreeMap::new();
+        for (role, members) in resolved.into_iter().chain(implicit) {
+            let req = requirements.get(role.as_str());
+            let multiple = req.is_some_and(ModelRequirement::multiple);
+            let start = bindings.bindings().len();
+            for (offset, member) in members.into_iter().enumerate() {
+                // Selection errors take priority over requirement gaps. During
+                // replay even a missing live deployment must wait for handoff.
+                let Some(info) = catalog.get(&member.id) else {
+                    continue;
+                };
+                let target = if multiple {
+                    let Ok(index) = member_index(&role, offset) else {
+                        continue;
+                    };
+                    ModelTarget::RoleMember {
+                        role: role.clone(),
+                        index,
+                        id: member.id.clone(),
+                    }
+                } else {
+                    ModelTarget::role(role.clone())
+                };
+                let binding = ModelBinding::new(
+                    target,
+                    info.description(),
+                    member.id,
+                    ModelBindingOptions::new(),
+                    info.context(),
+                )
+                .with_catalog_info(info.clone())
+                .with_required_thinking(req.and_then(ModelRequirement::thinking))
+                .with_minimum_context(req.and_then(ModelRequirement::min_context))
+                .with_binding_options(member.options);
+                if startup || multiple {
+                    check_binding(&role, req, &binding, &mut gaps);
+                }
+                bindings.push(binding);
             }
-            let Some((id, opts)) = assignment(&selection, role, |r| requirements.fallback_of(r))
-            else {
-                continue;
-            };
-            let Some(info) = catalog.get(id) else {
-                continue;
-            };
-            let base = anonymous(role, &requirements);
-            bindings.push(rebuild_binding(
-                &base,
-                Some(info.clone()),
-                opts.cloned().unwrap_or_default(),
-            ));
+            ranges.insert(role, start..bindings.bindings().len());
         }
+        gaps.sort_by(|a, b| a.role.cmp(&b.role));
         Self {
             catalog,
             selection,
             requirements,
             bindings: Arc::new(bindings),
+            ranges,
+            gaps,
         }
     }
 
-    /// Returns a replacement after checking membership, leaving per-use checks for dispatch.
+    /// Checks the original choices against the catalog, locating list errors at their declaration.
+    /// Call before accepting a fresh selection, separately from inspecting prompt gaps.
     ///
     /// # Errors
-    /// Returns the first missing assignment. The current snapshot stays usable.
+    /// Reports missing deployments or invalid settings. Correct the named assignment before retrying.
+    pub fn check_selection(&self) -> Result<(), Error> {
+        self.requirements
+            .check_selection(&self.catalog, &self.selection)
+    }
+
+    /// Checks all list assignments while leaving scalar capability checks for use.
+    ///
+    /// # Errors
+    /// Reports a selection or declaration mismatch. The old snapshot stays usable.
     pub fn replacement(
         &self,
         catalog: ModelCatalog,
         selection: ModelSelection,
     ) -> Result<Self, Error> {
-        resolve_model_selection(&catalog, &selection)?;
-        if let Some(role) = self
-            .requirements
-            .iter()
-            .find(|(_, req)| req.multiple())
-            .map(|(role, _)| role)
-            .or_else(|| {
-                selection.roles.iter().find_map(|(role, value)| {
-                    matches!(value, RoleAssignment::List(_)).then_some(role)
-                })
-            })
-        {
-            return Err(Error::setup(
-                "invalid_value",
-                format!("role `{role}`: {LIST_UNSUPPORTED}"),
-            ));
+        self.requirements.check_selection(&catalog, &selection)?;
+        let next = Self::build(catalog, selection, Arc::clone(&self.requirements), false);
+        if let Some(gap) = next.gaps.first() {
+            let mut error = Error::from_text(
+                ErrorCode::RequirementsUnmet,
+                format!("role '{}': {}", gap.role, gap.reason),
+            );
+            error
+                .facts
+                .insert(ErrorFact::Reason, "model_requirements".into());
+            if let Some(site) = &gap.site {
+                error = place(error, site.file(), site.line());
+            }
+            return Err(error);
         }
-        Ok(Self::new(
-            catalog,
-            selection,
-            Arc::clone(&self.requirements),
-        ))
+        Ok(next)
     }
 
     /// Returns the ordered discovery results.
@@ -127,123 +167,8 @@ impl ModelSnapshot {
 
     /// Lists startup gaps in role order, checking prompt constraints before caller options.
     #[must_use]
-    pub fn gaps(&self) -> Vec<ModelGap<'_>> {
-        let mut gaps = Vec::new();
-        for (role, req) in self.requirements.iter() {
-            if req.multiple()
-                || matches!(
-                    self.selection.roles.get(role),
-                    Some(RoleAssignment::List(_))
-                )
-            {
-                gaps.push(ModelGap {
-                    role: role.clone(),
-                    site: Some(&req.locations()[0]),
-                    reason: LIST_UNSUPPORTED.to_owned(),
-                });
-                continue;
-            }
-            let minimum = req.min_context();
-            let thinking = req.thinking();
-            let Some(bound) = self.bindings.binding(role.as_str()) else {
-                let reason = req.fallback().map_or_else(
-                    || "no model assigned".to_owned(),
-                    |fallback| format!("no model assigned (fallback '{fallback}' is also unbound)"),
-                );
-                gaps.push(ModelGap {
-                    role: role.clone(),
-                    site: Some(&req.locations()[0]),
-                    reason,
-                });
-                continue;
-            };
-            // Report the window gap at its own site. It must not mask an
-            // independent thinking or caller-settings failure.
-            let settings = bound.clone().with_minimum_context(None);
-            let info = bound.render_info();
-            let mut gap = |site, reason: std::fmt::Arguments<'_>| {
-                gaps.push(ModelGap {
-                    role: role.clone(),
-                    site: Some(site),
-                    reason: reason.to_string(),
-                });
-            };
-            if let Some(minimum) = minimum
-                && info.context().is_none_or(|ctx| ctx < minimum)
-            {
-                let site = req.min_context_site().unwrap_or(&req.locations()[0]);
-                let actual = info
-                    .context()
-                    .map_or_else(|| "none".to_owned(), |ctx| ctx.to_string());
-                gap(
-                    site,
-                    format_args!(
-                        "requires a context of at least {minimum} tokens; \
-                        the model filling it provides {actual}"
-                    ),
-                );
-            }
-            let mode = info.thinking();
-            // A switchable deployment can still require an active default
-            // level or budget to honor the prompt's switch.
-            let mut role_thinking_failed = false;
-            if let Some(on) = thinking
-                && let Err(error) = settings
-                    .clone()
-                    .with_binding_options(ModelBindingOptions::new())
-                    .effective_options(false)
-            {
-                role_thinking_failed = true;
-                let site = req.thinking_site().unwrap_or(&req.locations()[0]);
-                let mismatch = match (on, mode) {
-                    (true, Some(ThinkingSupport::Never)) => Some("Never"),
-                    (false, Some(ThinkingSupport::Always)) => Some("Always"),
-                    (_, None) => Some("none"),
-                    _ => None,
-                };
-                if let Some(actual) = mismatch {
-                    gap(
-                        site,
-                        format_args!(
-                            "requires 'thinking: {on}'; \
-                            the thinking capability of the model filling it is {actual}"
-                        ),
-                    );
-                } else {
-                    gap(site, format_args!("requires 'thinking: {on}'; {error}"));
-                }
-            }
-
-            if !role_thinking_failed
-                && !bound.binding_options().is_empty()
-                && let Err(error) = settings.effective_options(false)
-            {
-                gap(&req.locations()[0], format_args!("{error}"));
-            }
-        }
-        for (role, value) in &self.selection.roles {
-            if matches!(value, RoleAssignment::List(_))
-                && !self.requirements.contains(role.as_str())
-            {
-                gaps.push(ModelGap {
-                    role: role.clone(),
-                    site: None,
-                    reason: LIST_UNSUPPORTED.to_owned(),
-                });
-            }
-        }
-        if !self.requirements.contains(ModelRole::DEFAULT)
-            && let Some(binding) = self.bindings.binding(ModelRole::DEFAULT)
-            && !binding.binding_options().is_empty()
-            && let Err(error) = binding.effective_options(false)
-        {
-            gaps.push(ModelGap {
-                role: ModelRole::default_role(),
-                site: None,
-                reason: error.to_string(),
-            });
-        }
-        gaps
+    pub fn gaps(&self) -> &[ModelGap] {
+        &self.gaps
     }
 
     /// Returns the active role or an anonymous default after an empty replacement.
@@ -266,11 +191,29 @@ impl ModelSnapshot {
         })
     }
 
-    /// Looks up a declared role or the implicit default.
+    /// Returns the only member of a role.
     ///
     /// # Errors
-    /// Rejects unknown names and unassigned roles.
+    /// Rejects unknown, empty or ambiguous roles. Use [`Self::get_all`] to iterate.
     pub fn get(&self, name: &str) -> Result<ModelBinding, Error> {
+        match self.get_all(name)? {
+            [] => Err(Error::phrased(ErrorCode::ModelRequired)),
+            [one] => Ok(one.clone()),
+            many => Err(Error::setup(
+                "invalid_value",
+                format!(
+                    "role `{name}` has {} members; expected exactly one, use models.get_all(\"{name}\") to select a member",
+                    many.len()
+                ),
+            )),
+        }
+    }
+
+    /// Borrows the assigned handles in caller order, including duplicates.
+    ///
+    /// # Errors
+    /// Rejects unknown names. An unassigned role yields an empty slice.
+    pub fn get_all(&self, name: &str) -> Result<&[ModelBinding], Error> {
         if name != ModelRole::DEFAULT && !self.requirements.contains(name) {
             let valid = self.requirements.valid_role_names().join(", ");
             return Err(Error::setup(
@@ -278,10 +221,10 @@ impl ModelSnapshot {
                 format!("unknown model role `{name}` (valid roles for this prompt: {valid})"),
             ));
         }
-        self.bindings
-            .binding(name)
-            .cloned()
-            .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))
+        Ok(self
+            .ranges
+            .get(name)
+            .map_or(&[], |range| &self.bindings.bindings()[range.clone()]))
     }
 
     fn resolve<'a>(
@@ -290,24 +233,18 @@ impl ModelSnapshot {
     ) -> Result<(&'a ModelDescriptor, ModelBindingOptions), Error> {
         match base.target() {
             ModelTarget::Role { role } => {
-                if self
-                    .requirements
-                    .get(role.as_str())
-                    .is_some_and(ModelRequirement::multiple)
-                {
-                    return Err(Error::setup(
-                        "invalid_value",
-                        format!("role `{role}`: {LIST_UNSUPPORTED}"),
-                    ));
-                }
-                let (id, options) =
-                    assignment(&self.selection, role, |r| self.requirements.fallback_of(r))
-                        .ok_or_else(|| Error::phrased(ErrorCode::ModelRequired))?;
+                let [binding] = self.get_all(role.as_str())? else {
+                    return Err(Error::phrased(ErrorCode::ModelRequired));
+                };
                 Ok((
-                    lookup_catalog_model(&self.catalog, id, Some(role))?,
-                    options.cloned().unwrap_or_default(),
+                    lookup_catalog_model(&self.catalog, binding.id(), Some(role))?,
+                    binding.binding_options().clone(),
                 ))
             }
+            ModelTarget::RoleMember { role, id, .. } => Ok((
+                lookup_catalog_model(&self.catalog, id, Some(role))?,
+                base.binding_options().clone(),
+            )),
             ModelTarget::Catalog { id } => Ok((
                 lookup_catalog_model(&self.catalog, id, None)?,
                 base.binding_options().clone(),
@@ -421,5 +358,163 @@ fn rebuild_binding(
             .with_binding_options(binding_options)
             .with_invocation(base.invocation().clone()),
         },
+    }
+}
+
+fn resolve_roles(
+    selection: &ModelSelection,
+    requirements: &ModelRequirements,
+    startup: bool,
+    gaps: &mut Vec<ModelGap>,
+) -> BTreeMap<ModelRole, Vec<ModelRoleMember>> {
+    let mut resolved = BTreeMap::new();
+    let default = ModelRole::default_role();
+    let implicit = (!requirements.contains(ModelRole::DEFAULT)).then_some(&default);
+    for role in requirements.roles().chain(implicit) {
+        let req = requirements.get(role.as_str());
+        let supplied = selection.roles.get(role);
+        let mut gap = |site: &ModelDeclarationSite, reason| {
+            gaps.push(ModelGap {
+                role: role.clone(),
+                site: Some(site.clone()),
+                reason,
+            });
+        };
+        if let Some(req) = req {
+            if let Some(value) = supplied
+                && req.multiple() != matches!(value, RoleAssignment::List(_))
+            {
+                let reason = if req.multiple() {
+                    "requires a list, got a scalar"
+                } else {
+                    "requires a scalar, got a list"
+                };
+                gap(&req.locations()[0], reason.to_owned());
+                continue;
+            }
+            if req.multiple() {
+                let members = match supplied {
+                    Some(RoleAssignment::List(members)) => members.as_slice(),
+                    _ => &[],
+                };
+                if let Some((site, reason)) = req.count_gap(members.len()) {
+                    let actual = if supplied.is_none() {
+                        "omitted (0)".to_owned()
+                    } else {
+                        members.len().to_string()
+                    };
+                    gap(site, format!("{reason}, got {actual}"));
+                }
+                resolved.insert(role.clone(), members.to_vec());
+                continue;
+            }
+        }
+        if let Some((id, opts)) = assignment(selection, role, |r| requirements.fallback_of(r)) {
+            resolved.insert(
+                role.clone(),
+                vec![ModelRoleMember {
+                    id: id.clone(),
+                    options: opts.cloned().unwrap_or_default(),
+                }],
+            );
+        } else if startup && let Some(req) = req {
+            gap(
+                &req.locations()[0],
+                req.fallback().map_or_else(
+                    || "no model assigned".to_owned(),
+                    |fallback| format!("no model assigned (fallback '{fallback}' is also unbound)"),
+                ),
+            );
+        }
+    }
+    resolved
+}
+
+fn check_binding(
+    role: &ModelRole,
+    req: Option<&ModelRequirement>,
+    bound: &ModelBinding,
+    gaps: &mut Vec<ModelGap>,
+) {
+    let Some(req) = req else {
+        if !bound.binding_options().is_empty()
+            && let Err(error) = bound.effective_options(false)
+        {
+            gaps.push(ModelGap {
+                role: role.clone(),
+                site: None,
+                reason: error.to_string(),
+            });
+        }
+        return;
+    };
+    let minimum = req.min_context();
+    let thinking = req.thinking();
+    // Report the window gap at its own site. It must not mask an
+    // independent thinking or caller-settings failure.
+    let settings = bound.clone().with_minimum_context(None);
+    let info = bound.render_info();
+    let mut gap = |site: &ModelDeclarationSite, reason: std::fmt::Arguments<'_>| {
+        gaps.push(ModelGap {
+            role: role.clone(),
+            site: Some(site.clone()),
+            reason: if req.multiple() {
+                format!("{}: {reason}", bound.alias())
+            } else {
+                reason.to_string()
+            },
+        });
+    };
+    if let Some(minimum) = minimum
+        && info.context().is_none_or(|ctx| ctx < minimum)
+    {
+        let site = req.min_context_site().unwrap_or(&req.locations()[0]);
+        let actual = info
+            .context()
+            .map_or_else(|| "none".to_owned(), |ctx| ctx.to_string());
+        gap(
+            site,
+            format_args!(
+                "requires a context of at least {minimum} tokens; \
+                        the model filling it provides {actual}"
+            ),
+        );
+    }
+    let mode = info.thinking();
+    // A switchable deployment can still require an active default
+    // level or budget to honor the prompt's switch.
+    let mut role_thinking_failed = false;
+    if let Some(on) = thinking
+        && let Err(error) = settings
+            .clone()
+            .with_binding_options(ModelBindingOptions::new())
+            .effective_options(false)
+    {
+        role_thinking_failed = true;
+        let site = req.thinking_site().unwrap_or(&req.locations()[0]);
+        let mismatch = match (on, mode) {
+            (true, Some(ThinkingSupport::Never)) => Some("Never"),
+            (false, Some(ThinkingSupport::Always)) => Some("Always"),
+            (_, None) => Some("none"),
+            _ => None,
+        };
+        if let Some(actual) = mismatch {
+            gap(
+                site,
+                format_args!(
+                    "requires 'thinking: {on}'; \
+                            the thinking capability of the model filling it is {actual}"
+                ),
+            );
+        } else {
+            gap(site, format_args!("requires 'thinking: {on}'; {error}"));
+        }
+    }
+
+    if !role_thinking_failed
+        && !bound.binding_options().is_empty()
+        && let Err(error) = settings.effective_options(false)
+    {
+        gap(&req.locations()[0], format_args!("{error}"));
     }
 }

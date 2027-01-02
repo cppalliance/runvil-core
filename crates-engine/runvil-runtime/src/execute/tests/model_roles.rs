@@ -137,3 +137,5 @@ fn resolve_section_model(vm: &SectionVm) -> Result<Option<ModelBinding>> {
 mod always;
 #[path = "model_roles-integration.rs"]
 mod integration;
+#[path = "model_roles-lists.rs"]
+mod lists;

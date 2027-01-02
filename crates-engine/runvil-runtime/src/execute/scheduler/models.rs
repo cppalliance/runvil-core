@@ -2,7 +2,8 @@
 
 use runvil_lua::{Answer, ModelSelectTarget};
 use runvil_types::{
-    Error, ErrorCode, ModelBindingOptions, ModelCatalog, ModelSelection, ModelWorkload,
+    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelCatalog, ModelSelection, ModelTarget,
+    ModelWorkload,
 };
 
 use super::{ChainIndex, Phase, Scheduler};
@@ -22,15 +23,24 @@ impl Scheduler {
         }
 
         let snapshot = self.models.replacement(catalog, selection)?;
-        for chain in self
+        let mut updates = Vec::new();
+        for (id, chain) in self
             .chains
-            .iter_mut()
-            .filter(|chain| chain.access.is_some())
+            .iter()
+            .filter(|(_, chain)| chain.access.is_some())
         {
             let base = chain
                 .current_model()?
                 .unwrap_or_else(|| snapshot.default_binding());
-            let current = snapshot.reconstruct(&base);
+            let current = if matches!(base.target(), ModelTarget::RoleMember { .. }) {
+                snapshot.rebind(&base)?
+            } else {
+                snapshot.reconstruct(&base)
+            };
+            updates.push((id, current));
+        }
+        for (id, current) in updates {
+            let chain = &mut self.chains[id];
             if let Ok(frame) = chain.frame() {
                 frame.vm().set_current_model(current)?;
             } else {
@@ -57,8 +67,9 @@ impl Scheduler {
             .iter()
             .filter(|info| kind.is_none_or(|k| info.kind == Some(k)))
             .cloned()
+            .map(ModelBinding::catalog)
             .collect();
-        self.answer_inline(id, Ok(Answer::ModelList(list)))
+        self.answer_inline(id, Ok(Answer::ModelHandleList(list)))
     }
 
     pub(super) fn dispatch_model_select(

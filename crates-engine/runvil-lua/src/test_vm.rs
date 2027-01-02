@@ -137,8 +137,9 @@ pub(crate) fn drive_block_with_catalog(
                     .iter()
                     .filter(|info| kind.is_none_or(|expected| info.kind == Some(expected)))
                     .cloned()
+                    .map(ModelBinding::catalog)
                     .collect();
-                Ok(Answer::ModelList(entries))
+                Ok(Answer::ModelHandleList(entries))
             }
             YieldParse::Request(Request::ModelSelect {
                 target,

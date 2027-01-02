@@ -20,6 +20,15 @@ end
 
 The mutable list holds read-only results in collection order. Each has `ok`, `text`, `item`, and `exhausted`. `tostring(r)` returns `r.text`. A worker's first reply or return finishes its work. Hitting the tool round limit gives `ok = false, exhausted = true`. Other failures cancel the remaining workers and raise.
 
+To grade the same nonempty list of criteria with every assigned clerk, pass one handle per call. Each fanout finishes before the next clerk starts. `grades[i][j]` is clerk i's result for criterion j.
+
+```lua
+local grades = {}
+for i, clerk in ipairs(models.get_all("clerks")) do
+    grades[i] = tasks.fanout(clerk, "GradeDirect", args.criteria)
+end
+```
+
 ## Starting and joining tasks
 
 `tasks.spawn(target [, { args?, item?, index? }])` starts a child and returns a handle `{ task = id }` (maximum call depth 8). Task arguments accept handles or ID strings.

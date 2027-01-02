@@ -97,6 +97,9 @@ local function fanout_impl(from, ...)
     worker, collection = ...
   elseif argc == 3 then
     model, worker, collection = ...
+    if type(model) == "table" then
+      raise("lua", { message = "tasks.fanout expects one handle; select a member such as clerks[1]" })
+    end
     if not is_model_handle(model) then
       raise("lua", {
         message = "tasks.fanout: the first argument must be a model handle, got " .. type(model),

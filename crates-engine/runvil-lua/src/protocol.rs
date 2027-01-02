@@ -64,7 +64,7 @@ use runvil_vfs::VfsOutcome;
 
 use crate::error::authored;
 use crate::error_value::error_table;
-use crate::models::{LuaModelHandle, catalog_binding};
+use crate::models::LuaModelHandle;
 use crate::tools::adhoc_handler;
 pub use answer::{
     Answer, Blocked, ChatOutcome, ChatResult, TaskDelivery, TaskPhase, TaskStatus, ToolCallOutcome,
@@ -342,10 +342,10 @@ pub(crate) fn render_envelope(
             Value::UserData(lua.create_userdata(*result)?),
         ],
         Answer::Store(outcome) => vec![Value::Boolean(true), store_value(lua, outcome)?],
-        Answer::ModelList(entries) => {
+        Answer::ModelHandleList(entries) => {
             let out = lua.create_table_with_capacity(entries.len(), 0)?;
-            for (idx, info) in entries.iter().enumerate() {
-                let handle = LuaModelHandle::from_binding(catalog_binding(info));
+            for (idx, binding) in entries.into_iter().enumerate() {
+                let handle = LuaModelHandle::from_binding(binding);
                 out.raw_set(idx + 1, handle)?;
             }
             vec![Value::Boolean(true), Value::Table(out)]

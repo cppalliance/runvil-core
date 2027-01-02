@@ -255,13 +255,16 @@ impl ChainState {
         );
         let model_set = initial.bindings();
         for gap in initial.gaps() {
-            let file = gap.site.map_or(prompt.file(), ModelDeclarationSite::file);
+            let file = gap
+                .site
+                .as_ref()
+                .map_or(prompt.file(), ModelDeclarationSite::file);
             let order = prompt_order.get(file).copied().unwrap_or(usize::MAX);
             requirements.record_site(
                 (order, true),
                 FirstSite::Location {
                     file: file.to_owned(),
-                    line: gap.site.and_then(ModelDeclarationSite::line),
+                    line: gap.site.as_ref().and_then(ModelDeclarationSite::line),
                 },
             );
             let prefix = if file == prompt.file() {
@@ -299,9 +302,9 @@ impl ChainState {
         let (args, refusal) = match runvil_prompt::detail::accept_args(&own.prompt, args) {
             Ok(args) => (
                 Arc::new(args),
-                params
-                    .selection_error
-                    .clone()
+                initial
+                    .check_selection()
+                    .err()
                     .or_else(|| requirements.refusal(&params)),
             ),
             Err(error) => (empty_args(), Some(error)),

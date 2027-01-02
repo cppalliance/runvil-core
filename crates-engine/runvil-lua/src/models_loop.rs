@@ -163,6 +163,9 @@ fn parse_optional_handle(mut args: MultiValue) -> std::result::Result<Option<Val
     match args.pop_front() {
         None | Some(Value::Nil) => Ok(None),
         Some(value) if crate::models::is_handle(&value) => Ok(Some(value)),
+        Some(Value::Table(_)) => {
+            Err("model must be a model handle, got table; select a member such as clerks[1]".into())
+        }
         Some(other) => Err(format!(
             "model must be a model handle, got {}",
             engine_type_name(&other)
