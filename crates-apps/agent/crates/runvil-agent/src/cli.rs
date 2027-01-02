@@ -372,12 +372,12 @@ pub(crate) enum ModelsSubcommand {
     Default(ModelsDefaultArgs),
     #[command(
         about = "Check basic tool calling. The provider may charge for one request, even on timeout",
-        after_help = "The daemon shares ongoing checks and saves confirmed results until it exits. A lost reply can still cost money. Obtain fresh consent before retrying."
+        after_help = "The daemon shares ongoing checks and saves confirmed results until reload or exit. A lost reply can still cost money. Obtain fresh consent before retrying."
     )]
     ProbeTools {
         #[arg(
             value_name = "MODEL",
-            help = r#"One endpoint/model or a JSON object such as '{"model":"local/reviewer","effort":"low"}'"#
+            help = r#"A full slug from `runvil models --json` or a JSON object such as '{"model":"local/reviewer","thinking":false}'"#
         )]
         model: String,
         #[arg(

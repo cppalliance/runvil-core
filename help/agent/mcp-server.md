@@ -103,7 +103,7 @@ To check a model's abilities, read `providers[].models[]` from `runvil_models({}
 
 ### Test tool calling over HTTP
 
-Replace `${env:DAEMON_TOKEN}` with the daemon token and `local/reviewer` with the model ID. This example assumes the model supports low effort. Let your HTTP client calculate the content length after substitution.
+Replace `${env:DAEMON_TOKEN}` with the daemon token and `local/reviewer` with the full `slug` from `runvil models --json`. This example tests a model that needs thinking off to call tools. Let your HTTP client calculate the content length after substitution.
 
 **The provider may charge for one request, even on timeout.** Each caller must send `"allow_charge":true` every time, including retries and requests for a saved result.
 
@@ -112,12 +112,18 @@ POST /runvil/v1/probe-tools HTTP/1.1
 Host: 127.0.0.1:8190
 Authorization: Bearer ${env:DAEMON_TOKEN}
 Content-Type: application/json
-Content-Length: 61
+Content-Length: 63
 
-{"model":"local/reviewer","effort":"low","allow_charge":true}
+{"model":"local/reviewer","thinking":false,"allow_charge":true}
 ```
 
-Read `outcome` and `cached` alongside `model` and `effective_settings`. Disconnecting ends your wait, but the daemon can still finish the check. See `agent/cli` for which results block live tool calls and when a retry can cost more.
+On success, read `outcome` and `cached` alongside `model` and `effective_settings`. If you disconnect, the daemon can still finish. Repeating the same request with fresh consent can join the pending check, return a saved result or start another potentially billable request.
+
+- **400:** Check the endpoint, model, settings and consent. An unknown endpoint fails locally. A provider's 404 for an unknown model also reaches you as 400.
+- **403:** An empty body means the gateway rejected the Host or Origin. A JSON error with `error.facts.reason` set to `provider_rejected_key` means the provider rejected its credential. Check the provider key in that case.
+- **429:** Check the rate limit or quota before retrying. Once the provider sends this status, a timeout reading its error message cannot turn it into an inconclusive result.
+
+See `agent/cli` for local capability checks and which results block live tool calls.
 
 ### Start or update the service
 

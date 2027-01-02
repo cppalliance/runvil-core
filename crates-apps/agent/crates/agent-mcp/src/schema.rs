@@ -614,26 +614,25 @@ fn probe_tools_path_item() -> Value {
         "post": {
             "operationId": "postProbeTools",
             "summary": "Check basic tool calling with up to one billable provider request",
-            "description": "The provider may charge even on timeout. Obtain fresh consent before every submission. Identical checks share an ongoing request or reuse a confirmed result until the daemon exits. Disconnecting stops only your wait. A retry may incur another charge. Never retry automatically.",
+            "description": "The provider may charge even on timeout. Obtain fresh consent before every submission. Identical checks share an ongoing request or reuse a confirmed result until daemon reload or exit. Disconnecting stops only your wait. A retry may incur another charge. Never retry automatically.",
             "security": [{"bearerAuth": []}],
             "requestBody": {
                 "required": true,
                 "content": {"application/json": {
                     "schema": {"$ref": "#/components/schemas/ToolProbeRequest"},
-                    "example": {"model": "local/reviewer", "effort": "low", "allow_charge": true}
+                    "example": {"model": "local/reviewer", "thinking": false, "allow_charge": true}
                 }}
             },
             "responses": {
                 "200": {
-                    "description": "Basic tool calling for the effective settings. A provider timeout is inconclusive. Only confirmed support or rejection can be cached.",
+                    "description": "Basic tool calling for the effective settings. A timeout is inconclusive unless the provider has already rejected the request. Only supported and unsupported results are cached.",
                     "content": {"application/json": {
                         "schema": {"$ref": "#/components/schemas/ToolProbeReport"}
                     }}
                 },
-                "400": gateway_error_content("Expected one model, valid settings and explicit consent."),
+                "400": gateway_error_content("Invalid selector, unknown endpoint, incompatible settings, missing consent or a provider rejection such as an unknown model."),
                 "401": gateway_error_content("Missing or invalid bearer token, or upstream credential rejected."),
-                "403": {"$ref": LOOPBACK_FORBIDDEN_REF},
-                "404": gateway_error_content("Unknown model or endpoint."),
+                "403": gateway_error_content("An empty response means the Host or Origin failed the loopback check. A JSON error with reason provider_rejected_key means the provider rejected its credential."),
                 "413": gateway_error_content("Request body exceeded 64 KiB."),
                 "429": gateway_error_content("Provider rate limit or quota exhausted."),
                 "502": gateway_error_content("Provider transport or protocol error."),
@@ -1205,6 +1204,22 @@ mod tests {
         );
         for (path, item) in doc["paths"].as_object().expect("paths") {
             for (method, op) in item.as_object().expect("path item") {
+                if path == ROUTE_PROBE_TOOLS && method == "post" {
+                    let responses = &op["responses"];
+                    assert!(responses.get("404").is_none());
+                    for code in ["400", "403"] {
+                        assert_eq!(
+                            responses[code]["content"]["application/json"]["schema"]["$ref"],
+                            GATEWAY_ERROR_REF,
+                        );
+                    }
+                    let forbidden = responses["403"]["description"].as_str().unwrap();
+                    assert!(
+                        forbidden.contains("loopback")
+                            && forbidden.contains("provider_rejected_key")
+                    );
+                    continue;
+                }
                 assert_eq!(
                     op["responses"]["403"]["$ref"], LOOPBACK_FORBIDDEN_REF,
                     "{method} {path} must declare 403 LoopbackForbidden"

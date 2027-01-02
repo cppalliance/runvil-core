@@ -17,7 +17,7 @@ use runvil_host::client::{
     SearchRequest, SearchResults,
 };
 use runvil_host::daemon::ROUTE_SHUTDOWN;
-use runvil_types::{ErrorFact, ModelId, SecretString, StreamDelta, StreamEvent};
+use runvil_types::{ErrorCode, ErrorFact, ModelId, SecretString, StreamDelta, StreamEvent};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -577,6 +577,130 @@ async fn probe_server(mock: &MockHttp, home: &TempDir) -> agent_mcp::ServerHandl
     })
     .await
     .expect("daemon")
+}
+
+#[tokio::test]
+async fn probe_tools_distinguishes_local_refusals_from_provider_rejections() {
+    if !isolated("probe_tools_distinguishes_local_refusals_from_provider_rejections") {
+        return;
+    }
+    let hits = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&hits);
+    let mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+        assert!(raw.starts_with("POST /v1/chat/completions "));
+        let status = if attempt == 0 {
+            "403 Forbidden"
+        } else {
+            "404 Not Found"
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    });
+    let home = TempDir::new().expect("home");
+    let handle = probe_server(&mock, &home).await;
+    let client = loopback_client();
+    let request = |model: &str| {
+        client
+            .post(format!("{}{PROBE}", handle.base_url()))
+            .bearer_auth(handle.daemon_token())
+            .json(&json!({"model":model,"allow_charge":true}))
+    };
+
+    for (header, value) in [
+        ("host", "other.example.com"),
+        ("origin", "https://other.example.com"),
+    ] {
+        let response = request("lab/reviewer")
+            .header(header, value)
+            .send()
+            .await
+            .expect("loopback check");
+        assert_eq!(response.status(), 403, "{header}");
+        assert!(response.bytes().await.expect("body").is_empty(), "{header}");
+    }
+    let unknown = request("missing/reviewer").send().await.expect("endpoint");
+    assert_eq!(unknown.status(), 400);
+    let local: GatewayErrorResponse = unknown.json().await.expect("configuration error");
+    assert_eq!(local.error.code, ErrorCode::InvalidValue);
+    assert_eq!(local.error.facts[&ErrorFact::Reason], "provider_config");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let forbidden = request("lab/reviewer").send().await.expect("provider 403");
+    assert_eq!(forbidden.status(), 403);
+    let denied: GatewayErrorResponse = forbidden.json().await.expect("credential error");
+    assert_eq!(denied.error.code, ErrorCode::Unavailable);
+    assert_eq!(
+        denied.error.facts[&ErrorFact::Reason],
+        "provider_rejected_key"
+    );
+    assert_eq!(denied.error.facts[&ErrorFact::HttpStatus], 403);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let missing = request("lab/absent").send().await.expect("provider 404");
+    assert_eq!(missing.status(), 400);
+    let rejected: GatewayErrorResponse = missing.json().await.expect("provider error");
+    assert_eq!(rejected.error.code, ErrorCode::Rejected);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    handle.shutdown().await;
+    mock.stop();
+}
+
+#[tokio::test]
+async fn probe_tools_checks_thinking_locally_even_after_discovery() {
+    if !isolated("probe_tools_checks_thinking_locally_even_after_discovery") {
+        return;
+    }
+    let hits = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&hits);
+    let mock = MockHttp::start(move |mut stream| {
+        let Some(raw) = read_req(&mut stream) else {
+            return;
+        };
+        attempts.fetch_add(1, Ordering::SeqCst);
+        if raw.starts_with("GET /v1/models ") {
+            let body = r#"{"data":[{"id":"reviewer","thinking":"switchable"}]}"#;
+            let _ = stream.write_all(&http_ok("application/json", body));
+        }
+    });
+    let home = TempDir::new().expect("home");
+    let handle = probe_server(&mock, &home).await;
+    let client = loopback_client();
+    let base = handle.base_url();
+    let listing = client
+        .get(format!("{base}{ROUTE_MODELS}?provider=lab&discover=true"))
+        .bearer_auth(handle.daemon_token())
+        .send()
+        .await
+        .expect("discover models");
+    assert_eq!(listing.status(), 200);
+    let models: Value = listing.json().await.expect("models");
+    let entry = &models["data"][0];
+    assert_eq!(entry["id"], "lab/reviewer");
+    assert_eq!(entry["runvil"]["thinking"], "switchable");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let response = client
+        .post(format!("{base}{PROBE}"))
+        .bearer_auth(handle.daemon_token())
+        .json(&json!({"model":entry["id"],"thinking":false,"allow_charge":true}))
+        .send()
+        .await
+        .expect("check thinking off");
+    assert_eq!(response.status(), 400);
+    let refusal: GatewayErrorResponse = response.json().await.expect("settings error");
+    assert_eq!(
+        refusal.error.facts[&ErrorFact::Reason],
+        "unknown_capability"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "only the discovery GET");
+    handle.shutdown().await;
+    mock.stop();
 }
 
 #[tokio::test]

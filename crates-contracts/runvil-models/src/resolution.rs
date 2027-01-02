@@ -81,21 +81,7 @@ impl ModelRequirements {
                 RoleAssignment::List(members) => {
                     for (offset, member) in members.iter().enumerate() {
                         let index = member_index(role, offset)?;
-                        let indexed = |mut error: Error| {
-                            let field = error
-                                .facts
-                                .get(&ErrorFact::Name)
-                                .and_then(|value| value.as_str())
-                                .filter(|_| error.code != ErrorCode::RequirementsUnmet)
-                                .map(|name| format!(".{name}"))
-                                .unwrap_or_default();
-                            error.message = format!("{role}[{index}]{field}: {}", error.message);
-                            if let Some(req) = self.get(role.as_str()) {
-                                let site = &req.locations()[0];
-                                error = runvil_types::place(error, site.file(), site.line());
-                            }
-                            error
-                        };
+                        let indexed = |error| self.member_error(role, index, error);
                         let info = lookup_catalog_model(catalog, &member.id, Some(role))
                             .map_err(indexed)?;
                         if !member.options.is_empty() {
@@ -113,6 +99,28 @@ impl ModelRequirements {
             lookup_catalog_model(catalog, id, None)?;
         }
         Ok(())
+    }
+
+    // A saved member's index is its original position, even after a list edit.
+    pub(crate) fn member_error(
+        &self,
+        role: &ModelRole,
+        index: NonZeroU32,
+        mut error: Error,
+    ) -> Error {
+        let field = error
+            .facts
+            .get(&ErrorFact::Name)
+            .and_then(|value| value.as_str())
+            .filter(|_| error.code != ErrorCode::RequirementsUnmet)
+            .map(|name| format!(".{name}"))
+            .unwrap_or_default();
+        error.message = format!("{role}[{index}]{field}: {}", error.message);
+        if let Some(req) = self.get(role.as_str()) {
+            let site = &req.locations()[0];
+            error = runvil_types::place(error, site.file(), site.line());
+        }
+        error
     }
 
     // Merging rejects cycles. A bare assignment still ends the search:

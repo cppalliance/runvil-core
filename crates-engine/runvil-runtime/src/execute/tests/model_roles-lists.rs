@@ -415,6 +415,10 @@ fn last_active_pin_keeps_its_original_index_after_reordering_and_shrinking() {
         .set_models(catalog(&["a"]), choices("a", vec![member("a", "low")]))
         .unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    assert!(error.message.contains("clerks[2]"), "{error}");
+    assert_eq!(error.facts[&ErrorFact::Name], "test/b");
+    let site = error.at.unwrap();
+    assert_eq!((site.file.as_str(), site.start_line.get()), ("prompt", 5));
     run.resume(effects[0].id, chat_answer(&text("ok")));
     assert_eq!(run.finished().unwrap(), "b:ok");
 }
@@ -444,6 +448,10 @@ fn a_removed_saved_member_fails_before_another_dispatch() {
     };
     let error = run.rebind_model(binding).unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    assert!(error.message.contains("clerks[2]"), "{error}");
+    assert_eq!(error.facts[&ErrorFact::Name], "test/a");
+    let site = error.at.unwrap();
+    assert_eq!((site.file.as_str(), site.start_line.get()), ("prompt", 5));
     run.resume(effects[0].id, chat_answer(&text("ok")));
     assert_eq!(run.finished().unwrap(), "model_absent");
 }

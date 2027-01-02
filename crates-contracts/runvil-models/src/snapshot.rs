@@ -292,8 +292,9 @@ impl ModelSnapshot {
                     binding.binding_options().clone(),
                 ))
             }
-            ModelTarget::RoleMember { role, id, .. } => Ok((
-                lookup_catalog_model(&self.catalog, id, Some(role))?,
+            ModelTarget::RoleMember { role, id, index } => Ok((
+                lookup_catalog_model(&self.catalog, id, Some(role))
+                    .map_err(|error| self.requirements.member_error(role, *index, error))?,
                 base.binding_options().clone(),
             )),
             ModelTarget::Catalog { id } => Ok((

@@ -165,28 +165,32 @@ The chat client refuses entries with `deprecation.status` set to `retired` or `r
 
 ### Test basic tool calling
 
-Replace `local/reviewer` with the model ID from `runvil models`. Use the low effort example only if the model supports that setting. Add `--json` to get the result as JSON.
+Run `runvil models --json` and copy the full `slug` from `.[].models[]`, for example `local/reviewer`. The `model_id` field alone omits the endpoint. If tools require thinking off, set `thinking` to `false` and omit `effort`. Low effort normally turns thinking on. See `reference/models` for the same choice in Lua.
 
 **The provider may charge for one request, even if it times out.** Choose **one** command. Each requires fresh consent with `--allow-charge`, even for a saved result.
 
 ```sh
 # Test default settings through the daemon
 runvil models probe-tools local/reviewer --allow-charge
+# Test with thinking off
+runvil models probe-tools '{"model":"local/reviewer","thinking":false}' --allow-charge
 # Test low effort through the daemon
 runvil models probe-tools '{"model":"local/reviewer","effort":"low"}' --allow-charge
 # Test default settings directly
 runvil models --no-daemon probe-tools local/reviewer --allow-charge
 ```
 
-Runvil asks one model to call `ping` once. It never runs the tool, follows redirects or retries automatically. Check `model`, `effective_settings` and `outcome` in the result:
+Runvil asks one model to call `ping` once. It never runs the tool, follows redirects or retries automatically. Add `--json` to read `model`, `effective_settings` and `outcome`:
 
 - `supported`: The finished reply requested exactly one call to `ping` with `{}`. This tests basic tool calling only. It cannot confirm tool use with images or override a catalog restriction.
 - `unsupported`: The provider explicitly rejected tools for these settings.
 - `inconclusive`: The provider timed out, the reply was incomplete or the model returned only text, a wrong call or extra calls.
 
+The check uses locally known model settings. A custom endpoint may advertise a setting during discovery that Runvil cannot verify locally. In that case `unknown_capability` stops the check before sending a model request. Choose a model with known support if you need that setting. Testing the defaults answers a different question.
+
 Authentication failures, rate limits and other request errors are separate from these outcomes. Correct the cause before retrying.
 
-The daemon saves `supported` and `unsupported` until it exits or you explicitly reload it. A match requires the same deployment, endpoint, provider API, credentials, model capabilities and effective settings. Changing the display name alone keeps the result. A saved rejection blocks live requests that offer tools or continue a tool exchange, even if the catalog says tools work. Each direct command forgets its result on exit.
+The daemon saves `supported` and `unsupported` until reload or exit. A match requires the same deployment, endpoint, provider API, credentials, model capabilities and effective settings. A display name alone does not affect matching, but saving settings through `runvil auth` reloads the daemon. A saved rejection blocks live requests that offer tools or continue a tool exchange, even if the catalog says tools work. Each direct command forgets its result on exit.
 
 Two identical checks in progress on the same daemon share one provider request. Both callers see `cached: false`. A repeat that finds a saved result returns `cached: true` and sends nothing.
 

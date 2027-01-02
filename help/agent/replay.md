@@ -49,10 +49,12 @@ If replay stops at record 0 with a model requirement error, check the role in th
 
 Once the saved work matches, Runvil checks each unanswered request against the live model before preparing tools or sending the request. If the daemon remembers a matching rejection, it blocks a request that offers tools or continues a tool exchange. Replay never starts a test. See `agent/cli` for what must match.
 
+If the live model cannot prepare a pending tool list, the run stops before the tools are prepared. Lua's `pcall` cannot catch that failure. Inspect the child run before retrying, since other work after the cutoff may already have finished.
+
 The way you obtained a handle determines which model Runvil checks:
 
 - A scalar such as `models.get_all("writer")[1]` follows the child's assignment and settings.
-- A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Reordering or shortening the list cannot redirect it. Even `models.get("clerks")` pins member 1 of a singleton list. If the saved deployment is missing from the child's catalog, the call fails with `model_absent` before dispatch.
+- A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Reordering or shortening the list cannot redirect it. Even `models.get("clerks")` pins member 1 of a singleton list. If the saved deployment is missing from the child's catalog, `model_absent` identifies the original member, such as `clerks[2]`, before dispatch.
 - A handle from `models.available()` keeps its exact deployment. Listing a model in the saved catalog does not guarantee that today's provider still serves it or supports the request.
 
 For example, reverse a list of low and high effort clerks. The saved second handle still uses high effort. A fresh `models.get_all("clerks")` during live work now returns the high effort clerk first. Use the rounds view in `cli` to check what actually ran.
