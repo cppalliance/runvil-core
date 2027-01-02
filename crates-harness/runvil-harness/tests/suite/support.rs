@@ -142,8 +142,7 @@ impl InferenceBroker for SuiteBroker {
         let asked = request
             .messages()
             .last()
-            .map(SharedItem::visible_text)
-            .unwrap_or_default();
+            .map_or_default(SharedItem::visible_text);
         match &self.mode {
             BrokerMode::Echo(model) => {
                 let model = *model;

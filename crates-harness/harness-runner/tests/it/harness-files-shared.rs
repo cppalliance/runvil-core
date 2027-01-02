@@ -55,8 +55,7 @@ fn obeying() -> ScriptedBroker {
         let order = messages
             .iter()
             .find(|message| message.role() == MessageRole::User)
-            .map(|message| message.content().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|message| message.content().to_owned());
         Box::pin(async move {
             if let Some(result) = result {
                 return reply(result);

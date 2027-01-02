@@ -83,8 +83,7 @@ impl InferenceBroker for ModelBroker {
                 request
                     .messages()
                     .last()
-                    .map(|message| message.content().to_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|message| message.content().to_owned()),
             );
         }
         let (model, wire, args) = (self.model, self.wire, self.args.clone());

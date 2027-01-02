@@ -179,10 +179,7 @@ impl RunSetup {
         broker: Result<Arc<dyn InferenceBroker>, Error>,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
-        let selection = broker
-            .as_ref()
-            .map(|b| b.model_selection())
-            .unwrap_or_default();
+        let selection = broker.as_ref().map_or_default(|b| b.model_selection());
         RunSetup {
             recorder,
             history,

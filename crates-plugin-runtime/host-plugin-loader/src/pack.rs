@@ -361,8 +361,7 @@ impl Pack for EntryPack {
         self.catalog
             .get()
             .and_then(|r| r.as_ref().ok())
-            .map(|(tools, _)| tools.clone())
-            .unwrap_or_default()
+            .map_or_default(|(tools, _)| tools.clone())
     }
 
     fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
@@ -386,10 +385,7 @@ impl Pack for EntryPack {
 
         let (caller, model) = match call.origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
-            _ => (
-                RV_CALLER_MODEL,
-                call.model.map(model_text).unwrap_or_default(),
-            ),
+            _ => (RV_CALLER_MODEL, call.model.map_or_default(model_text)),
         };
         let arguments = call.args.to_string();
         let entry = call.origin.entry.as_deref().unwrap_or_default();

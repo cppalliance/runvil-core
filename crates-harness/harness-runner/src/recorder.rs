@@ -556,8 +556,7 @@ impl MemoryRecorder {
     pub fn records(&self, run: RunId) -> Vec<Record> {
         self.lock()
             .get(slot(run))
-            .map(|found| found.records.clone())
-            .unwrap_or_default()
+            .map_or_default(|found| found.records.clone())
     }
 
     /// Returns the stops the effect loop noted for run `run`, in order.
@@ -567,8 +566,7 @@ impl MemoryRecorder {
     pub fn stops(&self, run: RunId) -> Vec<StopAt> {
         self.lock()
             .get(slot(run))
-            .map(|found| found.stops.clone())
-            .unwrap_or_default()
+            .map_or_default(|found| found.stops.clone())
     }
 
     /// Returns the `RunMeta` that run `run` began with.

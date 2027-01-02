@@ -95,8 +95,7 @@ fn holds_back(held: &Arc<Held>) -> ScriptedBroker {
     ScriptedBroker::new(move |_round, messages| {
         let text = messages
             .last()
-            .map(|message| message.content().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|message| message.content().to_owned());
         let held = Arc::clone(&held);
         Box::pin(async move {
             let reached = |held: &Held| {

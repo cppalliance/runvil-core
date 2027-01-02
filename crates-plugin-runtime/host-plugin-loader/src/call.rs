@@ -330,10 +330,7 @@ impl<'a> Steps<'a> {
         let origin = cx.origin();
         let (caller, model) = match origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
-            _ => (
-                RV_CALLER_MODEL,
-                cx.model().map(model_text).unwrap_or_default(),
-            ),
+            _ => (RV_CALLER_MODEL, cx.model().map_or_default(model_text)),
         };
         Ok(Steps {
             pack,

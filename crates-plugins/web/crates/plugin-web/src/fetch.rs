@@ -282,9 +282,7 @@ fn format_fetch_output(
         }
         _ => extraction.label().to_owned(),
     };
-    let title_line = title
-        .map(|value| format!("\ntitle: {value}"))
-        .unwrap_or_default();
+    let title_line = title.map_or_default(|value| format!("\ntitle: {value}"));
     let output = format!(
         "url: {final_url}\ntruncated: {truncated}\nextraction: {extraction_line}{title_line}\n\n{text}"
     );

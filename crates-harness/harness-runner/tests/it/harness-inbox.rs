@@ -41,8 +41,7 @@ fn gated_broker(gate: &Arc<Notify>) -> ScriptedBroker {
         if index > 0 {
             let asked = messages
                 .last()
-                .map(|message| message.content().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|message| message.content().to_owned());
             return Box::pin(async move { reply(format!("re: {asked}")) });
         }
         let gate = Arc::clone(&gate);
@@ -892,8 +891,7 @@ fn yielding_landed_broker(
     ScriptedBroker::new(move |_round, messages| {
         let last = messages
             .last()
-            .map(|message| message.content().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|message| message.content().to_owned());
         if last == "tools" {
             let crg = Arc::clone(&crg_b);
             return Box::pin(async move {

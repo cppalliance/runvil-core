@@ -73,8 +73,7 @@ impl ScriptedBroker {
         Self::new(|_round, messages| {
             let asked = messages
                 .last()
-                .map(|message| message.content().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|message| message.content().to_owned());
             Box::pin(async move { reply(format!("re: {asked}")) })
         })
     }

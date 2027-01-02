@@ -292,8 +292,7 @@ fn calling(script: Vec<(&'static str, Vec<ToolCall>)>) -> ScriptedBroker {
     ScriptedBroker::new(move |_round, messages| {
         let last = messages
             .last()
-            .map(|message| message.content().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|message| message.content().to_owned());
         let calls = script
             .iter()
             .find(|(asked, _)| *asked == last)
