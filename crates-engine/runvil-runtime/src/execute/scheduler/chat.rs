@@ -28,6 +28,12 @@ use crate::execute::scope::{SectionOffers, freeze_tool_sets, frozen_tools, offer
 use crate::execute::{EffectAnswer, LiveWork};
 use crate::{Result, error};
 
+#[cfg(test)]
+std::thread_local! {
+    pub(in crate::execute) static LIVE_PRECHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Builds a JSON summary of an outbound model request when `emitter` has
 /// debug capture enabled, returning `None` otherwise so normal runs pay no
 /// serialization cost.
@@ -217,13 +223,9 @@ impl Chain {
         tools: &[Arc<ToolDescriptor>],
     ) -> Result<(ContextAdmission, Option<u32>)> {
         let info = binding.render_info();
-        validate_chat_request(
-            &info,
-            conversation,
-            tools,
-            &binding.effective_options(false)?,
-        )?;
-        let budget = TokenBudget::new(&info, binding.merged_options().max_tokens);
+        let options = binding.effective_options(false)?;
+        validate_chat_request(&info, conversation, tools, &options)?;
+        let budget = TokenBudget::new(&info, options.max_tokens);
         let anchor = self.anchor.measured(binding.id());
         let admission = conversation.admission(binding.id(), budget, anchor);
         Ok((admission, budget.input_limit()))
@@ -265,7 +267,11 @@ impl Scheduler {
         let prepare = || -> Result<LiveWork> {
             let binding = self.models()?.rebind(issued)?;
             let request = InferenceRequest::from_binding(&binding, messages, tools)?;
-            if round.origin == InferenceRoundOrigin::Chat {
+            if round.origin == InferenceRoundOrigin::Chat
+                && !self.chains[id].anchor.already_admitted(&request)
+            {
+                #[cfg(test)]
+                LIVE_PRECHECKS.set(LIVE_PRECHECKS.get() + 1);
                 let budget = TokenBudget::new(&binding.render_info(), request.options().max_tokens);
                 let anchor = self.chains[id].anchor.measured(request.model());
                 request

@@ -124,7 +124,7 @@ Context occupancy, rate accounting and journal totals answer different questions
 
 Playback runs the compactor with the saved allowance and reuses recorded summary replies. Rewriting a pending request at handoff would change the input the journal already matched.
 
-For every live loop round, `Run::prepare_live` checks the issued projection against the active deployment's input allowance after resolving `max_tokens`. An exact fit or unknown limit passes. If the input exceeds a known limit, the Engine returns `context_exhausted` with reason `precheck` without compacting again or calling the provider. A new round uses current limits.
+`Run::prepare_live` rebinds and validates every live loop request. When the deployment and projection match the issuing chain's pending request, the Engine reuses the fit established at issuance. A successful catalog installation invalidates that decision even if the catalog and selection are identical. The Engine then checks the issued projection against the live input allowance after resolving `max_tokens`. An exact fit or unknown limit passes. If the input exceeds a known limit, the Engine returns `context_exhausted` with reason `precheck` without compacting again or calling the provider.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 

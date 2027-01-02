@@ -12,6 +12,7 @@ use runvil_types::{
 use super::model_decisions::{next_issued, replace_default};
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
+use crate::execute::scheduler::chat::LIVE_PRECHECKS;
 use crate::test_support::scenario::{StepRig, chat_answer, only_effect};
 
 #[path = "precheck_anchor-resend.rs"]
@@ -148,7 +149,7 @@ fn a_replayed_tool_call_keeps_its_dispatch_server_but_only_matching_usage_applie
 
         if dispatch.id() == issued.id() {
             let next = next_issued(&mut run);
-            let (id, _, work) = run.prepare_live(next).unwrap().into_parts();
+            let (id, work) = prepare_with_checks(&run, next, 0);
             let LiveWork::Chat { request, .. } = work else {
                 panic!("the matching measurement fits");
             };
@@ -163,8 +164,16 @@ fn a_replayed_tool_call_keeps_its_dispatch_server_but_only_matching_usage_applie
 }
 
 #[track_caller]
-fn assert_live_precheck(run: &mut StepRig, issued: IssuedEffect) {
+fn prepare_with_checks(run: &Run, issued: IssuedEffect, expected: usize) -> (EffectId, LiveWork) {
+    LIVE_PRECHECKS.set(0);
     let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    assert_eq!(LIVE_PRECHECKS.get(), expected, "live context checks");
+    (id, work)
+}
+
+#[track_caller]
+fn assert_live_precheck(run: &mut StepRig, issued: IssuedEffect) {
+    let (id, work) = prepare_with_checks(run, issued, 1);
     let LiveWork::Answer(EffectAnswer::Chat(Err(error))) = work else {
         panic!("expected a local refusal, got {work:?}");
     };
@@ -175,40 +184,69 @@ fn assert_live_precheck(run: &mut StepRig, issued: IssuedEffect) {
 }
 
 #[test]
-fn failed_installs_preserve_pending_and_measured_usage_but_a_same_id_shrink_clears_it() {
+fn only_successful_installs_invalidate_a_pending_rounds_admission() {
+    enum Install {
+        Unchanged,
+        Rejected,
+        Identical,
+        Shrunk,
+    }
+
     // About 3762 tokens by estimate, 1109 with the first round's measurement.
     let model = deployment(Some(4096), ModelControls::default());
+    let catalog = ModelCatalog::new([model.clone()]).unwrap();
+    let selection = ModelSelection {
+        selected_model: Some(model.id().clone()),
+        ..Default::default()
+    };
     let reject_install = |run: &mut Run| {
         let missing = ModelSelection {
             selected_model: Some(ModelId::new("test", "missing").unwrap()),
             ..Default::default()
         };
-        let catalog = ModelCatalog::new([model.clone()]).unwrap();
-        let error = run.set_models(catalog, missing).unwrap_err();
+        let error = run.set_models(catalog.clone(), missing).unwrap_err();
         assert_eq!(error.code, ErrorCode::RequirementsUnmet);
     };
-    for shrink in [false, true] {
+    for install in [
+        Install::Unchanged,
+        Install::Rejected,
+        Install::Identical,
+        Install::Shrunk,
+    ] {
+        let initial = (catalog.clone(), selection.clone());
         let mut run = Scenario::one(&two_rounds(11_000, 4000))
-            .current_model(model.clone())
+            .params(move |params| params.with_models(initial.0, initial.1))
             .into_rig();
         let first = next_issued(&mut run);
-        reject_install(&mut run);
+        if matches!(install, Install::Rejected) {
+            reject_install(&mut run);
+        }
+        let (id, work) = prepare_with_checks(&run, first, 0);
+        let LiveWork::Chat { binding, .. } = work else {
+            panic!("expected the first round to fit");
+        };
         let reply = reply_with_usage("ok", 100, 5, None).answer().unwrap();
         run.resume(
-            first.id(),
-            EffectAnswer::Chat(Ok((Box::new(reply), Box::new(model.clone())))),
+            id,
+            EffectAnswer::Chat(Ok((Box::new(reply), Box::new(binding.render_info())))),
         );
         let next = next_issued(&mut run);
-        if shrink {
-            replace_default(&mut run, deployment(Some(3584), ModelControls::default()));
-            assert_live_precheck(&mut run, next);
-        } else {
-            reject_install(&mut run);
-            let (id, _, work) = run.prepare_live(next).unwrap().into_parts();
-            assert!(matches!(work, LiveWork::Chat { .. }));
-            run.resume(id, chat_answer(&text("done")));
-            assert_eq!(run.finished().unwrap(), "sent");
+        match install {
+            Install::Unchanged => {}
+            Install::Rejected => reject_install(&mut run),
+            Install::Identical => run.set_models(catalog.clone(), selection.clone()).unwrap(),
+            Install::Shrunk => {
+                replace_default(&mut run, deployment(Some(3584), ModelControls::default()));
+            }
         }
+        if matches!(install, Install::Identical | Install::Shrunk) {
+            assert_live_precheck(&mut run, next);
+            continue;
+        }
+        let (id, work) = prepare_with_checks(&run, next, 0);
+        assert!(matches!(work, LiveWork::Chat { .. }));
+        run.resume(id, chat_answer(&text("done")));
+        assert_eq!(run.finished().unwrap(), "sent");
     }
 }
 
@@ -496,7 +534,7 @@ fn live_preparation_applies_only_the_hard_limit_with_the_rebound_reply_reserve()
             assert_live_precheck(&mut run, issued);
             continue;
         }
-        let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+        let (id, work) = prepare_with_checks(&run, issued, 1);
         let LiveWork::Chat { request, round, .. } = work else {
             panic!("an exact fit or unknown limit permits dispatch");
         };
@@ -514,7 +552,7 @@ fn live_standalone_inference_leaves_oversized_input_to_the_provider() {
         .current_model(deployment(Some(4096), ModelControls::default()))
         .into_rig();
     let issued = next_issued(&mut run);
-    let (id, _, work) = run.prepare_live(issued).unwrap().into_parts();
+    let (id, work) = prepare_with_checks(&run, issued, 0);
     let LiveWork::Chat { request, round, .. } = work else {
         panic!("standalone inference skips the loop limit");
     };

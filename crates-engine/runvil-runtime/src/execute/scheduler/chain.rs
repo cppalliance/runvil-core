@@ -7,7 +7,7 @@ use std::ops::{Index, IndexMut};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::Thread;
-use runvil_context::{InferenceResponse, Projection, UsageAnchor};
+use runvil_context::{InferenceRequest, InferenceResponse, Projection, UsageAnchor};
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
 use runvil_lua::{Answer, Blocked, LibraryKey, Request};
 use runvil_prompt::{Block, BodyText, Section};
@@ -276,8 +276,7 @@ impl Walk {
     }
 }
 
-/// What the chain's `chat` rounds taught the context precheck about token
-/// counts: the provider's numbers for the newest round that reported usage.
+/// The chain's pending loop request and most recent measured usage.
 #[derive(Debug, Default)]
 pub(in crate::execute::scheduler) struct ChatAnchor {
     in_flight: Option<(ModelId, Projection)>,
@@ -302,6 +301,14 @@ impl ChatAnchor {
         messages: impl Into<Projection>,
     ) {
         self.in_flight = Some((model, messages.into()));
+    }
+
+    /// Only a fitting round reaches `sending`. Its settings stay fixed until
+    /// a catalog install clears the pending request, even for the same ID.
+    pub(super) fn already_admitted(&self, request: &InferenceRequest) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|(model, sent)| model == request.model() && sent == request.projection())
     }
 
     /// A recorded answer can describe a different deployment from the
@@ -1076,7 +1083,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use runvil_context::{InferenceResponse, SharedItem, UsageAnchor};
+    use runvil_context::{InferenceRequest, InferenceResponse, SharedItem, UsageAnchor};
     use runvil_engine_types::ids::ChainId;
     use runvil_lua::Blocked;
     use runvil_types::{InferenceMetrics, ModelId, TokenUsage};
@@ -1100,6 +1107,21 @@ mod tests {
     #[test]
     fn a_chain_starts_with_no_measurement() {
         assert!(ChatAnchor::default().measured(&model("a")).is_none());
+    }
+
+    #[test]
+    fn only_the_pending_deployment_and_projection_can_reuse_admission() {
+        let mut anchor = ChatAnchor::default();
+        let issued = InferenceRequest::prompt(model("a"), "first");
+        anchor.sending(issued.model().clone(), issued.projection().clone());
+
+        let other = ModelId::new("elsewhere", "a").unwrap();
+        assert!(!anchor.already_admitted(&InferenceRequest::prompt(other, "first")));
+        assert!(!anchor.already_admitted(&InferenceRequest::prompt(model("a"), "changed")));
+        assert!(anchor.already_admitted(&issued));
+
+        anchor.settle(issued.model(), &measured_reply(100, 20));
+        assert!(!anchor.already_admitted(&issued));
     }
 
     fn reply() -> InferenceResponse {
