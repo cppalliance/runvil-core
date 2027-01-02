@@ -19,8 +19,9 @@ pub use describe::{
     DescribeRequest, DescribedCapability, DescribedLocation, DescribedModelRole, PromptAnnotations,
     PromptSignature, describe_prompt,
 };
-pub use probe::ToolProbeReport;
+pub use probe::{ToolProbeReport, active_tool_probes, gateway_probe_tools, shutdown_probes};
 pub use role_spec::{RoleAssignment, RoleBindingSpec};
+pub use runvil_host::client::{ProbeConsent, ToolProbeOutcome};
 pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};
 #[cfg(test)]
 mod routing_tests;

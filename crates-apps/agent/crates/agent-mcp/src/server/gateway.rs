@@ -149,7 +149,7 @@ pub(super) async fn handle_probe_tools(
             "expected one endpoint/model, valid settings and allow_charge: true, each field once",
         ));
     };
-    let result = state.runtime.gateway_probe_tools(model, consent).await;
+    let result = agent_host::gateway_probe_tools(&state.runtime, model, consent).await;
     state.touch();
     match result {
         Ok(report) => json_value_response(StatusCode::OK, &report),

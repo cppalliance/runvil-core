@@ -72,10 +72,9 @@ If `reviewer` used A yesterday and uses B today, replay returns A's saved replie
 
 ## Choose a model for each role
 
-In the YAML at the top of `grade.md`, use a `requires` list for each role. Text replies and tool calls are required by default. Use `vision` to read images and `images` to produce them:
+Add this `models` section to the YAML header of `grade.md`. See `manual/frontmatter` for the complete header. Each role starts with text replies and tool calls. `vision` adds image input and `images` adds image output. `no-tools` makes tools optional. `no-text` makes both text and tools optional.
 
 ```yaml
-runvil: 0
 models:
   reviewer: { requires: [vision] }
   artist: { requires: [images, no-text] }
@@ -102,7 +101,9 @@ For this example from `manual/frontmatter`, the relevant fields are:
 
 Read `required_capabilities` as the combined needs of every linked prompt. An empty list makes all four abilities optional. The words `text` and `tools` appear only in the result, never in `requires`.
 
-Use `runvil models` to list models from configured providers. Choose a reviewer that can call tools **while reading images**. If its ID is `local/reviewer` and `runvil.toml` assigns the other roles, start a live run from the workspace directory with `runvil --workspace . grade.md --role reviewer=local/reviewer`. See `agent/workspaces` for saved assignments.
+Use `runvil models` to list models from configured providers. Choose one that can call tools **while reading images**. The role name `reviewer` comes from the prompt. The model ID `local/reviewer` is an example from a model list. The names can differ.
+
+If `runvil.toml` assigns the other roles, start a live run from the workspace directory with `runvil --workspace . grade.md --role reviewer=local/reviewer`. Substitute the model ID you chose after the equals sign. See `agent/workspaces` for saved assignments.
 
 Runvil checks the catalog before Lua starts. A known mismatch stops the run. An unknown capability alone lets it proceed. Neither discovery nor a run starts a tool calling test.
 
@@ -164,13 +165,15 @@ The chat client refuses entries with `deprecation.status` set to `retired` or `r
 
 ### Test basic tool calling
 
+Replace `local/reviewer` with the model ID from `runvil models`. Use the low effort example only if the model supports that setting. Add `--json` to get the result as JSON.
+
 **The provider may charge for one request, even if it times out.** Choose **one** command. Each requires fresh consent with `--allow-charge`, even for a saved result.
 
 ```sh
-# Test low effort through the daemon
-runvil models probe-tools '{"model":"local/reviewer","effort":"low"}' --allow-charge
 # Test default settings through the daemon
 runvil models probe-tools local/reviewer --allow-charge
+# Test low effort through the daemon
+runvil models probe-tools '{"model":"local/reviewer","effort":"low"}' --allow-charge
 # Test default settings directly
 runvil models --no-daemon probe-tools local/reviewer --allow-charge
 ```

@@ -102,14 +102,14 @@ To check a model's abilities, read `providers[].models[]` from `runvil_models({}
 
 ### Test tool calling over HTTP
 
-Replace `DAEMON_TOKEN` with the daemon token. Send one model and its settings to the gateway.
+Replace `${env:DAEMON_TOKEN}` with the daemon token and `local/reviewer` with the model ID. This example assumes the model supports low effort. Let your HTTP client calculate the content length after substitution.
 
 **The provider may charge for one request, even on timeout.** Each caller must send `"allow_charge":true` every time, including retries and requests for a saved result.
 
 ```http
 POST /runvil/v1/probe-tools HTTP/1.1
 Host: 127.0.0.1:8190
-Authorization: Bearer DAEMON_TOKEN
+Authorization: Bearer ${env:DAEMON_TOKEN}
 Content-Type: application/json
 Content-Length: 61
 

@@ -190,7 +190,7 @@ async fn a_disconnected_waiter_leaves_one_attempt_until_the_provider_deadline() 
         result = &mut second => panic!("the provider has not replied: {result:?}"),
         () = std::future::ready(()) => {}
     }
-    assert_eq!(host.active_tool_probes(), 1);
+    assert_eq!(active_tool_probes(&host), 1);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(121)).await;
     let report = second.await.unwrap();
@@ -216,7 +216,11 @@ async fn offline_startup_and_invalid_settings_refuse_before_sending() {
         .await
         .unwrap();
     assert!(offline.probe_tools(model(), CONSENT).await.is_err());
-    assert!(offline.gateway_probe_tools(model(), CONSENT).await.is_err());
+    assert!(
+        gateway_probe_tools(&offline, model(), CONSENT)
+            .await
+            .is_err()
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = runtime(&listener).await;
     let invalid = RoleBindingSpec::new(
@@ -225,10 +229,10 @@ async fn offline_startup_and_invalid_settings_refuse_before_sending() {
     )
     .unwrap();
     assert!(host.probe_tools(invalid, CONSENT).await.is_err());
-    host.shutdown_probes().await;
+    shutdown_probes(&host).await;
     assert_eq!(
         host.probe_tools(model(), CONSENT).await.unwrap_err().code,
         ErrorCode::Canceled
     );
-    assert_eq!(host.active_tool_probes(), 0);
+    assert_eq!(active_tool_probes(&host), 0);
 }

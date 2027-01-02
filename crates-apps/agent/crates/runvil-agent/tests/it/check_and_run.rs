@@ -1672,6 +1672,69 @@ const DESCRIBE_MAIN_MD: &str = concat!(
 );
 
 #[test]
+fn describe_matches_the_shipped_grade_example_even_with_a_linked_reviewer() {
+    let pages = runvil_help_pages::embedded();
+    let manual = &pages.get("manual/frontmatter").unwrap().body;
+    let cli = &pages.get("agent/cli").unwrap().body;
+    let header = manual
+        .split_once("```yaml\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let (role_yaml, instructions) = cli
+        .split_once("```yaml\nmodels:\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap();
+    assert!(header.contains(&format!("models:\n{role_yaml}\n")));
+    let (_, result) = instructions
+        .split_once("```sh\nrunvil describe grade.md\n```")
+        .unwrap();
+    let expected: Value = serde_json::from_str(
+        result
+            .split_once("```json\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    let temp = TempDir::new().unwrap();
+    let base = temp.path();
+    let body = "\n\n## Review\n\n```lua\nerror('describe must not run Lua')\n```\n";
+    fs::write(
+        base.join("linked.md"),
+        format!(
+            "---\nname: linked\ndescription: Read a picture\nrunvil: 0\nmodels:\n  reviewer: {{ requires: [vision, no-tools] }}\n---{body}"
+        ),
+    )
+    .unwrap();
+    let linked = header.replace("models:\n", "prompts: [linked.md]\nmodels:\n");
+    for source in [header, &linked] {
+        fs::write(base.join("grade.md"), format!("{source}{body}")).unwrap();
+        let out = isolated_bin(base)
+            .current_dir(base)
+            .args(["describe", "grade.md"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let roles = expected["models"].as_object().unwrap();
+        assert_eq!(actual["models"].as_object().unwrap().len(), roles.len());
+        for (name, role) in roles {
+            assert_eq!(
+                actual["models"][name]["required_capabilities"], role["required_capabilities"],
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn describe_cli_and_daemon_return_identical_json_signature_for_files_stdin_and_workspaces() {
     let temp = TempDir::new().unwrap();
     let base = temp.path();

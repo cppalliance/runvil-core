@@ -201,7 +201,8 @@ impl DaemonState {
     fn active_gateway_work(&self) -> u64 {
         // Count provider attempts, not HTTP waiters: an attempt can outlive
         // every connection, and multiple callers can share it.
-        self.active_gateway_calls.load(Ordering::Acquire) + self.runtime.active_tool_probes()
+        self.active_gateway_calls.load(Ordering::Acquire)
+            + agent_host::active_tool_probes(&self.runtime)
     }
 
     fn active_jobs(&self) -> u64 {
@@ -411,7 +412,7 @@ async fn run_accept_loop(
     }
 
     drop(listener);
-    state.runtime.shutdown_probes().await;
+    agent_host::shutdown_probes(&state.runtime).await;
     state.mcp.config.cancellation_token.cancel();
     for catalog in &state.catalogs {
         catalog.service.config.cancellation_token.cancel();

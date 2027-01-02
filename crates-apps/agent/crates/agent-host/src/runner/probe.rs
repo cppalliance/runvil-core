@@ -156,8 +156,14 @@ impl SharedRuntime {
     ///
     /// Ask the operator before each invocation. A provider may charge for
     /// one request even if the caller disconnects or the reply times out.
-    /// Runtime clones share pending checks and definitive results. This
-    /// operation does not open a workspace or install Plugins.
+    /// Runtime clones share pending checks and definitive results for the
+    /// same deployment, endpoint, provider API, credentials, model profile
+    /// and effective settings. Success confirms basic tool calling only.
+    ///
+    /// A provider timeout returns `Ok` with [`ToolProbeOutcome::Inconclusive`].
+    /// A caller that stops waiting leaves the shared attempt running. A retry
+    /// joins a pending attempt, reuses a definitive result or starts one new
+    /// request. Errors and inconclusive results are never reused.
     ///
     /// # Errors
     /// Returns a configuration error for offline use, an invalid selector or
@@ -170,104 +176,116 @@ impl SharedRuntime {
     ///     "local/reviewer", ModelBindingOptions::new().with_effort("low")
     /// )?;
     /// let report = runtime.probe_tools(model, ProbeConsent::AllowCharge).await?;
+    /// let effort = report.effective_settings.effort.as_ref().map(|level| level.as_str());
     /// ```
     pub async fn probe_tools(
         &self,
         model: RoleBindingSpec,
         consent: ProbeConsent,
     ) -> Result<ToolProbeReport, Error> {
-        self.check_probe_input(&model)?;
+        check_probe_input(self, &model)?;
         let options = self
             .resolve_options(ModelOptions::default(), self.redactor())
             .await?;
-        self.probe_with_options(model, consent, &options).await
+        probe_with_options(self, model, consent, &options).await
     }
+}
 
-    /// Checks tool calling with credentials reloaded for this gateway request.
-    ///
-    /// # Errors
-    /// Returns the errors of [`Self::probe_tools`] or a credential store error.
-    /// The gateway must authenticate and obtain consent for every request.
-    pub async fn gateway_probe_tools(
-        &self,
-        model: RoleBindingSpec,
-        consent: ProbeConsent,
-    ) -> Result<ToolProbeReport, Error> {
-        self.check_probe_input(&model)?;
-        let policy = self.credentials.clone();
-        let options = tokio::task::spawn_blocking(move || {
-            let (_, _, resolved) = gateway::resolve_secrets(policy.as_ref())?;
-            Ok::<_, Error>(ModelOptions {
-                endpoints: resolved.endpoints,
-                invalid_endpoint_urls: resolved.invalid_endpoint_urls,
-                ..ModelOptions::default()
-            })
+/// Checks tool calling with credentials reloaded for this gateway request.
+///
+/// Authenticate and obtain consent for each request. Changing credentials
+/// prevents reuse of a previous check. The same timeout and retry rules as
+/// [`SharedRuntime::probe_tools`] apply.
+///
+/// # Errors
+/// Returns the errors of [`SharedRuntime::probe_tools`] or a credential store error.
+/// Correct the cause before asking for consent again.
+///
+/// # Examples
+/// ```text
+/// let report = agent_host::gateway_probe_tools(&runtime, model, ProbeConsent::AllowCharge).await?;
+/// ```
+pub async fn gateway_probe_tools(
+    runtime: &SharedRuntime,
+    model: RoleBindingSpec,
+    consent: ProbeConsent,
+) -> Result<ToolProbeReport, Error> {
+    check_probe_input(runtime, &model)?;
+    let policy = runtime.credentials.clone();
+    let options = tokio::task::spawn_blocking(move || {
+        let (_, _, resolved) = gateway::resolve_secrets(policy.as_ref())?;
+        Ok::<_, Error>(ModelOptions {
+            endpoints: resolved.endpoints,
+            invalid_endpoint_urls: resolved.invalid_endpoint_urls,
+            ..ModelOptions::default()
         })
+    })
+    .await
+    .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup failed"))??;
+    probe_with_options(runtime, model, consent, &options).await
+}
+
+fn check_probe_input(runtime: &SharedRuntime, model: &RoleBindingSpec) -> Result<(), Error> {
+    if runtime.application.as_ref().is_some_and(|app| !app.live) {
+        return Err(Error::setup("offline", "a tool check requires a live Host"));
+    }
+    let slug = model.model();
+    if broker::direct_parts(slug).is_none()
+        || slug.contains("://")
+        || slug.chars().any(char::is_control)
+    {
+        return Err(Error::invalid_request("expected one endpoint/model"));
+    }
+    model.options().validate_pending(None)
+}
+
+async fn probe_with_options(
+    runtime: &SharedRuntime,
+    spec: RoleBindingSpec,
+    consent: ProbeConsent,
+    options: &ModelOptions,
+) -> Result<ToolProbeReport, Error> {
+    let (endpoint, upstream) = broker::resolve_endpoint(options, spec.model())?;
+    let id = broker::logical_id(spec.model(), upstream.server())?;
+    let model = runtime.pool.client(endpoint)?.model(upstream.name())?;
+    let info = model.model_info();
+    info.validate_chat()?;
+    info.validate_text_output()?;
+    let settings = InferenceOptions::from(spec.options()).resolve_for(info, true)?;
+    let key = Key::new(&model, &id, &settings);
+    let (mut reply, cached) = runtime.probes.join_or_start(model, key, consent)?;
+    let outcome = reply
+        .wait_for(Option::is_some)
         .await
-        .map_err(|_| Error::specific(ErrorCode::Internal, "credential lookup failed"))??;
-        self.probe_with_options(model, consent, &options).await
-    }
+        .map_err(|_| Error::canceled())?
+        .clone()
+        .ok_or_else(Error::canceled)??;
+    Ok(ToolProbeReport {
+        model: format!("{}/{}", id.server(), id.name()),
+        effective_settings: settings,
+        outcome,
+        cached,
+    })
+}
 
-    fn check_probe_input(&self, model: &RoleBindingSpec) -> Result<(), Error> {
-        if self.application.as_ref().is_some_and(|app| !app.live) {
-            return Err(Error::setup("offline", "a tool check requires a live Host"));
-        }
-        let slug = model.model();
-        if broker::direct_parts(slug).is_none()
-            || slug.contains("://")
-            || slug.chars().any(char::is_control)
-        {
-            return Err(Error::invalid_request("expected one endpoint/model"));
-        }
-        model.options().validate_pending(None)
-    }
+/// Counts provider checks still running, even after their callers disconnect.
+#[must_use]
+pub fn active_tool_probes(runtime: &SharedRuntime) -> u64 {
+    let mut registry = runtime.probes.registry();
+    while registry.tasks.try_join_next().is_some() {}
+    registry.tasks.len() as u64
+}
 
-    async fn probe_with_options(
-        &self,
-        spec: RoleBindingSpec,
-        consent: ProbeConsent,
-        options: &ModelOptions,
-    ) -> Result<ToolProbeReport, Error> {
-        let (endpoint, upstream) = broker::resolve_endpoint(options, spec.model())?;
-        let id = broker::logical_id(spec.model(), upstream.server())?;
-        let model = self.pool.client(endpoint)?.model(upstream.name())?;
-        let info = model.model_info();
-        info.validate_chat()?;
-        info.validate_text_output()?;
-        let settings = InferenceOptions::from(spec.options()).resolve_for(info, true)?;
-        let key = Key::new(&model, &id, &settings);
-        let (mut reply, cached) = self.probes.join_or_start(model, key, consent)?;
-        let outcome = reply
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| Error::canceled())?
-            .clone()
-            .ok_or_else(Error::canceled)??;
-        Ok(ToolProbeReport {
-            model: format!("{}/{}", id.server(), id.name()),
-            effective_settings: settings,
-            outcome,
-            cached,
-        })
-    }
-
-    /// Counts provider checks still running, even after their callers disconnect.
-    #[must_use]
-    pub fn active_tool_probes(&self) -> u64 {
-        let mut registry = self.probes.registry();
-        while registry.tasks.try_join_next().is_some() {}
-        registry.tasks.len() as u64
-    }
-
-    /// Stops accepting checks and releases all waiters before server shutdown.
-    pub async fn shutdown_probes(&self) {
-        let mut tasks = {
-            let mut registry = self.probes.registry();
-            registry.closed = true;
-            std::mem::take(&mut registry.tasks)
-        };
-        tasks.shutdown().await;
-    }
+/// Stops accepting checks, cancels local attempts and releases waiting callers.
+///
+/// The provider may still process and bill a request it already received.
+pub async fn shutdown_probes(runtime: &SharedRuntime) {
+    let mut tasks = {
+        let mut registry = runtime.probes.registry();
+        registry.closed = true;
+        std::mem::take(&mut registry.tasks)
+    };
+    tasks.shutdown().await;
 }
 
 #[cfg(test)]
