@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
 const HELP: &str = "usage: cargo xtask verify
-  Run Rust workspace tests. Lean verification is paused.";
+  Run Rust workspace tests.";
 
 #[derive(Debug)]
 enum VerifyError {
@@ -36,10 +36,6 @@ impl Error for VerifyError {
 pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
     match args {
         [] => {}
-        [flag] if flag == "--full" => {
-            eprintln!("Lean verification is paused. Run cargo xtask verify for Rust tests.");
-            return ExitCode::from(2);
-        }
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{HELP}");
             return ExitCode::SUCCESS;

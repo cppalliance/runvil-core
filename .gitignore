@@ -1,6 +1,4 @@
 target/
 /help-work/
-/lean/.lake/
-/lean/.tools/
 __pycache__/
 *.env

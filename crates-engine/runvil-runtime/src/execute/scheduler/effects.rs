@@ -558,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn effect_table_matches_the_shared_lean_trace() {
+    fn effect_table_matches_the_shared_trace() {
         fn id(raw: &str) -> EffectId {
             EffectId(raw.parse().expect("a numeric effect id in the trace"))
         }
@@ -572,10 +572,7 @@ mod tests {
         }
 
         let mut table = EffectTable::default();
-        let trace = include_str!(concat!(
-            "../../../../../lean/Runvil/crates-engine/",
-            "runvil-runtime/src/execute/scheduler/effects/traces.txt"
-        ));
+        let trace = include_str!("effects_traces.txt");
         assert!(!trace.is_empty());
         for (index, line) in trace.lines().enumerate() {
             let at = format!("traces.txt line {} ({line})", index + 1);

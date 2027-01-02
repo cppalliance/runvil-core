@@ -1,7 +1,7 @@
 # Runvil Core
 
 - Keep all code inside top-level directories named `crates/` or `crates-<family>/`.
-- Record architectural choices and their rationale in `decisions/`. Write user tasks in `help/`. Keep fixtures beside the tests that consume them and proof inputs with their provenance in `lean/`.
+- Record architectural choices and their rationale in `decisions/`. Write user tasks in `help/`. Keep fixtures beside the tests that consume them.
 - Choose a family by what callers can leave out. A shared decision that works without prompt execution or services belongs in Contracts. A standalone facility belongs in Shared. Keep execution and service policy with their respective products.
 - Adding an internal family member does not make it a public entry point. Expose only what outside callers need through the family facade.
 - Create an independent Cargo workspace when a component needs isolated dependency resolution, features, lockfile and builds.

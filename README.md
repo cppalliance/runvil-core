@@ -108,7 +108,7 @@ Examples:
 
 ## Contributing
 
-Run `cargo xtask verify` for Rust workspace tests, including the shared trace regression. Lean proof maintenance is paused. Revisit verification once the context crate stabilizes.
+Run `cargo xtask verify` for Rust workspace tests, including the shared trace regression.
 
 Every change must pass the formatting, lint, and test checks that CI runs. [AGENTS.md](AGENTS.md) explains the project's terms and conventions and how to run those checks locally.
 
