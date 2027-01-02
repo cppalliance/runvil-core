@@ -23,6 +23,7 @@ runvil-plugin-sdk.workspace = true
 runvil-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error = "0.1"
 sha2.workspace = true
 std-plugin.workspace = true
 terminal-plugin.workspace = true

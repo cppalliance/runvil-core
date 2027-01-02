@@ -991,30 +991,56 @@ fn sorted(mut list: Vec<String>) -> Result<Vec<String>, Error> {
 
 fn manifest(text: Option<&String>) -> Result<Manifest, Error> {
     let text = text.map_or("", String::as_str);
-    let config: Manifest = toml::from_str(text).map_err(|e| {
-        // Untagged decoding loses the failing index. Recover just the location
-        // on malformed input, without echoing settings or raw TOML.
-        if let Ok(table) = toml::from_str::<toml::Table>(text)
-            && let Some(models) = table.get("models").and_then(toml::Value::as_table)
-        {
-            for (role, value) in models {
-                if let Some(list) = value.as_array()
-                    && let Some(i) = list
-                        .iter()
-                        .position(|v| super::RoleBindingSpec::deserialize(v.clone()).is_err())
-                {
-                    return error(format!(
-                        "invalid model binding in runvil.toml: {role}[{}]",
-                        i + 1
-                    ));
+    let mut track = serde_path_to_error::Track::new();
+    let config = toml::de::Deserializer::parse(text)
+        .and_then(|de| {
+            Manifest::deserialize(serde_path_to_error::Deserializer::new(de, &mut track))
+        })
+        .map_err(|e| {
+            // Untagged decoding loses the failing index. Recover just the location
+            // on malformed input, without echoing settings or raw TOML.
+            if let Ok(table) = toml::from_str::<toml::Table>(text)
+                && let Some(models) = table.get("models").and_then(toml::Value::as_table)
+            {
+                for (role, value) in models {
+                    if let Some(list) = value.as_array()
+                        && let Some(i) = list
+                            .iter()
+                            .position(|v| super::RoleBindingSpec::deserialize(v.clone()).is_err())
+                    {
+                        return error(format!(
+                            "invalid model binding in runvil.toml: {role}[{}]",
+                            i + 1
+                        ));
+                    }
                 }
             }
-        }
-        error(format!(
-            "invalid runvil.toml at byte {}",
-            e.span().map_or(0, |s| s.start)
-        ))
-    })?;
+            let byte = e.span().map_or(0, |s| s.start);
+            let path = track.path();
+            // Never print arbitrary map keys or unknown fields.
+            let location = if path.iter().next().is_some()
+                && path.iter().all(|part| match part {
+                    serde_path_to_error::Segment::Seq { .. } => true,
+                    serde_path_to_error::Segment::Map { key } => matches!(
+                        key.as_str(),
+                        "files"
+                            | "read"
+                            | "write"
+                            | "plugins"
+                            | "enable"
+                            | "mcp"
+                            | "servers"
+                            | "publish"
+                            | "max_concurrency"
+                    ),
+                    _ => false,
+                }) {
+                format!(" ({path})")
+            } else {
+                String::new()
+            };
+            error(format!("invalid runvil.toml at byte {byte}{location}"))
+        })?;
     for (role, value) in &config.models {
         if runvil_types::ModelRole::new(role.as_str()).is_err() {
             return Err(error(format!(
@@ -1711,6 +1737,14 @@ mod tests {
             let err = manifest(Some(&text)).err().unwrap();
             assert!(err.message.contains("clerks[2]"), "{err}");
         }
+    }
+
+    #[test]
+    fn manifest_reports_nested_index_without_input() {
+        let text = "[files]\nread = ['ok', { secret = 'private' }]".to_owned();
+        let message = manifest(Some(&text)).err().unwrap().to_string();
+        assert!(message.contains("files.read[1]"), "{message}");
+        assert!(!message.contains("private"));
     }
 
     #[test]
