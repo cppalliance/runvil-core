@@ -370,7 +370,8 @@ async fn wait_for_daemon_exit(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match probe_health(port, HEALTH_PROBE_TIMEOUT.min(remaining)).await {
-            Ok(health) if health.pid != info.pid && !info.is_current() => {
+            // A replacement can reuse both the port and the PID.
+            Ok(_) if !info.is_current() => {
                 return Ok(());
             }
             Err(DaemonError::Io(err))
@@ -1124,6 +1125,26 @@ mod tests {
             body.len()
         );
         sock.write_all(reply.as_bytes()).await.expect("write");
+    }
+
+    #[tokio::test]
+    async fn shutdown_wait_accepts_reused_pid_on_the_same_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let info = DaemonInfo {
+            port: listener.local_addr().expect("addr").port(),
+            pid: std::process::id(),
+            process_start_time: Some(0),
+            token: "fixture".into(),
+            version: "0.3.0".into(),
+            build_id: "old".into(),
+            started_at: "0".into(),
+        };
+        let health = make_health("0.3.0", "new", 0, info.pid);
+        let (result, ()) = tokio::join!(
+            super::wait_for_daemon_exit(info.port, &info, Duration::from_secs(2)),
+            answer_health(&listener, &health)
+        );
+        result.expect("the original daemon exited");
     }
 
     #[tokio::test]

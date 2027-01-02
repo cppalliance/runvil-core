@@ -17,9 +17,18 @@ pub async fn wait_for_replacement(dir: &Path, daemon: &DaemonInfo) {
         {
             return;
         }
-        if !daemon.is_current() {
+        if !still_running(daemon) {
             return;
         }
+    }
+}
+
+// PID alone can prolong a legacy wait, but must never authorize control.
+fn still_running(daemon: &DaemonInfo) -> bool {
+    if daemon.process_start_time.is_some() {
+        daemon.is_current()
+    } else {
+        process_running(daemon.pid)
     }
 }
 
@@ -81,6 +90,23 @@ fn is_local_target(args: &[OsString]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::is_local_target;
+
+    #[test]
+    fn replacement_wait_distinguishes_legacy_from_reused_pid() {
+        let mut info = super::DaemonInfo {
+            pid: std::process::id(),
+            port: 1,
+            process_start_time: None,
+            token: String::new(),
+            version: String::new(),
+            build_id: String::new(),
+            started_at: String::new(),
+        };
+        assert!(super::still_running(&info));
+        assert!(!info.is_current());
+        info.process_start_time = Some(0);
+        assert!(!super::still_running(&info));
+    }
 
     #[test]
     fn local_kill_scope() {
