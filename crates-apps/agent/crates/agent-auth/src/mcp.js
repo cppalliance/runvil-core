@@ -661,7 +661,7 @@ function buildEditorFields({ draft, isCreate, existingNames, onMutate, onClearPr
     const nameId = uid('mcp-name');
     const lbl = el('label', '', 'Server name (namespace)');
     lbl.htmlFor = nameId;
-    const inp = el('input', 'rv-input');
+    const inp = el('input', 'rv-input mcp-name-input');
     inp.id = nameId;
     inp.type = 'text';
     inp.autocomplete = 'off';
@@ -1581,7 +1581,7 @@ export function createMcpController(ctx) {
         toggleRow();
       }
     });
-    const led = el('span', desc.rv-led);
+    const led = el('span', desc.led);
     const title = el('span', 'prov-title', server.name);
     const targetPreview = el(
       'span',
@@ -1593,13 +1593,13 @@ export function createMcpController(ctx) {
       'rv-badge',
       server.spec.transport === 'remote' ? 'HTTP' : 'stdio',
     );
-    const stateChip = el('span', desc.rv-badge, desc.label);
+    const stateChip = el('span', desc.chip, desc.label);
     summary.append(led, title, targetPreview, kindChip, stateChip);
     row.append(summary);
 
     if (!isOpen) {
       if (server.spec.enabled && (probe || server.saved_for_other_target || server.target_error || (server.warnings ?? []).length > 0)) {
-        const isErr = desc.rv-badge.includes('rv-badge--danger');
+        const isErr = desc.chip.includes('rv-badge--danger');
         const msg = el('div', `probe-msg ${isErr ? 'probe-msg--err' : 'probe-msg--warn'}`);
         msg.style.margin = '0 16px 10px 40px';
         msg.textContent = desc.text;

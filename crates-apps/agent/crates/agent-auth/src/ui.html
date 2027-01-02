@@ -1469,7 +1469,8 @@ html, body {
   function showToast(message, kind = 'info') {
     const stack = document.getElementById('toastStack');
     const el = document.createElement('div');
-    el.className = `rv-toast toast--${kind}`;
+    const toastKind = kind === 'success' ? 'ok' : kind === 'error' ? 'danger' : 'info';
+    el.className = `rv-toast rv-toast--${toastKind}`;
     const dot = document.createElement('span');
     dot.className = 'rv-toast-dot';
     const text = document.createElement('div');
@@ -1731,7 +1732,7 @@ html, body {
     });
 
     const led = document.createElement('span');
-    led.className = badge.rv-led;
+    led.className = badge.led;
 
     const title = document.createElement('span');
     title.className = 'prov-title';

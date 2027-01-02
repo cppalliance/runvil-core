@@ -632,7 +632,7 @@ class ConsoleTest(unittest.TestCase):
         self.page.locator("#mcpModal .mcp-paste-details textarea").fill(
             '"docs": {"url": "https://docs.example.test/mcp", "startupTimeout": 15,}')
         self.page.locator("#mcpModal .mcp-paste-details").get_by_role("button", name="Fill fields").click()
-        expect(self.page.locator("#mcpModal input.rv-input")).to_have_value("docs")
+        expect(self.page.locator("#mcpModal input.mcp-name-input")).to_have_value("docs")
         expect(self.page.locator('#mcpModal input[type="url"]')).to_have_value("https://docs.example.test/mcp")
         expect(self.page.locator("#mcpModal").get_by_label("Startup timeout")).to_have_value("15")
 
