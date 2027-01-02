@@ -30,7 +30,7 @@ pub async fn wait_for_replacement(dir: &Path, daemon: &DaemonInfo) {
 /// if matching processes are still running after the 5-second wait.
 pub async fn kill_local_processes() -> std::io::Result<usize> {
     let exe = std::env::current_exe()?.canonicalize()?;
-    let mut system = System::new();
+    let mut system = System::new().map_err(std::io::Error::other)?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

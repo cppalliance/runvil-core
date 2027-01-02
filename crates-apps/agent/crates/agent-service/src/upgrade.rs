@@ -274,7 +274,7 @@ async fn stop_install_dir_processes(
         Err(err) => return Err(ServiceError::Io(err)),
     };
 
-    let mut system = System::new();
+    let mut system = System::new().map_err(|err| ServiceError::Io(std::io::Error::other(err)))?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

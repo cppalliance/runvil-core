@@ -12,7 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use html5ever::serialize::{SerializeOpts, serialize};
-use markup5ever_rcdom::{Handle, NodeData, SerializableHandle};
+use html5ever::tendril::TendrilSink;
+use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 use readabilityrs::elements::standardize_all;
 use readabilityrs::markdown::html_to_markdown;
 use readabilityrs::{MarkdownOptions, Readability, ReadabilityOptions};
@@ -205,24 +206,17 @@ pub(crate) fn extract_html(
     strip_links: bool,
 ) -> ExtractedHtml {
     let document = parse(html);
-    let page_title = document.as_ref().and_then(document_title);
+    let page_title = document_title(&document);
     // Readability strips class names, so remove wiki controls before extraction.
-    let cleaned = document
-        .as_ref()
-        .filter(|_| {
-            html.contains("mw-editsection")
-                || html.contains("mw-parser-output")
-                || html.contains("cite_note-")
-        })
-        .and_then(clean_wiki);
+    let cleaned = (html.contains("mw-editsection")
+        || html.contains("mw-parser-output")
+        || html.contains("cite_note-"))
+    .then(|| clean_wiki(&document))
+    .flatten();
     let html = cleaned.as_deref().unwrap_or(html);
-    let base = document
-        .as_ref()
-        .zip(base_url)
-        .and_then(|(document, page_url)| LinkBase::of(document, page_url));
-    let render_whole_page = |document: Option<Handle>| {
-        let html = document
-            .and_then(|document| render_input(document, base.as_ref(), html.len(), strip_links))
+    let base = base_url.and_then(|page_url| LinkBase::of(&document, page_url));
+    let render_whole_page = |document: Handle| {
+        let html = render_input(document, base.as_ref(), html.len(), strip_links)
             .unwrap_or_else(|| html.to_owned());
         whole_page(&html)
     };
@@ -244,7 +238,7 @@ pub(crate) fn extract_html(
     };
 
     // An explicit article boundary preserves lists that Readability scores as navigation.
-    if let Some(root) = document.as_ref().and_then(wiki_article)
+    if let Some(root) = wiki_article(&document)
         && let Some(content) = render_input(root, base.as_ref(), html.len(), strip_links)
     {
         let article = compact_tables(html_to_markdown(&content, &markdown_options));
@@ -271,8 +265,7 @@ pub(crate) fn extract_html(
     let article_markdown = parsed
         .and_then(|article| {
             let content = standardize_all(&article.content?, article.title.as_deref());
-            let content =
-                render_input(parse(&content)?, base.as_ref(), content.len(), strip_links)?;
+            let content = render_input(parse(&content), base.as_ref(), content.len(), strip_links)?;
             Some(compact_tables(html_to_markdown(
                 &content,
                 &markdown_options,
@@ -539,9 +532,11 @@ fn clean_wiki(document: &Handle) -> Option<String> {
     serialize_tree(Rc::clone(document))
 }
 
-/// Parses `html` into the tree `htmd` renders from.
-fn parse(html: &str) -> Option<Handle> {
-    htmd::HtmlToMarkdown::new().html_to_tree(html).ok()
+/// Parses `html` into an `rcdom` tree for link resolution and cleanup.
+fn parse(html: &str) -> Handle {
+    html5ever::parse_document(RcDom::default(), html5ever::ParseOpts::default())
+        .one(html)
+        .document
 }
 
 /// What a page's relative references resolve against.
@@ -798,7 +793,7 @@ mod tests {
     /// `html` with its links resolved as [`extract_html`] resolves them on a
     /// page served from `page_url`.
     fn absolutize_page(html: &str, page_url: &str) -> String {
-        let document = parse(html).expect("the page parses");
+        let document = parse(html);
         let base = LinkBase::of(&document, &url(page_url)).expect("the base is short enough");
         absolutize(document, &base, html.len(), false).expect("the page serializes")
     }
@@ -1475,7 +1470,7 @@ mod tests {
     #[test]
     fn absolutize_skips_anchor_href_when_strip_links_is_true() {
         let html = r#"<p><a href="/docs">Docs</a><img src="/pic.png" alt="pic"></p>"#;
-        let document = parse(html).expect("the page parses");
+        let document = parse(html);
         let base = LinkBase::of(&document, &url("https://example.com/a/")).expect("valid base");
         let out = absolutize(document, &base, html.len(), true).expect("serializes");
         assert!(out.contains(r#"href="/docs""#), "got: {out}");
@@ -1563,10 +1558,11 @@ mod tests {
 
     #[test]
     fn document_title_ignores_svg_title_and_blank_head_title() {
-        let blank = parse("<html><head><title>  \n\t </title></head><body><svg><title>Icon</title></svg></body></html>")
-            .expect("parses");
+        let blank = parse(
+            "<html><head><title>  \n\t </title></head><body><svg><title>Icon</title></svg></body></html>",
+        );
         assert_eq!(document_title(&blank), None);
-        let profile = parse(PROFILE).expect("parses");
+        let profile = parse(PROFILE);
         assert_eq!(document_title(&profile).as_deref(), Some("Jane Doe"));
     }
 }

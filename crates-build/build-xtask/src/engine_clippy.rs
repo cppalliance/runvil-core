@@ -194,8 +194,7 @@ fn methods(config: &toml::Table) -> Vec<&toml::Value> {
     config
         .get(METHODS_KEY)
         .and_then(toml::Value::as_array)
-        .map(|entries| entries.iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|entries| entries.iter().collect())
 }
 
 /// The path a `disallowed-methods` entry bans: the entry itself when it is

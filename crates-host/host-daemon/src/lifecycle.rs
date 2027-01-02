@@ -42,7 +42,9 @@ const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[must_use]
 pub fn process_running(id: u32) -> bool {
     let pid = Pid::from_u32(id);
-    let mut system = System::new();
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
         true,

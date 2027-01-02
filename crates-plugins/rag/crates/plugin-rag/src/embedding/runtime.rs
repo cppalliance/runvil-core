@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ort::{session::Session, value::Tensor};
 use parking_lot::{FairMutex, Mutex};
-use tokenizers::{Encoding, Tokenizer};
+use tokenizers::{EncodeOptions, Encoding, Tokenizer};
 
 use super::assets::Files;
 use super::model::{WIDTH, WINDOW};
@@ -44,12 +44,8 @@ fn bind(path: &Path) -> Result<(), String> {
 impl Cpu {
     pub fn new(path: &Path, files: Files, spin: bool) -> Result<Self, String> {
         bind(path)?;
-        let mut tokenizer =
-            Tokenizer::from_bytes(&files.tokenizer).map_err(|_| "cannot load BGE tokenizer")?;
-        tokenizer
-            .with_padding(None)
-            .with_truncation(None)
-            .map_err(|_| "cannot disable tokenizer truncation")?;
+        let tokenizer =
+            tokenizers::from_bytes(&files.tokenizer).map_err(|_| "cannot load BGE tokenizer")?;
         let session = Session::builder()
             .map_err(|_| "cannot start ONNX Runtime")?
             .with_intra_threads(4)
@@ -69,9 +65,17 @@ impl Cpu {
     }
 
     fn tokenize(&self, text: &str) -> Result<Encoding, String> {
-        self.tokenizer
-            .encode(text, true)
-            .map_err(|_| "BGE tokenization failed".into())
+        let options = EncodeOptions::default()
+            .without_padding()
+            .without_truncation();
+        let mut encodings = self
+            .tokenizer
+            .encode(text, &options)
+            .wait()
+            .map_err(|_| "BGE tokenization failed")?;
+        encodings
+            .pop()
+            .ok_or_else(|| "BGE tokenization produced no encoding".into())
     }
 
     pub fn segments(&self, text: &str) -> Result<Vec<Range<usize>>, String> {
@@ -104,20 +108,32 @@ impl Cpu {
                 "BGE input length is {width} tokens, limit {WINDOW} including query prefix and special tokens"
             ));
         }
-        let input = |get: fn(&Encoding) -> &[u32]| {
-            let mut values = Vec::with_capacity(width * batch.len());
-            for row in &batch {
-                let end = values.len() + width;
-                values.extend(get(row).iter().copied().map(i64::from));
-                values.resize(end, 0);
-            }
+        let tensor = |values: Vec<i64>| {
             Tensor::from_array(([batch.len(), width], values))
                 .map_err(|_| "cannot create BGE input tensor")
         };
+        let mut input_ids = Vec::with_capacity(width * batch.len());
+        let mut attention_mask = Vec::with_capacity(width * batch.len());
+        let mut token_type_ids = Vec::with_capacity(width * batch.len());
+        for row in &batch {
+            let end = input_ids.len() + width;
+            input_ids.extend(row.ids().iter().copied().map(i64::from));
+            input_ids.resize(end, 0);
+            if let Some(mask) = row.attention_mask() {
+                attention_mask.extend(mask.iter().copied().map(i64::from));
+            } else {
+                attention_mask.extend(std::iter::repeat_n(1_i64, row.len()));
+            }
+            attention_mask.resize(end, 0);
+            if let Some(types) = row.type_ids() {
+                token_type_ids.extend(types.iter().copied().map(i64::from));
+            }
+            token_type_ids.resize(end, 0);
+        }
         let inputs = ort::inputs![
-            "input_ids" => input(Encoding::get_ids)?,
-            "attention_mask" => input(Encoding::get_attention_mask)?,
-            "token_type_ids" => input(Encoding::get_type_ids)?
+            "input_ids" => tensor(input_ids)?,
+            "attention_mask" => tensor(attention_mask)?,
+            "token_type_ids" => tensor(token_type_ids)?
         ];
         let mut session = self.session.lock();
         let outputs = session

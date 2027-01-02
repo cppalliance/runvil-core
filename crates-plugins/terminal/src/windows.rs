@@ -248,8 +248,7 @@ fn resolve(path: &Path) -> Result<PathBuf, String> {
     {
         return Err("MXC requires unambiguous local paths below a drive root".into());
     }
-    let text = unicode(&path)?;
-    Ok(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)))
+    Ok(dunce::simplified(&path).to_path_buf())
 }
 
 #[cfg(test)]

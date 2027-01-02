@@ -9,7 +9,7 @@ repository = "https://github.com/cppalliance/runvil-core"
 
 [workspace.dependencies]
 proc-macro2 = { version = "1", features = ["span-locations"] }
-pulldown-cmark = { version = "0.12", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1"
 rustdoc-types = "=0.61.0"
 serde_json = { version = "1", features = ["float_roundtrip"] }
