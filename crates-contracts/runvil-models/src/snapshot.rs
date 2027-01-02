@@ -14,7 +14,7 @@ use crate::{
     lookup_catalog_model,
 };
 
-/// Reports one startup requirement that the supplied models cannot satisfy.
+/// One unmet role constraint. The Engine combines these with Pack failures before Lua starts.
 #[derive(Clone, Debug)]
 pub struct ModelGap {
     /// Declared job or implicit default.
@@ -39,6 +39,16 @@ impl ModelGap {
         }
         error
     }
+}
+
+/// Edits for one selection. Omitted limits and temperature survive a reasoning reset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelChanges {
+    /// Overrides for this handle. A reasoning choice replaces the entire reasoning group.
+    pub options: ModelBindingOptions,
+    /// Restore the operator's reasoning defaults. Conflicts with explicit thinking,
+    /// effort or thinking budget, but can accompany a new output limit.
+    pub reset_thinking: bool,
 }
 
 /// Pairs a catalog with the roles and settings active at one checkpoint.
@@ -182,21 +192,42 @@ impl ModelSnapshot {
             .check_selection(&self.catalog, &self.selection)
     }
 
-    /// Checks all list assignments while leaving scalar capability checks for use.
+    /// Stages a replacement and returns one binding per active chain in input order.
+    ///
+    /// A missing selection takes the new default, anonymous if unassigned.
+    /// Check every list member and active list pin now, but defer scalar
+    /// capability checks until use. Only install the two results together.
     ///
     /// # Errors
-    /// Reports a selection or declaration mismatch. The old snapshot stays usable.
-    pub fn replacement(
-        &self,
-        catalog: ModelCatalog,
-        selection: ModelSelection,
-    ) -> Result<Self, Error> {
-        self.requirements.check_selection(&catalog, &selection)?;
-        let next = Self::build(catalog, selection, self.requirements.clone(), false);
+    /// Rejects invalid choices, shape or count mismatches and incompatible lists
+    /// or active pins. Correct the inputs and retry with the original selections.
+    ///
+    /// # Examples
+    /// ```text
+    /// let (next, updates) = ModelSnapshot::replace_all(&catalog, &choices, needs, &active)?;
+    /// ```
+    pub fn replace_all(
+        catalog: &ModelCatalog,
+        choices: &ModelSelection,
+        needs: &ModelRequirements,
+        active: &[Option<ModelBinding>],
+    ) -> Result<(Self, Vec<ModelBinding>), Error> {
+        needs.check_selection(catalog, choices)?;
+        let next = Self::build(catalog.clone(), choices.clone(), needs.clone(), false);
         if let Some(gap) = next.gaps.first() {
             return Err(gap.refusal());
         }
-        Ok(next)
+        let mut updated = Vec::with_capacity(active.len());
+        for current in active {
+            updated.push(match current {
+                None => next.default_binding(),
+                Some(binding) if matches!(binding.target(), ModelTarget::RoleMember { .. }) => {
+                    next.rebind(binding)?
+                }
+                Some(binding) => next.reconstruct(binding),
+            });
+        }
+        Ok((next, updated))
     }
 
     /// Returns the ordered discovery results.
@@ -217,7 +248,7 @@ impl ModelSnapshot {
         &self.gaps
     }
 
-    /// Starts a prompt on the active default, leaving an unassigned role unbound.
+    /// Seeds the root and an executed prompt. Returns `None` for an unassigned default.
     #[must_use]
     pub fn assigned_default(&self) -> Option<ModelBinding> {
         self.bindings.get(ModelRole::DEFAULT)?.first().cloned()
@@ -230,14 +261,10 @@ impl ModelSnapshot {
             .unwrap_or_else(|| anonymous(&ModelRole::default_role(), &self.requirements))
     }
 
-    /// Returns the only member of a role.
-    ///
-    /// # Errors
-    /// Rejects unknown, empty or ambiguous roles. Use [`Self::get_all`] to iterate.
-    pub fn get(&self, name: &str) -> Result<ModelBinding, Error> {
+    fn only_member(&self, name: &str) -> Result<&ModelBinding, Error> {
         match self.get_all(name)? {
             [] => Err(Error::phrased(ErrorCode::ModelRequired)),
-            [one] => Ok(one.clone()),
+            [one] => Ok(one),
             many => Err(Error::setup(
                 "invalid_value",
                 format!(
@@ -292,10 +319,8 @@ impl ModelSnapshot {
         }
     }
 
-    /// Reconstructs a chain selection without checking its Lua overrides.
-    /// Missing assignments become anonymous until the next selection.
-    #[must_use]
-    pub fn reconstruct(&self, base: &ModelBinding) -> ModelBinding {
+    // Scalar suitability is checked on use, not when installing a new catalog.
+    fn reconstruct(&self, base: &ModelBinding) -> ModelBinding {
         match self.resolve(base) {
             Ok((info, opts)) => rebuild_binding(base, Some(info.clone()), opts),
             Err(_) => rebuild_binding(
@@ -310,26 +335,49 @@ impl ModelSnapshot {
         }
     }
 
-    /// Applies resets and overrides before checking the resulting selection.
+    /// Starts fresh from a role's only assignment and applies the supplied changes.
     ///
     /// # Errors
-    /// Returns a lookup, requirement or settings error without changing the saved handle.
-    pub fn configure(
-        &self,
-        base: &ModelBinding,
-        changes: ModelBindingOptions,
-        reset_thinking: bool,
-    ) -> Result<ModelBinding, Error> {
-        let (info, opts) = self.resolve(base)?;
-        let selected =
-            rebuild_binding(base, Some(info.clone()), opts).configure(changes, reset_thinking)?;
+    /// Rejects unknown, empty or ambiguous roles and incompatible settings.
+    /// Use [`Self::get_all`] for a list or [`Self::edit`] to change a saved handle.
+    ///
+    /// # Examples
+    /// ```text
+    /// let judge = models.select("judge", ModelChanges::default())?;
+    /// ```
+    pub fn select(&self, name: &str, changes: ModelChanges) -> Result<ModelBinding, Error> {
+        let binding = self.only_member(name)?;
+        self.edit(binding, changes)
+    }
+
+    /// Changes a saved handle while preserving its origin and omitted settings.
+    /// Apply edits first so a reset can repair an obsolete reasoning choice.
+    ///
+    /// # Errors
+    /// Returns a lookup, requirement or settings error. Correct the changes
+    /// and retry with the original handle.
+    ///
+    /// # Examples
+    /// ```text
+    /// let reset = models.edit(&judge, ModelChanges {
+    ///     reset_thinking: true,
+    ///     ..ModelChanges::default()
+    /// })?;
+    /// ```
+    pub fn edit(&self, saved: &ModelBinding, changes: ModelChanges) -> Result<ModelBinding, Error> {
+        let (info, opts) = self.resolve(saved)?;
+        let selected = rebuild_binding(saved, Some(info.clone()), opts)
+            .configure(changes.options, changes.reset_thinking)?;
         self.checked(&selected, info)
     }
 
-    /// Checks a saved handle against the current assignment or exact catalog pin.
+    /// Checks a saved handle without edits. Scalars follow reassignment.
+    /// A list member keeps its deployment, settings and original one-based
+    /// number, even after reordering or removal from the list.
     ///
     /// # Errors
-    /// Returns a missing model or incompatible requirements or settings error before dispatch.
+    /// If the pinned deployment disappeared from the catalog or is no longer
+    /// compatible, select a fresh handle before dispatch.
     pub fn rebind(&self, base: &ModelBinding) -> Result<ModelBinding, Error> {
         let (info, opts) = self.resolve(base)?;
         self.checked(&base.clone().with_binding_options(opts), info)

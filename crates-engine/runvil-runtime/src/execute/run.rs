@@ -244,9 +244,18 @@ impl Run {
     }
 
     /// Replaces the active catalog between steps, preserving issued effects.
+    ///
+    /// Scalars follow their new assignments. A saved list member keeps its
+    /// deployment and settings. Its one-based index records where it came
+    /// from, even if the new list is shorter or in a different order.
+    /// Success clears usage measurements and the inference refusal.
+    ///
     /// # Errors
-    /// Rejects finished runs, invalid assignments and incompatible active list members.
-    /// On rejection the previous snapshot and selections remain usable.
+    /// Rejects finished runs, invalid assignments and incompatible active list
+    /// members. A poisoned selection or live `sys` lock returns `ErrorCode::Internal`.
+    /// Any error leaves the catalog, selections, live `sys.model` values,
+    /// usage measurements and inference refusal unchanged. Correct invalid
+    /// choices and retry before the next step.
     pub fn set_models(
         &mut self,
         catalog: runvil_types::ModelCatalog,

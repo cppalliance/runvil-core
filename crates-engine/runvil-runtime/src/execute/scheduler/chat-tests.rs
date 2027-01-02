@@ -63,7 +63,10 @@ fn a_late_answer_updates_attribution_without_restoring_the_selection_or_usage_an
     assert_eq!(current.render_info(), live);
     assert_eq!(current.binding_options(), &caller);
     assert_eq!(current.invocation().max_tokens, None);
-    assert_eq!(scheduler.models.get("default").unwrap().render_info(), live);
+    assert_eq!(
+        scheduler.models.assigned_default().unwrap().render_info(),
+        live
+    );
     assert_eq!(run.turns_for_test(), 1);
     assert_eq!(run.finished().unwrap(), "hi");
 }

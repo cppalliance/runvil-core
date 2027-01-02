@@ -1,8 +1,9 @@
 //! Local lookups against the active ordered catalog.
 
 use runvil_lua::{Answer, ModelSelectTarget};
+use runvil_models::{ModelChanges, ModelSnapshot};
 use runvil_types::{
-    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelCatalog, ModelSelection, ModelTarget,
+    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelCatalog, ModelSelection,
     ModelWorkload,
 };
 
@@ -22,35 +23,57 @@ impl Scheduler {
             ));
         }
 
-        let snapshot = self.models.replacement(catalog, selection)?;
-        let mut updates = Vec::new();
+        let mut ids = Vec::new();
+        let mut active = Vec::new();
         for (id, chain) in self
             .chains
             .iter()
             .filter(|(_, chain)| chain.access.is_some())
         {
-            let base = chain
-                .current_model()?
-                .unwrap_or_else(|| snapshot.default_binding());
-            let current = if matches!(base.target(), ModelTarget::RoleMember { .. }) {
-                snapshot.rebind(&base)?
-            } else {
-                snapshot.reconstruct(&base)
-            };
-            updates.push((id, current));
+            ids.push(id);
+            active.push(chain.current_model()?);
         }
-        for (id, current) in updates {
-            let chain = &mut self.chains[id];
-            if let Ok(frame) = chain.frame() {
-                frame.vm().set_current_model(current)?;
+        let (candidate, updated) = ModelSnapshot::replace_all(
+            &catalog,
+            &selection,
+            self.ctx.prompt().model_requirements(),
+            &active,
+        )?;
+        // Release the input catalog and old binding copies before taking locks.
+        drop((catalog, selection, active));
+        if updated.len() != ids.len() {
+            return Err(crate::error::make_internal_error(format!(
+                "expected a model for each of {} active chains, got {}",
+                ids.len(),
+                updated.len()
+            )));
+        }
+
+        // Each chain owns a distinct selection lock shared with its VM. Reserve
+        // it exactly once, and finish every fallible operation before writing.
+        let mut frames = Vec::new();
+        let mut frameless = Vec::new();
+        for (&id, binding) in ids.iter().zip(updated) {
+            let chain = &self.chains[id];
+            if let Some(entered) = &chain.entered {
+                frames.push(entered.frame.vm().stage_current_model(binding)?);
             } else {
-                *chain.selection.lock().map_err(|_| {
+                let guard = chain.selection.lock().map_err(|_| {
                     crate::error::make_internal_error("model selection lock was poisoned")
-                })? = Some(current);
+                })?;
+                frameless.push((guard, binding));
             }
-            chain.anchor = super::chain::ChatAnchor::default();
         }
-        self.models = snapshot;
+        for install in frames {
+            install();
+        }
+        for (mut guard, binding) in frameless {
+            *guard = Some(binding);
+        }
+        for id in ids {
+            self.chains[id].anchor = super::chain::ChatAnchor::default();
+        }
+        self.models = candidate;
         self.inference_refusal = None;
         Ok(())
     }
@@ -81,11 +104,14 @@ impl Scheduler {
         set_current: bool,
     ) -> Result<()> {
         let answer = (|| {
-            let base = match target {
-                ModelSelectTarget::Name(name) => self.models.get(&name)?,
-                ModelSelectTarget::Handle(binding) => *binding,
+            let changes = ModelChanges {
+                options: changes,
+                reset_thinking,
             };
-            let selected = self.models.configure(&base, changes, reset_thinking)?;
+            let selected = match target {
+                ModelSelectTarget::Name(name) => self.models.select(&name, changes)?,
+                ModelSelectTarget::Handle(saved) => self.models.edit(&saved, changes)?,
+            };
             if set_current {
                 self.chains[id]
                     .frame()?
@@ -108,3 +134,7 @@ impl Scheduler {
         self.answer_inline(id, answer)
     }
 }
+
+#[cfg(test)]
+#[path = "models-tests.rs"]
+mod tests;

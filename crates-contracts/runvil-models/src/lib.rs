@@ -12,4 +12,4 @@ pub use requirements::{
     ModelCapability, ModelDeclarationSite, ModelRequirement, ModelRequirements, merge_requirements,
 };
 pub use resolution::{lookup_catalog_model, resolve_model_selection};
-pub use snapshot::{ModelGap, ModelSnapshot};
+pub use snapshot::{ModelChanges, ModelGap, ModelSnapshot};

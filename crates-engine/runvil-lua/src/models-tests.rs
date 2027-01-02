@@ -64,8 +64,10 @@ fn changing_a_model_only_forks_a_shared_sys_when_the_slot_changes() {
 }
 
 #[test]
-fn a_prose_lookup_can_read_and_change_live_sys_without_changing_the_snapshot() {
+fn staging_a_model_keeps_the_selection_and_visible_sys_together() {
     let vm = models_vm();
+    vm.stage_current_model(bound_role("default", "m1")).unwrap()();
+    assert!(vm.eval::<bool>("return not pcall(function() return sys.model end)"));
     vm.install_sys_model(Some("m1"))
         .expect("the seed model is visible");
     vm.install_lazy_prose(|state| {
@@ -74,11 +76,19 @@ fn a_prose_lookup_can_read_and_change_live_sys_without_changing_the_snapshot() {
     })
     .expect("install a lazy render");
     let before: String = vm.eval("return prose");
-    vm.set_current_model(bound_role("strong", "m2"))
-        .expect("updating model updates live sys");
+    drop(vm.stage_current_model(bound_role("strong", "m2")).unwrap());
+    assert_eq!(current_label(&vm).as_deref(), Some("default"));
+    assert_eq!(vm.eval::<String>("return sys.model"), "m1");
+
+    vm.stage_current_model(bound_role("strong", "m2")).unwrap()();
+    assert_eq!(current_label(&vm).as_deref(), Some("strong"));
     let values: (String, String) = vm.eval("return prose, sys.model");
     assert_eq!(before, "m1");
     assert_eq!(values, ("m1".into(), "m2".into()));
+
+    vm.set_current_model(ModelBinding::anonymous(ModelRole::default_role(), None))
+        .unwrap();
+    assert!(vm.eval::<bool>("return sys.model == nil and prose == 'm1'"));
 }
 
 #[test]

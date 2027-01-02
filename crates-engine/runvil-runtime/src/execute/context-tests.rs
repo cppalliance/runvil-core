@@ -256,11 +256,12 @@ fn preparation_merges_models_but_keeps_tools_and_preludes_per_prompt() {
     assert_eq!(review.prompt().file(), "review.md");
     assert_eq!(ctx.tool_set().declared(), [pack("web")]);
     assert_eq!(review.tool_set().declared(), [pack("kit"), pack("web")]);
-    assert_eq!(
-        models.get("strong").unwrap().required_thinking(),
-        Some(true)
-    );
-    assert_eq!(models.get("fast").unwrap().required_thinking(), Some(false));
+    for (role, required) in [("strong", true), ("fast", false)] {
+        let binding = models
+            .select(role, runvil_models::ModelChanges::default())
+            .unwrap();
+        assert_eq!(binding.required_thinking(), Some(required));
+    }
     assert_eq!(
         models
             .assigned_default()

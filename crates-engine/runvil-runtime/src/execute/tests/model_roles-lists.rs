@@ -7,7 +7,7 @@ use crate::test_support::scripted_chat::{ScriptedChat, text};
 use runvil_prompt::test_support::PromptSource;
 use runvil_types::{
     ErrorCode, ErrorFact, ModelBindingOptions, ModelCatalog, ModelRoleMember, ModelSelection,
-    RoleAssignment, ThinkingEffort, ThinkingSupport,
+    ModelTarget, RoleAssignment, ThinkingEffort, ThinkingSupport,
 };
 
 fn member(id: &str, effort: &str) -> ModelRoleMember {
@@ -97,9 +97,11 @@ fn scalar_replacement_waits_for_use_and_saved_members_keep_their_requirements() 
         .front("models: { writer: {}, clerks: { multiple: true } }")
         .section("Only", r#"
             local saved = models.get("clerks")
-            local writer = models.get("writer")
+            local writer = models.use("writer")
             models.infer(saved, "pause")
             assert(saved.model_id == 'a' and saved.effort == 'high')
+            local ok, err = pcall(models.current)
+            assert(not ok and err.reason == 'model_requirements', tostring(err))
             local fresh = models.use("clerks")
             for _, h in ipairs({writer, saved}) do
                 for _, f in ipairs({models.use, models.get, function(x) models.infer(x, 'stop') end}) do
@@ -269,6 +271,101 @@ fn declaration_not_accessor_determines_pinning_and_replacement_is_atomic() {
     );
     run.resume(effects[0].id, chat_answer(&text("pinned")));
     assert_eq!(run.finished().unwrap(), "pinned");
+}
+
+#[test]
+fn resets_resolve_the_target_before_checking_conflicts_and_only_use_installs() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true } }")
+        .section("Only", r#"
+            local chosen = models.use("clerks", {effort = "low", max_tokens = 512})
+            local conflict = {thinking = "default", effort = "high"}
+            for _, f in ipairs({models.get, models.use}) do
+                local ok, err = pcall(f, 5, {max_tokens = 0})
+                assert(not ok and err.message:find("role name or a model handle", 1, true), tostring(err))
+                ok, err = pcall(f, "ghost", {max_tokens = 0})
+                assert(not ok and err.message:find("option max_tokens", 1, true), tostring(err))
+                ok, err = pcall(f, "ghost", conflict)
+                assert(not ok and err.message:find("unknown model role", 1, true), tostring(err))
+                for _, target in ipairs({"clerks", chosen}) do
+                    for _, opts in ipairs({conflict, {thinking = "default", thinking_budget = 1024}}) do
+                        ok, err = pcall(f, target, opts)
+                        assert(not ok and err.code == "invalid_value" and err.reason == "conflicting_settings", tostring(err))
+                        assert(err.message:find("test/b", 1, true), tostring(err))
+                    end
+                end
+            end
+            local restored = models.get(chosen, {thinking = "default"})
+            assert(restored.effort == "high" and restored.max_tokens == 512)
+            assert(models.current().effort == "low" and models.current().max_tokens == 512)
+            models.use(chosen, {thinking = "default", max_tokens = 256})
+            assert(models.current().effort == "high" and models.current().max_tokens == 256)
+            return chosen.effort
+        "#).build();
+    let trace = scenario(source, panel(vec![member("b", "high")])).run();
+    assert_eq!(trace.text(), "low");
+    assert!(trace.effects().is_empty());
+}
+
+#[test]
+fn last_active_pin_keeps_its_original_index_after_reordering_and_shrinking() {
+    let source = PromptSource::new()
+        .front("models: { clerks: { multiple: true }, writer: {} }")
+        .section("Main", r#"
+            models.use("writer")
+            local result = call("Review")
+            return models.current().model_id .. ":" .. result
+        "#)
+        .section("### Review", r#"
+            local saved = models.use(models.get_all("clerks")[2])
+            models.infer("reorder")
+            local fresh = models.get_all("clerks")
+            assert(fresh[1].model_id == "b" and fresh[1].effort == "low" and fresh[2].model_id == "a")
+            assert(models.current().effort == "high")
+            models.infer("shrink")
+            assert(models.get("clerks").model_id == "a")
+            assert(models.current().name == "clerks[2]" and models.current().effort == "high")
+            return models.infer(models.get(saved), "saved")
+        "#)
+        .build();
+    let choices = |writer, clerks| {
+        let mut selection = panel(clerks);
+        selection.roles.insert(
+            role("writer"),
+            RoleAssignment::Scalar(member(writer, "low")),
+        );
+        selection
+    };
+    let mut run = scenario(
+        source,
+        choices("a", vec![member("a", "low"), member("b", "high")]),
+    )
+    .into_rig();
+    for members in [
+        vec![member("b", "low"), member("a", "low")],
+        vec![member("a", "low")],
+    ] {
+        let (effects, _, _) = run.pending();
+        run.set_models(catalog(&["a", "b"]), choices("b", members))
+            .unwrap();
+        run.resume(effects[0].id, chat_answer(&text("ok")));
+    }
+    let (effects, _, _) = run.pending();
+    let Effect::Chat { binding: saved, .. } = &effects[0].effect else {
+        panic!("expected the saved member's chat");
+    };
+    assert!(matches!(saved.target(), ModelTarget::RoleMember { index, .. } if index.get() == 2));
+    assert_eq!(saved.id().name(), "b");
+    assert_eq!(
+        saved.binding_options().effort,
+        Some(ThinkingEffort::from("high"))
+    );
+    let error = run
+        .set_models(catalog(&["a"]), choices("a", vec![member("a", "low")]))
+        .unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "model_absent");
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    assert_eq!(run.finished().unwrap(), "b:ok");
 }
 
 #[test]

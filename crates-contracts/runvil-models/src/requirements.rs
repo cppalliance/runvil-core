@@ -620,7 +620,7 @@ pub fn merge_requirements<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ModelSnapshot;
+    use crate::{ModelChanges, ModelSnapshot};
     use runvil_types::{
         ModelCatalog, ModelDescriptor, ModelId, ModelRoleMember, ModelSelection, RoleAssignment,
     };
@@ -791,16 +791,14 @@ mod tests {
         let catalog =
             ModelCatalog::new([ModelDescriptor::new(id.clone(), "One", None, None)]).unwrap();
         let mut selection = ModelSelection::default();
-        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
+        let omitted = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
         let gap = &omitted.gaps()[0];
         assert!(gap.reason.contains("omitted"));
         assert_eq!(gap.site.as_ref().unwrap().file(), "lower");
         selection
             .roles
             .insert(role.clone(), RoleAssignment::List(vec![]));
-        let empty = omitted
-            .replacement(catalog.clone(), selection.clone())
-            .unwrap_err();
+        let empty = ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).unwrap_err();
         assert!(empty.message.contains("got 0"));
         assert_eq!(empty.at.unwrap().start_line.get(), 7);
         let member = ModelRoleMember {
@@ -810,7 +808,7 @@ mod tests {
         selection
             .roles
             .insert(role, RoleAssignment::List(vec![member; 2]));
-        let full = omitted.replacement(catalog, selection).unwrap_err();
+        let full = ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).unwrap_err();
         assert!(full.message.contains("got 2"));
         let site = full.at.unwrap();
         assert_eq!((site.file.as_str(), site.start_line.get()), ("upper", 8));
@@ -835,10 +833,10 @@ mod tests {
         selection
             .roles
             .insert(role, RoleAssignment::List(vec![member]));
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
         assert!(snapshot.gaps()[0].reason.contains("requires a scalar"));
-        assert!(snapshot.get("writer").is_err());
-        assert!(snapshot.replacement(catalog, selection).is_err());
+        assert!(snapshot.select("writer", ModelChanges::default()).is_err());
+        assert!(ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).is_err());
     }
 
     #[test]
@@ -856,9 +854,9 @@ mod tests {
                 options: runvil_types::ModelBindingOptions::new(),
             }),
         );
-        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs);
+        let snapshot = ModelSnapshot::new(catalog.clone(), selection.clone(), reqs.clone());
         assert!(snapshot.gaps()[0].reason.contains("requires a list"));
-        assert!(snapshot.get("clerks").is_err());
-        assert!(snapshot.replacement(catalog, selection).is_err());
+        assert!(snapshot.select("clerks", ModelChanges::default()).is_err());
+        assert!(ModelSnapshot::replace_all(&catalog, &selection, &reqs, &[]).is_err());
     }
 }

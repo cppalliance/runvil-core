@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use runvil_context::InferenceResponse;
 use runvil_engine_types::event::Event;
-use runvil_models::ModelSnapshot;
+use runvil_models::{ModelChanges, ModelSnapshot};
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::parse_ok;
 use runvil_types::{
@@ -99,10 +99,8 @@ fn under_model(source: &str, model: ModelDescriptor) -> Scenario {
 }
 
 #[track_caller]
-fn sole_binding<'a>(models: &'a ModelSnapshot, name: &str) -> &'a ModelBinding {
-    let [binding] = models.get_all(name).unwrap() else {
-        panic!("expected one binding for {name}");
-    };
+fn sole_binding(models: &ModelSnapshot, name: &str) -> ModelBinding {
+    let binding = models.select(name, ModelChanges::default()).unwrap();
     assert_eq!(binding.alias(), name);
     binding
 }

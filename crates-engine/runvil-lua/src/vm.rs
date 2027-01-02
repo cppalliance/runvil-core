@@ -674,13 +674,16 @@ impl SectionVm {
         set_global_function(&self.lua, "jump", &jump_fn).map_err(error::make_lua_error)
     }
 
-    /// Updates the section's current model selection and keeps `sys.model` in
-    /// sync if `sys.model` has already been installed.
+    /// Reserves the selection and live `sys` slots for a model change.
+    ///
+    /// Call the returned operation once to install the binding, or drop it to
+    /// leave both slots unchanged. Do either before accessing either slot
+    /// again, including through the chain's shared selection.
     ///
     /// # Errors
     /// Returns an `ErrorCode::Internal` failure if the selection or live `sys`
-    /// lock is poisoned.
-    pub fn set_current_model(&self, binding: ModelBinding) -> Result<()> {
+    /// lock is poisoned. Both slots keep their previous values.
+    pub fn stage_current_model(&self, binding: ModelBinding) -> Result<impl FnOnce() + '_> {
         let model_name = binding.deployment().map(|id| id.name().to_owned());
         let mut selected = self
             .state
@@ -692,9 +695,26 @@ impl SectionVm {
             .sys_live
             .lock()
             .map_err(|_| error::make_internal_error(SYS_LIVE_POISONED))?;
-        *selected = Some(binding);
-        crate::models::set_live_model(&mut live, model_name.as_deref());
+        Ok(move || {
+            *selected = Some(binding);
+            crate::models::set_live_model(&mut live, model_name.as_deref());
+        })
+    }
+
+    /// Installs a selection and updates `sys.model` if already visible.
+    ///
+    /// # Errors
+    /// Returns an `ErrorCode::Internal` failure without changing either slot
+    /// if the selection or live `sys` lock is poisoned.
+    pub fn set_current_model(&self, binding: ModelBinding) -> Result<()> {
+        self.stage_current_model(binding)?();
         Ok(())
+    }
+
+    /// Makes the next model change fail after acquiring the selection lock.
+    #[cfg(feature = "test-support")]
+    pub fn poison_live_sys_for_test(&self) {
+        poison(&self.state.sys_live);
     }
 
     /// Publishes `model` into the live `sys` slot under `"model"` on the first
@@ -1214,6 +1234,19 @@ fn placed_like(error: Error, mapped: &Error) -> Error {
     }
 }
 
+/// Poisons `lock` by panicking on another thread while holding it.
+#[cfg(any(test, feature = "test-support"))]
+fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
+    let held = Arc::clone(lock);
+    let _ = std::thread::spawn(move || {
+        let _guard = held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        panic!("poison the lock");
+    })
+    .join();
+}
+
 #[cfg(test)]
 mod tests {
     //! Tests for the VM's own locks as Lua callbacks take them: a poisoned
@@ -1222,6 +1255,7 @@ mod tests {
 
     use std::sync::{Arc, Mutex};
 
+    use super::poison;
     use crate::test_vm::{TestVm, offer_set};
 
     #[test]
@@ -1270,16 +1304,6 @@ mod tests {
         vm.install_sys_model(None).expect("unresolved role");
         assert!(vm.eval::<bool>("return sys.model == nil and sys.id == '0.7' and sys.index == 3"));
         assert_eq!(*snapshot, sys);
-    }
-
-    /// Poisons `lock` by panicking on another thread while holding it.
-    fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
-        let held = Arc::clone(lock);
-        let _ = std::thread::spawn(move || {
-            let _guard = held.lock().expect("unpoisoned");
-            panic!("poison the lock");
-        })
-        .join();
     }
 
     #[test]
