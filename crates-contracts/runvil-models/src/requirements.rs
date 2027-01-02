@@ -35,7 +35,38 @@ pub struct ModelRequirement {
     thinking: Option<bool>,
     thinking_site: Option<ModelDeclarationSite>,
     fallback: Option<ModelRole>,
+    capabilities: CapabilitySites,
     locations: Vec<ModelDeclarationSite>,
+}
+
+// Indices into the role's append-only locations keep the first source of
+// each requirement without copying the same file name for every capability.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CapabilitySites {
+    text_output: Option<usize>,
+    tools: Option<usize>,
+    image_input: Option<usize>,
+    image_output: Option<usize>,
+}
+
+impl CapabilitySites {
+    fn include(&mut self, requires: &[CapabilityDirective], index: usize) {
+        use CapabilityDirective::{ImageInput, ImageOutput, OptionalText, OptionalTools};
+
+        // Relaxations affect only this declaration, never an earlier one.
+        if !requires.contains(&OptionalText) {
+            self.text_output.get_or_insert(index);
+            if !requires.contains(&OptionalTools) {
+                self.tools.get_or_insert(index);
+            }
+        }
+        if requires.contains(&ImageInput) {
+            self.image_input.get_or_insert(index);
+        }
+        if requires.contains(&ImageOutput) {
+            self.image_output.get_or_insert(index);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +98,53 @@ impl ListBounds {
 }
 
 impl ModelRequirement {
+    /// Returns the first declaration requiring text output, or `None` if optional.
+    ///
+    /// # Examples
+    /// ```text
+    /// assert!(reviewer.text_output_site().is_some());
+    /// ```
+    #[must_use]
+    pub fn text_output_site(&self) -> Option<&ModelDeclarationSite> {
+        self.locations.get(self.capabilities.text_output?)
+    }
+
+    /// Returns the first declaration requiring tool calls, or `None` if optional.
+    ///
+    /// When image input is also required, the model must support both together,
+    /// even when the two requirements come from different prompts.
+    ///
+    /// # Examples
+    /// ```text
+    /// let combined = reviewer.tools_site().is_some() && reviewer.image_input_site().is_some();
+    /// ```
+    #[must_use]
+    pub fn tools_site(&self) -> Option<&ModelDeclarationSite> {
+        self.locations.get(self.capabilities.tools?)
+    }
+
+    /// Returns the first declaration requiring image input, or `None` if optional.
+    ///
+    /// # Examples
+    /// ```text
+    /// let file = reviewer.image_input_site().map(|site| site.file());
+    /// ```
+    #[must_use]
+    pub fn image_input_site(&self) -> Option<&ModelDeclarationSite> {
+        self.locations.get(self.capabilities.image_input?)
+    }
+
+    /// Returns the first declaration requiring image output, or `None` if optional.
+    ///
+    /// # Examples
+    /// ```text
+    /// assert!(artist.image_output_site().is_some());
+    /// ```
+    #[must_use]
+    pub fn image_output_site(&self) -> Option<&ModelDeclarationSite> {
+        self.locations.get(self.capabilities.image_output?)
+    }
+
     /// Returns whether the role accepts an ordered list instead of a scalar.
     #[must_use]
     pub fn multiple(&self) -> bool {
@@ -232,9 +310,29 @@ impl<'a> IntoIterator for &'a ModelRequirements {
     }
 }
 
+/// Changes one declaration's default requirements for text output and tool calls.
+///
+/// # Examples
+/// ```text
+/// let requires = [CapabilityDirective::ImageInput, CapabilityDirective::OptionalTools];
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityDirective {
+    /// Requires reading images.
+    ImageInput,
+    /// Requires producing images.
+    ImageOutput,
+    /// Makes tool calls optional.
+    OptionalTools,
+    /// Makes both text output and tool calls optional.
+    OptionalText,
+}
+
 /// Supplies one decoded declaration and its source coordinates.
 #[derive(Debug)]
 pub struct Declaration<'a> {
+    /// Adjusts this declaration's defaults before merging with other prompts.
+    pub requires: &'a [CapabilityDirective],
     /// Whether the caller supplies an ordered list.
     pub multiple: bool,
     /// Explicit list minimum before defaulting.
@@ -397,21 +495,20 @@ pub fn merge_requirements<'a>(
                 min: (min, site.clone()),
                 max: req.max.map(|max| (max, site.clone())),
             });
-        match roles.entry(role.clone()) {
-            btree_map::Entry::Vacant(slot) => {
-                slot.insert(ModelRequirement {
-                    list,
-                    description: req.description.map(str::to_owned),
-                    min_context: req.min_context,
-                    min_context_site: req.min_context.map(|_| site.clone()),
-                    thinking: req.thinking,
-                    thinking_site: req.thinking.map(|_| site.clone()),
-                    fallback: req.fallback.cloned(),
-                    locations: vec![site],
-                });
-            }
-            btree_map::Entry::Occupied(mut slot) => {
-                let merged = slot.get_mut();
+        let merged = match roles.entry(role.clone()) {
+            btree_map::Entry::Vacant(slot) => slot.insert(ModelRequirement {
+                list,
+                description: req.description.map(str::to_owned),
+                min_context: req.min_context,
+                min_context_site: req.min_context.map(|_| site.clone()),
+                thinking: req.thinking,
+                thinking_site: req.thinking.map(|_| site.clone()),
+                fallback: req.fallback.cloned(),
+                capabilities: CapabilitySites::default(),
+                locations: Vec::new(),
+            }),
+            btree_map::Entry::Occupied(slot) => {
+                let merged = slot.into_mut();
                 match (&mut merged.list, list) {
                     (Some(current), Some(next)) => current.intersect(next).map_err(failure)?,
                     (None, None) => {}
@@ -458,9 +555,13 @@ pub fn merge_requirements<'a>(
                         requested: req.fallback.cloned(),
                     }));
                 }
-                merged.locations.push(site);
+                merged
             }
-        }
+        };
+        merged
+            .capabilities
+            .include(req.requires, merged.locations.len());
+        merged.locations.push(site);
     }
 
     // Validate every fallback target exists (either `"default"` or a declared role).
@@ -521,6 +622,7 @@ mod tests {
             file: "root",
             line: None,
             role,
+            requires: &[],
             multiple: true,
             min,
             max,
@@ -529,6 +631,43 @@ mod tests {
             thinking: None,
             fallback: None,
         }
+    }
+
+    #[test]
+    fn each_list_declaration_adds_its_own_defaults_and_keeps_the_first_site() {
+        use CapabilityDirective::{ImageInput, ImageOutput, OptionalText, OptionalTools};
+
+        let role = ModelRole::new("reviewers").unwrap();
+        let visual = || Declaration {
+            file: "review.md",
+            line: NonZeroU32::new(6),
+            requires: &[ImageInput, OptionalTools],
+            ..list(&role, None, None)
+        };
+        let default = || list(&role, None, None);
+        for declarations in [[visual(), default()], [default(), visual()]] {
+            let first = declarations[0].file;
+            let merged = merge_requirements(declarations).unwrap();
+            let reviewer = merged.get("reviewers").unwrap();
+            assert_eq!(reviewer.text_output_site().unwrap().file(), first);
+            assert_eq!(reviewer.tools_site().unwrap().file(), "root");
+            let site = reviewer.image_input_site().unwrap();
+            assert_eq!(
+                (site.file(), site.line()),
+                ("review.md", NonZeroU32::new(6))
+            );
+            assert!(reviewer.image_output_site().is_none());
+        }
+        let merged = merge_requirements([Declaration {
+            requires: &[ImageOutput, OptionalText],
+            ..default()
+        }])
+        .unwrap();
+        let artist = merged.get("reviewers").unwrap();
+        assert!(artist.image_output_site().is_some());
+        assert!(artist.image_input_site().is_none());
+        assert!(artist.text_output_site().is_none());
+        assert!(artist.tools_site().is_none());
     }
 
     #[test]

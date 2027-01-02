@@ -227,6 +227,7 @@ mod tests {
     fn falls_back<'a>(role: &'a ModelRole, target: &'a ModelRole) -> Declaration<'a> {
         Declaration {
             role,
+            requires: &[],
             fallback: Some(target),
             file: "entry.md",
             line: None,

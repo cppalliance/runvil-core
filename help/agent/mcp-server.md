@@ -23,6 +23,8 @@ For on-demand startup, add this entry to the editor's MCP configuration, for exa
 2. Run directly: `runvil_run({"prompt":"hello.md","offline":true})`. Use an absolute path visible to the daemon if its working directory differs. To inspect the static signature (`args`, `models`, `packs`, `linked_prompts`) without Plugins or execution use `runvil_describe({"prompt":"hello.md"})`; to also validate installed Packs and sample `input` use `runvil_check({"prompt":"hello.md"})`.
 3. Read the returned result. If pending, use `runvil_get_job({"job_id":"JOB_ID","wait_seconds":25})` with the actual handle. See `jobs` before submitting work you need to recover. For a recording, keep the returned `journal` and `run_id` for `inspect` and `replay`.
 
+To inspect the example in `manual/frontmatter` for free, call `runvil_describe({"prompt":"grade.md"})`. Read `models.reviewer.required_capabilities` in the result. It includes the defaults and needs of every linked prompt, independent of model assignments. Inspection works offline and never calls a provider. See `agent/cli` for the JSON and `workspaces` for inspecting an open collection.
+
 Clients supporting resources can also read `runvil://docs/index`, `runvil://docs/model-card`, `runvil://docs/replay` or another exact topic under `runvil://docs/`. The tools work independently of resource support.
 
 ## Compare two efforts on one model

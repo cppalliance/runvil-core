@@ -15,8 +15,8 @@ mod role_spec;
 mod worker;
 mod workspace;
 pub use describe::{
-    DescribeRequest, DescribedLocation, DescribedModelRole, PromptAnnotations, PromptSignature,
-    describe_prompt,
+    DescribeRequest, DescribedCapability, DescribedLocation, DescribedModelRole, PromptAnnotations,
+    PromptSignature, describe_prompt,
 };
 pub use role_spec::{RoleAssignment, RoleBindingSpec};
 pub use workspace::{FileGrants, Origin, PublishedPrompt, Workspace, WorkspaceInfo};

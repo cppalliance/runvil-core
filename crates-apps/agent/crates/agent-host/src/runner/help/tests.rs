@@ -121,6 +121,57 @@ fn practices_replays_the_saved_edit_verbatim() {
 }
 
 #[test]
+fn describe_matches_the_rendered_grade_example() {
+    use crate::{DescribeRequest, DescribedCapability, PromptSignature, describe_prompt};
+
+    let (set, _) = PluginSet::builder().build();
+    let manual = docs(&set, &["manual/frontmatter"]);
+    let header = manual
+        .split_once("```yaml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("grade.md");
+    fs::write(&path, header).unwrap();
+    let signature = describe_prompt(DescribeRequest::file(path)).unwrap();
+    let reviewer = &signature.models["reviewer"];
+    assert!(
+        reviewer
+            .required_capabilities
+            .contains(&DescribedCapability::Vision)
+    );
+    let json = serde_json::to_value(&signature).unwrap();
+    let cli = docs(&set, &["agent/cli"]);
+    let example = cli.split_once("the relevant fields are:").unwrap().1;
+    let snippet = example
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let expected: serde_json::Value = serde_json::from_str(snippet).unwrap();
+    for role in ["reviewer", "artist", "summarizer"] {
+        assert_eq!(
+            json["models"][role]["required_capabilities"],
+            expected["models"][role]["required_capabilities"]
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<PromptSignature>(json).unwrap(),
+        signature
+    );
+    for topic in ["describe", "agent/mcp-server"] {
+        let page = docs(&set, &[topic]);
+        assert!(page.contains("models.reviewer.required_capabilities"));
+        assert!(page.contains("manual/frontmatter"));
+    }
+}
+
+#[test]
 fn every_command_tool_and_option_resolves() {
     let (set, _) = PluginSet::builder().build();
     let index = docs(&set, &["agent"]);

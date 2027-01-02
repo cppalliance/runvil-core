@@ -498,14 +498,18 @@ pub fn runvil_harness::prompt::ModelDeclarationSite::file(&self) -> &str
 pub fn runvil_harness::prompt::ModelDeclarationSite::line(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_harness::prompt::ModelRequirement::description(&self) -> core::option::Option<&str>
 pub fn runvil_harness::prompt::ModelRequirement::fallback(&self) -> core::option::Option<&runvil_types::ModelRole>
+pub fn runvil_harness::prompt::ModelRequirement::image_input_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
+pub fn runvil_harness::prompt::ModelRequirement::image_output_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::locations(&self) -> &[runvil_harness::prompt::ModelDeclarationSite]
 pub fn runvil_harness::prompt::ModelRequirement::max(&self) -> core::option::Option<u32>
 pub fn runvil_harness::prompt::ModelRequirement::min(&self) -> core::option::Option<u32>
 pub fn runvil_harness::prompt::ModelRequirement::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_harness::prompt::ModelRequirement::min_context_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::multiple(&self) -> bool
+pub fn runvil_harness::prompt::ModelRequirement::text_output_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirement::thinking(&self) -> core::option::Option<bool>
 pub fn runvil_harness::prompt::ModelRequirement::thinking_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
+pub fn runvil_harness::prompt::ModelRequirement::tools_site(&self) -> core::option::Option<&runvil_harness::prompt::ModelDeclarationSite>
 pub fn runvil_harness::prompt::ModelRequirements::contains(&self, role: &str) -> bool
 pub fn runvil_harness::prompt::ModelRequirements::fallback_of(&self, role: &runvil_types::ModelRole) -> core::option::Option<&runvil_types::ModelRole>
 pub fn runvil_harness::prompt::ModelRequirements::get(&self, role: &str) -> core::option::Option<&runvil_harness::prompt::ModelRequirement>

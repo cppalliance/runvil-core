@@ -72,7 +72,21 @@ If `reviewer` used A yesterday and uses B today, replay returns A's saved replie
 
 ## Model Routing, Role Bindings, and `runvil models`
 
-Run `runvil models --provider gemini` for live IDs. Use `runvil describe grade.md` to check each role in `models`. A scalar (`multiple: false`) takes one `--role <ROLE=MODEL>` or `--role <ROLE=JSON>`. A list (`multiple: true`) reports the merged `min` and, when bounded, `max`. `default` always takes a single binding.
+Run `runvil describe grade.md` to see what the prompt needs for free. It reads the prompt and its linked files offline, without running Lua or contacting a provider. For the example in `manual/frontmatter`, the relevant fields are:
+
+```json
+{
+  "models": {
+    "reviewer": { "required_capabilities": ["text", "tools", "vision"] },
+    "artist": { "required_capabilities": ["images"] },
+    "summarizer": { "required_capabilities": ["text"] }
+  }
+}
+```
+
+An empty `required_capabilities` list means the role requires none of these four abilities. The list describes the job, not a particular model. Use `runvil models` to find a model and pass its ID when running the prompt, for example `--role reviewer=local/reviewer` if that model can call tools while reading pictures.
+
+A scalar (`multiple: false`) takes one `--role <ROLE=MODEL>` or `--role <ROLE=JSON>`. A list (`multiple: true`) reports the merged `min` and, when bounded, `max`. `default` always takes a single binding.
 
 One binding is an `endpoint/model` or a JSON object with `model` and optional `effort`, `thinking`, `thinking_budget`, `temperature` and `max_tokens`. For example, `--role 'reviewer={"model":"gemini/gemini-helium","effort":"high","max_tokens":8192}'`. In `openrouter/google/model`, `openrouter` selects the endpoint and `google/model` names the model. Roles can mix providers and share pacing per host and key.
 

@@ -46,6 +46,7 @@ pub use crate::progress::RunCancel;
 pub use crate::progress::RunProgress;
 pub use crate::redact::Redactor;
 pub use crate::runner::DescribeRequest;
+pub use crate::runner::DescribedCapability;
 pub use crate::runner::DescribedLocation;
 pub use crate::runner::DescribedModelRole;
 pub use crate::runner::FileGrants;

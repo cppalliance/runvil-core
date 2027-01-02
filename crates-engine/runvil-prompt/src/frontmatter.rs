@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use runvil_engine_types::packs::PackRef;
+use runvil_models::CapabilityDirective;
 use runvil_types::{ErrorCode, ModelRole, ToolDescriptor};
 use serde::Deserialize;
 
@@ -75,7 +76,12 @@ struct RawAnnotations {
 /// An empty table such as `writer: {}` declares a scalar. `multiple: true`
 /// declares a list with optional inclusive `min` and `max` counts. Inspect
 /// [`Prompt::model_requirements`](crate::Prompt::model_requirements) for
-/// effective counts across the graph.
+/// effective counts and capabilities across the graph.
+///
+/// Each declaration requires text output and tool calls by default. The
+/// `requires` list accepts `vision` (image input), `images` (image output),
+/// `no-tools` (optional tools) and `no-text` (optional text and tools) once
+/// each. A linked prompt can add requirements even on an untaken branch.
 ///
 /// # Validation
 ///
@@ -106,6 +112,83 @@ pub struct RoleRequirements {
     /// Optional fallback role used when this role has no direct assignment.
     #[serde(default)]
     fallback: Option<ModelRole>,
+    #[serde(default, deserialize_with = "role_capabilities")]
+    requires: Vec<CapabilityDirective>,
+}
+
+fn role_capabilities<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<CapabilityDirective>, D::Error> {
+    // Inspect the actual YAML type so an explicit null cannot become an empty list.
+    deserializer.deserialize_any(CapabilityList)
+}
+
+struct CapabilityList;
+
+impl<'de> serde::de::Visitor<'de> for CapabilityList {
+    type Value = Vec<CapabilityDirective>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of distinct requires keywords: vision, images, no-tools, no-text")
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+        Err(E::custom(
+            "expected a requires list, got null; use [] for defaults",
+        ))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut directives = Vec::new();
+        while let Some(next) = seq.next_element_seed(CapabilityWord(&directives))? {
+            directives.push(next);
+        }
+        Ok(directives)
+    }
+}
+
+// Reject duplicates while visiting the offending item so YAML reports its
+// exact position, including in a multiline list in a trailing fence.
+struct CapabilityWord<'a>(&'a [CapabilityDirective]);
+
+impl<'de> serde::de::DeserializeSeed<'de> for CapabilityWord<'_> {
+    type Value = CapabilityDirective;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl serde::de::Visitor<'_> for CapabilityWord<'_> {
+    type Value = CapabilityDirective;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("vision, images, no-tools or no-text")
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+        Err(E::custom("expected a requires keyword, got null"))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, word: &str) -> std::result::Result<Self::Value, E> {
+        let directive = match word {
+            "vision" => CapabilityDirective::ImageInput,
+            "images" => CapabilityDirective::ImageOutput,
+            "no-tools" => CapabilityDirective::OptionalTools,
+            "no-text" => CapabilityDirective::OptionalText,
+            _ => return Err(E::invalid_value(serde::de::Unexpected::Str(word), &self)),
+        };
+        if self.0.contains(&directive) {
+            return Err(E::custom(format!("duplicate requires keyword `{word}`")));
+        }
+        Ok(directive)
+    }
 }
 
 fn role_description<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
@@ -134,6 +217,7 @@ impl RoleRequirements {
             file,
             line,
             role,
+            requires: &self.requires,
             multiple: self.multiple,
             min: self.min,
             max: self.max,

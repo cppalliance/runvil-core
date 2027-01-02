@@ -237,8 +237,50 @@ fn an_unknown_field_in_a_role_is_a_parse_error_that_names_the_fields() {
     assert_parse_error(
         &prompt("models: { writer: { tier: 1 } }", &[]),
         ErrorCode::FrontmatterInvalid,
-        "unknown field `tier`, expected one of `multiple`, `min`, `max`, `description`, `min_context`, `thinking`, `fallback`",
+        "unknown field `tier`, expected one of `multiple`, `min`, `max`, `description`, `min_context`, `thinking`, `fallback`, `requires`",
     );
+}
+
+#[test]
+fn requires_accepts_only_a_list_of_distinct_keywords() {
+    for invalid in [
+        "null",
+        "~",
+        "",
+        "vision",
+        "true",
+        "{}",
+        "{ vision: true }",
+        "[null]",
+        "[[]]",
+        "[{}]",
+        "[1]",
+        "[true]",
+        "[text]",
+        "[tools]",
+        "[Vision]",
+        "[image]",
+        "[vision, vision]",
+        "[no-text, images, 'no-text']",
+    ] {
+        let yaml =
+            format!("name: t\ndescription: d\nmodels:\n  reviewer:\n    requires: {invalid}\n");
+        assert!(
+            serde_yaml_ng::from_str::<Frontmatter>(&yaml).is_err(),
+            "{invalid}"
+        );
+        let err = parse_err(&format!("---\n{yaml}---\n"));
+        assert_eq!(err.code, ErrorCode::FrontmatterInvalid);
+        assert!(
+            err.message.contains("models.reviewer.requires"),
+            "{invalid}: {err}"
+        );
+        assert_eq!(
+            err.at.as_ref().unwrap().start_line.get(),
+            6,
+            "{invalid}: {err}"
+        );
+    }
 }
 
 #[test]

@@ -1663,6 +1663,11 @@ const DESCRIBE_MAIN_MD: &str = concat!(
     "    description: Audit digest.\n",
     "    thinking: true\n",
     "    fallback: writer\n",
+    "  reviewer: { requires: [vision] }\n",
+    "  artist: { requires: [images, no-text] }\n",
+    "  summarizer: { requires: [no-tools] }\n",
+    "  optional: { requires: [no-text] }\n",
+    "  all: { requires: [images, vision] }\n",
     "```\n",
 );
 
@@ -1705,6 +1710,19 @@ fn describe_cli_and_daemon_return_identical_json_signature_for_files_stdin_and_w
     );
     assert_eq!(sig_file["models"]["writer"]["min_context"], 32768);
     assert_eq!(sig_file["models"]["judge"]["fallback"], "writer");
+    let capabilities = |role: &str| &sig_file["models"][role]["required_capabilities"];
+    assert_eq!(capabilities("writer"), &json!(["text", "tools"]));
+    assert_eq!(
+        capabilities("reviewer"),
+        &json!(["text", "tools", "vision"])
+    );
+    assert_eq!(capabilities("artist"), &json!(["images"]));
+    assert_eq!(capabilities("summarizer"), &json!(["text"]));
+    assert_eq!(capabilities("optional"), &json!([]));
+    assert_eq!(
+        capabilities("all"),
+        &json!(["text", "tools", "vision", "images"])
+    );
 
     let mut piped = isolated_bin(base)
         .args(["describe", "-"])

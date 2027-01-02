@@ -103,9 +103,33 @@ pub struct DescribedLocation {
     pub line: Option<NonZeroU32>,
 }
 
+/// Identifies one capability a declared role needs after merging linked prompts.
+///
+/// # Examples
+/// ```text
+/// let signature = describe_prompt(DescribeRequest::file("grade.md"))?;
+/// let reviewer = &signature.models["reviewer"];
+/// assert!(reviewer.required_capabilities.contains(&DescribedCapability::Vision));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum DescribedCapability {
+    /// Produces text.
+    Text,
+    /// Calls tools.
+    Tools,
+    /// Reads images.
+    Vision,
+    /// Produces images.
+    Images,
+}
+
 /// Merged graph-wide contract for one declared [`ModelRole`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescribedModelRole {
+    /// Lists required capabilities in text, tools, vision, images order, including defaults.
+    pub required_capabilities: Vec<DescribedCapability>,
     /// Whether this parameter expects an ordered array of models (`false` for scalar roles).
     pub multiple: bool,
     /// Inclusive minimum for lists, including the default of one.
@@ -261,6 +285,15 @@ fn build_signature(parsed: &Prompt, entry_name: String, warnings: Vec<String>) -
 
     let mut models = BTreeMap::new();
     for (role, req) in parsed.model_requirements() {
+        let required_capabilities = [
+            (req.text_output_site(), DescribedCapability::Text),
+            (req.tools_site(), DescribedCapability::Tools),
+            (req.image_input_site(), DescribedCapability::Vision),
+            (req.image_output_site(), DescribedCapability::Images),
+        ]
+        .into_iter()
+        .filter_map(|(site, capability)| site.map(|_| capability))
+        .collect();
         let locations = req
             .locations()
             .iter()
@@ -272,6 +305,7 @@ fn build_signature(parsed: &Prompt, entry_name: String, warnings: Vec<String>) -
         models.insert(
             role.clone(),
             DescribedModelRole {
+                required_capabilities,
                 multiple: req.multiple(),
                 min: req.min(),
                 max: req.max(),

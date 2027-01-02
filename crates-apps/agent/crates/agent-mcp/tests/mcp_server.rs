@@ -2532,6 +2532,9 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
         "    description: Polish headlines.\n",
         "  clerks: { multiple: true, min: 0, max: 8 }\n",
         "  auditors: { multiple: true }\n",
+        "  reviewer: {}\n",
+        "  artist: { requires: [images, no-text] }\n",
+        "  summarizer: { requires: [no-tools] }\n",
         "```\n",
     );
     let branch_a_md = concat!(
@@ -2569,6 +2572,7 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
         "    description: Fact-check claims.\n",
         "    thinking: true\n",
         "    fallback: writer\n",
+        "  reviewer: { requires: [vision, no-tools] }\n",
         "```\n",
     );
     let shared_md = concat!(
@@ -2668,7 +2672,17 @@ async fn describe_tool_returns_merged_graph_signature_across_header_footer_split
         json!(["branch_a.md", "branch_b.md", "shared.md"])
     );
 
-    let writer = &sig["models"]["writer"];
+    let models = &sig["models"];
+    assert_eq!(
+        models["reviewer"]["required_capabilities"],
+        json!(["text", "tools", "vision"])
+    );
+    assert_eq!(models["artist"]["required_capabilities"], json!(["images"]));
+    assert_eq!(
+        models["summarizer"]["required_capabilities"],
+        json!(["text"])
+    );
+    let writer = &models["writer"];
     assert_eq!(writer["multiple"], false);
     assert!(writer.get("min").is_none() && writer.get("max").is_none());
     let clerks = &sig["models"]["clerks"];

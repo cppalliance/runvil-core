@@ -1,5 +1,6 @@
 ---
-summary: Declare prompt fields, arguments, Pack dependencies and scalar or ordered model roles.
+summary: Declare prompt fields, arguments, Pack dependencies and the capabilities each model role needs across linked prompts.
+keywords: [vision, images, no-tools, no-text, required_capabilities, model lists]
 ---
 # Frontmatter
 
@@ -17,6 +18,33 @@ Declare frontmatter in an opening `---` ... `---` header, in a trailing `yaml` f
 
 ## Model roles
 
+Name each job under `models`. The caller chooses a model for each role. For example, start `grade.md` with this header:
+
+```yaml
+---
+name: grade
+description: Review pictures, draw illustrations and summarize the review.
+runvil: 0
+models:
+  reviewer: { requires: [vision] }
+  artist: { requires: [images, no-text] }
+  summarizer: { requires: [no-tools] }
+---
+```
+
+Each role needs text output and tool calls by default. Omitting `requires` or writing `requires: []` keeps both defaults. Use each of these keywords at most once:
+
+- `vision` requires reading images, like the Lua handle's `images` field.
+- `images` requires producing images. Declaring this need does not generate an image.
+- `no-tools` makes tool calls optional.
+- `no-text` makes both text output and tool calls optional. The artist above needs only image output.
+
+Optional means a model may still support the capability. Each prompt applies its own defaults first. Runvil then combines the needs of every reachable prompt, even on branches that never run. If one file declares `reviewer: { requires: [vision, no-tools] }` and another declares `reviewer: {}`, the reviewer needs text output and must be able to call tools while reading images in the same request.
+
+Use `runvil describe grade.md` to see the combined `required_capabilities` for each role. The result can include `text` and `tools` even though those words are invalid in `requires`. See `agent/cli` for the JSON example and assignment syntax.
+
+### Counts, fallback and model settings
+
 ```yaml
 models:
   writer: { min_context: 65536 }
@@ -24,8 +52,6 @@ models:
   editor: { description: Produce headlines and takeaways. }
   clerks: { multiple: true, min: 0, max: 5 }
 ```
-
-`describe` reports the merged signature. This version can inspect ordered lists but cannot run prompts that declare them.
 
 Roles are scalar unless you set `multiple: true`. Only lists accept `min` and `max`, inclusive counts from 0 to 4294967295. `min` defaults to 1. Set `min: 0` to allow an omitted or empty list. Omit `max` for an unbounded list. `default` is always scalar.
 
