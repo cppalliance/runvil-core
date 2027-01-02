@@ -1164,7 +1164,7 @@ async fn parallel_roles_share_one_lookup_and_catalog_handles_keep_their_identity
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let report = with_lua(
         resolver.setup(),
-        "models: { strong: { fallback: default }, fast: { fallback: default } }\n",
+        "models: { strong: { fallback: default, requires: [no-tools] }, fast: { fallback: default, requires: [no-tools] } }\n",
         "local replies = tasks.fanout('Worker', {'strong', 'fast'})\n\
          assert(replies[1].text == 'live reply' and replies[2].text == 'live reply')\n\
          return models.infer(models.available()[1], 'direct')\n```\n\n\
@@ -1383,7 +1383,11 @@ async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
             .await
             .unwrap();
         assert_eq!(report.result.is_ok(), supports_tools);
-        assert_eq!(*probe.renders.lock().unwrap(), [model(server)]);
+        let expected = supports_tools
+            .then(|| model(server))
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(*probe.renders.lock().unwrap(), expected);
 
         assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
         assert_eq!(

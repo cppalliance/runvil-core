@@ -340,6 +340,72 @@ fn tool_rules_apply_to_offers_and_later_tool_history() -> Result<(), Error> {
 }
 
 #[test]
+fn frozen_turns_recheck_tools_images_and_current_availability() -> Result<(), Error> {
+    use runvil_types::{ImageSource, ModelDeprecation};
+
+    let mut info = profile();
+    info.controls.tools_with_image_input = Some(false);
+    info.input.image = Some(true);
+    let image = ImageSource {
+        url: "data:image/png;base64,AA==".into(),
+    };
+    let picture = SharedItem::new(
+        MessageRole::User,
+        vec![MessageBlock::new(BlockContent::Image(image.clone()))],
+    );
+    let tool = ToolOffer {
+        name: "check".into(),
+        description: "Check an image".into(),
+        input_schema: json_object(),
+    };
+    let offered = InferenceRequest::new(
+        info.id.clone(),
+        vec![SharedItem::user("image")],
+        vec![tool],
+        InferenceOptions::default(),
+    )?
+    .resolve_for(&info)?;
+    refused(
+        offered.with_messages(vec![picture.clone()]),
+        "unsupported_setting",
+    );
+    let call = ToolCall::from_parts("a", "check", json!({}))?;
+    let mut reply = ToolReply::text(&call, "image");
+    let assistant = SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]);
+    let plain = InferenceRequest::from_binding(
+        &ModelBinding::catalog(info.clone()),
+        vec![picture.clone()],
+        &[],
+    )?;
+    plain.clone().with_messages(vec![
+        assistant.clone(),
+        SharedItem::tool_reply(reply.clone()),
+    ])?;
+    reply.content.push(ToolReplyPart::Image(image));
+    let history = vec![assistant, SharedItem::tool_reply(reply)];
+    refused(
+        plain.clone().with_messages(history.clone()),
+        "unsupported_setting",
+    );
+    refused(
+        InferenceRequest::from_binding(&ModelBinding::catalog(info.clone()), history, &[]),
+        "unsupported_setting",
+    );
+    let retired = info.clone().with_deprecation(ModelDeprecation {
+        status: "retired".into(),
+        date: None,
+        replacement: None,
+    });
+    refused(plain.resolve_for(&retired), "model_unavailable");
+    info.input.image = Some(false);
+    refused(
+        InferenceRequest::from_binding(&ModelBinding::catalog(info), vec![picture], &[]),
+        "unsupported_setting",
+    );
+    Ok(())
+}
+
+#[test]
 fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Result<(), Error> {
     let info = profile();
     let handle = ModelBinding::new(

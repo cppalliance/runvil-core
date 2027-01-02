@@ -350,7 +350,7 @@ fn gemini_budget_and_depth_are_distinct_from_summaries_and_signed_history() {
     let budget = on()
         .with_thinking_budget(tokens(2048))
         .with_max_tokens(tokens(3072));
-    let flash = prompt("gemini-2.5-flash", budget);
+    let flash = prompt("gemini-2.5-flash-lite", budget);
     let info = profile("gemini", Gemini, &flash);
     let body = encode_for_provider("gemini", Gemini, &flash.resolve_for(&info).unwrap()).unwrap();
     assert_eq!(

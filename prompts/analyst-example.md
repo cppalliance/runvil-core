@@ -9,11 +9,12 @@ args:
   required: [text]
 models:
   analyst:
+    requires: [no-tools]
     min_context: 40000
     fallback: default
 ---
 
-Demonstrates model selection by declared role. The frontmatter `models:` key declares an `analyst` job with a context minimum and `fallback: default`, and the Host decides which model fills it. A prompt whose `analyst` model is too small is refused before it runs. A run starts on the `default` model, and a section that calls `models.use("analyst")` runs the completions after that call on the `analyst` job's model.
+The analyst needs text output and a context window of at least 40000 tokens. If the caller leaves the role unassigned, Runvil checks the default model against those same requirements before the prompt runs. Calling `models.use("analyst")` selects the analyst for the following inference.
 
 ## Analyze
 

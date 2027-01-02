@@ -163,7 +163,7 @@ fn only_exact_chat_routes_are_changed() {
 }
 
 #[test]
-fn every_profile_is_unique_ordered_and_encodable() {
+fn profiles_are_unique_and_ordered_and_only_available_models_encode() {
     let order = ["minimal", "low", "medium", "high", "xhigh", "max"];
     let sheet = ModelSheet::embedded();
     for provider in [
@@ -207,9 +207,12 @@ fn every_profile_is_unique_ordered_and_encodable() {
             let check = |options| {
                 let request = InferenceRequest::prompt(info.id.clone(), "test")
                     .with_options(options)
-                    .resolve_for(&info)
-                    .unwrap();
-                encode_for_provider(provider, dialect, &request).unwrap();
+                    .resolve_for(&info);
+                if let Err(error) = info.validate_available() {
+                    assert_eq!(request.unwrap_err(), error);
+                } else {
+                    encode_for_provider(provider, dialect, &request.unwrap()).unwrap();
+                }
             };
             check(InferenceOptions::default());
             for (req_mode, allowed) in [

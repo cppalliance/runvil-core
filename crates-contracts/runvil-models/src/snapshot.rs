@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDescriptor, ModelId, ModelRole, ModelSelection, ModelTarget, RoleAssignment,
-    ThinkingSupport, place,
+    ModelControlSupport, ModelDescriptor, ModelId, ModelRole, ModelSelection, ModelTarget,
+    RoleAssignment, ThinkingSupport, place,
 };
 
 use crate::resolution::member_index;
@@ -20,6 +20,22 @@ pub struct ModelGap {
     pub site: Option<ModelDeclarationSite>,
     /// Specific mismatch for the startup report.
     pub reason: String,
+}
+
+impl ModelGap {
+    fn refusal(&self) -> Error {
+        let mut error = Error::from_text(
+            ErrorCode::RequirementsUnmet,
+            format!("role '{}': {}", self.role, self.reason),
+        );
+        error
+            .facts
+            .insert(ErrorFact::Reason, "model_requirements".into());
+        if let Some(site) = &self.site {
+            error = place(error, site.file(), site.line());
+        }
+        error
+    }
 }
 
 /// Pairs a catalog with the roles and settings active at one checkpoint.
@@ -176,17 +192,7 @@ impl ModelSnapshot {
         self.requirements.check_selection(&catalog, &selection)?;
         let next = Self::build(catalog, selection, Arc::clone(&self.requirements), false);
         if let Some(gap) = next.gaps.first() {
-            let mut error = Error::from_text(
-                ErrorCode::RequirementsUnmet,
-                format!("role '{}': {}", gap.role, gap.reason),
-            );
-            error
-                .facts
-                .insert(ErrorFact::Reason, "model_requirements".into());
-            if let Some(site) = &gap.site {
-                error = place(error, site.file(), site.line());
-            }
-            return Err(error);
+            return Err(gap.refusal());
         }
         Ok(next)
     }
@@ -311,7 +317,7 @@ impl ModelSnapshot {
     /// Applies resets and overrides before checking the resulting selection.
     ///
     /// # Errors
-    /// Returns a lookup or settings error without changing the saved handle.
+    /// Returns a lookup, requirement or settings error without changing the saved handle.
     pub fn configure(
         &self,
         base: &ModelBinding,
@@ -319,9 +325,9 @@ impl ModelSnapshot {
         reset_thinking: bool,
     ) -> Result<ModelBinding, Error> {
         let (info, opts) = self.resolve(base)?;
-        rebuild_binding(base, Some(info.clone()), opts)
-            .configure(changes, reset_thinking)?
-            .rebind(info.clone())
+        let selected =
+            rebuild_binding(base, Some(info.clone()), opts).configure(changes, reset_thinking)?;
+        self.checked(&selected, info)
     }
 
     /// Checks a saved handle against the current assignment or exact catalog pin.
@@ -330,7 +336,23 @@ impl ModelSnapshot {
     /// Returns a missing model or incompatible requirements or settings error before dispatch.
     pub fn rebind(&self, base: &ModelBinding) -> Result<ModelBinding, Error> {
         let (info, opts) = self.resolve(base)?;
-        base.clone().with_binding_options(opts).rebind(info.clone())
+        self.checked(&base.clone().with_binding_options(opts), info)
+    }
+
+    fn checked(&self, base: &ModelBinding, info: &ModelDescriptor) -> Result<ModelBinding, Error> {
+        let bound = base.rebind(info.clone())?;
+        let role = match bound.target() {
+            ModelTarget::Role { role } | ModelTarget::RoleMember { role, .. } => Some(role),
+            _ => None,
+        };
+        if let Some(role) = role
+            && let Some(req) = self.requirements.get(role.as_str())
+        {
+            check_capabilities(role, req, &bound, info).map_err(|gap| gap.refusal())?;
+        } else {
+            info.validate_available()?;
+        }
+        Ok(bound)
     }
 }
 
@@ -465,10 +487,97 @@ fn check_binding(
         }
     }
 
-    if !role_thinking_failed
-        && !bound.binding_options().is_empty()
-        && let Err(error) = settings.effective_options(false)
-    {
-        gap(&req.locations()[0], format_args!("{error}"));
+    if !role_thinking_failed {
+        if let Err(error) = settings.effective_options(false) {
+            gap(&req.locations()[0], format_args!("{error}"));
+        } else if let Err(gap) = check_capabilities(role, req, &settings, &info) {
+            gaps.push(gap);
+        }
     }
+}
+
+fn location(site: &ModelDeclarationSite) -> String {
+    match site.line() {
+        Some(line) => format!("{}:{line}", site.file()),
+        None => site.file().to_owned(),
+    }
+}
+
+// Check the role's possibilities, not a particular turn. Lua may replace the
+// reasoning group before offering tools, but cannot repair invalid defaults.
+fn check_capabilities(
+    role: &ModelRole,
+    req: &ModelRequirement,
+    bound: &ModelBinding,
+    info: &ModelDescriptor,
+) -> Result<(), ModelGap> {
+    let gap = |site: &ModelDeclarationSite, error: Error| {
+        let label = if req.multiple() {
+            format!("{}: ", bound.alias())
+        } else {
+            String::new()
+        };
+        ModelGap {
+            role: role.clone(),
+            site: Some(site.clone()),
+            reason: format!("{label}{}: {}", location(site), error.message),
+        }
+    };
+    if let Some(site) = req.text_output_site() {
+        info.validate_chat().map_err(|e| gap(site, e))?;
+        info.validate_text_output().map_err(|e| gap(site, e))?;
+    } else {
+        info.validate_available()
+            .map_err(|e| gap(&req.locations()[0], e))?;
+    }
+    if let Some(site) = req.image_output_site() {
+        info.validate_image_output().map_err(|e| gap(site, e))?;
+    }
+    if let Some(site) = req.image_input_site() {
+        info.validate_image_input().map_err(|e| gap(site, e))?;
+    }
+    if let Some(tools) = req.tools_site() {
+        check_role_tools(req, bound, info).map_err(|e| gap(tools, e))?;
+        if let Some(images) = req.image_input_site() {
+            info.validate_tools_with_image_input()
+                .map_err(|mut error| {
+                    if images != tools {
+                        error.message = format!(
+                            "{}; image input required at {}",
+                            error.message,
+                            location(images)
+                        );
+                    }
+                    gap(tools, error)
+                })?;
+        }
+    }
+    Ok(())
+}
+
+fn check_role_tools(
+    req: &ModelRequirement,
+    bound: &ModelBinding,
+    info: &ModelDescriptor,
+) -> Result<(), Error> {
+    let Err(mut error) = bound.effective_options(true) else {
+        return Ok(());
+    };
+    if info.controls.tools != ModelControlSupport::WithoutThinking {
+        return Err(error);
+    }
+    if req.thinking() == Some(true) {
+        if let Some(site) = req.thinking_site() {
+            error.message = format!("{}; thinking required at {}", error.message, location(site));
+        }
+    } else if info.thinking() == Some(ThinkingSupport::Always) {
+        error
+            .message
+            .push_str("; this model always enables thinking");
+    } else if info.thinking() == Some(ThinkingSupport::Switchable) {
+        let off = ModelBindingOptions::new().with_thinking(Some(false));
+        bound.configure(off, false)?.effective_options(true)?;
+        return Ok(());
+    }
+    Err(error)
 }

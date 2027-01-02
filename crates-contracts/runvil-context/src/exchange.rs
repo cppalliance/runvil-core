@@ -7,7 +7,7 @@ use std::sync::Arc;
 use runvil_types::{
     BlockContent, Error, InferenceMetrics, InferenceOptions, InferenceStopReason, MessageBlock,
     MessageRole, ModelBinding, ModelDescriptor, ModelId, RawProviderExchange, TokenUsage, ToolCall,
-    ToolDescriptor, ToolExecutor, ToolOffer, ToolReply, make_invalid_parts_error,
+    ToolDescriptor, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart, make_invalid_parts_error,
     make_schema_error, validate_tool_schema,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -57,6 +57,53 @@ pub fn chat_has_tools<T>(messages: &[SharedItem], tools: &[T]) -> bool {
         })
 }
 
+/// Checks a chat deployment against the complete validated history and offers.
+///
+/// Resolve settings first without checking tools. This check considers both
+/// new offers and earlier exchanges, including images returned by tools.
+///
+/// # Errors
+/// Rejects unavailable or non-chat models, unsupported text output, image
+/// input or tools, and incompatible combinations. Change the deployment,
+/// inputs or settings before sending.
+///
+/// # Examples
+/// ```text
+/// let effective = options.resolve_for(&info, false)?;
+/// runvil_context::validate_chat_request(&info, messages, tools, &effective)?;
+/// ```
+pub fn validate_chat_request<T>(
+    info: &ModelDescriptor,
+    messages: &[SharedItem],
+    tools: &[T],
+    effective: &InferenceOptions,
+) -> Result<(), Error> {
+    info.validate_chat()?;
+    info.validate_text_output()?;
+    let has_tools = chat_has_tools(messages, tools);
+    if has_tools {
+        info.validate_tools(effective)?;
+    }
+    let has_images = messages
+        .iter()
+        .flat_map(|item| &item.blocks)
+        .any(|block| match &block.kind {
+            BlockContent::Image(_) => true,
+            BlockContent::ToolReply(reply) => reply
+                .content
+                .iter()
+                .any(|part| matches!(part, ToolReplyPart::Image(_))),
+            _ => false,
+        });
+    if has_images {
+        info.validate_image_input()?;
+        if has_tools {
+            info.validate_tools_with_image_input()?;
+        }
+    }
+    Ok(())
+}
+
 impl InferenceRequest {
     /// Asks one question using provider defaults.
     #[must_use]
@@ -98,7 +145,7 @@ impl InferenceRequest {
     ///
     /// # Errors
     /// Returns the history and tool errors of [`Self::new`] and the selection
-    /// errors of [`ModelBinding::effective_options`].
+    /// errors of [`ModelBinding::effective_options`] and [`validate_chat_request`].
     pub fn from_binding(
         binding: &ModelBinding,
         messages: impl Into<Projection>,
@@ -113,17 +160,20 @@ impl InferenceRequest {
                 .collect(),
             (&binding.merged_options()).into(),
         )?;
-        let effective = binding.effective_options(request.has_tools())?;
+        let effective = binding.effective_options(false)?;
         if let Some(info) = binding.catalog_info() {
+            validate_chat_request(info, request.messages(), request.tools(), &effective)?;
             request.freeze(Arc::clone(info), effective);
         } else {
+            validate_chat_request(
+                &binding.render_info(),
+                request.messages(),
+                request.tools(),
+                &effective,
+            )?;
             request.options = effective;
         }
         Ok(request)
-    }
-
-    fn has_tools(&self) -> bool {
-        chat_has_tools(&self.messages, &self.tools)
     }
 
     fn freeze(&mut self, info: Arc<ModelDescriptor>, effective: InferenceOptions) {
@@ -139,8 +189,9 @@ impl InferenceRequest {
     /// local profile or requested aliases.
     ///
     /// # Errors
-    /// Returns [`InferenceOptions::resolve_for`] errors or `requirement_conflict`
-    /// when the target or its selection-relevant profile has changed.
+    /// Returns [`InferenceOptions::resolve_for`] or [`validate_chat_request`]
+    /// errors, or `requirement_conflict` when the target or its selection-relevant
+    /// profile has changed.
     pub fn resolve_for(self, info: &ModelDescriptor) -> Result<Self, Error> {
         self.resolve_inner(info, None)
     }
@@ -149,8 +200,7 @@ impl InferenceRequest {
     /// freezing the selection for the first time.
     ///
     /// # Errors
-    /// Returns [`InferenceOptions::resolve_for`] errors or `requirement_conflict`
-    /// when the target or its selection-relevant profile has changed.
+    /// Returns the same errors as [`Self::resolve_for`].
     pub fn resolve_for_shared(self, info: &Arc<ModelDescriptor>) -> Result<Self, Error> {
         self.resolve_inner(info.as_ref(), Some(info))
     }
@@ -170,8 +220,13 @@ impl InferenceRequest {
                 "selected deployment or its capabilities changed; start a new selection",
             ));
         }
-        if self.frozen.is_none() {
-            let effective = self.options.resolve_for(info, self.has_tools())?;
+        if self.frozen.is_some() {
+            // Same route and already checked history. Lifecycle edits alone
+            // can still block this deployment.
+            info.validate_available()?;
+        } else {
+            let effective = self.options.resolve_for(info, false)?;
+            validate_chat_request(info, self.messages(), self.tools(), &effective)?;
             let frozen_info = shared.map_or_else(|| Arc::new(info.clone()), Arc::clone);
             self.freeze(frozen_info, effective);
         }
@@ -182,15 +237,18 @@ impl InferenceRequest {
     /// and tool definitions. A client can check it again with [`Self::resolve_for`].
     ///
     /// # Errors
-    /// Refuses invalid history or an unsupported tool exchange.
+    /// Refuses invalid history or unsupported inputs on a frozen deployment.
     pub fn with_messages(mut self, messages: impl Into<Projection>) -> Result<Self, Error> {
         let messages = messages.into();
         validate_history(&messages)?;
         self.messages = messages;
-        if let Some(selection) = &self.frozen
-            && self.has_tools()
-        {
-            selection.info.validate_tools(&self.options)?;
+        if let Some(selection) = &self.frozen {
+            validate_chat_request(
+                &selection.info,
+                self.messages(),
+                self.tools(),
+                self.options(),
+            )?;
         }
         Ok(self)
     }

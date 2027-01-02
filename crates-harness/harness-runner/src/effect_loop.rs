@@ -1138,6 +1138,24 @@ impl Driver<'_> {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
+                    // The saved offer was admitted against the recorded model.
+                    // Check its live target before even preparing Pack services.
+                    let binding = if rebind {
+                        match models.bind(&binding).and_then(|live| {
+                            runvil_context::validate_chat_request(
+                                &live.render_info(),
+                                &[],
+                                &offered,
+                                &live.effective_options(false)?,
+                            )?;
+                            Ok(live)
+                        }) {
+                            Ok(live) => live,
+                            Err(error) => return EffectAnswer::RenderFailed(error),
+                        }
+                    } else {
+                        binding
+                    };
                     if let Some(services) = services
                         && let Err(error) = check_render(id, services.as_ref(), &offered)
                     {
@@ -1146,14 +1164,6 @@ impl Driver<'_> {
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    let binding = match if rebind {
-                        models.bind(&binding)
-                    } else {
-                        Ok(binding)
-                    } {
-                        Ok(binding) => binding,
-                        Err(error) => return EffectAnswer::RenderFailed(error),
-                    };
                     match packs.render(entry, binding.render_info(), offered).await {
                         Ok(rendered) => EffectAnswer::Render(rendered),
                         Err(error) => {

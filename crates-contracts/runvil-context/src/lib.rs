@@ -98,7 +98,8 @@ pub use crate::compactors::{
 };
 pub use crate::conversation::{Conversation, StaleRewrite};
 pub use crate::exchange::{
-    InferenceRequest, InferenceResponse, chat_has_tools, validate_history, validate_tool_offers,
+    InferenceRequest, InferenceResponse, chat_has_tools, validate_chat_request, validate_history,
+    validate_tool_offers,
 };
 pub use crate::item::{ItemBody, ItemData, SharedItem};
 pub use crate::record::{

@@ -4,6 +4,7 @@ description: Prefer xhigh for a review and accept high when the model lacks that
 runvil: 0
 models:
   reviewer:
+    requires: [no-tools]
     min_context: 16384
     fallback: default
 ---

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use runvil_context::{
     ContextAdmission, InferenceResponse, OverflowReason, Projection, SharedItem, TokenBudget,
-    chat_has_tools,
+    validate_chat_request,
 };
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event::Event;
@@ -214,8 +214,13 @@ impl Chain {
         conversation: &Projection,
         tools: &[Arc<ToolDescriptor>],
     ) -> Result<(ContextAdmission, Option<u32>)> {
-        binding.effective_options(chat_has_tools(conversation, tools))?;
         let info = binding.render_info();
+        validate_chat_request(
+            &info,
+            conversation,
+            tools,
+            &binding.effective_options(false)?,
+        )?;
         let budget = TokenBudget::new(&info, binding.merged_options().max_tokens);
         let anchor = self.anchor.measured(binding.id());
         let admission = conversation.admission(binding.id(), budget, anchor);
@@ -262,6 +267,9 @@ impl Scheduler {
                 })?
             };
             let binding = self.models.rebind(&binding)?;
+            let info = binding.render_info();
+            info.validate_chat()?;
+            info.validate_text_output()?;
             let messages = runvil_context::Projection::from(vec![SharedItem::user(prompt)]);
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(InferenceRoundOrigin::Infer);
@@ -344,6 +352,12 @@ impl Scheduler {
             let offers = SectionOffers::read(vm)?;
             let offered = offered_packs(&offers);
             if !offered.is_empty() {
+                validate_chat_request(
+                    &binding.render_info(),
+                    &[],
+                    &offered,
+                    &binding.effective_options(false)?,
+                )?;
                 let effect = Effect::Render {
                     entry: frame.entry_id().to_owned(),
                     binding: binding.clone(),

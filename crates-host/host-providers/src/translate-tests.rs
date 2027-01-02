@@ -300,6 +300,60 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
 }
 
 #[test]
+fn borrowed_parts_reject_images_with_history_or_offers_before_writing() {
+    use crate::{Endpoint, provider_by_name};
+    use runvil_types::{
+        ImageSource, InferenceOptions, MessageRole, ModelDescriptor, ModelId, ToolCall, ToolOffer,
+    };
+
+    let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
+    let id = ModelId::new("openai", "review").unwrap();
+    let mut info = ModelDescriptor::new(id.clone(), "Review", None, None);
+    info.controls.tools_with_image_input = Some(false);
+    let options = InferenceOptions::default();
+    let tool = ToolOffer {
+        name: "check".into(),
+        description: "Check an image".into(),
+        input_schema: json!({"type": "object", "properties": {}}),
+    };
+    let picture = SharedItem::new(
+        MessageRole::User,
+        vec![MessageBlock::new(BlockContent::Image(ImageSource {
+            url: "data:image/png;base64,AA==".into(),
+        }))],
+    );
+    let offers = std::slice::from_ref(&tool);
+    endpoint
+        .encode_parts(&info, &id, &[SharedItem::user("image")], offers, &options)
+        .unwrap();
+    endpoint
+        .encode_parts(&info, &id, std::slice::from_ref(&picture), &[], &options)
+        .unwrap();
+    let call = ToolCall::from_parts("a", "check", json!({})).unwrap();
+    let history = vec![
+        picture.clone(),
+        SharedItem::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
+        SharedItem::tool("a", "done"),
+    ];
+    for (messages, tools) in [(vec![picture.clone()], offers), (history, &[][..])] {
+        let mut bytes = Vec::new();
+        let error = endpoint
+            .encode_parts_into(&info, &id, &messages, tools, &options, &mut bytes)
+            .unwrap_err();
+        assert!(
+            error.message.contains("call tools while reading images"),
+            "{error}"
+        );
+        assert!(bytes.is_empty());
+    }
+    info.input.image = Some(false);
+    let error = endpoint
+        .encode_parts(&info, &id, &[picture], &[], &options)
+        .unwrap_err();
+    assert!(error.message.contains("cannot read images"), "{error}");
+}
+
+#[test]
 fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_encode_request() {
     use crate::{Endpoint, provider_by_name};
     use runvil_context::InferenceRequest;

@@ -38,6 +38,96 @@ fn scenario(source: String, selection: ModelSelection) -> Scenario {
 }
 
 #[test]
+fn incompatible_second_member_leaves_the_list_and_selection_intact() {
+    let header = "models: { clerks: { multiple: true, requires: [vision] } }";
+    let source = PromptSource::new()
+        .front(header)
+        .section(
+            "Only",
+            r#"
+            models.use(models.get_all("clerks")[2])
+            models.infer("pause")
+            assert(models.current().effort == "high")
+            local clerks = models.get_all("clerks")
+            assert(clerks[1].effort == "low" and clerks[2].model_id == "a")
+            return models.current().model_id
+        "#,
+        )
+        .build();
+    let mut bad = catalog(&["b"]).models()[0].clone();
+    bad.input.image = Some(false);
+    let models = ModelCatalog::new([catalog(&["a"]).models()[0].clone(), bad]).unwrap();
+    let selection = panel(vec![member("a", "low"), member("b", "high")]);
+    let startup = PromptSource::new()
+        .front(header)
+        .section(
+            "Only",
+            r"
+        store.write('started.txt', 'lua-ran')
+        return models.infer(models.get_all('clerks')[2], 'go')
+    ",
+        )
+        .build();
+    let trace = Scenario::new(startup)
+        .params({
+            let models = models.clone();
+            let selection = selection.clone();
+            move |p| p.with_models(models, selection)
+        })
+        .run();
+    assert!(trace.read("started.txt").is_err());
+    assert!(trace.effects().is_empty());
+    let mut run = scenario(source, panel(vec![member("a", "low"), member("a", "high")])).into_rig();
+    let (effects, _, _) = run.pending();
+    let failure = run.set_models(models, selection).unwrap_err();
+    for error in [trace.error(), &failure] {
+        assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+        assert!(error.at.is_some());
+        for detail in ["clerks[2]", "test/b", "cannot read images", "prompt:5"] {
+            assert!(error.message.contains(detail), "{error}");
+        }
+    }
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    assert_eq!(run.finished().unwrap(), "a");
+}
+
+#[test]
+fn scalar_replacement_waits_for_use_and_saved_members_keep_their_requirements() {
+    let source = PromptSource::new()
+        .front("models: { writer: {}, clerks: { multiple: true } }")
+        .section("Only", r#"
+            local saved = models.get("clerks")
+            local writer = models.get("writer")
+            models.infer(saved, "pause")
+            assert(saved.model_id == 'a' and saved.effort == 'high')
+            local fresh = models.use("clerks")
+            for _, h in ipairs({writer, saved}) do
+                for _, f in ipairs({models.use, models.get, function(x) models.infer(x, 'stop') end}) do
+                    local ok, err = pcall(f, h)
+                    assert(not ok and err.reason == 'model_requirements', tostring(err))
+                    assert(models.current().model_id == fresh.model_id)
+                end
+            end
+            return models.current().model_id
+        "#).build();
+    let choices = |clerk| {
+        let mut selection = panel(vec![member(clerk, "high")]);
+        selection
+            .roles
+            .insert(role("writer"), RoleAssignment::Scalar(member("a", "low")));
+        selection
+    };
+    let mut run = scenario(source, choices("a")).into_rig();
+    let (effects, _, _) = run.pending();
+    let mut bad = catalog(&["a"]).models()[0].clone();
+    bad.controls.tools = runvil_types::ModelControlSupport::Unsupported;
+    let models = ModelCatalog::new([bad, catalog(&["b"]).models()[0].clone()]).unwrap();
+    run.set_models(models, choices("b")).unwrap();
+    run.resume(effects[0].id, chat_answer(&text("ok")));
+    assert_eq!(run.finished().unwrap(), "b");
+}
+
+#[test]
 fn optional_and_large_lists_are_local_fresh_arrays() {
     let source = PromptSource::new()
         .front("models: { clerks: { multiple: true, min: 0 } }")

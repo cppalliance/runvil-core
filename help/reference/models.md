@@ -5,7 +5,7 @@ summary: Look up assigned models, select one handle, set effort and limits, or r
 
 Use `models.get_all` to iterate a role's assignments, `models.get` when you need exactly one and `models.use` to make it current. Use `models.available` to discover deployments independently of assignments.
 
-This review declares `models: { reviewer: { fallback: default } }` and asks for the strongest available reasoning level without changing the current model:
+This text-only review declares `models: { reviewer: { requires: [no-tools], fallback: default } }` and asks for the strongest available reasoning level without changing the current model:
 
 ```lua
 local review = models.get("reviewer", { effort = "highest", max_tokens = 32768 })
@@ -36,6 +36,24 @@ end
 `clerks[2]` is a display label. Pass the handle `clerks[2]`, not the string `"clerks[2]"`. Unknown role names raise at the call site and list the valid names. See `reference/tasks` to run workers for every member.
 
 Before Lua runs, the Engine checks each declared role and every member against the merged requirements, even on untaken branches. Derived handles keep those requirements. See `manual/frontmatter` for bounds and scalar fallbacks.
+
+## Match the model to the request
+
+`requires: [no-tools]` lets a role start with a model that cannot call tools. It does not remove tools from `models.loop`. Runvil checks the actual offers and any earlier tool exchanges before sending each round, including when you pass a handle from `models.available()`. For a single text question that ignores offers and history, use `models.infer`.
+
+Both calls need a chat model with text output. A picture in a message or tool result also needs image input (`handle.images`, called `vision` in frontmatter). A round with pictures and tools needs both together. The `images` requirement checks image **output**. Neither call generates pictures.
+
+Some models can call tools only with thinking off. If the reviewer can switch and its role permits that choice, startup checks that turning thinking off would work but leaves your settings alone. With a tool already offered, turn it off for this loop:
+
+```lua
+local reviewer = models.get("reviewer", { thinking = false })
+context:user(prose)
+return models.loop(reviewer)
+```
+
+If the role requires both tools and `thinking: true`, choose a model that supports them together. A capability refusal stops that request before sending it. Earlier rounds and tool calls may already have run. Catch the error with `pcall` to change the handle and retry the current conversation.
+
+## Set defaults and overrides
 
 Settings apply in three layers: provider defaults, then caller binding options (from `runvil.toml` `[models]`, MCP `roles`, or CLI `--role`), then explicit Lua options in `models.get` or `models.use`. A frontmatter `thinking: true` or `thinking: false` is a role requirement that neither caller bindings nor Lua can violate, whereas a caller binding with `thinking = false` sets only the default and still lets Lua turn reasoning on for one handle.
 
@@ -102,7 +120,7 @@ Replay starts with the saved catalog and applies each saved change at the same p
 
 An offline continuation keeps the last saved catalog. Seeing a model in that list tells you what the prompt can inspect. A new inference still needs a live connection. If a live continuation removes a deployment pinned by a catalog handle or list member, using that handle raises `requirements_unmet` with `err.reason == "model_absent"` before dispatch.
 
-On a live fork, a saved list member keeps its deployment, original index and caller settings, even when obtained with `models.get`. A fresh `models.get_all` reads the replacement list. A scalar handle follows reassignment even when obtained with `models.get_all`. See `agent/replay` for continuation rules.
+On a live fork, a saved list member keeps its deployment, original index and caller settings, even when obtained with `models.get`. Runvil checks every replacement list member before installing the list. A failed replacement leaves the previous list and selection intact. A fresh `models.get_all` reads the installed list. A scalar handle follows reassignment even when obtained with `models.get_all`. Runvil checks the replacement model's capabilities on the next use. See `agent/replay` for continuation rules.
 
 After the recorded work and stops match, the next live `reviewer` request uses today's assignment and caller binding options, even for a request left unanswered at the cutoff. Prefix comparison checks the prompt's own Lua-requested options rather than caller binding options or resolved provider defaults, so changing a scalar role's deployment or binding options in `runvil.toml` or `--role` replays the recorded prefix cleanly. A catalog handle keeps the exact model you selected from the list you saw. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending. See `manual/errors` for the distinction between model setup and inference errors.
 

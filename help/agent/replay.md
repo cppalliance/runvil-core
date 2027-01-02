@@ -43,9 +43,12 @@ Repeat `workdir` for live disk access. Offline still permits writes. See `cli` f
 
 ## Which model answers after the cutoff?
 
-The role declaration decides what happens to a saved handle, including one in an unanswered request:
+Playback checks the saved catalog and reuses recorded answers. A finished replay needs no replacement model. Once the saved work matches, Runvil checks unanswered requests against the live catalog before preparing tools or sending a model request.
+
+The way you obtained a handle determines which model Runvil checks:
 
 - A scalar such as `models.get_all("writer")[1]` follows the child's assignment and settings.
 - A list member such as `models.get_all("clerks")[2]` keeps its original deployment, caller settings and one-based index. Reordering or shortening the list cannot redirect it. Even `models.get("clerks")` pins member 1 of a singleton list. If the saved deployment is missing from the child's catalog, the call fails with `model_absent` before dispatch.
+- A handle from `models.available()` keeps its exact deployment. Listing a model in the saved catalog does not guarantee that today's provider still serves it or supports the request.
 
 For example, reverse a list of low and high effort clerks. The saved second handle still uses high effort. A fresh `models.get_all("clerks")` during live work now returns the high effort clerk first. Use the rounds view in `cli` to check what actually ran.

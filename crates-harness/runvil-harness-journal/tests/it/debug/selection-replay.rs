@@ -773,6 +773,60 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_prompt_co
 }
 
 #[tokio::test]
+async fn recorded_tools_replay_but_pending_render_and_chat_check_the_live_pin() {
+    for handle in ["models.available()[1]", "models.get('default')"] {
+        let source = format!(
+            "---\nname: roles\ndescription: Check pending work\nrunvil: 0\n\
+             uses: [acme/echo]\nmodels: {{ default: {{ requires: [no-tools] }} }}\n---\n\n\
+             ## Draft\n\n```lua\n\
+             local h = models.get({handle}, {{effort='high'}})\n\
+             tools.offer('echo/say')\ncontext:user('go')\n\
+             return models.loop(h)\n```\n"
+        );
+        let host = Echo {
+            calls: Arc::new(AtomicUsize::new(0)),
+            barrier: Arc::new(Barrier::new(1)),
+        }
+        .host("roles.md", &source);
+        let prompt = host.parse("roles.md").unwrap();
+        let run = |setup| Harness::new(host.clone(), prompt.clone(), setup);
+        let journal = Journal::open(Path::new(":memory:")).unwrap();
+        let setup = journal
+            .start(launch())
+            .setup(ProfileBroker::new(2048), Arc::new(FixedTimer));
+        let parent = run(setup).run().await.unwrap();
+        assert_eq!(parent.result.unwrap(), "high");
+        let rows = journal.records(parent.run_id).unwrap();
+        let renders = ECHO_RENDERS.get();
+        let mut live = ProfileBroker::new(2048);
+        Arc::get_mut(&mut live).unwrap().info.controls.tools =
+            runvil_types::ModelControlSupport::Unsupported;
+        let fork = |point| {
+            journal
+                .fork(parent.run_id, point, None)
+                .unwrap()
+                .setup(live.clone(), Arc::new(FixedTimer))
+        };
+        let complete = run(fork(ForkPoint::PauseOrEnd)).run().await.unwrap();
+        assert_eq!(complete.result.unwrap(), "high");
+        for kind in ["Render", "Chat"] {
+            let cut = rows
+                .iter()
+                .position(|r| r.kind == RecordKind::Answer && r.payload.get(kind).is_some())
+                .unwrap();
+            let child = run(fork(ForkPoint::Record(cut))).run().await.unwrap();
+            let error = child.result.unwrap_err();
+            assert!(
+                error.message.contains("tools unavailable"),
+                "{handle} {kind}: {error}"
+            );
+        }
+        assert_eq!(live.dispatched.load(Ordering::SeqCst), 0);
+        assert_eq!(ECHO_RENDERS.get(), renders);
+    }
+}
+
+#[tokio::test]
 async fn pending_member_is_checked_before_render_or_chat_runs() {
     let source = "---\nname: roles\ndescription: Render for a member\nrunvil: 0\n\
         uses: [acme/echo]\nmodels:\n  clerks: { multiple: true, min: 0 }\n---\n\n\
@@ -827,6 +881,19 @@ async fn pending_member_is_checked_before_render_or_chat_runs() {
             .unwrap();
         assert!(child.result.is_err());
         assert_eq!(incompatible.dispatched.load(Ordering::SeqCst), 0);
+        let mut changed = ProfileBroker::new(2048);
+        Arc::get_mut(&mut changed).unwrap().info.controls.tools =
+            runvil_types::ModelControlSupport::Unsupported;
+        let child = run(fork().setup(changed.clone(), Arc::new(FixedTimer)))
+            .run()
+            .await
+            .unwrap();
+        let error = child.result.unwrap_err();
+        assert!(
+            error.message.contains("clerks[2]") && error.message.contains("tools unavailable"),
+            "{error}"
+        );
+        assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
         assert_eq!(ECHO_RENDERS.get(), renders);
     }
 }

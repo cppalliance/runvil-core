@@ -175,7 +175,7 @@ fn direct_provider_mode_runs_brave_web_search_redacts_key_and_validates_search_r
             "runvil: 0\n",
             "uses: [web]\n",
             "models:\n",
-            "  default: { min_context: 1000000, thinking: true }\n",
+            "  default: { min_context: 1000000, thinking: true, requires: [no-tools] }\n",
             "---\n\n",
             "## Run\n\n",
             "```lua\n",
@@ -198,7 +198,7 @@ fn direct_provider_mode_runs_brave_web_search_redacts_key_and_validates_search_r
     let out = isolated_bin(dir)
         .arg(&prompt)
         .arg("--model")
-        .arg("gemini/gemini-2.5-pro")
+        .arg("gemini/gemini-2.5-flash-lite")
         .arg("--brave-key")
         .arg(brave_secret)
         .arg("--search-rps")
@@ -241,7 +241,7 @@ fn assert_missing_brave_key_and_invalid_search_rps(dir: &Path, prompt: &Path, ge
     let missing_brave = isolated_bin(dir)
         .arg(prompt)
         .arg("--model")
-        .arg("gemini/gemini-2.5-pro")
+        .arg("gemini/gemini-2.5-flash-lite")
         .arg("--input")
         .arg("plain")
         .arg("--no-keyring")

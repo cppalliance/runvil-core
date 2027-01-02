@@ -627,7 +627,9 @@ async fn authored_tool_exchanges_are_rejected_before_recording_chat() {
 
 #[tokio::test]
 async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() {
-    let source = REVIEW_HEADER.replace("models:", "uses: [acme/echo]\nmodels:")
+    let source = REVIEW_HEADER
+        .replace("models:", "uses: [acme/echo]\nmodels:")
+        .replace("thinking: true", "thinking: true\n    requires: [no-tools]")
         + "local review = models.get('default', { effort = 'highest' })
            tools.offer('echo/say')
            context:user('review')
@@ -668,7 +670,7 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
             })
             .map(|row| row.answer.as_ref().unwrap())
             .collect();
-        assert_eq!(details.len(), 1 + chats);
+        assert_eq!(details.len(), 2 * chats);
         let effective: Vec<_> = records
             .iter()
             .filter_map(|row| {
@@ -679,14 +681,15 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
             })
             .collect();
         assert_eq!(effective, *broker.options.lock().unwrap());
+        if chats == 0 {
+            continue;
+        }
         let render = &details[0]["Render"]["binding"];
         assert_eq!(render["required_thinking"], true);
         assert_eq!(render["requested_options"], json!({"effort": "highest"}));
         assert_eq!(render["options"]["effort"], "high");
         assert_eq!(render["options"]["max_tokens"], 2048);
-        if chats == 1 {
-            assert_eq!(render, &details[1]["Chat"]["binding"]);
-        }
+        assert_eq!(render, &details[1]["Chat"]["binding"]);
     }
 }
 

@@ -144,6 +144,10 @@ fn the_shipped_analyst_prompt_is_refused_when_its_analyst_model_is_one_token_sho
 
 fn review_model(name: &str, window: u32, levels: &[&str]) -> TestResult<ModelDescriptor> {
     Ok(model(name, window, ThinkingSupport::Switchable)?
+        .with_controls(ModelControls {
+            tools: runvil_types::ModelControlSupport::Unsupported,
+            ..ModelControls::default()
+        })
         .with_effort_levels(levels.iter().map(|level| (*level).to_owned()).collect()))
 }
 

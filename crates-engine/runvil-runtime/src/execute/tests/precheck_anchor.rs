@@ -497,6 +497,79 @@ fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
 }
 
 #[test]
+fn no_tools_and_catalog_handles_cannot_bypass_turn_checks() {
+    let source = runvil_prompt::test_support::PromptSource::new()
+        .front("models: { default: { requires: [no-tools] } }")
+        .section(
+            "Review",
+            r#"
+            local catalog = models.available()[1]
+            assert(catalog.model_id == "test-model")
+            tools.offer(tools.adhoc({name='check', description='Check the image'}, function() end))
+            context:user({{type='image_url', image_url={url='data:image/png;base64,AA=='}}})
+            for _, h in ipairs({models.get('default'), catalog}) do
+                local ok, err = pcall(models.loop, h)
+                assert(not ok and err.reason == 'unsupported_setting', tostring(err))
+            end
+            return models.infer(catalog, 'plain')
+        "#,
+        )
+        .build();
+    for (tools, images) in [
+        (ModelControlSupport::Unsupported, true),
+        (ModelControlSupport::Supported, false),
+        (ModelControlSupport::Supported, true),
+    ] {
+        let mut info = deployment(
+            Some(4096),
+            ModelControls {
+                tools,
+                tools_with_image_input: Some(false),
+                ..ModelControls::default()
+            },
+        );
+        info.input.image = Some(images);
+        let chat = ScriptedChat::new(vec![text("ok")]);
+        let trace = Scenario::new(&source).current_model(info).chat(&chat).run();
+        assert_eq!(trace.text(), "ok");
+        assert_eq!(trace.effects().len(), 1);
+        assert_eq!(chat.call_count(), 1);
+        assert!(chat.requests()[0].tools.is_empty());
+    }
+}
+
+#[test]
+fn catalog_inspection_is_local_and_retired_models_cannot_be_selected_or_sent() {
+    let info = deployment(None, ModelControls::default()).with_deprecation(
+        runvil_types::ModelDeprecation {
+            status: "retired".into(),
+            date: None,
+            replacement: Some("other".into()),
+        },
+    );
+    let trace = Scenario::one(
+        r#"
+        local pinned = models.available()[1]
+        assert(pinned.model_id == "test-model")
+        local ok, err = pcall(models.use, pinned)
+        assert(not ok and err.reason == "model_unavailable")
+        ok, err = pcall(models.infer, pinned, "hello")
+        assert(not ok)
+        return err.reason
+    "#,
+    )
+    .params(move |p| {
+        p.with_models(
+            ModelCatalog::new([info]).unwrap(),
+            ModelSelection::default(),
+        )
+    })
+    .run();
+    assert_eq!(trace.text(), "model_unavailable");
+    assert!(trace.effects().is_empty());
+}
+
+#[test]
 fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() {
     let info = deployment(
         Some(4096),

@@ -61,4 +61,8 @@ Every declaration of a role must agree on scalar or list shape. Each declaration
 
 `min_context` requires a known window of at least the given token count (1 to 4294967295). The largest window requirement wins. Explicit `thinking` booleans must agree. The entry prompt's `description` wins, otherwise the first linked description in filename order wins.
 
-Startup checks every declared role and its caller binding options across the prompt graph before Lua runs. Replay uses the saved catalog and role assignments. After a switch, each new use checks the active deployment. Configure per-role defaults in `runvil.toml` (`[models]`) or per-run `roles`, and derive per-call overrides in Lua with `models.get` or `models.use`. See `reference/models`.
+Before Lua runs, Runvil checks the catalog and settings for every declared role, including each list member. A fallback model must meet the requirements of each role it fills. If you omit the `default` declaration, that role stays optional. Listing models with `models.available()` does not assign them.
+
+These checks send no model requests. Unknown capabilities alone pass. A known mismatch, a retired model or a provider redirect stops the run before Lua can write files or call tools. Choose another assignment and retry. Runvil never switches to a suggested replacement automatically.
+
+Replay uses the saved catalog and role assignments. After a switch, each new use checks the active deployment. See `reference/models` for per-call settings and checks on actual tools and pictures.

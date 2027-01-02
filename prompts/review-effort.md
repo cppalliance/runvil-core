@@ -4,6 +4,7 @@ description: Ask for the highest supported review effort without switching the c
 runvil: 0
 models:
   reviewer:
+    requires: [no-tools]
     fallback: default
 ---
 

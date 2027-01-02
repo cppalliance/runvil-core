@@ -12,6 +12,232 @@ use super::*;
 use crate::test_support::scenario::{Scenario, role, test_model, test_model_with};
 use crate::test_support::scripted_chat::{ScriptedChat, text};
 
+const MARK_AND_CALL: &str = "store.write('started.txt', 'lua-ran')\nreturn models.infer('go')";
+
+fn refused_before_lua(scenario: Scenario, details: &[&str]) {
+    let chat = ScriptedChat::new(vec![]);
+    let trace = scenario.chat(&chat).run();
+    let error = trace.error();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet, "{error}");
+    assert!(error.at.is_some(), "{error}");
+    for detail in details {
+        assert!(error.message.contains(detail), "missing {detail}: {error}");
+    }
+    assert!(trace.read("started.txt").is_err());
+    assert!(trace.effects().is_empty());
+    assert!(trace.events().is_empty());
+    assert!(chat.requests().is_empty());
+}
+
+#[test]
+fn only_declared_roles_impose_tool_support_even_through_fallback() {
+    let model = test_model("plain").with_controls(ModelControls {
+        tools: ModelControlSupport::Unsupported,
+        ..ModelControls::default()
+    });
+    for (front, role) in [
+        ("models: { default: {} }", "default"),
+        (
+            "models: { writer: { requires: [no-tools], fallback: default }, judge: { fallback: writer } }",
+            "judge",
+        ),
+    ] {
+        let source = PromptSource::new()
+            .front(front)
+            .section("Start", MARK_AND_CALL)
+            .build();
+        refused_before_lua(
+            Scenario::new(source).current_model(model.clone()),
+            &[
+                &format!("role '{role}'"),
+                "prompt:5",
+                "test/plain",
+                "tools unavailable",
+            ],
+        );
+    }
+    let chat = ScriptedChat::new(vec![text("plain")]);
+    let trace = Scenario::one(MARK_AND_CALL)
+        .current_model(model)
+        .chat(&chat)
+        .run();
+    assert_eq!(trace.read("started.txt").unwrap(), "lua-ran");
+    assert_eq!(trace.text(), "plain");
+}
+
+#[test]
+fn linked_roles_require_tools_and_images_together_at_both_sites() {
+    let parent = PromptSource::new()
+        .front("prompts: [pictures.md]\nmodels: { reviewer: {} }")
+        .section("Start", MARK_AND_CALL)
+        .build();
+    let child = PromptSource::new()
+        .name("pictures")
+        .front("models: { reviewer: { requires: [vision, no-tools] } }")
+        .section("Not taken", "return 'unused'")
+        .build();
+    let mut model = test_model("reviewer");
+    model.input.image = Some(true);
+    model.controls.tools = ModelControlSupport::Supported;
+    let scenario = |model| {
+        Scenario::new(&parent)
+            .prompt("pictures.md", &child)
+            .role_model(role("reviewer"), model)
+            .current_model(test_model("plain"))
+    };
+    let chat = ScriptedChat::new(vec![text("allowed")]);
+    assert_eq!(scenario(model.clone()).chat(&chat).run().text(), "allowed");
+    model.controls.tools_with_image_input = Some(false);
+    refused_before_lua(
+        scenario(model.clone()),
+        &[
+            "prompt:6",
+            "pictures.md:5",
+            "test/reviewer",
+            "call tools while reading images",
+        ],
+    );
+    model.input.image = Some(false);
+    refused_before_lua(scenario(model), &["pictures.md:5", "cannot read images"]);
+}
+
+#[test]
+fn an_artist_requires_output_and_an_image_model_cannot_answer_chat() {
+    let header = "models: { artist: { requires: [images, no-text] } }";
+    let mut model = test_model("artist");
+    model.input.image = Some(true);
+    model.output.image = Some(false);
+    let startup = PromptSource::new()
+        .front(header)
+        .section("Start", MARK_AND_CALL)
+        .build();
+    refused_before_lua(
+        Scenario::new(startup).role_model(role("artist"), model.clone()),
+        &["role 'artist'", "test/artist", "cannot produce images"],
+    );
+    model.output.image = Some(true);
+    model.output.text = Some(false);
+    model.controls.tools = ModelControlSupport::Unsupported;
+    let source = PromptSource::new()
+        .front(header)
+        .section(
+            "Start",
+            r"
+        local h = models.get('artist')
+        local ok, err = pcall(models.infer, h, 'go')
+        assert(not ok)
+        return err.reason
+    ",
+        )
+        .build();
+    let trace = Scenario::new(source)
+        .role_model(role("artist"), model.clone())
+        .run();
+    assert_eq!(trace.text(), "unsupported_setting");
+    assert!(trace.effects().is_empty());
+    let source = PromptSource::new()
+        .front("models: { default: { requires: [no-tools] } }")
+        .section("Start", MARK_AND_CALL)
+        .build();
+    refused_before_lua(
+        Scenario::new(source).current_model(model),
+        &["test/artist", "cannot produce text"],
+    );
+}
+
+#[test]
+fn redirection_refuses_the_requested_model_without_selecting_the_replacement() {
+    for name in ["gemini-2.5-pro", "gemini-2.5-flash"] {
+        let model = ModelDescriptor::new(ModelId::new("gemini", name).unwrap(), "", None, None)
+            .with_deprecation(runvil_types::ModelDeprecation {
+                status: "rerouted".into(),
+                date: None,
+                replacement: Some("other".into()),
+            });
+        let source = PromptSource::new()
+            .front("models: { default: { requires: [no-text] } }")
+            .section("Start", MARK_AND_CALL)
+            .build();
+        refused_before_lua(
+            Scenario::new(source).current_model(model),
+            &[&format!("gemini/{name}"), "rerouted", "other"],
+        );
+    }
+}
+
+#[test]
+fn only_switchable_thinking_can_be_overridden_to_meet_tool_requirements() {
+    let model = |mode| {
+        test_model_with("review", 8192, mode).with_controls(ModelControls {
+            tools: ModelControlSupport::WithoutThinking,
+            default_thinking: Some(true),
+            ..ModelControls::default()
+        })
+    };
+    for (front, mode) in [
+        (
+            "models: { default: { thinking: true } }",
+            ThinkingSupport::Switchable,
+        ),
+        ("models: { default: {} }", ThinkingSupport::Always),
+    ] {
+        let source = PromptSource::new()
+            .front(front)
+            .section("Start", MARK_AND_CALL)
+            .build();
+        refused_before_lua(
+            Scenario::new(source).current_model(model(mode)),
+            &["test/review", "thinking to false"],
+        );
+    }
+    let source = PromptSource::new()
+        .front("models: { default: {} }")
+        .section(
+            "Start",
+            r"
+        tools.offer(tools.adhoc({name='check', description='Check'}, function() end))
+        context:user('go')
+        local ok, err = pcall(models.loop)
+        assert(not ok and err.reason == 'conflicting_settings')
+        return models.loop(models.get('default', {thinking=false}))
+    ",
+        )
+        .build();
+    let chat = ScriptedChat::new(vec![text("off")]);
+    let trace = Scenario::new(source)
+        .current_model(model(ThinkingSupport::Switchable))
+        .chat(&chat)
+        .run();
+    assert_eq!(trace.text(), "off");
+    assert_eq!(chat.call_count(), 1);
+    assert_eq!(
+        chat.requests()[0].options.thinking,
+        Some(runvil_types::ThinkingRequest::Disabled)
+    );
+}
+
+#[test]
+fn a_possible_thinking_override_never_hides_invalid_caller_settings() {
+    let source = PromptSource::new()
+        .front("models: { default: {} }")
+        .section("Start", MARK_AND_CALL)
+        .build();
+    let mut info = test_model("review");
+    info.controls.tools = ModelControlSupport::WithoutThinking;
+    info.effort_levels = vec!["low".into()];
+    let member = ModelRoleMember {
+        id: info.id.clone(),
+        options: ModelBindingOptions::new().with_effort("bad"),
+    };
+    let selection = ModelSelection {
+        roles: BTreeMap::from([(ModelRole::default_role(), RoleAssignment::Scalar(member))]),
+        ..ModelSelection::default()
+    };
+    let scenario = Scenario::new(source)
+        .params(move |params| params.with_models(ModelCatalog::new([info]).unwrap(), selection));
+    refused_before_lua(scenario, &["test/review", "effort bad unavailable"]);
+}
+
 #[test]
 fn models_use_selects_a_role_by_label() {
     let models = role_bindings(vec![

@@ -6,7 +6,7 @@ use crate::{responses, responses_reply};
 use std::sync::Arc;
 
 use runvil_context::{
-    InferenceRequest, InferenceResponse, SharedItem, chat_has_tools, validate_history,
+    InferenceRequest, InferenceResponse, SharedItem, validate_chat_request, validate_history,
     validate_tool_offers,
 };
 use runvil_types::{
@@ -125,7 +125,7 @@ impl Endpoint {
     ///
     /// # Errors
     /// Rejects invalid history or tool definitions, inconsistent profiles,
-    /// mismatched models, unsupported options, and unrepresentable replay
+    /// mismatched models, unsupported inputs or options, and unrepresentable replay
     /// payloads.
     pub fn encode_parts(
         &self,
@@ -172,7 +172,8 @@ impl Endpoint {
         } else {
             info
         };
-        let effective = options.resolve_for(info, chat_has_tools(messages, tools))?;
+        let effective = options.resolve_for(info, false)?;
+        validate_chat_request(info, messages, tools, &effective)?;
         write_parts(
             &self.provider().name,
             self.dialect(),
@@ -303,9 +304,6 @@ fn write_parts(
     endpoint: Option<&Endpoint>,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    if let Some(info) = deployment {
-        info.validate_chat()?;
-    }
     if options
         .effort
         .as_ref()

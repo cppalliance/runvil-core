@@ -4,6 +4,7 @@ description: Use a native reasoning budget for drafting and restore normal reaso
 runvil: 0
 models:
   drafter:
+    requires: [no-tools]
     fallback: default
 ---
 
