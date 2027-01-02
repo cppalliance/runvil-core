@@ -7,13 +7,6 @@
 //!
 //! Run with `cargo bench -p runvil-runtime`.
 
-// The criterion_group! macro expansion generates an undocumented public
-// entry point; bench targets have no docs contract.
-#![expect(
-    missing_docs,
-    reason = "the criterion_group! macro expansion generates an undocumented public entry point; bench targets have no docs contract"
-)]
-
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
