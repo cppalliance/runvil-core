@@ -2,13 +2,9 @@
 # Pre-commit hook: keep local checks aligned with CI.
 set -e
 
-echo "==> Running cargo fmt --all --check across all workspaces..."
+echo "==> Running cargo fmt --all --check across both workspaces..."
 cargo fmt --all --check
-for ws in crates-build/Cargo.toml crates-plugin-api/Cargo.toml crates-plugins/*/Cargo.toml; do
-  if [ -f "$ws" ]; then
-    cargo fmt --manifest-path "$ws" --all --check
-  fi
-done
+cargo fmt --manifest-path crates-plugin-api/Cargo.toml --all --check
 
 if git diff --cached --name-only | grep -qE '^\.github/workflows/.*\.ya?ml$'; then
   echo "==> Running actionlint..."

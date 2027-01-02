@@ -33,7 +33,7 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "process", "rt", "signal"] }
 tokio-util.workspace = true
 url.workspace = true
 

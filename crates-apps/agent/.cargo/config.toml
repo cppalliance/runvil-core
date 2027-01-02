@@ -1,4 +1,4 @@
 # Local multi-repo aliases live in ../runvil/.cargo/config.toml.
 
 [alias]
-service = "run --manifest-path ../../crates-build/Cargo.toml -p build-xtask -- install-service"
+service = "run -p build-xtask -- install-service"

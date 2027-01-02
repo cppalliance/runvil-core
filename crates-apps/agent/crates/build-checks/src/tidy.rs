@@ -26,7 +26,7 @@ pub fn tidy_violations(root: &Path) -> Vec<String> {
 }
 
 fn check_root_manifest(root: &Path) -> Vec<String> {
-    let manifest_path = root.join("Cargo.toml");
+    let manifest_path = root.join("..").join("..").join("Cargo.toml");
     let text = match fs::read_to_string(&manifest_path) {
         Ok(text) => text,
         Err(err) => return vec![format!("{}: {err}", manifest_path.display())],

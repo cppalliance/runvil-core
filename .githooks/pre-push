@@ -3,14 +3,13 @@
 set -e
 
 echo "==> Running build-xtask structural and wording checks..."
-cargo test --locked --manifest-path crates-build/Cargo.toml
+cargo test --locked -p build-xtask
 
 # Collect files changed relative to upstream/master (or the commits being pushed).
 changed="$(git diff --name-only origin/master...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD 2>/dev/null || true)"
 
 core_changed=false
-all_plugins=false
-plugins_to_check=""
+plugin_api_changed=false
 
 while IFS= read -r f; do
   [ -z "$f" ] && continue
@@ -18,31 +17,14 @@ while IFS= read -r f; do
     crates-plugin-api/*.md) ;;
     crates-plugin-api/*)
       core_changed=true
-      all_plugins=true
+      plugin_api_changed=true
       ;;
-    crates-plugins/*/*.md) ;;
-    crates-plugins/*)
-      rest="${f#crates-plugins/}"
-      name="${rest%%/*}"
-      if [ -n "$name" ] && [ -d "crates-plugins/$name" ]; then
-        plugins_to_check="${plugins_to_check} ${name}"
-      fi
-      ;;
-    crates-build/*) ;;
     *.md|plan/*|decisions/*|docs/*) ;;
     *)
       core_changed=true
       ;;
   esac
 done <<< "$changed"
-
-if [ "$all_plugins" = "true" ] && [ -d crates-plugins ]; then
-  for d in crates-plugins/*/; do
-    if [ -d "$d" ]; then
-      plugins_to_check="${plugins_to_check} $(basename "$d")"
-    fi
-  done
-fi
 
 if [ "$core_changed" = "true" ]; then
   echo "==> Running Clippy on root workspace..."
@@ -53,14 +35,11 @@ if [ "$core_changed" = "true" ]; then
   fi
 fi
 
-# Deduplicate plugin names and run the same checks CI runs.
-for plugin in $(printf '%s\n' $plugins_to_check | sort -u); do
-  ws="crates-plugins/${plugin}/Cargo.toml"
-  [ -f "$ws" ] || continue
-  echo "==> Checking plugin '${plugin}' (clippy, test, doc)..."
-  CARGO_BUILD_WARNINGS=deny cargo clippy --manifest-path "$ws" --locked --workspace --all-targets --all-features
-  cargo test --manifest-path "$ws" --locked --workspace --all-features
-  RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path "$ws" --locked --workspace --no-deps --all-features
-done
+if [ "$plugin_api_changed" = "true" ]; then
+  echo "==> Checking crates-plugin-api (clippy, test, doc)..."
+  CARGO_BUILD_WARNINGS=deny cargo clippy --manifest-path crates-plugin-api/Cargo.toml --locked --workspace --all-targets --all-features
+  cargo test --manifest-path crates-plugin-api/Cargo.toml --locked --workspace --all-features
+  RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path crates-plugin-api/Cargo.toml --locked --workspace --no-deps --all-features
+fi
 
 echo "==> Pre-push checks passed successfully."

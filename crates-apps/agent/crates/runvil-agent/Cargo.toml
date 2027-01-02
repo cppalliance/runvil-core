@@ -27,7 +27,7 @@ runvil-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "process", "rt", "signal"] }
 
 [dev-dependencies]
 runvil-context.workspace = true

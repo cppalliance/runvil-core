@@ -66,7 +66,7 @@ fn check_crate_rules(
         }
         "agent-mcp" => check_mcp_crate(krate, &all_deps, violations),
         "runvil-agent" => check_leaf_binary(root, krate, &all_deps, violations),
-        "build-checks" => {}
+        "agent-build-checks" => {}
         other => violations.push(format!(
             "{}: unrecognized workspace package `{other}`",
             krate.dir.display()
@@ -108,7 +108,7 @@ fn check_zero_workspace_crate(
 
 fn check_mcp_crate(krate: &CrateInfo, all_deps: &[&str], violations: &mut Vec<String>) {
     for dep in all_deps {
-        if matches!(*dep, "clap" | "build-checks" | "runvil-agent") {
+        if matches!(*dep, "clap" | "agent-build-checks" | "runvil-agent") {
             violations.push(format!(
                 "{}: agent-mcp must not depend on `{dep}`",
                 krate.dir.display()
@@ -137,9 +137,9 @@ fn check_leaf_binary(
         ));
     }
     for dep in all_deps {
-        if *dep == "build-checks" {
+        if *dep == "agent-build-checks" {
             violations.push(format!(
-                "{}: product crate must not depend on `build-checks`",
+                "{}: product crate must not depend on `agent-build-checks`",
                 krate.dir.display()
             ));
         }

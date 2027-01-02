@@ -1,5 +1,5 @@
 [package]
-name = "build-checks"
+name = "bashkit-build-checks"
 version = "0.0.0"
 description = "This repository's structural checks, run as tests"
 edition.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "build-checks"
+name = "agent-build-checks"
 version = "0.0.0"
 description = "Structural architecture, facade, and type-size checks run as tests"
 edition.workspace = true

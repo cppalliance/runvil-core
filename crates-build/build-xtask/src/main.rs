@@ -16,6 +16,7 @@ mod engine_clippy;
 mod engine_deps;
 mod engine_guards;
 mod facade_shape;
+mod feature_check;
 mod harness_bans;
 mod install_service;
 mod inventory;
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
     };
     match args.get(1).map(String::as_str) {
         Some("api") => api::run(root, &args[2..]),
+        Some("feature-check") => feature_check::run(root, &args[2..]),
         Some("install-service") => install_service::run(root, &args[2..]),
         Some("lock-check") => lock_check::run(root, &args[2..]),
         Some("verify") => verify::run(root, &args[2..]),
@@ -62,7 +64,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo xtask tidy | cargo xtask lock-check | cargo xtask verify | cargo xtask install-service [options] | cargo +<pinned nightly> xtask api [--check | --bless]"
+        "usage: cargo xtask tidy | cargo xtask feature-check | cargo xtask lock-check | cargo xtask verify | cargo xtask install-service [options] | cargo +<pinned nightly> xtask api [--check | --bless]"
     );
     ExitCode::from(2)
 }

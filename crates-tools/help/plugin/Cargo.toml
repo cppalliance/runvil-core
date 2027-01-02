@@ -2,6 +2,7 @@
 name = "plugin-helpbench"
 version = "0.1.0"
 edition = "2024"
+license = "BSL-1.0"
 publish = false
 
 [lib]
@@ -15,3 +16,5 @@ serde_json = "1"
 
 [dev-dependencies]
 runvil-plugin-sdk = { path = "../../../crates-plugin-api/crates/runvil-plugin-sdk", features = ["test-support"] }
+
+[lints]

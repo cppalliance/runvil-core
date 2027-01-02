@@ -14,7 +14,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "process", "rt", "signal"] }
 
 [dev-dependencies]
 tempfile.workspace = true

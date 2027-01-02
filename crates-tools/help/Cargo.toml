@@ -1,7 +1,3 @@
-[workspace]
-resolver = "3"
-members = ["plugin"]
-
 [package]
 name = "runvil-help"
 version = "0.1.0"

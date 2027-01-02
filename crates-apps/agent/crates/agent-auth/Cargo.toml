@@ -21,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "process", "rt", "signal"] }
 url.workspace = true
 
 [dev-dependencies]

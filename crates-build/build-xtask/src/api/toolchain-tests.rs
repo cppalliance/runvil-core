@@ -73,8 +73,7 @@ fn the_pinned_rustdoc_types_release_reads_the_pinned_format() {
 #[test]
 fn the_workspace_manifest_pins_the_same_rustdoc_types_release() {
     let root = crate::product::test_support::workspace_root();
-    let text = std::fs::read_to_string(root.join("crates-build/Cargo.toml"))
-        .expect("the crates-build manifest reads");
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).expect("the root manifest reads");
     let manifest: toml::Value = toml::from_str(&text).expect("the root manifest parses");
     let pin = manifest
         .get("workspace")

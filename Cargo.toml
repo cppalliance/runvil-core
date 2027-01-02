@@ -1,7 +1,27 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates-contracts/*", "crates-engine/*", "crates-harness/*", "crates-host/*", "crates-plugin-runtime/*", "crates-speech/*"]
-exclude = ["crates-apps", "crates-build", "crates-plugin-api", "crates-plugins", "crates-tools"]
+members = [
+    "crates/*",
+    "crates-contracts/*",
+    "crates-engine/*",
+    "crates-harness/*",
+    "crates-host/*",
+    "crates-plugin-runtime/*",
+    "crates-speech/*",
+    "crates-apps/agent/crates/*",
+    "crates-build/build-xtask",
+    "crates-tools/help",
+    "crates-tools/help/plugin",
+    "crates-plugins/bashkit/crates/*",
+    "crates-plugins/lexical/crates/*",
+    "crates-plugins/mcp/crates/plugin-mcp-client",
+    "crates-plugins/rag/crates/plugin-rag",
+    "crates-plugins/std/crates/*",
+    "crates-plugins/terminal",
+    "crates-plugins/urls/crates/*",
+    "crates-plugins/web/crates/*",
+]
+exclude = ["crates-plugin-api"]
 
 [workspace.package]
 version = "0.3.0"
@@ -110,6 +130,42 @@ regex = "1"
 # Optional JSON Schema generation for wire types behind the additive `schema`
 # feature; default-features off avoids `preserve_order`.
 schemars = { version = "1", default-features = false, features = ["derive"] }
+# Merged agent, build, and plugin workspace dependencies.
+agent-auth = { path = "crates-apps/agent/crates/agent-auth", version = "0.3.0" }
+agent-host = { path = "crates-apps/agent/crates/agent-host", version = "0.3.0" }
+agent-mcp = { path = "crates-apps/agent/crates/agent-mcp", version = "0.3.0" }
+agent-service = { path = "crates-apps/agent/crates/agent-service", version = "0.3.0" }
+bashkit = { version = "0.21", default-features = false, features = ["jq"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "string"] }
+encoding_rs = "0.8"
+fluent-uri = "0.4"
+htmd = "0.8.1"
+html5ever = "0.38"
+http = "1"
+http-body-util = "0.1"
+httparse = "1"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["http1", "server", "server-graceful", "tokio"] }
+ipnet = "2.10"
+lexical-plugin = { package = "plugin-lexical", version = "0.3.0", path = "crates-plugins/lexical/crates/plugin-lexical", default-features = false }
+markup5ever_rcdom = "0.38"
+mcp-plugin = { package = "plugin-mcp-client", path = "crates-plugins/mcp/crates/plugin-mcp-client", default-features = false }
+mime = "0.3"
+pdfmd = "0.4"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+rag-plugin = { package = "plugin-rag", version = "0.1.0", path = "crates-plugins/rag/crates/plugin-rag", default-features = false }
+readabilityrs = "0.1.4"
+rmcp = { version = "=3.17.1", default-features = false }
+rpassword = "7.5"
+runvil-harness-journal = { version = "0.3.0", path = "crates-harness/runvil-harness-journal" }
+runvil-look = { git = "https://github.com/cppalliance/runvil-look", rev = "3c939670739922bc0e87aac249e883724762fa55" }
+rustdoc-types = "=0.61.0"
+std-plugin = { package = "plugin-std", version = "0.1.0", path = "crates-plugins/std/crates/plugin-std", default-features = false }
+subtle = { version = "2", default-features = false }
+syn = { version = "3", features = ["full"] }
+terminal-plugin = { package = "plugin-terminal", version = "0.1.0", path = "crates-plugins/terminal", default-features = false }
+urls-plugin = { package = "plugin-urls", version = "0.1.0", path = "crates-plugins/urls/crates/plugin-urls", default-features = false }
+web-plugin = { package = "plugin-web", version = "0.1.0", path = "crates-plugins/web/crates/plugin-web", default-features = false }
 
 # The dylint libraries `cargo dylint --all` runs. The lints live in their
 # own repository, shared across the runvil project, because they build on

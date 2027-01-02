@@ -445,28 +445,23 @@ fn build_binaries(
     sandbox_target: &Path,
 ) -> Result<(), InstallError> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let agent_manifest = root.join("crates-apps").join("agent").join("Cargo.toml");
-    let terminal_manifest = root
-        .join("crates-plugins")
-        .join("terminal")
-        .join("Cargo.toml");
+    let root_manifest = root.join("Cargo.toml");
 
     run_cargo_build(
         &cargo,
         root,
-        &agent_manifest,
+        &root_manifest,
         "runvil-agent",
         "runvil",
         profile,
         None,
     )?;
     // Keep terminal-sandbox in its own subdirectory under target/ so its
-    // standalone workspace build cannot overwrite the unhashed
-    // libplugin_terminal.rlib linked by agent-host.
+    // build stays separate from the main target directory artifacts.
     run_cargo_build(
         &cargo,
         root,
-        &terminal_manifest,
+        &root_manifest,
         "plugin-terminal",
         "terminal-sandbox",
         profile,

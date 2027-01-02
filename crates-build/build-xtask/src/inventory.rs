@@ -101,6 +101,22 @@ impl CrateWalk {
     }
 
     pub(crate) fn root_violations(&self) -> Vec<String> {
+        // Merged app, build, tool, and plugin crates share the root workspace
+        // outside the core architecture families checked by tidy.
+        const EXTRA_MEMBERS: &[&str] = &[
+            "crates-apps/agent/crates/*",
+            "crates-build/build-xtask",
+            "crates-tools/help",
+            "crates-tools/help/plugin",
+            "crates-plugins/bashkit/crates/*",
+            "crates-plugins/lexical/crates/*",
+            "crates-plugins/mcp/crates/plugin-mcp-client",
+            "crates-plugins/rag/crates/plugin-rag",
+            "crates-plugins/std/crates/*",
+            "crates-plugins/terminal",
+            "crates-plugins/urls/crates/*",
+            "crates-plugins/web/crates/*",
+        ];
         let Ok(value) = &self.workspace else {
             return Vec::new();
         };
@@ -121,6 +137,9 @@ impl CrateWalk {
             if !self.root.join(dir).is_dir() {
                 issues.push(format!("missing workspace directory: {dir}"));
             }
+        }
+        for extra in EXTRA_MEMBERS {
+            globs.remove(*extra);
         }
         issues.extend(
             globs
