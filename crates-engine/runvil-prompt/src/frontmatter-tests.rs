@@ -33,7 +33,7 @@ fn direct_deserialization_checks_the_same_lists_as_a_prompt_file() {
         assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
         assert_eq!(error.facts[&ErrorFact::Reason], reason);
         assert_eq!(location(&error), Some(("prompt", 4, 1, 5, 1)));
-        match serde_yaml_ng::from_str::<Frontmatter>(&yaml) {
+        match serde_saphyr::from_str::<Frontmatter>(&yaml) {
             Ok(_) => accepted.push(declaration),
             Err(cause) => assert!(cause.to_string().contains(&error.message), "{cause}"),
         }
@@ -44,7 +44,7 @@ fn direct_deserialization_checks_the_same_lists_as_a_prompt_file() {
 #[test]
 fn direct_and_file_descriptions_keep_yaml_line_breaks() {
     let yaml = "name: t\ndescription: |\n  first\n  second\nuses: [web]\n";
-    let direct: Frontmatter = serde_yaml_ng::from_str(yaml).expect("valid frontmatter");
+    let direct: Frontmatter = serde_saphyr::from_str(yaml).expect("valid frontmatter");
     let file = parse_ok(&format!("---\n{yaml}---\n"));
     assert_eq!(&direct, file.frontmatter());
     assert_eq!(direct.description(), "first\nsecond\n");
@@ -266,7 +266,7 @@ fn requires_accepts_only_a_list_of_distinct_keywords() {
         let yaml =
             format!("name: t\ndescription: d\nmodels:\n  reviewer:\n    requires: {invalid}\n");
         assert!(
-            serde_yaml_ng::from_str::<Frontmatter>(&yaml).is_err(),
+            serde_saphyr::from_str::<Frontmatter>(&yaml).is_err(),
             "{invalid}"
         );
         let err = parse_err(&format!("---\n{yaml}---\n"));
@@ -321,7 +321,7 @@ fn a_zero_min_context_is_rejected() {
 
 #[test]
 fn contract_errors_report_their_frontmatter_line_and_column() {
-    // The retained serde_yaml_ng location surfaces on the parse
+    // The retained serde_saphyr location surfaces on the parse
     // error, so a rejection inside a contract key points at its own line
     // and column instead of being a bare message.
     let src = concat!(

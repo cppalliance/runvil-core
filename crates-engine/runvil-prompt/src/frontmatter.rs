@@ -829,15 +829,33 @@ fn normalize(input: &str) -> Cow<'_, str> {
 pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
     let mut split = split_frontmatter(input)?;
     let yaml = assemble_yaml(&split)?;
-    let raw: RawFrontmatter = serde_yaml_ng::from_str(&yaml).map_err(|cause| {
-        if let Some(key) = top_level_duplicate_field(&cause)
-            && let Some(&(first, second)) = split.duplicate_key_lines.get(&key)
-        {
-            error::make_duplicate_key_error(&key, first, second)
-        } else {
-            error::make_frontmatter_decode_error(&cause)
-        }
-    })?;
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::PassThrough,
+        merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
+        leading_zero_numbers_as_strings: true,
+        with_snippet: false,
+        strict_booleans: true,
+        allow_numeric_underscores: false,
+        lowercase_radix_prefixes_only: true,
+        null_as_string: true,
+    };
+    let mut track = serde_path_to_error::Track::new();
+    let raw: RawFrontmatter =
+        serde_saphyr::with_deserializer_from_str_with_options(&yaml, options, |de| {
+            RawFrontmatter::deserialize(serde_path_to_error::Deserializer::new(de, &mut track))
+        })
+        .map_err(|cause| {
+            let path = track.path().to_string();
+            if path == "."
+                && let Some(key) = top_level_duplicate_field(&cause)
+                && let Some(&(first, second)) = split.duplicate_key_lines.get(&key)
+            {
+                error::make_duplicate_key_error(&key, first, second)
+            } else {
+                error::make_frontmatter_decode_error(&cause, &path, &yaml)
+            }
+        })?;
     if !raw.models.is_empty() {
         split.model_key_lines = scan_model_key_lines(&yaml, split.key_lines.get("models").copied());
     }
@@ -1156,9 +1174,9 @@ fn record_declared_keys<'a>(
     Ok(())
 }
 
-/// Extracts the field name when `serde_yaml_ng` reports a top-level
+/// Extracts the field name when `serde_saphyr` reports a top-level
 /// `duplicate field \`<key>\`` error (no nested path prefix).
-fn top_level_duplicate_field(cause: &serde_yaml_ng::Error) -> Option<String> {
+fn top_level_duplicate_field(cause: &serde_saphyr::Error) -> Option<String> {
     let text = cause.to_string();
     let rest = text.strip_prefix("duplicate field `")?;
     let end = rest.find('`')?;

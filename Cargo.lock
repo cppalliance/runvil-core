@@ -199,6 +199,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
+name = "annotate-snippets"
+version = "0.12.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
+dependencies = [
+ "anstyle",
+ "memchr",
+ "unicode-width",
+]
+
+[[package]]
 name = "anstyle"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,6 +1137,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "encoding_rs_io"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fba3fe847045ecff794b9c138293a80db914678c453ad63fbf0c6a9eb6e00b22"
+dependencies = [
+ "encoding_rs",
+]
+
+[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1427,6 +1447,15 @@ dependencies = [
  "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "granit-parser"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]
@@ -3052,8 +3081,8 @@ dependencies = [
  "bashkit",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
  "tokio",
 ]
 
@@ -3073,7 +3102,8 @@ version = "0.3.0"
 dependencies = [
  "runvil-plugin-sdk",
  "serde",
- "serde_yaml_ng",
+ "serde-saphyr",
+ "serde_json",
 ]
 
 [[package]]
@@ -3087,8 +3117,8 @@ dependencies = [
  "rmcp",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
  "sha2",
  "tempfile",
  "tokio",
@@ -3105,8 +3135,8 @@ dependencies = [
  "reqwest",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
  "sha2",
  "tempfile",
  "tokenizers",
@@ -3122,8 +3152,8 @@ dependencies = [
  "regex",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
 ]
 
 [[package]]
@@ -3136,8 +3166,8 @@ dependencies = [
  "portable-pty",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
  "tokio",
 ]
@@ -3149,7 +3179,8 @@ dependencies = [
  "fluent-uri",
  "runvil-plugin-sdk",
  "serde",
- "serde_yaml_ng",
+ "serde-saphyr",
+ "serde_json",
 ]
 
 [[package]]
@@ -3171,8 +3202,8 @@ dependencies = [
  "reqwest",
  "runvil-plugin-sdk",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
  "sha2",
  "thiserror 2.0.27",
  "tokio",
@@ -3811,7 +3842,8 @@ version = "0.3.0"
 dependencies = [
  "runvil-types",
  "serde",
- "serde_yaml_ng",
+ "serde-saphyr",
+ "serde_json",
 ]
 
 [[package]]
@@ -3872,8 +3904,8 @@ version = "0.3.0"
 dependencies = [
  "pulldown-cmark",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
 ]
 
 [[package]]
@@ -3927,8 +3959,9 @@ dependencies = [
  "runvil-models",
  "runvil-types",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml_ng",
+ "serde_path_to_error",
 ]
 
 [[package]]
@@ -4288,6 +4321,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-saphyr"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34d6267b8456f3b735f8b11b9ac358f269f18fddcc948ec588f0fa64cfc230fe"
+dependencies = [
+ "annotate-snippets",
+ "encoding_rs_io",
+ "granit-parser",
+ "num-traits",
+ "serde_core",
+ "smallvec",
+]
+
+[[package]]
 name = "serde-value"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4395,19 +4442,6 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
-]
-
-[[package]]
-name = "serde_yaml_ng"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
-dependencies = [
- "indexmap",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
 ]
 
 [[package]]
@@ -5317,12 +5351,6 @@ name = "unit-prefix"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
-
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "unsafe-libyaml-norway"

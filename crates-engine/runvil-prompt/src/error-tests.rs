@@ -8,8 +8,8 @@ use runvil_lua::LuaProgram;
 use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan};
 
 use super::{make_internal_error, with_prompt_context};
+use crate::Prompt;
 use crate::tests::location;
-use crate::{Frontmatter, Prompt};
 
 /// The file label every source here is parsed from.
 const FILE: &str = "agents/demo.md";
@@ -41,18 +41,14 @@ fn prose_at(code: ErrorCode, line: u32, message: &str) -> String {
 fn a_yaml_failure_is_frontmatter_invalid_at_its_line_and_column() {
     let yaml = "name: x\ndescription: d\nuses:\n  - not a Pack id\n";
     let error = failure_of(&format!("---\n{yaml}---\n\n## S\n\np\n"));
-    let Err(cause) = serde_yaml_ng::from_str::<Frontmatter>(yaml) else {
-        panic!("the frontmatter must not decode");
-    };
-    let message =
-        format!("invalid frontmatter: {cause}").replace("at line 4 column ", "at line 5 column ");
+    let message = "invalid frontmatter: uses[0]: invalid uses entry `not a Pack id`: segments may contain only lowercase ASCII letters, digits, '-', '_', '.' at line 5 column 5";
     assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
     assert_eq!(error.message, message);
     assert_eq!(location(&error), Some((FILE, 5, 5, 5, 5)));
     assert_eq!(error.facts, BTreeMap::new());
     assert_eq!(
         error.prose,
-        prose_at(ErrorCode::FrontmatterInvalid, 5, &message)
+        prose_at(ErrorCode::FrontmatterInvalid, 5, message)
     );
 }
 

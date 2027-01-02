@@ -68,12 +68,31 @@ pub(super) fn split(text: &str) -> Option<Opening> {
 }
 
 fn decode_yaml(yaml: &str) -> Option<Json> {
-    let mut budget = Budget::default();
-    let seed = BoundedRoot {
-        budget: &mut budget,
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::PassThrough,
+        merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
+        strict_booleans: true,
+        allow_numeric_underscores: false,
+        lowercase_radix_prefixes_only: true,
+        null_as_string: true,
+        leading_zero_numbers_as_strings: true,
     };
-    seed.deserialize(serde_yaml_ng::Deserializer::from_str(yaml))
+    serde_saphyr::from_str_with_options::<Document>(yaml, options)
         .ok()
+        .map(|doc| doc.0)
+}
+
+struct Document(Json);
+
+impl<'de> serde::Deserialize<'de> for Document {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        BoundedRoot {
+            budget: &mut Budget::default(),
+        }
+        .deserialize(deserializer)
+        .map(Self)
+    }
 }
 
 /// Root YAML seed and visitor that rejects non-mapping values on the first
@@ -344,6 +363,10 @@ mod tests {
         );
         // A repeated key keeps its last value.
         assert_eq!(data("a: 1\na: 2"), json!({"a": 2}));
+        assert_eq!(
+            data("a: [yes, on, 012, 'true', true]"),
+            json!({"a":["yes","on","012","true",true]})
+        );
         assert_eq!(
             data("a: {b: [1, 2.5, x]}"),
             json!({"a": {"b": [1, 2.5, "x"]}})

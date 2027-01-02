@@ -90,7 +90,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 # never the `html` renderer or the `getopts` binary.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 # `float_roundtrip` makes `from_str` reproduce the exact `f64` that
 # `to_string` printed, so a payload a recorder stores reads back
 # bit-for-bit.

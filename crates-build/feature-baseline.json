@@ -19,6 +19,10 @@
   "anes": [
     "default"
   ],
+  "annotate-snippets": [
+    "default",
+    "std"
+  ],
   "anstyle": [
     "default",
     "std"
@@ -392,6 +396,10 @@
     "sys_rng",
     "wasm-bindgen",
     "wasm_js"
+  ],
+  "granit-parser": [
+    "error_messages",
+    "std"
   ],
   "hashbrown": [
     "allocator-api2",
@@ -1067,6 +1075,9 @@
     "rc",
     "serde_derive",
     "std"
+  ],
+  "serde-saphyr": [
+    "deserialize"
   ],
   "serde_core": [
     "alloc",

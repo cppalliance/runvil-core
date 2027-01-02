@@ -89,8 +89,8 @@
 //!   `runvil-lua`. `cargo test -p build-xtask` enforces the Engine product
 //!   boundary and forbidden async, HTTP, and entropy dependencies. External
 //!   `[dependencies]` in `Cargo.toml` are `indexmap`, `pulldown-cmark`,
-//!   `serde`, `serde_json`, and `serde_yaml_ng`; `[build-dependencies]` uses
-//!   `serde` and `serde_yaml_ng` to validate and embed the Markdown help
+//!   `serde`, `serde_json`, `serde_path_to_error`, and `serde-saphyr`.
+//!   The build uses `serde`, `serde_json`, and `serde-saphyr` to validate and embed the Markdown help
 //!   pages.
 //! - Every `lua` fence and reachable linked prompt compiles at load time, so
 //!   no [`PromptFinder`] is queried once [`Prompt::parse`] returns.

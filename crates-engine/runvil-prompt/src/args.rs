@@ -26,7 +26,80 @@ use runvil_types::{Error, ErrorCode, ErrorFact, ModelRole, is_alias};
 use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};
-use serde_yaml_ng::Value as Yaml;
+
+// Keep non-JSON inputs until validation can name the offending argument.
+#[derive(Clone)]
+enum Yaml {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    NonFinite,
+    String(String),
+    Sequence(Vec<Self>),
+    Mapping(Vec<(Self, Self)>),
+    Tagged,
+}
+
+impl<'de> Deserialize<'de> for Yaml {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let serde_saphyr::Tagged(value, tag) = serde_saphyr::Tagged::<Untagged>::deserialize(d)?;
+        Ok(if tag.is_some() { Self::Tagged } else { value.0 })
+    }
+}
+
+struct Untagged(Yaml);
+
+impl<'de> Deserialize<'de> for Untagged {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(YamlVisitor).map(Self)
+    }
+}
+
+struct YamlVisitor;
+
+impl<'de> Visitor<'de> for YamlVisitor {
+    type Value = Yaml;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an argument value")
+    }
+    fn visit_unit<E>(self) -> Result<Yaml, E> {
+        Ok(Yaml::Null)
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Yaml, E> {
+        Ok(Yaml::Bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Yaml, E> {
+        Ok(Yaml::Number(v.into()))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Yaml, E> {
+        Ok(Yaml::Number(v.into()))
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<Yaml, E> {
+        Ok(serde_json::Number::from_f64(v).map_or(Yaml::NonFinite, Yaml::Number))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Yaml, E> {
+        Ok(Yaml::String(v.to_owned()))
+    }
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Yaml, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Yaml::Sequence(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Yaml, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            entries.push(entry);
+        }
+        Ok(Yaml::Mapping(entries))
+    }
+    fn visit_enum<A: de::EnumAccess<'de>>(self, tag: A) -> Result<Yaml, A::Error> {
+        let (_, value) = tag.variant::<String>()?;
+        de::VariantAccess::newtype_variant::<de::IgnoredAny>(value)?;
+        Ok(Yaml::Tagged)
+    }
+}
 
 /// The name of the one argument the default declaration holds.
 pub(crate) const TEXT_FIELD: &str = "text";
@@ -114,7 +187,7 @@ where
     K: ContractKey + Deserialize<'de>,
     T: Deserialize<'de>,
 {
-    deserializer.deserialize_map(MapVisitor {
+    deserializer.deserialize_any(MapVisitor {
         what,
         _marker: PhantomData,
     })
@@ -347,7 +420,7 @@ impl<'de> DeserializeSeed<'de> for NodeSeed {
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_map(self)
+        deserializer.deserialize_any(self)
     }
 }
 
@@ -705,15 +778,21 @@ fn integer_choices(listed: Vec<Yaml>) -> Result<Vec<i64>, String> {
     collect_choices(
         listed,
         |value| {
-            value.as_i64().ok_or_else(|| match value.as_u64() {
-                Some(large) => format!(
-                    "the `enum` of an `integer` node lists integers that fit in 64 bits, and \
+            let number = match &value {
+                Yaml::Number(n) => Some(n),
+                _ => None,
+            };
+            number.and_then(serde_json::Number::as_i64).ok_or_else(|| {
+                match number.and_then(serde_json::Number::as_u64) {
+                    Some(large) => format!(
+                        "the `enum` of an `integer` node lists integers that fit in 64 bits, and \
                      it lists {large}"
-                ),
-                None => format!(
-                    "the `enum` of an `integer` node lists integers, and it lists {}",
-                    yaml_kind(&value)
-                ),
+                    ),
+                    None => format!(
+                        "the `enum` of an `integer` node lists integers, and it lists {}",
+                        yaml_kind(&value)
+                    ),
+                }
             })
         },
         i64::to_string,
@@ -739,19 +818,8 @@ fn yaml_to_json(value: &Yaml) -> Result<Json, &'static str> {
     match value {
         Yaml::Null => Ok(Json::Null),
         Yaml::Bool(flag) => Ok(Json::Bool(*flag)),
-        Yaml::Number(number) => {
-            if let Some(integer) = number.as_i64() {
-                Ok(integer.into())
-            } else if let Some(integer) = number.as_u64() {
-                Ok(integer.into())
-            } else {
-                number
-                    .as_f64()
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Json::Number)
-                    .ok_or("a number that is not finite")
-            }
-        }
+        Yaml::Number(number) => Ok(Json::Number(number.clone())),
+        Yaml::NonFinite => Err("a number that is not finite"),
         Yaml::String(text) => Ok(Json::String(text.clone())),
         Yaml::Sequence(items) => items.iter().map(yaml_to_json).collect(),
         Yaml::Mapping(entries) => {
@@ -764,7 +832,7 @@ fn yaml_to_json(value: &Yaml) -> Result<Json, &'static str> {
             }
             Ok(Json::Object(object))
         }
-        Yaml::Tagged(_) => Err("a tagged value"),
+        Yaml::Tagged => Err("a tagged value"),
     }
 }
 
@@ -774,11 +842,11 @@ fn yaml_kind(value: &Yaml) -> &'static str {
         Yaml::Null => "a null",
         Yaml::Bool(_) => "a boolean",
         Yaml::Number(number) if number.is_i64() || number.is_u64() => "an integer",
-        Yaml::Number(_) => "a number",
+        Yaml::Number(_) | Yaml::NonFinite => "a number",
         Yaml::String(_) => "a string",
         Yaml::Sequence(_) => "a sequence",
         Yaml::Mapping(_) => "a mapping",
-        Yaml::Tagged(_) => "a tagged value",
+        Yaml::Tagged => "a tagged value",
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use serde_yaml_ng::Value;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,7 +12,7 @@ struct Header {
 }
 
 fn empty_list() -> Value {
-    Value::Sequence(Vec::new())
+    Value::Array(Vec::new())
 }
 
 /// A page after removing its discovery metadata.
@@ -43,8 +43,14 @@ pub(crate) fn parse(text: &str, card: bool) -> Result<Parsed, String> {
             }
         })
         .ok_or("Close the YAML header with a line of three hyphens.")?;
-    let header: Header = serde_yaml_ng::from_str(&text[start.len()..offset])
-        .map_err(|e| format!("Use only summary and optional keywords in the YAML header: {e}"))?;
+    let header: Header = serde_saphyr::from_str_with_options(
+        &text[start.len()..offset],
+        serde_saphyr::options! { strict_booleans: true,
+        allow_numeric_underscores: false,
+        lowercase_radix_prefixes_only: true,
+        null_as_string: true, leading_zero_numbers_as_strings: true, with_snippet: false },
+    )
+    .map_err(|e| format!("Use only summary and optional keywords in the YAML header: {e}"))?;
     let summary = header.summary.as_str().unwrap_or_default().trim();
     if summary.is_empty() || summary.chars().any(char::is_control) {
         return Err("Provide a nonempty single-line string for summary.".into());
@@ -56,7 +62,7 @@ pub(crate) fn parse(text: &str, card: bool) -> Result<Parsed, String> {
     let mut keywords = Vec::new();
     for value in header
         .keywords
-        .as_sequence()
+        .as_array()
         .ok_or("Use a list of strings for keywords.")?
     {
         let word = value.as_str().unwrap_or_default().trim();
